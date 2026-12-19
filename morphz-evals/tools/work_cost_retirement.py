@@ -8,6 +8,7 @@ import argparse
 import hashlib
 import json
 import os
+import secrets
 import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -28,10 +29,12 @@ from work_cost_topology import Fixture
 from work_cost_wire import respond
 
 
-def archive(i):
+def archive(i, series=""):
     entries = " ".join(
         f"rec{i}-{j:03d}-{digest(['idx', i, j])[:10]}" for j in range(700)
     )
+    if i == 0 and series:
+        entries = f"{series} {entries}"
     return (
         "context_tx",
         {
@@ -43,8 +46,11 @@ def archive(i):
     )
 
 
-def run(binary, live, out, restart=False):
+def run(binary, live, out, restart=False, isolate=False):
     require(not out.exists(), "do not overwrite evidence")
+    # Give the first archive a unique inert label to detect interference
+    # from earlier runs. This does not change the provider/cache key.
+    series = secrets.token_hex(8) if isolate else ""
     samples = [row for row in long_tasks() if "本批抽查" in row[1]][:5]
     require(len(samples) == 5, "missing audit data")
     markers = [f"RAW_RECORD_{digest([label])[:10]}" for label, *_ in samples]
@@ -53,6 +59,7 @@ def run(binary, live, out, restart=False):
         "binary": hashlib.sha256(binary.read_bytes()).hexdigest(),
         "live": live,
         "restart": restart,
+        "series": series,
         "model": MODEL,
         "window": WINDOW,
         "rates": RATES[MODEL],
@@ -97,7 +104,7 @@ def run(binary, live, out, restart=False):
         # receives these calls and no conversation has yet run in session A.
         meter.script = respond
         for i in range(6):
-            f.turn(f"archive-{i}", archive(i), other=True, commits=1)
+            f.turn(f"archive-{i}", archive(i, series), other=True, commits=1)
         report["offline_setup"] = len(meter.rows)
         meter.previous = []
         meter.before_forward = inspect
@@ -110,31 +117,47 @@ def run(binary, live, out, restart=False):
             events, replies, wire, state = run_turn(
                 env, f.ipc({"id": label, "text": text, "posture": "work"})
             )
-            attempts = verify_receipts(events, wire) if live else wire
-            rows.extend(attempts)
             changes = [
                 change["operation"]
                 for topic, p in events
                 if topic == "chat/context_tx_committed"
                 for change in p["changes"]
             ]
-            ok = (
-                len(replies) == 1
-                and not state["total"]
-                and clean(replies[0].get("text", "")) == clean(expected)
-                and changes == (["retire"] if plan else [])
-                and wire
-                and all(m["mind"] for m in wire)
-                and all(
-                    m["visible"]
-                    == ([] if batch is None or (plan and m is wire[-1]) else [batch])
+            # The model can do more work after committing. Check every
+            # physical input at its snapshot, not just the final response.
+            versions = {
+                p["cache_wire"]["request"]: p["context_snapshot_version"]
+                for topic, p in events
+                if topic == "runtime/model_usage"
+            }
+            for m in wire:
+                m["snapshot"] = versions[m["received"]["request"]]
+            attempts = verify_receipts(events, wire) if live else wire
+            rows.extend(attempts)
+            start = 6 + (batch if batch is not None else len(samples))
+            end = start + int(bool(plan))
+            checks = {
+                "answer": len(replies) == 1
+                and clean(replies[0].get("text", "")) == clean(expected),
+                "side_effects": not state["total"],
+                "maintenance": changes == (["retire"] if plan else []),
+                "mind": bool(wire) and all(m["mind"] for m in wire),
+                "frontier": bool(wire)
+                and wire[0]["snapshot"] == start
+                and wire[-1]["snapshot"] == end,
+                "visibility": all(
+                    start <= m["snapshot"] <= end
+                    and m["visible"]
+                    == ([batch] if batch is not None and m["snapshot"] == start else [])
                     for m in wire
-                )
-            )
+                ),
+            }
+            ok = all(checks.values())
             report["turns"].append(
                 {
                     "label": label,
                     "pass": bool(ok),
+                    "checks": checks,
                     "operations": changes,
                     "attempts": attempts,
                 }
@@ -187,13 +210,22 @@ def run(binary, live, out, restart=False):
         )
         for field in ("first", "schema", "cache_key"):
             require(len({r[field] for r in rows}) == 1, f"unstable {field}")
-        if restart:
-            layouts = [
-                t["attempts"][-1]["blocks"] for t in report["turns"] if t["operations"]
-            ]
+        if not live:
+            # Detect a cheaper maintenance request that breaks the *next*
+            # request. Only a cold first retirement may fold its receipt.
+            turns = report["turns"]
+            releases = [i for i, t in enumerate(turns) if t["operations"]]
+            layouts = [turns[i]["attempts"][-1]["blocks"] for i in releases]
             require(
-                list(map(len, layouts)) == [2, 3, 3, 3, 3],
-                "unexpected first or repeated rebase layout after restart",
+                list(map(len, layouts)) == ([2] if restart else [3]) + [3] * 4,
+                "unexpected first or repeated rebase layout",
+            )
+            require(
+                all(
+                    turns[i + 1]["attempts"][0]["matched"] >= len(layout)
+                    for i, layout in zip(releases, layouts, strict=True)
+                ),
+                "lost stable input items immediately after retirement",
             )
         report["complete"] = True
         record(out, report)
@@ -202,8 +234,19 @@ def run(binary, live, out, restart=False):
 
 
 def compare(a, b):
+    if a.get("series") or b.get("series"):
+        require(
+            a.get("series") and b.get("series") and a["series"] != b["series"],
+            "use two independent archive labels",
+        )
+        require(
+            a["turns"][0]["attempts"][0]["first"]
+            != b["turns"][0]["attempts"][0]["first"],
+            "archive isolation did not reach the wire",
+        )
     for key in ("route", "fixture", "model", "window", "rates"):
         require(a[key] == b[key], f"mismatched {key}")
+    windows = []
     for report in (a, b):
         require(
             report["live"] and report["complete"] and not report.get("restart"),
@@ -224,13 +267,25 @@ def compare(a, b):
         )
         for key in ("schema", "first", "cache_key"):
             require(len({r[key] for r in rows}) == 1, f"unstable {key}")
+        # Do not assume that the response following a commit ends a turn.
+        # Keep extra calls in the task total even when they are not rebases.
+        rebases = [i for i, r in enumerate(rows) if r["reason"] == "retired"]
+        require(
+            len(rebases) == 5 and rebases[-1] + 1 < len(rows),
+            "expected five measured retirements and follow-ups",
+        )
+        for name, offset in (("rebase", 0), ("following", 1)):
+            totals[name] = aggregate(
+                [rows[i + offset] for i in rebases], report["rates"]
+            )["all"]
+        windows.append(totals)
     require(
         a["turns"][0]["attempts"][0]["schema"]
         == b["turns"][0]["attempts"][0]["schema"],
         "tool surface changed",
     )
-    for name in ("all", "after_first"):
-        old, new = [r["totals"][name] for r in (a, b)]
+    for name in ("all", "after_first", "rebase", "following"):
+        old, new = [totals[name] for totals in windows]
         print(
             name,
             json.dumps(
@@ -248,6 +303,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bin", type=Path)
     parser.add_argument("--live", action="store_true")
+    parser.add_argument(
+        "--isolate-prefix",
+        action="store_true",
+        help="Give the first frame a unique, nonsemantic series label",
+    )
     parser.add_argument("--out", type=Path)
     parser.add_argument(
         "--restart", action="store_true", help="Offline cold-start check"
@@ -255,10 +315,10 @@ if __name__ == "__main__":
     parser.add_argument("--compare", type=Path, nargs=2)
     args = parser.parse_args()
     if args.compare:
-        if args.bin or args.out or args.live or args.restart:
+        if args.bin or args.out or args.live or args.restart or args.isolate_prefix:
             parser.error("--compare takes only two live reports")
         compare(*(json.loads(p.read_bytes()) for p in args.compare))
     else:
         if not args.bin or not args.out or (args.live and args.restart):
             parser.error("require --bin and --out; --restart is offline only")
-        run(args.bin.resolve(), args.live, args.out, args.restart)
+        run(args.bin.resolve(), args.live, args.out, args.restart, args.isolate_prefix)
