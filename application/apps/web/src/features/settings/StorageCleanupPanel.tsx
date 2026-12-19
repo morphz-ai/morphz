@@ -22,6 +22,11 @@ import {
   EmptyState,
 } from "../../components/ui/index.js";
 import { t, useLocale } from "../../i18n/index.js";
+import {
+  SettingsInlineBanner,
+  SettingsPageHeader,
+  SettingsSegmented,
+} from "./SettingsPrimitives.js";
 
 type CleanupFilter = "all" | "large" | "empty";
 
@@ -184,57 +189,37 @@ export function StorageCleanupPanel({
 
   return (
     <section
-      className="settings-storage-cleanup flex flex-col gap-3"
+      className="settings-storage-cleanup settings-stack"
       aria-label={t("settings.storage.aria")}
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h2 className="text-[14px] font-semibold leading-5 text-ink m-0">
-            {t("settings.storage.title")}
-          </h2>
-          <p className="settings-description m-0">
-            {t("settings.storage.desc")}
-          </p>
-        </div>
-        <div
-          className="rounded-control border border-border bg-surface-subtle px-3 py-1.5 text-xs text-ink-secondary"
-          role="status"
-        >
-          {t("settings.storage.totalUsage")}
-          <strong className="ml-1 text-ink tabular-nums">
-            {formatContentBytes(totalBytes) || "0 B"}
-          </strong>
-        </div>
-      </div>
+      <SettingsPageHeader
+        title={t("settings.storage.title")}
+        description={t("settings.dialog.storage.desc")}
+        scope="account"
+        actions={
+          <div className="settings-storage-stat" role="status">
+            {t("settings.storage.totalUsage")}
+            <strong className="ml-1 text-ink tabular-nums">
+              {formatContentBytes(totalBytes) || "0 B"}
+            </strong>
+          </div>
+        }
+      />
 
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div
-          className="inline-flex flex-wrap items-center gap-1 rounded-[8px] border border-border bg-surface-subtle p-0.5"
-          role="group"
-          aria-label={t("settings.storage.filterAria")}
-        >
-          {(
-            [
-              ["all", t("settings.storage.filter.all")],
-              ["large", t("settings.storage.filter.large")],
-              ["empty", t("settings.storage.filter.empty")],
-            ] as const
-          ).map(([key, label]) => (
-            <Button
-              key={key}
-              type="button"
-              size="xs"
-              variant={filter === key ? "secondary" : "ghost"}
-              aria-pressed={filter === key}
-              onClick={() => {
-                setFilter(key);
-                setFeedback("");
-              }}
-            >
-              {label}
-            </Button>
-          ))}
-        </div>
+        <SettingsSegmented
+          ariaLabel={t("settings.storage.filterAria")}
+          value={filter}
+          options={[
+            { value: "all", label: t("settings.storage.filter.all") },
+            { value: "large", label: t("settings.storage.filter.large") },
+            { value: "empty", label: t("settings.storage.filter.empty") },
+          ]}
+          onChange={(key) => {
+            setFilter(key);
+            setFeedback("");
+          }}
+        />
         {selectedItems.length > 0 && (
           <Button
             type="button"
@@ -252,18 +237,11 @@ export function StorageCleanupPanel({
       </div>
 
       {feedback && (
-        <div
-          className="rounded-control border border-border bg-surface-subtle px-3 py-2 text-xs text-ink"
-          role="status"
-        >
-          {feedback}
-        </div>
+        <SettingsInlineBanner tone="success">{feedback}</SettingsInlineBanner>
       )}
 
       {error && (
-        <p role="alert" className="text-xs text-destructive">
-          {error}
-        </p>
+        <SettingsInlineBanner tone="error">{error}</SettingsInlineBanner>
       )}
 
       {loading ? (

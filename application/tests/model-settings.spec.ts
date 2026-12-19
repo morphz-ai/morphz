@@ -445,16 +445,16 @@ test("响应注解开关持久显示、键盘操作、失败不假成功，保�
     await route.fulfill({ json: { kind: "saved" } });
   });
   const dialog = await open(page);
-  const toggle = dialog.getByRole("switch", { name: "响应注解", exact: true });
+  const toggle = dialog.getByRole("switch", { name: "执行步骤说明", exact: true });
   await expect(dialog.locator("#response-annotations-help")).toHaveText(
-    "为执行补充简短说明；未提供时显示原记录。仅影响新请求。",
+    "智能体调用工具或执行步骤时，附带一句简短说明方便阅读；仅对新请求生效。",
   );
   await expect(toggle).toBeChecked();
   await dialog.getByLabel("默认模型", { exact: true }).selectOption("second");
   await toggle.focus();
   await page.keyboard.press("Space");
   await expect(toggle).not.toBeChecked();
-  await expect(dialog.getByRole("status")).toHaveText("响应注解已关闭。");
+  await expect(dialog.getByRole("status")).toHaveText("执行步骤说明已关闭。");
   await expect(dialog.getByLabel("默认模型", { exact: true })).toHaveValue(
     "second",
   );
@@ -475,7 +475,7 @@ test("响应注解开关持久显示、键盘操作、失败不假成功，保�
   reject = false;
   await toggle.click();
   await expect(toggle).toBeChecked();
-  await expect(dialog.getByRole("status")).toHaveText("响应注解已开启。");
+  await expect(dialog.getByRole("status")).toHaveText("执行步骤说明已开启。");
   await page.screenshot({
     path: testInfo.outputPath("annotations-settings-desktop-on.png"),
     animations: "disabled",
@@ -483,7 +483,9 @@ test("响应注解开关持久显示、键盘操作、失败不假成功，保�
   await page.setViewportSize({ width: 760, height: 820 });
   await page.emulateMedia({ colorScheme: "dark" });
   await expect(toggle).toBeVisible();
-  const row = dialog.locator(".model-annotations-setting");
+  const row = dialog.locator(".settings-row-item").filter({
+    has: page.getByRole("switch", { name: "执行步骤说明", exact: true }),
+  });
   expect(await row.evaluate((e) => getComputedStyle(e).display)).toBe("flex");
   // Read both rectangles in one paint. A resize between separate protocol
   // calls can pair the wide row with the narrow switch.
@@ -505,7 +507,7 @@ test("响应注解开关持久显示、键盘操作、失败不假成功，保�
       const style = getComputedStyle(e);
       return [style.marginBlockStart, style.marginBlockEnd];
     }),
-  ).toEqual(["0px", "4px"]);
+  ).toEqual(["0px", "0px"]);
   await page.screenshot({
     path: testInfo.outputPath("annotations-settings-narrow-dark.png"),
     animations: "disabled",
@@ -755,14 +757,15 @@ test("统一设置切换分类保留账号表单，保存期间禁止离开，�
     .getByRole("button", { name: "关闭设置", exact: true })
     .boundingBox();
   await expect(navigation.getByRole("button")).toHaveText([
-    "个人资料",
-    "模型与账号",
+    "通用",
     "外观",
-    "输入",
-    "通知",
+    "输入与快捷键",
+    "资料与智能体",
+    "模型与账号",
+    "能力与工具",
     "消息通道",
-    "网页搜索",
-    "智能体连接",
+    "存储与清理",
+    "系统与高级",
   ]);
   await dialog.getByRole("button", { name: "添加账号", exact: true }).click();
   await dialog.getByRole("button", { name: "API Key", exact: true }).click();
@@ -774,7 +777,7 @@ test("统一设置切换分类保留账号表单，保存期间禁止离开，�
     .getByLabel("API Key", { exact: true })
     .fill("fixture-category-secret");
   await dialog.getByLabel("模型", { exact: true }).fill("test-model");
-  for (const name of ["外观", "通知", "消息通道", "网页搜索", "智能体连接"]) {
+  for (const name of ["外观", "通用", "消息通道", "能力与工具", "系统与高级"]) {
     await navigation.getByRole("button", { name, exact: true }).click();
     await expect(
       navigation.getByRole("button", { name, exact: true }),
@@ -1125,13 +1128,13 @@ test("添加账号有明确标题、连接按钮与单级返回，键盘操作�
   await expect(connect).toBeEnabled();
   await expect(connect).toHaveText(/登录并连接/);
   await dialog.getByRole("button", { name: "返回模型设置" }).click();
-  await dialog.getByRole("button", { name: "智能体连接", exact: true }).click();
+  await dialog.getByRole("button", { name: "系统与高级", exact: true }).click();
   const details = dialog;
   await expect(
-    details.getByRole("heading", { name: "智能体连接", exact: true }),
+    details.getByRole("heading", { name: "运行服务连接", exact: true }),
   ).toBeVisible();
   await expect(
-    details.getByRole("button", { name: "智能体连接", exact: true }),
+    details.getByRole("button", { name: "系统与高级", exact: true }),
   ).toBeFocused();
   expect(await page.evaluate(() => (window as any).__opened)).toEqual([]);
 });
@@ -1172,7 +1175,7 @@ test("账号入口在四主题亮暗和窄窗下保持整行按钮与清晰选�
         }).toPass({ timeout: 3000 });
         const geometry = await dialog.evaluate((element) => {
           const box = element.getBoundingClientRect();
-          const heading = element.querySelector(".model-settings-heading")!;
+          const heading = element.querySelector(".settings-subpage-header-left")!;
           const back = heading.querySelector("button")!.getBoundingClientRect();
           const title = heading.querySelector("h2")!.getBoundingClientRect();
           const buttons = [
@@ -1181,7 +1184,7 @@ test("账号入口在四主题亮暗和窄窗下保持整行按钮与清晰选�
             ),
           ];
           const modes = [
-            ...element.querySelectorAll(".model-connection-modes button"),
+            ...element.querySelectorAll(".settings-segmented button"),
           ];
           return {
             headingHeight: heading.getBoundingClientRect().height,

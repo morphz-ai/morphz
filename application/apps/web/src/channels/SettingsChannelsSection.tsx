@@ -7,6 +7,10 @@ import type {
 import { Badge, Button, Input, Switch } from "../components/ui/index.js";
 import { t, translate, useLocale } from "../i18n/index.js";
 import {
+  SettingsInlineBanner,
+  SettingsPageHeader,
+} from "../features/settings/SettingsPrimitives.js";
+import {
   ChannelBrandIcon,
   channelStatusPresentation,
   getChannelUiMeta,
@@ -153,35 +157,34 @@ export function SettingsChannelsSection({
   return (
     <section
       aria-label={t("channels.settings.panelLabel")}
-      className="settings-channels-panel"
+      className="settings-channels-panel settings-stack"
     >
-      <header className="settings-channels-header">
-        <div>
-          <h2>{t("channels.settings.title")}</h2>
-          <p className="settings-description">
-            {t("channels.settings.description")}
-          </p>
-        </div>
-        {onStartOnboarding && (
-          <Button
-            type="button"
-            variant="primary"
-            size="sm"
-            onClick={() => onStartOnboarding()}
-          >
-            <Plus size={14} aria-hidden="true" />
-            {t("channels.action.connectFull")}
-          </Button>
-        )}
-      </header>
+      <SettingsPageHeader
+        title={t("channels.settings.title")}
+        description={t("channels.settings.description")}
+        scope="account"
+        actions={
+          onStartOnboarding && (
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              onClick={() => onStartOnboarding()}
+            >
+              <Plus size={14} aria-hidden="true" />
+              {t("channels.action.connectFull")}
+            </Button>
+          )
+        }
+      />
 
       {(error || actionError) && (
-        <p className="form-error" role="alert">
+        <SettingsInlineBanner tone="error">
           {(actionError || error) ===
           translate("zh-CN", "channels.error.serviceNotEnabled")
             ? t("channels.error.serviceNotEnabled")
             : actionError || error}
-        </p>
+        </SettingsInlineBanner>
       )}
 
       {loading && accounts.length === 0 ? (

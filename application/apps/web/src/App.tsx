@@ -3037,6 +3037,17 @@ function WorkspaceApp({
       )
     )
       return;
+    if (
+      entry.metadata.runtimeMode === "sandbox-only" ||
+      (entry.connections.length === 1 &&
+        entry.connections[0]?.serviceId === "morphz-sandbox")
+    ) {
+      const targets = cognitiveApplicationTargets(entry);
+      if (targets.length === 1) {
+        void openCognitiveGui(targets[0]!, scopeKey);
+        return;
+      }
+    }
     setCognitiveGuiChoice({ scopeKey, entryKey: entry.key });
   }
   async function openCognitiveGui(
@@ -3627,10 +3638,7 @@ function WorkspaceApp({
         e.key === ","
       ) {
         e.preventDefault();
-        setSettingsSection((current) =>
-          current ??
-          (client.boot?.capabilities.modelSettings ? "models" : "appearance"),
-        );
+        setSettingsSection((current) => current ?? "general");
         return;
       }
       if (
@@ -5200,9 +5208,7 @@ function WorkspaceApp({
     },
     onSettings: () => {
       setMobileNavOpen(false);
-      setSettingsSection(
-        client.boot!.capabilities.modelSettings ? "models" : "appearance",
-      );
+      setSettingsSection("general");
     },
     onCloudWorkspace:
       typeof window !== "undefined" &&
@@ -7302,6 +7308,32 @@ function WorkspaceApp({
                         theme: {
                           appearance: prefs.appearance,
                           accent: prefs.accent,
+                          resolvedScheme:
+                            prefs.appearance === "dark"
+                              ? "dark"
+                              : prefs.appearance === "light"
+                                ? "light"
+                                : typeof window !== "undefined" &&
+                                    window.matchMedia?.("(prefers-color-scheme: dark)")
+                                      .matches
+                                  ? "dark"
+                                  : "light",
+                          reducedTransparency: Boolean(
+                            typeof document !== "undefined" &&
+                              document.documentElement.dataset
+                                .reducedTransparency === "true",
+                          ),
+                          nativeContrast: Boolean(
+                            typeof document !== "undefined" &&
+                              document.documentElement.dataset
+                                .nativeContrast === "true",
+                          ),
+                          motion:
+                            typeof document !== "undefined" &&
+                            document.documentElement.dataset.appMotion ===
+                              "reduced"
+                              ? "reduced"
+                              : "full",
                         },
                         presentation: {
                           mode: "workspace",
@@ -7312,6 +7344,7 @@ function WorkspaceApp({
                       onRetry={cognitiveView.reload}
                       onClose={() => prefer({ cognitiveLocation: null })}
                       toolbarTarget={detailToolbarTarget}
+                      invalidationRevision={client.workspaceChangeRevision}
                     />
                   ) : cognitive.requested ? (
                     <CognitiveOriginalView

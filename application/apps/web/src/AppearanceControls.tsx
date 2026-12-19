@@ -12,6 +12,11 @@ import {
   type InterfacePreferences,
 } from "./interface-preferences.js";
 import { setLocale, useI18n, type AppLocale } from "./i18n/index.js";
+import {
+  SettingsGroup,
+  SettingsRow,
+  SettingsSegmented,
+} from "./features/settings/SettingsPrimitives.js";
 
 type Props = {
   prefs: InterfacePreferences;
@@ -109,7 +114,16 @@ export function AppearanceChoices({
   onPreference,
   onAccent,
   showBackdropHint = false,
-}: Props & { onAccent?: () => void; showBackdropHint?: boolean }) {
+  includeLanguage = true,
+  layout = "menu",
+  highlightedAnchor = null,
+}: Props & {
+  onAccent?: () => void;
+  showBackdropHint?: boolean;
+  includeLanguage?: boolean;
+  layout?: "menu" | "settings";
+  highlightedAnchor?: string | null;
+}) {
   const { locale, t } = useI18n();
   const activeLocale: AppLocale = prefs.locale ?? locale;
   const backdropHint = showBackdropHint
@@ -124,30 +138,180 @@ export function AppearanceChoices({
           : t("appearance.hintButterfly")
     : null;
 
+  if (layout === "settings") {
+    return (
+      <>
+        <SettingsGroup
+          id="settings-card-theme"
+          title={t("settings.dialog.appearance.themeGroup")}
+          highlighted={highlightedAnchor === "settings-card-theme"}
+        >
+          {includeLanguage && (
+            <SettingsRow
+              label={t("appearance.language")}
+              control={
+                <SettingsSegmented
+                  ariaLabel={t("appearance.language")}
+                  value={activeLocale}
+                  options={[
+                    { value: "zh-CN", label: "简体中文" },
+                    { value: "en", label: "English" },
+                  ]}
+                  onChange={(value) => {
+                    setLocale(value);
+                    onPreference({ locale: value });
+                  }}
+                />
+              }
+            />
+          )}
+          <SettingsRow
+            label={t("appearance.mode")}
+            control={
+              <SettingsSegmented
+                ariaLabel={t("appearance.mode")}
+                value={prefs.appearance}
+                options={[
+                  { value: "system", label: t("appearance.modeSystem") },
+                  { value: "light", label: t("appearance.modeLight") },
+                  { value: "dark", label: t("appearance.modeDark") },
+                ]}
+                onChange={(mode) => onPreference({ appearance: mode })}
+              />
+            }
+          />
+          <div className="settings-row-item is-start settings-accent-row">
+            <div className="settings-row-text">
+              <div className="settings-row-label">{t("appearance.accent")}</div>
+            </div>
+            <div
+              className="settings-accent-grid"
+              role="group"
+              aria-label={t("appearance.accent")}
+            >
+              {(["cyan", "iris", "coral", "mono"] as const).map((accent) => (
+                <Button
+                  key={accent}
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className={
+                    prefs.accent === accent
+                      ? "settings-accent-chip border-[var(--studio-accent)] bg-[var(--studio-accent-soft)] text-[var(--studio-ink)] font-semibold hover:bg-[var(--studio-accent-soft)]"
+                      : "settings-accent-chip border-[var(--studio-border)] bg-[var(--studio-control-fill)] text-[var(--studio-ink-secondary)]"
+                  }
+                  aria-pressed={prefs.accent === accent}
+                  onClick={() => {
+                    onPreference({ accent });
+                    onAccent?.();
+                  }}
+                >
+                  <span className={`swatch ${accent}`} aria-hidden="true" />
+                  <span>
+                    {accent === "cyan"
+                      ? t("appearance.accentCyan")
+                      : accent === "iris"
+                        ? t("appearance.accentIris")
+                        : accent === "coral"
+                          ? t("appearance.accentCoral")
+                          : t("appearance.accentMono")}
+                  </span>
+                </Button>
+              ))}
+            </div>
+          </div>
+        </SettingsGroup>
+
+        <SettingsGroup
+          id="settings-card-backdrop"
+          title={t("settings.dialog.appearance.backdropGroup")}
+          highlighted={highlightedAnchor === "settings-card-backdrop"}
+        >
+          <SettingsRow
+            label={t("appearance.backdrop")}
+            description={backdropHint}
+            control={
+              <SettingsSegmented
+                ariaLabel={t("appearance.backdrop")}
+                value={prefs.ambientBackdrop}
+                options={[
+                  { value: "scenery", label: t("appearance.backdropScenery") },
+                  { value: "butterfly", label: t("appearance.backdropButterfly") },
+                  { value: "solid", label: t("appearance.backdropSolid") },
+                ]}
+                onChange={(ambientBackdrop) =>
+                  onPreference({ ambientBackdrop })
+                }
+              />
+            }
+          />
+          {prefs.ambientBackdrop !== "solid" && (
+            <div className="settings-row-embed appearance-settings-sliders">
+              <AppearanceRangeSlider
+                controlKey="backdrop-intensity"
+                label={t("appearance.backdropIntensity")}
+                min={BACKDROP_INTENSITY_MIN}
+                max={BACKDROP_INTENSITY_MAX}
+                defaultValue={BACKDROP_INTENSITY_DEFAULT}
+                value={prefs.backdropIntensity}
+                resetLabel={t("appearance.resetBackdropIntensity")}
+                resetTitle={t("appearance.resetBackdropIntensityTitle")}
+                onChange={(next) => onPreference({ backdropIntensity: next })}
+                onReset={() =>
+                  onPreference({ backdropIntensity: BACKDROP_INTENSITY_DEFAULT })
+                }
+              />
+              {prefs.ambientBackdrop === "butterfly" && (
+                <AppearanceRangeSlider
+                  controlKey="butterfly-scale"
+                  label={t("appearance.butterflyScale")}
+                  min={BUTTERFLY_SCALE_MIN}
+                  max={BUTTERFLY_SCALE_MAX}
+                  defaultValue={BUTTERFLY_SCALE_DEFAULT}
+                  value={prefs.butterflyScale}
+                  resetLabel={t("appearance.resetButterflyScale")}
+                  resetTitle={t("appearance.resetButterflyScaleTitle")}
+                  onChange={(next) => onPreference({ butterflyScale: next })}
+                  onReset={() =>
+                    onPreference({ butterflyScale: BUTTERFLY_SCALE_DEFAULT })
+                  }
+                />
+              )}
+            </div>
+          )}
+        </SettingsGroup>
+      </>
+    );
+  }
+
   return (
     <>
-      <span className="section-label">{t("appearance.language")}</span>
-      <div className="mode-options" role="group" aria-label={t("appearance.language")}>
-        {(
-          [
-            ["zh-CN", "简体中文"],
-            ["en", "English"],
-          ] as const
-        ).map(([value, label]) => (
-          <Button
-            unstyled
-            key={value}
-            type="button"
-            aria-pressed={activeLocale === value}
-            onClick={() => {
-              setLocale(value);
-              onPreference({ locale: value });
-            }}
-          >
-            {label}
-          </Button>
-        ))}
-      </div>
+      {includeLanguage && (
+        <>
+          <span className="section-label">{t("appearance.language")}</span>
+          <div className="mode-options" role="group" aria-label={t("appearance.language")}>
+            {(
+              [
+                ["zh-CN", "简体中文"],
+                ["en", "English"],
+              ] as const
+            ).map(([value, label]) => (
+              <Button
+                unstyled
+                key={value}
+                type="button"
+                aria-pressed={activeLocale === value}
+                onClick={() => {
+                  setLocale(value);
+                  onPreference({ locale: value });
+                }}
+              >
+                {label}
+              </Button>
+            ))}
+          </div>
+        </>
+      )}
       <span className="section-label">{t("appearance.mode")}</span>
       <div className="mode-options" role="group" aria-label={t("appearance.mode")}>
         {(["system", "light", "dark"] as const).map((mode) => (

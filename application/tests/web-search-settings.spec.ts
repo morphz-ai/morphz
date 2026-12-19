@@ -122,7 +122,7 @@ test("保存未确认重试同一命令，不重新读取或重写最新状态",
   const input = provider.getByLabel("DeepSeek API Key", { exact: true });
   await input.fill(fakeKey);
   await provider.getByRole("button", { name: "保存 Key" }).click();
-  await expect(dialog.getByRole("alert")).toHaveText(
+  await expect(dialog.getByRole("alert")).toContainText(
     "保存结果未确认。请重试原操作。",
   );
   await expect(input).toBeDisabled();

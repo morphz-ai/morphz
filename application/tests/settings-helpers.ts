@@ -1,5 +1,17 @@
 import { expect, type Page } from "@playwright/test";
 
+const LEGACY_SECTION_ALIASES: Record<string, string> = {
+  个人资料: "资料与智能体",
+  输入: "输入与快捷键",
+  通知: "通用",
+  浏览器: "能力与工具",
+  网页搜索: "能力与工具",
+  智能体连接: "系统与高级",
+  实验室: "系统与高级",
+  云端账号: "云端与 Agent",
+  云端工作空间: "云端与 Agent",
+};
+
 export async function openSettings(page: Page, section?: string) {
   const dialog = page.getByRole("dialog", { name: "设置", exact: true });
   if (!(await dialog.isVisible())) {
@@ -27,9 +39,10 @@ export async function openSettings(page: Page, section?: string) {
   }
   await expect(dialog).toBeVisible();
   if (section) {
+    const resolved = LEGACY_SECTION_ALIASES[section] ?? section;
     const target = dialog
       .getByRole("navigation", { name: "设置分类" })
-      .getByRole("button", { name: section, exact: true });
+      .getByRole("button", { name: resolved, exact: true });
     // Reopening Settings can already restore this section. A second pointer
     // action on the active tab is neither a navigation nor a readiness check.
     if ((await target.getAttribute("aria-current")) !== "page")

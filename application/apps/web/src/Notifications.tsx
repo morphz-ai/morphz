@@ -20,6 +20,11 @@ import {
   Radio,
 } from "./components/ui/index.js";
 import { t, useLocale } from "./i18n/index.js";
+import {
+  SettingsInlineBanner,
+  SettingsRow,
+  SettingsSegmented,
+} from "./features/settings/SettingsPrimitives.js";
 
 type NotificationReadScope = {
   isCurrent: () => boolean;
@@ -191,6 +196,7 @@ const pendingReadSchema = z.object({
 type NotificationPreferencesProps = {
   client: WorkspaceClient;
   onBusy: (busy: boolean) => void;
+  embedded?: boolean;
 };
 export function NotificationPreferences(props: NotificationPreferencesProps) {
   return (
@@ -204,6 +210,7 @@ export function NotificationPreferences(props: NotificationPreferencesProps) {
 function ScopedNotificationPreferences({
   client,
   onBusy,
+  embedded = false,
 }: NotificationPreferencesProps) {
   useLocale();
   const [view, setView] = useState<z.infer<typeof schema> | null>(() =>
@@ -299,6 +306,56 @@ function ScopedNotificationPreferences({
     // Release the mutation fence first; a reconciler started inside catch
     // immediately returns while pending. The command result remains final.
     if (alive.current && reconcile) refresh();
+  }
+  if (embedded) {
+    return (
+      <div
+        className="notification-settings-embedded"
+        aria-label={t("shell.notifications.prefsAria")}
+        aria-busy={busy}
+      >
+        {(error || loadError) && (
+          <div className="settings-row-embed">
+            <SettingsInlineBanner
+              tone="error"
+              action={
+                <Button variant="secondary" size="xs" onClick={refresh}>
+                  {t("shell.notifications.retry")}
+                </Button>
+              }
+            >
+              {error || loadError}
+            </SettingsInlineBanner>
+          </div>
+        )}
+        {!view ? (
+          !(error || loadError) && (
+            <div className="settings-row-empty" role="status">
+              {t("shell.notifications.loadingSettings")}
+            </div>
+          )
+        ) : (
+          <SettingsRow
+            label={t("shell.notifications.scopeLegend")}
+            description={t("shell.notifications.scopeHint")}
+            control={
+              <SettingsSegmented
+                ariaLabel={t("shell.notifications.scopeLegend")}
+                value={view.mode}
+                disabled={busy}
+                options={getNotificationModes().map((mode) => ({
+                  value: mode.value,
+                  label: mode.label,
+                }))}
+                onChange={(nextMode) => {
+                  if (!busy) void change(nextMode);
+                }}
+              />
+            }
+          />
+        )}
+      </div>
+    );
   }
   return (
     <section

@@ -51,7 +51,7 @@ test("未配置可进入设置；焦点、取消、Esc 和草稿恢复正常，�
   await input.fill("连接检查过程中保留的草稿");
   const dialog = await openDetails(page);
   await expect(
-    dialog.getByRole("button", { name: "智能体连接", exact: true }),
+    dialog.getByRole("button", { name: "系统与高级", exact: true }),
   ).toBeFocused();
   await expect(dialog).toContainText("尚未连接");
   await dialog.getByRole("button", { name: "连接智能体", exact: true }).click();

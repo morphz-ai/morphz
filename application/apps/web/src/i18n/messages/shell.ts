@@ -276,8 +276,8 @@ export const shellMessages = defineMessages({
     "shell.desktopCloud.uploadLocalAgent": "上传本机 Agent 到云端",
 
     // Notifications.tsx
-    "shell.notifications.modeAll": "全部提醒",
-    "shell.notifications.modeOff": "不提示",
+    "shell.notifications.modeAll": "全部接收",
+    "shell.notifications.modeOff": "静音关闭",
     "shell.notifications.settingsLoadFailed": "暂时无法读取通知设置，请重试。",
     "shell.notifications.settingsChanged": "通知设置已变化，请重新选择。",
     "shell.notifications.settingsSaveUnconfirmed": "通知设置未确认保存，请重试。",
@@ -285,8 +285,8 @@ export const shellMessages = defineMessages({
     "shell.notifications.title": "通知",
     "shell.notifications.retry": "重试",
     "shell.notifications.loadingSettings": "正在读取通知设置…",
-    "shell.notifications.scopeLegend": "提醒范围",
-    "shell.notifications.scopeHint": "仅影响未读提示，不改变事项或通知记录。",
+    "shell.notifications.scopeLegend": "通知提醒",
+    "shell.notifications.scopeHint": "开启后接收事项进展、协作提醒与系统通知；关闭后不再显示未读角标。",
     "shell.notifications.readUnconfirmed": "通知已打开，已读状态尚未确认。",
     "shell.notifications.syncFailed": "暂时无法同步通知。",
     "shell.notifications.triggerUnread": "通知，{count} 项未读",
@@ -790,7 +790,7 @@ export const shellMessages = defineMessages({
     "shell.desktopCloud.uploadLocalAgent": "Upload local Agent to Cloud",
 
     // Notifications.tsx
-    "shell.notifications.modeAll": "All alerts",
+    "shell.notifications.modeAll": "All",
     "shell.notifications.modeOff": "Off",
     "shell.notifications.settingsLoadFailed":
       "Unable to load notification settings. Please retry.",
@@ -802,9 +802,9 @@ export const shellMessages = defineMessages({
     "shell.notifications.title": "Notifications",
     "shell.notifications.retry": "Retry",
     "shell.notifications.loadingSettings": "Loading notification settings…",
-    "shell.notifications.scopeLegend": "Alert scope",
+    "shell.notifications.scopeLegend": "Notifications",
     "shell.notifications.scopeHint":
-      "Only affects unread badges; does not change Tasks or notification history.",
+      "Receive task updates, collaboration alerts, and system notices. Turn off to mute unread badges.",
     "shell.notifications.readUnconfirmed":
       "Notification opened, but read status is not confirmed yet.",
     "shell.notifications.syncFailed": "Unable to sync notifications right now.",

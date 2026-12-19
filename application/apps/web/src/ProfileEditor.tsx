@@ -28,9 +28,11 @@ import {
   Input,
   Radio,
   Slider,
+  Switch,
   Textarea,
 } from "./components/ui/index.js";
 import { t, translate, useLocale } from "./i18n/index.js";
+import { SettingsRow } from "./features/settings/SettingsPrimitives.js";
 
 function getTraits() {
   return [
@@ -111,6 +113,7 @@ export function ProfileEditor({
   state = "idle",
   stateLabel,
   allowMotion = true,
+  variant = "sidebar",
   onBusy,
 }: {
   profile: ProfileController;
@@ -118,6 +121,7 @@ export function ProfileEditor({
   state?: ProfileAvatarState;
   stateLabel?: string;
   allowMotion?: boolean;
+  variant?: "sidebar" | "settings";
   onBusy?: (busy: boolean) => void;
 }) {
   useLocale();
@@ -512,7 +516,12 @@ export function ProfileEditor({
     subject === "agent"
       ? t("settings.profile.usage.agent")
       : t("settings.profile.usage.human");
-  const usageToggle = (
+  const usageDesc =
+    subject === "agent"
+      ? t("settings.profile.usage.agentDesc")
+      : t("settings.profile.usage.humanDesc");
+  const isSettingsVariant = variant === "settings";
+  const usageToggle = isSettingsVariant ? null : (
     <label
       className="personality-master"
       title={
@@ -534,6 +543,25 @@ export function ProfileEditor({
       />
     </label>
   );
+  const usageRow = isSettingsVariant ? (
+    <SettingsRow
+      as="label"
+      className="personality-usage-row"
+      label={usageLabel}
+      description={usageDesc}
+      control={
+        <Switch
+          aria-label={usageLabel}
+          checked={subject === "agent" ? enabled : configured && enabled}
+          disabled={!editable || (subject === "human" && !configured)}
+          onChange={(e) => {
+            activateText.clear();
+            change((current) => current, e.target.checked);
+          }}
+        />
+      }
+    />
+  ) : null;
   if (profile.accessDenied)
     return (
       <section
@@ -567,7 +595,7 @@ export function ProfileEditor({
     );
   return (
     <section
-      className="personality-profile"
+      className={`personality-profile${isSettingsVariant ? " is-settings-card" : ""}`}
       aria-label={
         subject === "agent"
           ? t("settings.profile.aria.agent")
@@ -576,7 +604,7 @@ export function ProfileEditor({
       aria-busy={busy}
       data-profile-use={subject === "agent" ? enabled : configured && enabled}
     >
-      {human && (
+      {human && !isSettingsVariant && (
         <div className="personality-heading">
           <Heading>{headingText}</Heading>
           {usageToggle}
@@ -687,8 +715,9 @@ export function ProfileEditor({
             </Button>
           )}
         </div>
-        {agent && usageToggle}
+        {agent && !isSettingsVariant && usageToggle}
       </div>
+      {usageRow}
       {human && (
         <div className="personality-field">
           <Button

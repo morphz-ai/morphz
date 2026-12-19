@@ -5,6 +5,7 @@ import type { WorkspaceClient } from "./client.js";
 import { RequestError } from "./client.js";
 import type { ConnectionDetails as Details } from "../../../packages/core/src/connection.js";
 import {
+  Badge,
   Button,
   Dialog,
   DialogClose,
@@ -17,6 +18,7 @@ import {
 } from "./components/ui/index.js";
 import { t, useLocale } from "./i18n/index.js";
 import { intlLocale } from "./i18n/format.js";
+import { SettingsInlineBanner } from "./features/settings/SettingsPrimitives.js";
 export function ConnectionDetails({
   client,
   onClose,
@@ -79,6 +81,7 @@ export function ConnectionSettings({
   embedded = false,
   developerMode = false,
   onDeveloperModeChange,
+  onDetailsChange,
 }: {
   client: WorkspaceClient;
   onClose: () => void;
@@ -88,6 +91,7 @@ export function ConnectionSettings({
   embedded?: boolean;
   developerMode?: boolean;
   onDeveloperModeChange?: (enabled: boolean) => void;
+  onDetailsChange?: (details: Details | null) => void;
 }) {
   useLocale();
   const body = useRef<HTMLDivElement>(null);
@@ -101,6 +105,11 @@ export function ConnectionSettings({
   const checkButton = useRef<HTMLButtonElement>(null);
   const returnFocus = useRef<"setup" | "check" | null>(null);
   const [details, setDetails] = useState<Details | null>(null);
+  const onDetailsChangeRef = useRef(onDetailsChange);
+  onDetailsChangeRef.current = onDetailsChange;
+  useEffect(() => {
+    onDetailsChangeRef.current?.(details);
+  }, [details]);
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState(false);
   const [endpoint, setEndpoint] = useState("");
@@ -244,65 +253,135 @@ export function ConnectionSettings({
     "activity-history": t("settings.connection.readPath.activityHistory"),
     "activity-projection": t("settings.connection.readPath.activityProjection"),
   };
+  const serviceBadgeVariant = !client.online
+    ? "warning"
+    : details?.state === "connected"
+      ? "success"
+      : details?.state === "unreachable" ||
+          details?.state === "error" ||
+          details?.state === "authentication-required"
+        ? "warning"
+        : "outline";
+  const checkActionButton = (
+    <Button
+      ref={checkButton}
+      variant="secondary"
+      size="sm"
+      className={embedded ? undefined : "secondary-action"}
+      disabled={busy}
+      onClick={() => void check()}
+    >
+      <RefreshCw size={14} aria-hidden="true" />
+      {busy
+        ? t("settings.connection.state.checking")
+        : !client.online
+          ? t("settings.connection.action.reconnect")
+          : t("settings.connection.action.check")}
+    </Button>
+  );
   const headerContent = (
     <>
       {embedded ? (
-        <h2>{t("settings.connection.embeddedTitle")}</h2>
+        <div className="settings-connection-embedded-bar">
+          <span className="muted text-[12px]">
+            {details?.checkedAt && !busy
+              ? `${t("settings.connection.lastChecked")} ${new Date(
+                  details.checkedAt,
+                ).toLocaleTimeString(intlLocale(), {
+                  hour: "2-digit",
+                  minute: "2-digit",
+                  second: "2-digit",
+                })}`
+              : ""}
+          </span>
+          {checkActionButton}
+        </div>
       ) : (
-        <DialogTitle>{t("settings.connection.dialogDetails")}</DialogTitle>
+        <>
+          <DialogTitle>{t("settings.connection.dialogDetails")}</DialogTitle>
+          <div className="dialog-actions flex items-center gap-1.5">
+            {checkActionButton}
+            <DialogClose
+              ref={closeButton}
+              aria-label={t("settings.connection.closeAria")}
+              disabled={busy && editing}
+              onClick={onClose}
+            />
+          </div>
+        </>
       )}
-      <div className="dialog-actions flex items-center gap-1.5">
-        <Button
-          ref={checkButton}
-          variant="secondary"
-          size="sm"
-          className="secondary-action"
-          disabled={busy}
-          onClick={() => void check()}
-        >
-          <RefreshCw size={14} aria-hidden="true" />
-          {busy
-            ? t("settings.connection.state.checking")
-            : !client.online
-              ? t("settings.connection.action.reconnect")
-              : t("settings.connection.action.check")}
-        </Button>
-        {!embedded && (
-          <DialogClose
-            ref={closeButton}
-            aria-label={t("settings.connection.closeAria")}
-            disabled={busy && editing}
-            onClick={onClose}
-          />
-        )}
-      </div>
     </>
   );
   const bodyContent = (
-    <div ref={body} className="connection-settings">
-      {embedded && <header>{headerContent}</header>}
-      <dl className="connection-facts">
-        <dt>{t("settings.connection.fact.appData")}</dt>
-        <dd>
-          {client.online
-            ? t("settings.connection.fact.accessible")
-            : t("settings.connection.fact.inaccessible")}
-        </dd>
-        <dt>{t("settings.connection.fact.agent")}</dt>
-        <dd>
-          {client.online
-            ? serviceLabel
-            : t("settings.connection.state.pending")}
-        </dd>
-        <dt>{t("settings.connection.fact.currentModel")}</dt>
-        <dd>
-          {client.online ? modelLabel : t("settings.connection.state.pending")}
-        </dd>
-      </dl>
-      {!client.online ? (
-        <p role="status">{t("settings.connection.offlineNotice")}</p>
+    <div ref={body} className={`connection-settings${embedded ? " is-embedded" : ""}`}>
+      {embedded ? (
+        <dl className="settings-connection-facts">
+          <div>
+            <dt>{t("settings.connection.fact.appData")}</dt>
+            <dd>
+              <Badge variant={client.online ? "success" : "warning"}>
+                {client.online
+                  ? t("settings.connection.fact.accessible")
+                  : t("settings.connection.fact.inaccessible")}
+              </Badge>
+            </dd>
+          </div>
+          <div>
+            <dt>{t("settings.connection.fact.agent")}</dt>
+            <dd>
+              <Badge variant={serviceBadgeVariant}>
+                {client.online
+                  ? serviceLabel
+                  : t("settings.connection.state.pending")}
+              </Badge>
+            </dd>
+          </div>
+          <div>
+            <dt>{t("settings.connection.fact.currentModel")}</dt>
+            <dd title={client.online ? modelLabel : undefined}>
+              {client.online ? modelLabel : t("settings.connection.state.pending")}
+            </dd>
+          </div>
+        </dl>
       ) : (
-        details?.message && <p role="status">{details.message}</p>
+        <dl className="connection-facts">
+          <dt>{t("settings.connection.fact.appData")}</dt>
+          <dd>
+            {client.online
+              ? t("settings.connection.fact.accessible")
+              : t("settings.connection.fact.inaccessible")}
+          </dd>
+          <dt>{t("settings.connection.fact.agent")}</dt>
+          <dd>
+            {client.online
+              ? serviceLabel
+              : t("settings.connection.state.pending")}
+          </dd>
+          <dt>{t("settings.connection.fact.currentModel")}</dt>
+          <dd>
+            {client.online ? modelLabel : t("settings.connection.state.pending")}
+          </dd>
+        </dl>
+      )}
+      {!client.online ? (
+        embedded ? (
+          <SettingsInlineBanner tone="warning">
+            {t("settings.connection.offlineNotice")}
+          </SettingsInlineBanner>
+        ) : (
+          <p role="status">{t("settings.connection.offlineNotice")}</p>
+        )
+      ) : (
+        details?.message &&
+        (embedded ? (
+          <SettingsInlineBanner
+            tone={details.state === "connected" ? "info" : "warning"}
+          >
+            {details.message}
+          </SettingsInlineBanner>
+        ) : (
+          <p role="status">{details.message}</p>
+        ))
       )}
       {client.online &&
         details &&
@@ -323,7 +402,12 @@ export function ConnectionSettings({
               : t("settings.connection.contactAdmin")}
           </p>
         )}
-      {error && <FieldError className="mt-2">{error}</FieldError>}
+      {error &&
+        (embedded ? (
+          <SettingsInlineBanner tone="error">{error}</SettingsInlineBanner>
+        ) : (
+          <FieldError className="mt-2">{error}</FieldError>
+        ))}
       {failure && (
         <details className="connection-read-failure" open>
           <summary>
@@ -428,34 +512,36 @@ export function ConnectionSettings({
           <small className="muted">{t("settings.connection.tokenHint")}</small>
         </form>
       ) : (
-        <div className="connection-actions mt-2.5">
-          {client.online && details?.configurable && (
-            <Button
-              ref={setupButton}
-              variant="secondary"
-              className="secondary-action"
-              disabled={busy}
-              onClick={startEditing}
-            >
-              <Settings2 size={14} aria-hidden="true" />
-              {setupLabel}
-            </Button>
-          )}
-          {client.online &&
-            details?.state === "connected" &&
-            details.modelSettingsAvailable && (
+          <div className="connection-actions">
+            {client.online && details?.configurable && (
               <Button
+                ref={setupButton}
                 variant="secondary"
-                className="secondary-action"
+                size={embedded ? "sm" : undefined}
+                className={embedded ? undefined : "secondary-action"}
                 disabled={busy}
-                title={t("settings.connection.modelsTitle")}
-                onClick={onModels}
+                onClick={startEditing}
               >
                 <Settings2 size={14} aria-hidden="true" />
-                {t("settings.connection.setModels")}
+                {setupLabel}
               </Button>
             )}
-        </div>
+            {client.online &&
+              details?.state === "connected" &&
+              details.modelSettingsAvailable && (
+                <Button
+                  variant="secondary"
+                  size={embedded ? "sm" : undefined}
+                  className={embedded ? undefined : "secondary-action"}
+                  disabled={busy}
+                  title={t("settings.connection.modelsTitle")}
+                  onClick={onModels}
+                >
+                  <Settings2 size={14} aria-hidden="true" />
+                  {t("settings.connection.setModels")}
+                </Button>
+              )}
+          </div>
       )}
       {(client.error || runtime.error) && (
         <details className="connection-error-detail">
@@ -463,17 +549,22 @@ export function ConnectionSettings({
           <p>{client.error || runtime.error}</p>
         </details>
       )}
-      {details?.checkedAt && !busy && (
-        <small className="muted connection-checked">
-          {t("settings.connection.lastChecked")}{" "}
-          {new Date(details.checkedAt).toLocaleTimeString(intlLocale(), {
-            hour: "2-digit",
-            minute: "2-digit",
-            second: "2-digit",
-          })}
-        </small>
+      {embedded ? (
+        headerContent
+      ) : (
+        details?.checkedAt &&
+        !busy && (
+          <small className="muted connection-checked">
+            {t("settings.connection.lastChecked")}{" "}
+            {new Date(details.checkedAt).toLocaleTimeString(intlLocale(), {
+              hour: "2-digit",
+              minute: "2-digit",
+              second: "2-digit",
+            })}
+          </small>
+        )
       )}
-      {onDeveloperModeChange && (() => {
+      {!embedded && onDeveloperModeChange && (() => {
         let dashboardUrl: string | null = null;
         if (details?.state === "connected" && details.endpoint) {
           try {

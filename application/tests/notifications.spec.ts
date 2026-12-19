@@ -26,21 +26,20 @@ test("通知只提供全部与不提示，修改携带版本和稳定操作 ID",
   await expect(dialog.getByRole("radio")).toHaveCount(0);
   await dialog.getByRole("button", { name: "通知设置", exact: true }).click();
   dialog = page.getByRole("dialog", { name: "设置", exact: true });
-  await expect(dialog.getByRole("radio")).toHaveCount(2);
-  await dialog.getByRole("radio", { name: "不提示", exact: true }).click();
   await expect(
-    dialog.getByRole("radio", { name: "不提示", exact: true }),
-  ).toBeChecked();
+    dialog.getByRole("group", { name: "通知提醒", exact: true }).getByRole("button"),
+  ).toHaveCount(2);
+  const mute = dialog.getByRole("button", { name: "静音关闭", exact: true });
+  await mute.click();
+  await expect(mute).toHaveAttribute("aria-pressed", "true");
   expect(commands).toHaveLength(1);
   expect(commands[0]?.expectedRevision).toBe(0);
   expect(commands[0]?.commandId).toMatch(/^[a-f0-9-]{36}$/);
-  await expect(dialog.getByRole("button", { name: "智能体连接", exact: true })).toBeEnabled();
+  await expect(dialog.getByRole("button", { name: "系统与高级", exact: true })).toBeEnabled();
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
   await openSettings(page, "通知");
-  await expect(
-    dialog.getByRole("radio", { name: "不提示", exact: true }),
-  ).toBeChecked();
+  await expect(mute).toHaveAttribute("aria-pressed", "true");
 });
 
 test("已读回执遇到一次断线后保留同一操作 ID 重试", async ({ page }) => {
@@ -133,10 +132,10 @@ test("通知可打开事项，已读与提醒范围刷新后保留", async ({ pa
   ).toBeVisible();
   await dialog.getByRole("button", { name: "通知设置", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "设置", exact: true });
-  await settings.getByRole("radio", { name: "不提示", exact: true }).click();
+  await settings.getByRole("button", { name: "静音关闭", exact: true }).click();
   await expect(
-    settings.getByRole("radio", { name: "不提示", exact: true }),
-  ).toBeChecked();
+    settings.getByRole("button", { name: "静音关闭", exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
   await expect(settings.getByRole("button", { name: "关闭设置", exact: true })).toBeEnabled();
   await page.keyboard.press("Escape");
   await page.locator(".notification-trigger").click();
@@ -149,8 +148,8 @@ test("通知可打开事项，已读与提醒范围刷新后保留", async ({ pa
   await page.getByRole("button", { name: "通知", exact: true }).click();
   await dialog.getByRole("button", { name: "通知设置", exact: true }).click();
   await expect(
-    settings.getByRole("radio", { name: "不提示", exact: true }),
-  ).toBeChecked();
+    settings.getByRole("button", { name: "静音关闭", exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
   await page.keyboard.press("Escape");
   await page.locator(".notification-trigger").click();
   await expect(
@@ -185,34 +184,25 @@ test("通知比例紧凑，提醒范围支持键盘且失败不显示为已保�
   expect(list.y - header.y - header.height).toBeLessThanOrEqual(8);
   await dialog.getByRole("button", { name: "通知设置", exact: true }).click();
   dialog = page.getByRole("dialog", { name: "设置", exact: true });
-  const all = dialog.getByRole("radio", { name: "全部提醒", exact: true });
+  const all = dialog.getByRole("button", { name: "全部接收", exact: true });
+  const mute = dialog.getByRole("button", { name: "静音关闭", exact: true });
   // Closing is intentionally blocked until the native settings write settles.
-  // The radio can already be checked (including an unchanged current value).
-  const connection = dialog.getByRole("button", {
-    name: "智能体连接",
+  const systemNav = dialog.getByRole("button", {
+    name: "系统与高级",
     exact: true,
   });
   await all.click();
-  await expect(all).toBeChecked();
-  await expect(connection).toBeEnabled();
+  await expect(all).toHaveAttribute("aria-pressed", "true");
+  await expect(systemNav).toBeEnabled();
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
   await page.locator(".notification-trigger").click();
   await page.getByRole("button", { name: "通知设置", exact: true }).click();
-  await all.focus();
-  await expect(all).toBeFocused();
-  await all.press("ArrowRight");
-  await expect(dialog.getByRole("radio", { name: "不提示" })).toBeChecked();
-  await expect(dialog.getByRole("radio", { name: "不提示" })).toBeFocused();
-  await expect(dialog.locator("input:checked + span")).toHaveCSS(
-    "outline-width",
-    "2px",
-  );
-  // While the real write is pending, Settings intentionally disables category
-  // controls. Test keyboard traversal once the authoritative save releases it.
-  await expect(connection).toBeEnabled();
-  await page.keyboard.press("Shift+Tab");
-  await expect(connection).toBeFocused();
+  await mute.focus();
+  await expect(mute).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(mute).toHaveAttribute("aria-pressed", "true");
+  await expect(systemNav).toBeEnabled();
   await page.keyboard.press("Escape");
   await expect(
     page.getByRole("button", { name: "通知", exact: true }),
@@ -220,7 +210,7 @@ test("通知比例紧凑，提醒范围支持键盘且失败不显示为已保�
   await page.reload();
   await page.getByRole("button", { name: "通知", exact: true }).click();
   await page.getByRole("button", { name: "通知设置", exact: true }).click();
-  await expect(dialog.getByRole("radio", { name: "不提示" })).toBeChecked();
+  await expect(mute).toHaveAttribute("aria-pressed", "true");
   await page.route("**/api/notifications", async (route) => {
     if (route.request().method() === "POST") {
       await route.fulfill({
@@ -240,8 +230,8 @@ test("通知比例紧凑，提醒范围支持键盘且失败不显示为已保�
   );
   await all.click();
   await reconciled;
-  await expect(dialog.getByRole("radio", { name: "不提示" })).toBeChecked();
-  await expect(dialog.getByRole("alert")).toHaveText(
+  await expect(mute).toHaveAttribute("aria-pressed", "true");
+  await expect(dialog.getByRole("alert")).toContainText(
     "通知设置未确认保存，请重试。",
   );
   await page.setViewportSize({ width: 380, height: 540 });

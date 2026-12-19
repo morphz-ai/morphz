@@ -13,11 +13,11 @@ import { applicationCall } from "./application-transport.js";
 import {
   Button,
   Field,
-  FieldError,
   Input,
   Switch,
 } from "./components/ui/index.js";
 import { t, useLocale } from "./i18n/index.js";
+import { SettingsInlineBanner } from "./features/settings/SettingsPrimitives.js";
 
 type Change =
   | { action: "toggle"; enabled: boolean }
@@ -28,10 +28,12 @@ export function WebSearchSettings({
   identityGeneration,
   online,
   onBusy,
+  embedded = false,
 }: {
   identityGeneration: string;
   online: boolean;
   onBusy: (busy: boolean) => void;
+  embedded?: boolean;
 }) {
   useLocale();
   const [state, setState] = useState<Settings>();
@@ -198,58 +200,79 @@ export function WebSearchSettings({
     !online || loading || readError || saving || !!pending || !!issue?.refresh;
   return (
     <section
-      className="web-search-settings"
+      className={`web-search-settings${embedded ? " is-embedded" : ""}`}
       aria-label={t("settings.webSearch.aria")}
     >
-      <header>
-        <h2>{t("settings.webSearch.title")}</h2>
-      </header>
-      <p className="settings-note">{t("settings.webSearch.note")}</p>
-      {!online && (
-        <p className="settings-note">{t("settings.webSearch.offline")}</p>
+      {!embedded && (
+        <header>
+          <h2>{t("settings.webSearch.title")}</h2>
+        </header>
       )}
-      {loading && (
-        <p className="settings-note" role="status">
-          {t("settings.webSearch.loading")}
+      <div className={embedded ? "settings-row-embed" : undefined}>
+        <p className={embedded ? "settings-row-desc m-0" : "settings-note"}>
+          {t("settings.webSearch.note")}
         </p>
-      )}
-      {readError && (
-        <div className="web-search-key-controls">
-          <FieldError>{t("settings.webSearch.readError")}</FieldError>
-          <Button variant="secondary" onClick={retryRead}>
-            {t("settings.webSearch.retryRead")}
-          </Button>
-        </div>
-      )}
-      {issue && (
-        <div className="web-search-key-controls">
-          <FieldError>{issue.message}</FieldError>
-          {issue.refresh && (
-            <Button variant="secondary" onClick={retryRead}>
-              {t("settings.webSearch.reload")}
-            </Button>
-          )}
-          {pending && (
-            <Button
-              variant="secondary"
-              disabled={saving || !online}
-              onClick={() => void submit(pending)}
-            >
-              {t("settings.webSearch.retrySave")}
-            </Button>
-          )}
-        </div>
-      )}
-      {notice && (
-        <p className="settings-note" role="status">
-          {notice}
-        </p>
-      )}
-      {state && !state.apiKeysAvailable && (
-        <p className="settings-note">
-          {t("settings.webSearch.credentialsUnavailable")}
-        </p>
-      )}
+        {!online && (
+          <SettingsInlineBanner tone="warning" className="mt-2">
+            {t("settings.webSearch.offline")}
+          </SettingsInlineBanner>
+        )}
+        {loading && (
+          <p className="settings-note" role="status">
+            {t("settings.webSearch.loading")}
+          </p>
+        )}
+        {readError && (
+          <SettingsInlineBanner
+            tone="error"
+            className="mt-2"
+            action={
+              <Button variant="secondary" size="xs" onClick={retryRead}>
+                {t("settings.webSearch.retryRead")}
+              </Button>
+            }
+          >
+            {t("settings.webSearch.readError")}
+          </SettingsInlineBanner>
+        )}
+        {issue && (
+          <SettingsInlineBanner
+            tone="error"
+            className="mt-2"
+            action={
+              <div className="flex items-center gap-1.5">
+                {issue.refresh && (
+                  <Button variant="secondary" size="xs" onClick={retryRead}>
+                    {t("settings.webSearch.reload")}
+                  </Button>
+                )}
+                {pending && (
+                  <Button
+                    variant="secondary"
+                    size="xs"
+                    disabled={saving || !online}
+                    onClick={() => void submit(pending)}
+                  >
+                    {t("settings.webSearch.retrySave")}
+                  </Button>
+                )}
+              </div>
+            }
+          >
+            {issue.message}
+          </SettingsInlineBanner>
+        )}
+        {notice && (
+          <SettingsInlineBanner tone="success" className="mt-2">
+            {notice}
+          </SettingsInlineBanner>
+        )}
+        {state && !state.apiKeysAvailable && (
+          <SettingsInlineBanner tone="warning" className="mt-2">
+            {t("settings.webSearch.credentialsUnavailable")}
+          </SettingsInlineBanner>
+        )}
+      </div>
       {state?.sources.map((source) => {
         const { provider, enabled, hasApiKey } = source;
         const name = webSearchProviderNames[provider];

@@ -11,11 +11,16 @@ import {
   Button,
   FieldError,
   Input,
-  Separator,
   Switch,
 } from "./components/ui/index.js";
 import { t, useLocale } from "./i18n/index.js";
 import { intlLocale } from "./i18n/format.js";
+import {
+  SettingsGroup,
+  SettingsInlineBanner,
+  SettingsPageHeader,
+  SettingsRow,
+} from "./features/settings/SettingsPrimitives.js";
 
 function localEdgeErrorMessage(cause: unknown, fallback: string) {
   if (cause instanceof Error && cause.message) {
@@ -156,10 +161,13 @@ export function LocalExecutionNodesSettings({
   if (!localEdge) {
     return (
       <section aria-label={t("settings.localNodes.panelAria")}>
-        <header>
-          <h2>{t("settings.localNodes.title")}</h2>
-        </header>
-        <p className="settings-note">{t("settings.localNodes.unsupported")}</p>
+        <SettingsPageHeader
+          title={t("settings.localNodes.title")}
+          description={t("settings.dialog.devices.localDesc")}
+        />
+        <SettingsInlineBanner tone="info">
+          {t("settings.localNodes.unsupported")}
+        </SettingsInlineBanner>
       </section>
     );
   }
@@ -287,44 +295,52 @@ export function LocalExecutionNodesSettings({
         };
 
   return (
-    <section aria-label={t("settings.localNodes.panelAria")}>
-      <header className="flex items-center justify-between gap-2">
-        <h2>{t("settings.localNodes.title")}</h2>
-        <Badge variant={runningBadge.variant}>
-          <Laptop size={12} className="mr-1" aria-hidden="true" />
-          {runningBadge.label}
-        </Badge>
-      </header>
+    <section
+      className="settings-stack"
+      aria-label={t("settings.localNodes.panelAria")}
+    >
+      <SettingsPageHeader
+        title={t("settings.localNodes.title")}
+        description={t("settings.dialog.devices.localDesc")}
+        scope="device"
+        actions={
+          <Badge variant={runningBadge.variant}>
+            <Laptop size={12} aria-hidden="true" />
+            {runningBadge.label}
+          </Badge>
+        }
+      />
 
-      <p className="settings-note">{t("settings.localNodes.desc")}</p>
-
-      {relayError && <FieldError className="mt-2">{relayError}</FieldError>}
+      {relayError && (
+        <SettingsInlineBanner tone="error">{relayError}</SettingsInlineBanner>
+      )}
       {relayState?.error && !relayError && (
-        <FieldError className="mt-2">{relayState.error}</FieldError>
+        <SettingsInlineBanner tone="error">
+          {relayState.error}
+        </SettingsInlineBanner>
       )}
 
-      <Separator className="my-3" />
+      <SettingsGroup title={t("settings.localNodes.allowRemote")} scope="device">
+        <SettingsRow
+          label={t("settings.localNodes.allowRemote")}
+          description={t("settings.localNodes.allowRemoteDesc")}
+          control={
+            <Switch
+              checked={Boolean(relayState?.enabled)}
+              disabled={relayBusy || !relayState?.available}
+              aria-label={t("settings.localNodes.allowRemote")}
+              onChange={(e) => void toggleRelay(e.target.checked)}
+            />
+          }
+        />
 
-      <div className="space-y-3">
-        <div className="settings-row">
-          <span>
-            {t("settings.localNodes.allowRemote")}
-            <small>{t("settings.localNodes.allowRemoteDesc")}</small>
-          </span>
-          <Switch
-            checked={Boolean(relayState?.enabled)}
-            disabled={relayBusy || !relayState?.available}
-            aria-label={t("settings.localNodes.allowRemote")}
-            onChange={(e) => void toggleRelay(e.target.checked)}
-          />
-        </div>
-
-        <div className="space-y-2 rounded-md border border-border bg-muted/20 p-3">
+        <div className="settings-row-embed space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs font-medium text-foreground">
+            <span className="settings-row-label">
               {t("settings.localNodes.reachableAddresses")}
             </span>
             <Button
+              type="button"
               size="xs"
               variant="ghost"
               disabled={relayBusy}
@@ -332,7 +348,7 @@ export function LocalExecutionNodesSettings({
             >
               <RefreshCw
                 size={12}
-                className={relayBusy ? "animate-spin mr-1" : "mr-1"}
+                className={relayBusy ? "animate-spin" : undefined}
                 aria-hidden="true"
               />
               {t("settings.localNodes.refreshAddresses")}
@@ -403,64 +419,73 @@ export function LocalExecutionNodesSettings({
             </div>
           )}
         </div>
-      </div>
+      </SettingsGroup>
 
-      <Separator className="my-3" />
-
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="settings-subheading m-0">
-          {t("settings.localNodes.listHeading")}
-        </h3>
-        <div className="flex flex-wrap items-center gap-1.5">
-          {onAddExecutionNode && (
+      <SettingsGroup
+        title={t("settings.localNodes.listHeading")}
+        description={t("settings.localNodes.listDesc")}
+        actions={
+          <div className="flex flex-wrap items-center gap-1.5">
+            {onAddExecutionNode && (
+              <Button
+                type="button"
+                size="xs"
+                variant="secondary"
+                disabled={relayBusy || Boolean(removingId)}
+                onClick={onAddExecutionNode}
+              >
+                <Plus size={13} aria-hidden="true" />
+                {t("settings.localNodes.addNode")}
+              </Button>
+            )}
             <Button
-              size="sm"
-              variant="outline"
-              disabled={relayBusy || Boolean(removingId)}
-              onClick={onAddExecutionNode}
+              type="button"
+              size="xs"
+              variant="ghost"
+              disabled={relayBusy || nodesLoading || Boolean(removingId)}
+              onClick={() => void fetchNodes()}
             >
-              <Plus size={14} className="mr-1" aria-hidden="true" />
-              {t("settings.localNodes.addNode")}
+              <RefreshCw
+                size={13}
+                className={nodesLoading ? "animate-spin" : undefined}
+                aria-hidden="true"
+              />
+              {t("settings.localNodes.refresh")}
             </Button>
-          )}
-          <Button
-            size="sm"
-            variant="ghost"
-            disabled={relayBusy || nodesLoading || Boolean(removingId)}
-            onClick={() => void fetchNodes()}
-          >
-            <RefreshCw
-              size={14}
-              className={`mr-1 ${nodesLoading ? "animate-spin" : ""}`}
-              aria-hidden="true"
-            />
-            {t("settings.localNodes.refresh")}
-          </Button>
-        </div>
-      </div>
-
-      <p className="settings-note">{t("settings.localNodes.listDesc")}</p>
-
-      {nodesError && <FieldError className="mt-2">{nodesError}</FieldError>}
-      {nodesLoading && !nodes ? (
-        <p className="settings-note">{t("settings.localNodes.loading")}</p>
-      ) : !nodes?.length ? (
-        <p className="settings-note">{t("settings.localNodes.empty")}</p>
-      ) : (
-        <ul className="mt-2 space-y-2">
-          {nodes.map((node) => {
+          </div>
+        }
+      >
+        {nodesError && (
+          <div className="settings-row-embed">
+            <SettingsInlineBanner tone="error">
+              {nodesError}
+            </SettingsInlineBanner>
+          </div>
+        )}
+        {nodesLoading && !nodes ? (
+          <div className="settings-row-empty">
+            {t("settings.localNodes.loading")}
+          </div>
+        ) : !nodes?.length ? (
+          <div className="settings-row-empty">
+            {t("settings.localNodes.empty")}
+          </div>
+        ) : (
+          nodes.map((node) => {
             const isOnline = node.status === "online";
             const lastSeen = formatNodeTimestamp(node.last_seen_at);
             const confirming = confirmRemoveId === node.id;
             const removing = removingId === node.id;
             return (
-              <li
-                key={node.id}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border px-3 py-2 text-xs"
-              >
-                <div className="min-w-0 flex-1 space-y-1">
+              <div key={node.id} className="settings-row-item">
+                <div className="settings-row-text">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="font-medium text-foreground truncate">
+                    <Laptop
+                      size={14}
+                      className="shrink-0 text-ink-secondary"
+                      aria-hidden="true"
+                    />
+                    <span className="settings-row-label truncate">
                       {node.name || node.id}
                     </span>
                     <Badge variant={isOnline ? "accent" : "outline"}>
@@ -469,7 +494,7 @@ export function LocalExecutionNodesSettings({
                         : t("settings.localNodes.offline")}
                     </Badge>
                   </div>
-                  <div className="font-mono text-[11px] text-muted-foreground break-all">
+                  <div className="settings-row-desc font-mono break-all">
                     {node.id}
                     {node.platform ? ` · ${node.platform}` : ""}
                     {lastSeen
@@ -477,55 +502,61 @@ export function LocalExecutionNodesSettings({
                       : ""}
                   </div>
                 </div>
-                {!confirming ? (
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    disabled={relayBusy || Boolean(removingId)}
-                    onClick={() => setConfirmRemoveId(node.id)}
-                  >
-                    <Trash2 size={14} className="mr-1" aria-hidden="true" />
-                    {t("settings.localNodes.remove")}
-                  </Button>
-                ) : (
-                  <div className="flex items-center gap-1.5 shrink-0">
+                <div className="settings-row-control">
+                  {!confirming ? (
                     <Button
-                      size="sm"
-                      variant="secondary"
-                      disabled={removing}
-                      onClick={() => setConfirmRemoveId(null)}
+                      type="button"
+                      size="xs"
+                      variant="destructive-ghost"
+                      disabled={relayBusy || Boolean(removingId)}
+                      onClick={() => setConfirmRemoveId(node.id)}
                     >
-                      {t("settings.localNodes.cancel")}
+                      <Trash2 size={12} aria-hidden="true" />
+                      {t("settings.localNodes.remove")}
                     </Button>
-                    <Button
-                      size="sm"
-                      variant="destructive"
-                      disabled={removing}
-                      onClick={() => void removeNode(node)}
-                    >
-                      {removing
-                        ? t("settings.localNodes.removing")
-                        : t("settings.localNodes.confirmRemove")}
-                    </Button>
-                  </div>
-                )}
-              </li>
+                  ) : (
+                    <div className="flex items-center gap-1.5">
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="secondary"
+                        disabled={removing}
+                        onClick={() => setConfirmRemoveId(null)}
+                      >
+                        {t("settings.localNodes.cancel")}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="destructive"
+                        disabled={removing}
+                        onClick={() => void removeNode(node)}
+                      >
+                        {removing
+                          ? t("settings.localNodes.removing")
+                          : t("settings.localNodes.confirmRemove")}
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              </div>
             );
-          })}
-        </ul>
-      )}
-      {nextCursor && (
-        <div className="mt-2">
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={relayBusy || nodesLoading || Boolean(removingId)}
-            onClick={() => void fetchNodes(nextCursor)}
-          >
-            {t("settings.localNodes.loadMore")}
-          </Button>
-        </div>
-      )}
+          })
+        )}
+        {nextCursor && (
+          <div className="settings-row-embed flex justify-center">
+            <Button
+              type="button"
+              size="xs"
+              variant="secondary"
+              disabled={relayBusy || nodesLoading || Boolean(removingId)}
+              onClick={() => void fetchNodes(nextCursor)}
+            >
+              {t("settings.localNodes.loadMore")}
+            </Button>
+          </div>
+        )}
+      </SettingsGroup>
     </section>
   );
 }

@@ -24,6 +24,7 @@ import {
   type ApiConnectionSettings,
 } from "../../../packages/core/src/model-settings.js";
 import {
+  Badge,
   Button,
   Checkbox,
   DialogClose,
@@ -36,6 +37,14 @@ import {
   Switch,
 } from "./components/ui/index.js";
 import { t, useLocale } from "./i18n/index.js";
+import {
+  SettingsGroup,
+  SettingsInlineBanner,
+  SettingsPageHeader,
+  SettingsRow,
+  SettingsSegmented,
+  SettingsSubpageHeader,
+} from "./features/settings/SettingsPrimitives.js";
 
 function AgentModelAccess({
   catalog,
@@ -438,6 +447,22 @@ export function ModelSettings({
             : embedded
               ? t("settings.model.title.embedded")
               : t("settings.model.title.dialog");
+  const isSubpage = Boolean(login) || view !== "main";
+  const handleBack = () => {
+    if (view === "main") onBack?.();
+    else if (view === "delete") cancelRemoval();
+    else {
+      setView("main");
+      setConnection(null);
+      resetApi();
+      setError("");
+      setNotice("");
+    }
+  };
+  const backLabel =
+    view === "main"
+      ? t("settings.model.backToConnection")
+      : t("settings.model.backToSettings");
   const headingLeft = (
     <div className="model-settings-heading">
       {!login && (view !== "main" || onBack) && (
@@ -445,38 +470,82 @@ export function ModelSettings({
           variant="ghost"
           size="icon"
           disabled={exitLocked}
-          aria-label={
-            view === "main"
-              ? t("settings.model.backToConnection")
-              : t("settings.model.backToSettings")
-          }
-          title={
-            view === "main"
-              ? t("settings.model.backToConnection")
-              : t("settings.model.backToSettings")
-          }
-          onClick={() => {
-            if (view === "main") onBack?.();
-            else if (view === "delete") cancelRemoval();
-            else {
-              setView("main");
-              setConnection(null);
-              resetApi();
-              setError("");
-              setNotice("");
-            }
-          }}
+          aria-label={backLabel}
+          title={backLabel}
+          onClick={handleBack}
         >
           <ArrowLeft size={16} aria-hidden="true" />
         </Button>
       )}
-      {embedded ? <h2>{headingTitle}</h2> : <DialogTitle>{headingTitle}</DialogTitle>}
+      <DialogTitle>{headingTitle}</DialogTitle>
     </div>
   );
+  const refreshAction = (
+    <Button
+      ref={refreshButton}
+      variant="ghost"
+      size="icon-sm"
+      disabled={busy}
+      onClick={() => void run(load, true, false)}
+      aria-label={t("settings.model.refreshAria")}
+      title={t("settings.model.refreshAria")}
+    >
+      <RefreshCw size={15} aria-hidden="true" />
+    </Button>
+  );
+  const addAccountButton = (
+    <Button
+      type="button"
+      variant="secondary"
+      size="sm"
+      className={embedded ? undefined : "secondary-action model-add-account"}
+      disabled={busy}
+      onClick={() => {
+        resetApi();
+        setView("add");
+        setError("");
+        setNotice("");
+      }}
+    >
+      <Plus size={14} aria-hidden="true" />
+      {t("settings.model.addAccount")}
+    </Button>
+  );
+  const accountStateBadge = (state: ModelSettingsSnapshot["accounts"][number]["state"]) => {
+    const label = {
+      ready: t("settings.model.accountState.ready"),
+      disabled: t("settings.model.accountState.disabled"),
+      "needs-login": t("settings.model.accountState.needsLogin"),
+      configured: t("settings.model.accountState.configured"),
+    }[state];
+    const variant =
+      state === "ready"
+        ? "success"
+        : state === "needs-login"
+          ? "warning"
+          : state === "configured"
+            ? "accent"
+            : "outline";
+    return <Badge variant={variant}>{label}</Badge>;
+  };
   return (
     <>
       {embedded ? (
-        <header>{headingLeft}</header>
+        isSubpage ? (
+          <SettingsSubpageHeader
+            title={headingTitle}
+            backLabel={backLabel}
+            onBack={!login ? handleBack : undefined}
+            disabled={exitLocked}
+          />
+        ) : (
+          <SettingsPageHeader
+            title={headingTitle}
+            description={t("settings.dialog.models.desc")}
+            scope="workspace"
+            actions={refreshAction}
+          />
+        )
       ) : (
         <DialogHeader>
           {headingLeft}
@@ -488,9 +557,24 @@ export function ModelSettings({
           />
         </DialogHeader>
       )}
-      <div className="model-settings" ref={body} tabIndex={-1} aria-busy={busy}>
-        {error && <FieldError>{error}</FieldError>}
-        {notice && <p role="status">{notice}</p>}
+      <div
+        className={`model-settings${embedded ? " is-embedded" : ""}`}
+        ref={body}
+        tabIndex={-1}
+        aria-busy={busy}
+      >
+        {error &&
+          (embedded ? (
+            <SettingsInlineBanner tone="error">{error}</SettingsInlineBanner>
+          ) : (
+            <FieldError>{error}</FieldError>
+          ))}
+        {notice &&
+          (embedded ? (
+            <SettingsInlineBanner tone="success">{notice}</SettingsInlineBanner>
+          ) : (
+            <p role="status">{notice}</p>
+          ))}
         {!snapshot && (
           <p className="muted">
             {busy
@@ -507,7 +591,261 @@ export function ModelSettings({
             {t("settings.model.reload")}
           </Button>
         )}
-        {snapshot && view === "main" && (
+        {snapshot && view === "main" && embedded && (
+          <div className="settings-stack">
+            <SettingsGroup
+              id="settings-card-models-default"
+              title={t("settings.dialog.models.defaultGroup")}
+            >
+              <div className="settings-row-embed">
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void saveDefault();
+                  }}
+                  className="model-default-form"
+                >
+                  {snapshot.catalog.options.length > 8 && (
+                    <CollectionSearch
+                      type="search"
+                      className="col-span-full w-full"
+                      label={t("settings.model.filterDefaultLabel")}
+                      clearLabel={t("settings.model.clearFilter")}
+                      placeholder={t("settings.model.filterDefaultPlaceholder")}
+                      value={defaultFilter}
+                      disabled={busy}
+                      onChange={setDefaultFilter}
+                    />
+                  )}
+                  <Field>
+                    {t("settings.model.defaultModel")}
+                    <Select
+                      aria-label={t("settings.model.defaultModel")}
+                      value={model}
+                      disabled={busy || !snapshot.catalog.options.length}
+                      onChange={(e) => setModel(e.target.value)}
+                    >
+                      {!snapshot.catalog.options.some((m) => m.id === model) && (
+                        <option value={model}>
+                          {model
+                            ? t("settings.model.currentUnavailable")
+                            : t("settings.model.noModelsAvailable")}
+                        </option>
+                      )}
+                      {snapshot.catalog.options
+                        .filter((m) => {
+                          const q = defaultFilter.trim().toLocaleLowerCase();
+                          if (!q || m.id === model) return true;
+                          return (
+                            m.id.toLocaleLowerCase().includes(q) ||
+                            modelLabel(m).toLocaleLowerCase().includes(q)
+                          );
+                        })
+                        .map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {modelLabel(m)}
+                          </option>
+                        ))}
+                    </Select>
+                  </Field>
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    className="primary"
+                    disabled={busy || !model || model === snapshot.catalog.current}
+                  >
+                    {t("settings.model.setDefault")}
+                  </Button>
+                  {model && model !== snapshot.catalog.current && (
+                    <small className="model-unsaved-hint">
+                      {t("settings.model.unsavedDefaultHint")}
+                    </small>
+                  )}
+                  <small className="muted">
+                    {t("settings.model.defaultModelHelp")}
+                  </small>
+                </form>
+              </div>
+              {snapshot.catalog.current && snapshot.agentModels && (
+                <div className="settings-row-embed">
+                  <AgentModelAccess
+                    key={JSON.stringify([snapshot.catalog.current, snapshot.agentModels])}
+                    catalog={snapshot.catalog}
+                    allowed={snapshot.agentModels}
+                    busy={busy}
+                    save={(models) => {
+                      const expectedModels = snapshot.agentModels;
+                      if (!expectedModels) return;
+                      void run(async (signal) => {
+                        const receipt = await update({
+                          action: "agent-models",
+                          models,
+                          expectedCurrent: snapshot.catalog.current,
+                          expectedModels,
+                        }, signal);
+                        if (signal.aborted) return;
+                        if (receipt.kind !== "saved") {
+                          throw new Error(
+                            t("settings.model.agentAccess.confirmError"),
+                          );
+                        }
+                        setSnapshot({ ...snapshot, agentModels: models });
+                        setNotice(t("settings.model.agentAccess.savedNotice"));
+                      });
+                    }}
+                  />
+                </div>
+              )}
+              <SettingsRow
+                as="label"
+                label={t("settings.model.annotations.title")}
+                description={t("settings.model.annotations.help")}
+                descriptionId="response-annotations-help"
+                control={
+                  <Switch
+                    aria-label={t("settings.model.annotations.title")}
+                    aria-describedby="response-annotations-help"
+                    checked={snapshot.responseAnnotations === "on"}
+                    disabled={busy}
+                    onChange={(event) => {
+                      const next = event.target.checked ? "on" : "off";
+                      void run(async (signal) => {
+                        await update(
+                          {
+                            action: "response-annotations",
+                            mode: next,
+                            expectedMode: snapshot.responseAnnotations,
+                          },
+                          signal,
+                        );
+                        const saved = modelSettingsSchema.parse(
+                          await applicationCall("model-settings.read", undefined, {
+                            signal,
+                          }),
+                        );
+                        if (!signal.aborted) {
+                          setSnapshot(saved);
+                          setNotice(
+                            next === "on"
+                              ? t("settings.model.annotations.enabled")
+                              : t("settings.model.annotations.disabled"),
+                          );
+                          changed();
+                        }
+                      });
+                    }}
+                  />
+                }
+              />
+            </SettingsGroup>
+            <SettingsGroup
+              id="settings-card-models-accounts"
+              title={t("settings.model.connectedAccounts")}
+              ariaLabel={t("settings.model.connectedAccounts")}
+              actions={addAccountButton}
+            >
+              {!snapshot.accounts.length ? (
+                <div className="settings-row-empty">
+                  <p className="muted m-0">{t("settings.model.noAccounts")}</p>
+                </div>
+              ) : (
+                <ul className="model-account-list is-embedded">
+                  {snapshot.accounts.map((a) => (
+                    <li key={a.id}>
+                      <div className="model-account-meta">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <strong title={a.label}>{a.label}</strong>
+                          {accountStateBadge(a.state)}
+                        </div>
+                        <small className="muted">
+                          {a.kind === "oauth"
+                            ? t("settings.model.kind.oauth")
+                            : t("settings.model.kind.api")}{" "}
+                          ·{" "}
+                          {t("settings.model.accountModelsCount", {
+                            count: a.models.filter((m) => m.enabled).length,
+                          })}
+                        </small>
+                      </div>
+                      <div className="model-account-actions">
+                        {a.kind === "api" && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-sm"
+                            aria-label={t("settings.model.editConnectionAria", {
+                              label: a.label,
+                            })}
+                            title={t("settings.model.editConnectionAria", {
+                              label: a.label,
+                            })}
+                            disabled={busy}
+                            onClick={() => {
+                              setAccountId(a.id);
+                              setConnection(null);
+                              setView("connection");
+                              void readConnection(a.id);
+                            }}
+                          >
+                            <Pencil size={16} aria-hidden="true" />
+                          </Button>
+                        )}
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-sm"
+                          aria-label={t("settings.model.selectModelsAria", {
+                            label: a.label,
+                          })}
+                          title={t("settings.model.selectModelsAria", {
+                            label: a.label,
+                          })}
+                          disabled={busy || a.state === "disabled"}
+                          onClick={() => {
+                            editAccount(snapshot, a.id);
+                            setError("");
+                            setNotice("");
+                          }}
+                        >
+                          <SlidersHorizontal size={16} aria-hidden="true" />
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="destructive-ghost"
+                          size="icon-sm"
+                          aria-label={t("settings.model.deleteAccountAria", {
+                            label: a.label,
+                          })}
+                          title={t("settings.model.deleteAccountAria", {
+                            label: a.label,
+                          })}
+                          disabled={busy}
+                          ref={(button) => {
+                            if (button) deleteButtons.current.set(a.id, button);
+                            else deleteButtons.current.delete(a.id);
+                          }}
+                          onClick={() => {
+                            setRemoval({
+                              id: a.id,
+                              label: a.label,
+                              version: a.version,
+                            });
+                            setView("delete");
+                            setError("");
+                            setNotice("");
+                          }}
+                        >
+                          <Trash2 size={16} aria-hidden="true" />
+                        </Button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </SettingsGroup>
+          </div>
+        )}
+        {snapshot && view === "main" && !embedded && (
           <>
             <form
               onSubmit={(e) => {
@@ -819,35 +1157,20 @@ export function ModelSettings({
         )}
         {snapshot && view === "add" && !login && (
           <>
-            <div
-              className="model-connection-modes"
-              role="group"
-              aria-label={t("settings.model.connectionModesAria")}
-            >
-              <Button
-                unstyled
-                aria-pressed={mode === "oauth"}
-                disabled={busy}
-                onClick={() => {
-                  setMode("oauth");
-                  resetApi();
-                  setError("");
-                }}
-              >
-                {t("settings.model.kind.oauth")}
-              </Button>
-              <Button
-                unstyled
-                aria-pressed={mode === "api"}
-                disabled={busy}
-                onClick={() => {
-                  setMode("api");
-                  setError("");
-                }}
-              >
-                {t("settings.model.kind.api")}
-              </Button>
-            </div>
+            <SettingsSegmented
+              ariaLabel={t("settings.model.connectionModesAria")}
+              value={mode}
+              disabled={busy}
+              options={[
+                { value: "oauth", label: t("settings.model.kind.oauth") },
+                { value: "api", label: t("settings.model.kind.api") },
+              ]}
+              onChange={(next) => {
+                setMode(next);
+                if (next === "oauth") resetApi();
+                setError("");
+              }}
+            />
             {mode === "oauth" ? (
               <>
                 <p className="muted">{t("settings.model.oauthHint")}</p>

@@ -4883,7 +4883,7 @@ body:has(dialog[open]) .cognitive-application-frame {
   margin: 0;
   font-size: 1em;
 }
-.model-settings label {
+.model-settings label:not(.settings-row-item) {
   display: grid;
   gap: 6px;
   min-width: 0;
@@ -10570,6 +10570,25 @@ summary:focus-visible {
   gap: 20px;
   min-width: 0;
   padding: 2px 0 0;
+}
+.personality-profile.is-settings-card {
+  gap: 0;
+  padding: 0;
+}
+.personality-profile.is-settings-card > .personality-identity {
+  padding: 14px;
+}
+.personality-profile.is-settings-card > .personality-field,
+.personality-profile.is-settings-card > .personality-details,
+.personality-profile.is-settings-card > .personality-preferences,
+.personality-profile.is-settings-card > .personality-read-error,
+.personality-profile.is-settings-card > .personality-status {
+  padding-inline: 14px;
+  padding-block: 10px;
+  border-top: 1px solid var(--studio-hairline);
+}
+.personality-profile.is-settings-card > .personality-usage-row {
+  border-top: 1px solid var(--studio-hairline);
 }
 .personality-profile[data-profile-use="false"] {
   --profile-accent: var(--muted);
