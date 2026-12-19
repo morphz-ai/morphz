@@ -1461,26 +1461,11 @@ impl ContextEngine {
                 .cloned()
                 .collect::<Vec<_>>()
         });
-        // The working set intentionally excludes transaction receipts. The
-        // authenticated trigger still owns the wake, even when the last Inbox
-        // item is the original question. Do not put its payload in the Inbox.
         let wake = activation_record
             .and_then(|activation| {
                 session_events
                     .iter()
                     .find(|event| event.id == activation.trigger_event_id)
-                    .or_else(|| {
-                        activation_trigger_event.as_ref().filter(|event| {
-                            event.id == activation.trigger_event_id
-                                && event.topic == "chat/tool_output"
-                                && event_session(event) == Some(active_session_id)
-                                && event
-                                    .payload
-                                    .get("tool_name")
-                                    .and_then(serde_json::Value::as_str)
-                                    == Some("context_tx")
-                        })
-                    })
             })
             .map(wake_for_event)
             .unwrap_or_else(|| wake_for(&session_events));

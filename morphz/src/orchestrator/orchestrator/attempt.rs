@@ -1708,10 +1708,10 @@ impl Orchestrator {
         }
         let context_tx_cooldown = effective_phase != "final-reply"
             && context.pressure.level != "critical"
-            && context_tx_receipt == ContextTxReceipt::Committed
-            && persisted_assistant_call.as_ref().is_none_or(|call|
-                call.payload.get("tool_calls").and_then(serde_json::Value::as_array)
-                    .is_none_or(|calls| calls.len() == 1));
+            && context_tx_receipt == ContextTxReceipt::Committed;
+        // The projected wake can omit control events. A conditional return
+        // uses the durable receipt itself, independently of the model's
+        // maintenance policy and of which facts appear in its Inbox.
         if can_return_on_commit && context.pressure.level != "critical" && !safety_refusal_recovery_active {
             if let Some(pending) = tx_return {
                 if Box::pin(self.finish_committed_tx(
@@ -2256,11 +2256,7 @@ impl Orchestrator {
                 response_annotations,
                 harness_profile: harness_context.as_ref().map(|item| item.profile.as_str()),
                 harness_binding: harness_context.as_ref().map(|item| item.binding.as_str()),
-                // This one-shot cooldown lives in the replaceable evaluation
-                // tail. It does not change the tool schema, authority or seed.
-                runtime_directive: model_directive.as_ref()
-                    .filter(|(_, prompt)| *prompt != CONTEXT_TX_COOLDOWN_PROMPT)
-                    .map(|(phase, prompt)| (phase.as_str(), *prompt)),
+                runtime_directive: model_directive.as_ref().map(|(phase, prompt)| (phase.as_str(), *prompt)),
                 return_binding: &return_binding,
                 capability_bindings: &context.capability_bindings,
                 execution_targets: &context.execution_targets,

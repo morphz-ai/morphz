@@ -42,7 +42,7 @@ def check(
             "on_success" in tools["context_tx"]["parameters"]["properties"]
         )
         body = json.dumps(request["input"])
-        meta["cooldown"] = "previous standalone context_tx committed" in body
+        meta["saved"] = "initial planning done" in body
         next_step = plan[step] if step < len(plan) else "UNEXPECTED_REQUEST"
         if name == "steer":
             if step == 0:
@@ -102,14 +102,11 @@ def check(
                 else [secret if answer == "FILE_RESULT" else answer]
             )
             require([r["text"] for r in replies] == expected, name + ": wrong answer")
-            if name == "dependent":
-                require(
-                    wire[1]["cooldown"], "transaction wake lost after Inbox filtering"
-                )
-                require(not wire[2]["cooldown"], "cooldown survived a physical result")
+            if name in ("dependent", "chained"):
+                require(wire[1]["saved"], "committed Mind not visible to continuation")
                 require(
                     len({row["cache_key"] for row in wire}) == 1,
-                    "cooldown broke cache routing",
+                    "transaction broke cache routing",
                 )
             calls = [p for k, p in events if k == "chat/assistant_call"]
             require(
@@ -143,16 +140,16 @@ def check(
                 name + ": terminal count",
             )
             if isinstance(plan[-1], tuple) and "on_success" in plan[-1][1]:
-                [(ci, _, _, _)] = [
+                ci, _, _, _ = [
                     row for row in rows if row[1] == "chat/context_tx_committed"
-                ]
-                [(ri, _, receipt, data)] = [
+                ][-1]
+                ri, _, receipt, data = [
                     row
                     for row in rows
                     if row[1] == "chat/tool_output"
                     and json.loads(row[3])["tool_name"] == "context_tx"
                     and json.loads(row[3])["tool_status"] == "success"
-                ]
+                ][-1]
                 di, _, delivered = deliveries[0]
                 require(
                     ci < ri < di and json.loads(data)["tool_status"] == "success",
@@ -278,6 +275,19 @@ def main():
     check(binary, "silent", [silent], None, restart=True)
     check(binary, "progress", [["开始整理", tx()], "已经完成"], "已经完成")
     check(binary, "dependent", [tx(), READ, "FILE_RESULT"], "FILE_RESULT")
+    check(
+        binary,
+        "chained",
+        [
+            tx(),
+            tx(
+                {"reply": "保存成功"},
+                "(context-tx (base-version 1) (reason milestone) (derive next (from step_saved) (fact next)))",
+            ),
+        ],
+        "保存成功",
+        commits=2,
+    )
     for name, actions in [("joint", [tx(), READ]), ("reverse", [READ, tx()])]:
         check(binary, name, [actions, "FILE_RESULT"], "FILE_RESULT")
     check(binary, "after_read", [READ, reply], "保存成功")
