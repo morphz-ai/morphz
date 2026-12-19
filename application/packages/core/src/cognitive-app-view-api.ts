@@ -1,7 +1,7 @@
 import { z } from "zod";
 import {
   isPortableText,
-  parseCognitiveAppDefinition,
+  parseAnyCognitiveAppDefinition,
   parseUiInstallJson,
   parseWireJson,
   type CognitiveAppDefinition,
@@ -235,7 +235,7 @@ export function parseCognitiveAppViewResponse<M extends CognitiveAppViewMethod>(
     return mutation.parse(safe) as CognitiveAppViewResponseMap[M];
   const response = uiShape.parse(safe);
   const current = metadata({ view: response.view, binding: response.binding });
-  const definition = parseCognitiveAppDefinition(response.definition);
+  const definition = parseAnyCognitiveAppDefinition(response.definition);
   const authority = parseDomainAuthority(response.authority);
   const manifest = applicationManifestSchema.parse(response.manifest);
   check(definition.ui !== null && manifest.ui.type === "sandbox");

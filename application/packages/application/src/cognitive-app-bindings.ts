@@ -288,11 +288,21 @@ type Request = (
 function request(
   binding: CognitiveAppBinding,
   path: CognitiveAppPath,
+  localTransport?: LocalCognitiveAppTransport | null,
 ): Request {
   return (lease, payload, signal) => {
     // Validate and use the exact same immutable, real transport permit. A fake
     // structural post must never receive the private binding through this closure.
     if (!isCognitiveAppTransportLease(lease)) unavailable();
+    if (localTransport && typeof lease.postLocal === "function") {
+      return lease.postLocal(
+        (targetPath, body, abortSignal) =>
+          localTransport.post(targetPath, body, abortSignal),
+        path,
+        payload,
+        signal,
+      );
+    }
     return lease.post(binding, path, payload, signal);
   };
 }
@@ -335,9 +345,13 @@ function capability<P extends string, M extends Record<string, Request>>(
  * Resolver selection is not authorization: Gateway must enforce the live Platform
  * grant/connection/source fences, including disabled connections for receipt reads.
  */
+const isSandboxAlias = (alias: string) =>
+  alias === "sandbox.local" || alias === "sandbox:local";
+
 export class CognitiveAppBindings {
   readonly #filename: string;
   readonly #readSecret: (name: string) => string | undefined;
+  readonly #localTransports = new Map<string, LocalCognitiveAppTransport>();
   readonly #verifyWindowsAcl?: (targetPath: string) => boolean;
   #cachedSnapshot:
     | { stat: BigIntStats; routes: readonly Route[] }
@@ -434,13 +448,43 @@ export class CognitiveAppBindings {
       unavailable();
     }
   }
+  #localFor(
+    route: Route,
+    binding: CognitiveAppBinding,
+  ): LocalCognitiveAppTransport | null {
+    const local = route.entry.transport;
+    if (!local) return null;
+    const cached = this.#localTransports.get(route.hostBindingId);
+    if (cached) return cached;
+    const created =
+      local.kind === "unix-socket"
+        ? createLocalCognitiveAppTransport({
+            kind: "unix-socket",
+            socketPath: local.socketPath,
+            credential: binding.credential,
+          })
+        : local.kind === "named-pipe"
+          ? createLocalCognitiveAppTransport({
+              kind: "named-pipe",
+              pipePath: local.pipePath,
+              credential: binding.credential,
+            })
+          : createLocalCognitiveAppTransport({
+              kind: "stdio",
+              command: local.command,
+              args: local.args,
+            });
+    this.#localTransports.set(route.hostBindingId, created);
+    return created;
+  }
   /** For an explicit Human setup/CAS only, never implicit rerouting of a connection. */
   prepareConnection(
     actual: CognitiveAppBindingTuple,
   ): CognitiveAppConnectionSetup {
     const { route, binding } = this.#resolve(actual, undefined, false);
+    const local = this.#localFor(route, binding);
     return capability("connection-setup", route, {
-      describe: request(binding, "describe"),
+      describe: request(binding, "describe", local),
     });
   }
   /** SQL's stored alias must still identify the unique current private route. */
@@ -448,11 +492,13 @@ export class CognitiveAppBindings {
     actual: CognitiveAppBindingTuple,
     storedAlias: string,
   ): CognitiveAppActiveConnection {
-    if (typeof storedAlias !== "string") unavailable();
+    if (typeof storedAlias !== "string" || isSandboxAlias(storedAlias))
+      unavailable();
     const { route, binding } = this.#resolve(actual, storedAlias, false);
+    const local = this.#localFor(route, binding);
     return capability("active-connection", route, {
-      invoke: request(binding, "invoke"),
-      readObject: request(binding, "objects/read"),
+      invoke: request(binding, "invoke", local),
+      readObject: request(binding, "objects/read", local),
     });
   }
   /** Exact historical route only; absence never falls back to another route/person. */
@@ -460,11 +506,26 @@ export class CognitiveAppBindings {
     actual: CognitiveAppBindingTuple,
     historicalAlias: string,
   ): CognitiveAppReceiptRecovery {
-    if (typeof historicalAlias !== "string") unavailable();
+    if (
+      typeof historicalAlias !== "string" ||
+      isSandboxAlias(historicalAlias)
+    )
+      unavailable();
     const { route, binding } = this.#resolve(actual, historicalAlias, true);
+    const local = this.#localFor(route, binding);
     return capability("receipt-recovery", route, {
-      readReceipt: request(binding, "receipts/read"),
+      readReceipt: request(binding, "receipts/read", local),
     });
+  }
+  close(): void {
+    for (const transport of this.#localTransports.values()) {
+      try {
+        transport.close?.();
+      } catch {
+        /* ignore cleanup errors */
+      }
+    }
+    this.#localTransports.clear();
   }
   /** Resolve an optional Mode B local IPC transport when declared on the binding. */
   resolveLocalTransport(

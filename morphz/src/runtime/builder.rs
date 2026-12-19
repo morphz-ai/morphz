@@ -741,6 +741,12 @@ impl MorphzRuntimeBuilder {
             registry.physical_tool_names(),
             permissions.policy_digest(),
         );
+        if self.config.execution_targets.local_enabled {
+            if let Some(namespace) = self.config.personal_workspace_namespace.as_deref() {
+                local_target.owner_principal_id =
+                    Some(crate::config::personal_workspace_owner_principal_id(namespace));
+            }
+        }
         if self.config.execution_targets.local_enabled
             && registry.get(crate::host_tools::BROWSER_USE).is_some()
         {

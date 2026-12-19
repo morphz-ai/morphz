@@ -3568,7 +3568,9 @@ export class RuntimeBridge {
         ? undefined
         : access.principalId.startsWith("collab_")
           ? this.cachedCollaboratorNames.get(access.principalId)?.trim()
-          : this.identity?.resolveHumanPrincipal(access.principalId)?.name?.trim();
+          : access.principalId.startsWith("shmem_")
+            ? this.cachedSharedMemberNames.get(access.principalId)?.trim()
+            : this.identity?.resolveHumanPrincipal(access.principalId)?.name?.trim();
     if (resolvedName && /^[\x20-\x7e]{1,200}$/.test(resolvedName)) {
       headers["X-Morphz-Principal-Name"] = resolvedName;
     }
@@ -3611,6 +3613,22 @@ export class RuntimeBridge {
               access = {
                 principalId: collab.principalId,
                 actantId: collab.actantId,
+              };
+            }
+          }
+          if (!access && runtimePrincipalId?.startsWith("morphz:family:")) {
+            const member =
+              await this.sharedMemberResolver?.byRuntimePrincipal(
+                runtimePrincipalId,
+              );
+            if (member && member.status === "active") {
+              this.cachedSharedMemberNames.set(
+                member.memberPrincipalId,
+                member.displayName,
+              );
+              access = {
+                principalId: member.memberPrincipalId,
+                actantId: member.memberPrincipalId,
               };
             }
           }
@@ -5074,6 +5092,46 @@ export class RuntimeBridge {
     ) => Promise<CollaboratorGrant | null>;
   };
   private readonly cachedCollaboratorNames = new Map<string, string>();
+  private sharedMemberResolver?: {
+    byPrincipal: (principalId: string) => Promise<{
+      memberId: string;
+      ownerPrincipalId: string;
+      memberPrincipalId: string;
+      runtimePrincipalId: string;
+      dialogueProjectId: string;
+      dialogueConversationId: string;
+      displayName: string;
+      status: "active" | "paused" | "revoked";
+    } | null>;
+    byConversation: (conversationId: string) => Promise<{
+      memberId: string;
+      ownerPrincipalId: string;
+      memberPrincipalId: string;
+      runtimePrincipalId: string;
+      dialogueProjectId: string;
+      dialogueConversationId: string;
+      displayName: string;
+      status: "active" | "paused" | "revoked";
+    } | null>;
+    byRuntimePrincipal: (runtimePrincipalId: string) => Promise<{
+      memberId: string;
+      ownerPrincipalId: string;
+      memberPrincipalId: string;
+      runtimePrincipalId: string;
+      dialogueProjectId: string;
+      dialogueConversationId: string;
+      displayName: string;
+      status: "active" | "paused" | "revoked";
+    } | null>;
+    ownerSharedContextProjectId: (ownerPrincipalId: string) => Promise<string | null>;
+  };
+  private readonly cachedSharedMemberNames = new Map<string, string>();
+  setSharedMemberResolver(
+    resolver?: RuntimeBridge["sharedMemberResolver"],
+  ) {
+    this.sharedMemberResolver = resolver;
+    if (!resolver) this.cachedSharedMemberNames.clear();
+  }
   setCollaboratorResolver(resolver?: {
     byPrincipal: (principalId: string) => Promise<CollaboratorGrant | null>;
     byConversation: (conversationId: string) => Promise<CollaboratorGrant | null>;
@@ -14777,6 +14835,32 @@ export class RuntimeBridge {
           "外部协作者对话不支持该本机或控制操作。",
         );
     }
+    if (actor.principalId.startsWith("shmem_")) {
+      const member =
+        (await this.sharedMemberResolver?.byPrincipal(actor.principalId)) ?? null;
+      if (!member || member.status !== "active")
+        throw new DomainError("forbidden", "共享成员访问已暂停或已撤销。");
+      this.cachedSharedMemberNames.set(
+        member.memberPrincipalId,
+        member.displayName,
+      );
+      if (discussionId(input) !== member.dialogueConversationId)
+        throw new DomainError("forbidden", "共享成员只能发送到自己的专属对话。");
+      if (
+        input.directories?.length ||
+        input.localFile ||
+        input.executionFiles?.length ||
+        input.browser ||
+        input.application?.id === "morphz.collaborators" ||
+        newConversation ||
+        initialEvaluation ||
+        "permissionMode" in input
+      )
+        throw new DomainError(
+          "forbidden",
+          "共享成员对话不支持该本机或控制操作。",
+        );
+    }
     if (initialEvaluation) {
       if (
         this.teamIdentity ||
@@ -15560,16 +15644,37 @@ export class RuntimeBridge {
     if (collab) {
       this.cachedCollaboratorNames.set(collab.principalId, collab.name);
     }
+    const sharedMember = bindingEntry?.conversationId
+      ? await this.sharedMemberResolver?.byConversation(
+          bindingEntry.conversationId,
+        )
+      : null;
+    if (sharedMember) {
+      this.cachedSharedMemberNames.set(
+        sharedMember.memberPrincipalId,
+        sharedMember.displayName,
+      );
+    }
+    // CRITICAL PRODUCT INVARIANT: Shared members ALWAYS share the exact same
+    // unified Agent Context (mw-context-${namespace}) as the Owner — ZERO
+    // cognitive isolation, while their Session stays strictly private.
+    const ownerSharedProjectId = sharedMember
+      ? await this.sharedMemberResolver?.ownerSharedContextProjectId(
+          sharedMember.ownerPrincipalId,
+        )
+      : null;
     const contextId = bindingEntry?.contextId
       ? bindingEntry.contextId
-      : collab
-        ? collab.contextSharing === "isolated"
-          ? this.contextId(
-              bindingEntry!.conversationId ?? bindingEntry!.projectId,
-              true,
-            )
-          : this.contextId(bindingEntry!.projectId)
-        : this.contextId(bindingEntry!.projectId);
+      : sharedMember
+        ? this.contextId(ownerSharedProjectId ?? bindingEntry!.projectId, false)
+        : collab
+          ? collab.contextSharing === "isolated"
+            ? this.contextId(
+                bindingEntry!.conversationId ?? bindingEntry!.projectId,
+                true,
+              )
+            : this.contextId(bindingEntry!.projectId)
+          : this.contextId(bindingEntry!.projectId);
     const resolvedTitleMap = bindingEntry
       ? await this.resolveSessionTitlesMap([
           {
@@ -15718,6 +15823,27 @@ export class RuntimeBridge {
           )
             throw error;
         }
+      }
+    }
+    // CRITICAL PRIVACY INVARIANT: Shared member sessions bind ONLY the member's
+    // own principal — NEVER the Owner — so symmetric 1v1 chat privacy holds in Runtime too.
+    if (sharedMember && this.usesTrustedGateway) {
+      try {
+        await this.request(
+          `/api/sessions/${id}/principal`,
+          "POST",
+          undefined,
+          {
+            principalId: sharedMember.memberPrincipalId,
+            actantId: sharedMember.memberPrincipalId,
+          },
+        );
+      } catch (error) {
+        if (
+          !(error instanceof UpstreamError) ||
+          ![404, 405].includes(error.status)
+        )
+          throw error;
       }
     }
     if (binding.permissionInitializationRequired) {

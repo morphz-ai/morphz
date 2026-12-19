@@ -87,7 +87,7 @@ impl Workspace {
         // SHA-256 hex digests enter SQL; no user input or raw namespace.
         let hash = |s: &str| format!("{:x}", Sha256::digest(s.as_bytes()));
         let tag = &hash(ns)[..16];
-        let owner = format!("morphz:owner:{tag}");
+        let owner = crate::config::personal_workspace_owner_principal_id(ns);
         let service = format!("morphz:service:{tag}");
         let old_owner = format!("mw-{}", hash(&format!("{ns}:local-owner")));
         let old_service = format!("mw-{}", hash(&format!("{ns}:morphz-service")));

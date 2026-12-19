@@ -67,7 +67,16 @@ export function buildMorphzThemeCssVariables(
   snapshot: MorphzHostThemeSnapshot,
 ): Record<string, string> {
   const isDark =
-    snapshot.resolvedScheme === "dark" || snapshot.appearance === "dark";
+    snapshot.resolvedScheme === "dark"
+      ? true
+      : snapshot.resolvedScheme === "light"
+        ? false
+        : snapshot.appearance === "dark"
+          ? true
+          : snapshot.appearance === "light"
+            ? false
+            : typeof matchMedia === "function" &&
+              matchMedia("(prefers-color-scheme: dark)").matches;
   const accent = ACCENT_PALETTE[snapshot.accent] ?? ACCENT_PALETTE.cyan;
   const reducedMotion = snapshot.motion === "reduced";
   const highContrast = snapshot.nativeContrast === true;
@@ -104,6 +113,7 @@ export function buildMorphzThemeCssVariables(
     "--motion-reveal": reducedMotion ? "0ms" : "220ms",
     "--morphz-bg": isDark ? "#111318" : "#ffffff",
     "--morphz-surface": isDark ? "#181b22" : "#f7f8fa",
+    "--morphz-surface-raised": isDark ? "#1f242d" : "#ffffff",
     "--morphz-border": highContrast
       ? isDark
         ? "rgba(255, 255, 255, 0.34)"
@@ -112,10 +122,14 @@ export function buildMorphzThemeCssVariables(
         ? "rgba(255, 255, 255, 0.1)"
         : "rgba(15, 23, 42, 0.1)",
     "--morphz-ink": isDark ? "#f4f6f9" : "#0f172a",
+    "--morphz-ink-muted": isDark ? "#9aa4b2" : "#64748b",
     "--morphz-muted": isDark ? "#9aa4b2" : "#64748b",
     "--morphz-accent": accent.primary,
     "--morphz-accent-ring": accent.ring,
     "--morphz-accent-muted": accent.muted,
+    "--morphz-danger": isDark ? "#f87171" : "#dc2626",
+    "--morphz-success": isDark ? "#34d399" : "#059669",
+    "--morphz-warning": isDark ? "#fbbf24" : "#d97706",
   };
 }
 

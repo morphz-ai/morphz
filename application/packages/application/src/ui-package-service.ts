@@ -12,7 +12,7 @@ import {
 } from "../../managed-artifact-store/src/store.js";
 import type { S3ByteLocation } from "../../managed-artifact-store/src/s3-bytes.js";
 import type { S3Client } from "@aws-sdk/client-s3";
-import { parseCognitiveAppDefinition } from "../../cognitive-app-sdk/src/protocol.js";
+import { parseAnyCognitiveAppDefinition } from "../../cognitive-app-sdk/src/protocol.js";
 import { canonicalJsonBytes } from "../../cognitive-app-sdk/src/domain-wire.js";
 import { parseCognitiveAppDocumentResourceRequest } from "../../core/src/cognitive-app-document-resource.js";
 import { createCognitiveDocumentBootstrapFromBytes } from "./cognitive-document-bootstrap.js";
@@ -303,10 +303,10 @@ export class UiPackageService {
       !/^[A-Za-z0-9_-]{1,100}$/.test(commandId)
     )
       throw new DomainError("invalid", "认知应用安装操作标识无效。");
-    const definition = parseCognitiveAppDefinition(
+    const definition = parseAnyCognitiveAppDefinition(
       JSON.parse(
         new TextDecoder().decode(
-          canonicalJsonBytes(parseCognitiveAppDefinition(input.definition)),
+          canonicalJsonBytes(parseAnyCognitiveAppDefinition(input.definition)),
         ),
       ),
     );

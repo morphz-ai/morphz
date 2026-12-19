@@ -1,4 +1,9 @@
 import {
+  appPrivateStoreApplicationRoutes,
+  cognitiveAppSdkApplicationRoutes,
+  sharingApplicationRoutes,
+} from "./sharing.js";
+import {
   ApplicationRequestError,
   runtimeNavigationRequestSchema,
   cognitiveAppApplicationRoute,
@@ -1640,8 +1645,18 @@ export class HttpApplicationClient {
         path = "/api/platform/cognition/mutate";
         post(params);
         break;
-      default:
+      default: {
+        const extraRoute =
+          (appPrivateStoreApplicationRoutes as Record<string, { path: string }>)[method] ??
+          (cognitiveAppSdkApplicationRoutes as Record<string, { path: string }>)[method] ??
+          (sharingApplicationRoutes as Record<string, { path: string }>)[method];
+        if (extraRoute) {
+          path = extraRoute.path;
+          post(params);
+          break;
+        }
         throw new Error("不支持这个应用操作。");
+      }
     }
     if (options.identityGeneration) {
       headers[applicationTokenHeader] = options.identityGeneration;

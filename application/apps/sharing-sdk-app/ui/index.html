@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>共享</title>
+    <link rel="stylesheet" href="./app.css" />
+  </head>
+  <body>
+    <main id="app" class="sharing-shell">
+      <header class="sharing-header">
+        <div>
+          <h1>共享</h1>
+          <p class="subtitle">邀请亲友共用同一个智能体。彼此可共享记忆，但无法查看对方的私聊记录、资料文档与认知图谱。</p>
+        </div>
+        <div class="header-actions">
+          <button id="btnRefresh" class="btn btn-secondary" type="button">刷新</button>
+          <button id="btnInvite" class="btn btn-primary" type="button">邀请成员</button>
+        </div>
+      </header>
+
+      <section id="summaryBar" class="summary-bar" aria-label="共享概览"></section>
+      <div id="noticeBar" class="notice-bar" role="status" hidden></div>
+
+      <section id="memberList" class="member-list" aria-label="共享成员"></section>
+    </main>
+
+    <!-- 邀请成员弹窗 -->
+    <div id="inviteModal" class="modal-backdrop" hidden>
+      <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="inviteTitle">
+        <div class="modal-head">
+          <h2 id="inviteTitle">邀请成员</h2>
+          <button id="btnCloseInvite" class="icon-btn" type="button" aria-label="关闭">×</button>
+        </div>
+
+        <div id="inviteStepForm" class="modal-body">
+          <div class="field">
+            <label for="inviteModeSelect">邀请对象</label>
+            <select id="inviteModeSelect">
+              <option value="__new__">新建共享成员</option>
+            </select>
+          </div>
+
+          <div id="newMemberFields">
+            <div class="field">
+              <label for="inputDisplayName">称呼</label>
+              <input id="inputDisplayName" type="text" maxlength="120" placeholder="例如：林悦、妈妈" />
+            </div>
+            <div class="field">
+              <label for="inputRelationship">关系标签</label>
+              <input id="inputRelationship" type="text" maxlength="60" placeholder="可选，例如：家人、朋友" />
+            </div>
+          </div>
+
+          <div class="field">
+            <label>接入方式</label>
+            <div class="radio-group">
+              <label class="radio-card">
+                <input type="radio" name="channelKind" value="wechat" checked />
+                <div>
+                  <strong>微信扫码</strong>
+                  <span>为对方接入独立的微信通道，不影响你自己的微信</span>
+                </div>
+              </label>
+              <label class="radio-card">
+                <input type="radio" name="channelKind" value="bot" />
+                <div>
+                  <strong>机器人邀请码</strong>
+                  <span>通过已接入的飞书、钉钉、企业微信、Telegram 或 Discord 绑定</span>
+                </div>
+              </label>
+            </div>
+          </div>
+
+          <div id="botPickerField" class="field" hidden>
+            <label for="selectBotAccount">选择机器人</label>
+            <select id="selectBotAccount"></select>
+            <p id="botEmptyHint" class="field-hint" hidden>当前还没有可用的机器人通道，请先在对话的消息通道里接入机器人。</p>
+          </div>
+
+          <div class="modal-foot">
+            <button id="btnCancelInvite" class="btn btn-secondary" type="button">取消</button>
+            <button id="btnSubmitInvite" class="btn btn-primary" type="button">继续</button>
+          </div>
+        </div>
+
+        <div id="inviteStepWechat" class="modal-body" hidden>
+          <div class="qr-panel">
+            <p id="wechatStatusText" class="qr-status">正在生成专属二维码…</p>
+            <div id="wechatQrBox" class="qr-box"></div>
+            <p class="field-hint">请让受邀人使用自己的微信扫描上方二维码。绑定后对方可直接与智能体对话。</p>
+          </div>
+          <div class="modal-foot">
+            <button id="btnCancelWechat" class="btn btn-secondary" type="button">取消扫码</button>
+            <button id="btnRetryWechat" class="btn btn-primary" type="button" hidden>重新生成</button>
+          </div>
+        </div>
+
+        <div id="inviteStepCode" class="modal-body" hidden>
+          <div class="code-panel">
+            <p class="field-hint">让对方私聊对应机器人并发送下方 6 位数字即可接入，24 小时内有效且仅可使用一次。</p>
+            <div id="generatedCodeText" class="invite-code">------</div>
+            <p id="generatedCodeExpire" class="field-hint"></p>
+            <div class="modal-foot">
+              <button id="btnCopyCode" class="btn btn-secondary" type="button">复制指引</button>
+              <button id="btnDoneCode" class="btn btn-primary" type="button">完成</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 成员详情抽屉 -->
+    <div id="detailDrawer" class="drawer-backdrop" hidden>
+      <div class="drawer-card" role="dialog" aria-modal="true" aria-labelledby="detailTitle">
+        <div class="modal-head">
+          <h2 id="detailTitle">成员设置</h2>
+          <button id="btnCloseDetail" class="icon-btn" type="button" aria-label="关闭">×</button>
+        </div>
+        <div id="detailBody" class="modal-body"></div>
+      </div>
+    </div>
+
+    <!-- 撤销确认弹窗 -->
+    <div id="revokeModal" class="modal-backdrop" hidden>
+      <div class="modal-card modal-sm" role="dialog" aria-modal="true" aria-labelledby="revokeTitle">
+        <div class="modal-head">
+          <h2 id="revokeTitle">撤销共享访问</h2>
+          <button id="btnCloseRevoke" class="icon-btn" type="button" aria-label="关闭">×</button>
+        </div>
+        <div class="modal-body">
+          <p id="revokeDesc" class="field-hint"></p>
+          <div class="modal-foot">
+            <button id="btnCancelRevoke" class="btn btn-secondary" type="button">取消</button>
+            <button id="btnConfirmRevoke" class="btn btn-danger" type="button">确认撤销</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <script src="./app.js"></script>
+  </body>
+</html>

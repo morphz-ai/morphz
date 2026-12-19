@@ -610,7 +610,7 @@ test("Platform Schema v25->v28 migration, EXPLAIN QUERY PLAN, private store, tru
       const ver = inspectDb
         .prepare("SELECT version, schema_sha256 FROM platform_schema_version")
         .get() as { version: number; schema_sha256: string };
-      assert.equal(ver.version, 28);
+      assert.equal(ver.version, 29);
       assert.equal(ver.schema_sha256, schemaHash(platformSchemaSql));
 
       const tables = inspectDb

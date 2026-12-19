@@ -37,6 +37,7 @@ import {
   type InputAttachment,
   type Workspace,
 } from "../../core/src/model.js";
+import { extractSharedInviteCode } from "../../core/src/sharing.js";
 import type { PlatformStore } from "../../platform/src/store.js";
 import {
   GatewayHttpError,
@@ -153,6 +154,8 @@ type ActiveLoginEntry = {
   ownerAccess: AccessContext;
   channel: ChannelKind;
   mode: ChannelLoginMode;
+  purpose: "owner" | "shared_invitee";
+  memberId?: string;
   snapshot: ChannelLoginSnapshot;
   finalizing?: Promise<void>;
   accountId?: string;
@@ -172,6 +175,7 @@ type StreamThrottleEntry = {
   lastLen: number;
   latestText: string;
   account: ChannelAccountView;
+  targetPeerId: string | null;
   rootId: string;
   replyToMessageId: string | null;
   timer: ReturnType<typeof setTimeout> | null;
@@ -190,6 +194,7 @@ export type ChannelRouterOptions = {
   humanIsCurrent: (access: AccessContext) => boolean | Promise<boolean>;
   retryDelaysMs?: readonly number[];
   receiptTimeoutMs?: number;
+  onSharingChanged?: (ownerPrincipalId: string, reason: string) => void;
   onError?: (error: unknown, context?: string) => void;
 };
 
@@ -554,6 +559,85 @@ export class ChannelRouter {
     return this.enrichClaimCode(updated);
   }
 
+  async startSharedInviteeWechatLogin(
+    access: AccessContext,
+    memberId: string,
+    assertActive: () => void = () => {},
+  ): Promise<ChannelLoginSnapshot> {
+    return this.options.human.withSession(access, assertActive, async () => {
+      const member = await this.options.platform.getSharedMemberInternal(
+        this.options.tenantId,
+        memberId,
+      );
+      if (!member || member.ownerPrincipalId !== access.principalId || member.status === "revoked") {
+        throw new DomainError("not_found", "未找到有效的共享成员。");
+      }
+      this.stayRunning = true;
+      await this.ensureGatewayAndEvents();
+      const rawSnap = await this.options.supervisor.startLogin({
+        channel: "wechat",
+        mode: "qr",
+      });
+      const earlyRaw = this.earlyLoginSnapshots.get(rawSnap.login_id);
+      this.earlyLoginSnapshots.delete(rawSnap.login_id);
+      const chosenRaw =
+        earlyRaw && rawSnap.status === "starting" ? earlyRaw : rawSnap;
+      const snapshot = this.mapGatewayLoginSnapshot(chosenRaw);
+      while (this.activeLogins.size >= MAX_ACTIVE_LOGINS) {
+        const oldestKey = this.activeLogins.keys().next().value;
+        if (!oldestKey) break;
+        this.activeLogins.delete(oldestKey);
+      }
+      const entry: ActiveLoginEntry = {
+        loginId: snapshot.loginId,
+        ownerPrincipalId: access.principalId,
+        ownerAccess: { ...access },
+        channel: "wechat",
+        mode: "qr",
+        purpose: "shared_invitee",
+        memberId,
+        snapshot,
+        createdAt: Date.now(),
+      };
+      this.activeLogins.set(snapshot.loginId, entry);
+      if (chosenRaw.status === "confirmed") {
+        await this.finalizeConfirmedLogin(entry, chosenRaw);
+      }
+      return entry.snapshot;
+    });
+  }
+
+  getSharedInviteeLoginSnapshot(
+    ownerPrincipalId: string,
+    loginId: string,
+  ): { memberId: string; snapshot: ChannelLoginSnapshot } | null {
+    const entry = this.activeLogins.get(loginId);
+    if (
+      !entry ||
+      entry.ownerPrincipalId !== ownerPrincipalId ||
+      entry.purpose !== "shared_invitee" ||
+      !entry.memberId
+    ) {
+      return null;
+    }
+    return { memberId: entry.memberId, snapshot: entry.snapshot };
+  }
+
+  async stopSharedAccounts(
+    accounts: ReadonlyArray<{
+      accountId: string;
+      channel: ChannelKind;
+      externalAccountId: string;
+    }>,
+  ): Promise<void> {
+    for (const acc of accounts) {
+      this.disposeRuntimeListener(acc.accountId);
+      await this.options.supervisor
+        .stopAccount(acc.channel, acc.externalAccountId)
+        .catch(() => {});
+    }
+  }
+
   async startLogin(
     access: AccessContext,
     raw: unknown,
@@ -584,6 +668,7 @@ export class ChannelRouter {
         ownerAccess: { ...access },
         channel: req.channel,
         mode: req.mode,
+        purpose: "owner",
         snapshot,
         createdAt: Date.now(),
       };
@@ -1096,11 +1181,21 @@ export class ChannelRouter {
   }
 
   private belongsToSession(
-    account: ChannelAccountView,
+    account: ChannelAccountView & { accountRole?: "owner" | "shared_invitee" },
     delivery: ChannelDeliveryView,
   ) {
+    if (delivery.accountId !== account.accountId) return false;
+    if (account.accountRole === "shared_invitee") {
+      return (
+        delivery.peerId === account.ownerPeerId &&
+        delivery.runtimeSessionId ===
+          this.options.runtime.channelSessionId(
+            account.projectId,
+            account.conversationId,
+          )
+      );
+    }
     return (
-      delivery.accountId === account.accountId &&
       delivery.peerId === account.ownerPeerId &&
       delivery.runtimeSessionId ===
         this.options.runtime.channelSessionId(
@@ -1200,6 +1295,65 @@ export class ChannelRouter {
       if (!(await this.options.humanIsCurrent(entry.ownerAccess))) {
         throw new DomainError("forbidden", "登录用户身份已失效。");
       }
+
+      if (entry.purpose === "shared_invitee" && entry.memberId) {
+        const peerId = confirmed.owner_peer_id ?? confirmed.external_account_id;
+        const bound =
+          await this.options.platform.bindSharedInviteeWechatAccountInternal({
+            tenantId: this.options.tenantId,
+            ownerPrincipalId: entry.ownerPrincipalId,
+            memberId: entry.memberId,
+            externalAccountId: confirmed.external_account_id,
+            peerId,
+            peerName: confirmed.display_name ?? null,
+            credentialRef: confirmed.credential_file,
+          });
+        await this.stopSharedAccounts(bound.stoppedAccounts);
+        entry.accountId = bound.account.accountId;
+        entry.snapshot = {
+          ...entry.snapshot,
+          status: "confirmed",
+          accountId: bound.account.accountId,
+          conversationId: bound.account.conversationId,
+          projectId: bound.account.projectId,
+          ownerPeerId: peerId,
+        };
+        this.stayRunning = true;
+        try {
+          await this.options.supervisor.startAccount(
+            bound.account.channel,
+            bound.account.externalAccountId,
+          );
+        } catch (err) {
+          await this.handleStatusUpdate(
+            bound.account.channel,
+            bound.account.externalAccountId,
+            "error",
+            err instanceof Error ? err.message : "启动受邀人微信通道失败",
+          );
+        }
+        await this.attachRuntimeOutboundListener(bound.account, {
+          conversationId: bound.member.dialogueConversationId,
+          projectId: bound.member.dialogueProjectId,
+          targetPeerId: peerId,
+          listenerAccess: {
+            principalId: bound.member.memberPrincipalId,
+            actantId: bound.member.memberPrincipalId,
+          },
+          memberId: bound.member.memberId,
+        });
+        this.options.onSharingChanged?.(
+          entry.ownerPrincipalId,
+          `wechat_bound:${bound.member.memberId}`,
+        );
+        this.broadcastToOwner(
+          entry.ownerPrincipalId,
+          { type: "login_update", snapshot: entry.snapshot },
+          entry.loginId,
+        );
+        return;
+      }
+
       const runtimePrincipalId = this.options.runtime.usesTrustedGateway
         ? this.options.runtime.principalId(entry.ownerAccess.principalId)
         : entry.ownerAccess.principalId;
@@ -1406,7 +1560,7 @@ export class ChannelRouter {
     }
 
     // Step A: Owner claim handling when waiting for first 6-digit claim DM.
-    if (!account.ownerPeerId) {
+    if (account.accountRole === "owner" && !account.ownerPeerId) {
       if (msg.chat_kind !== "dm") {
         this.diagnostics.ignoredUnclaimed += 1;
         return;
@@ -1474,25 +1628,235 @@ export class ChannelRouter {
       return;
     }
 
-    // Step B: V1 strict isolation — reject groups and non-owner peers before DB delivery or Runtime.
+    // Step B: Route shared invitees (dedicated WeChat or claimed Bot peer) vs Owner.
     if (!account.allowGroups && msg.chat_kind !== "dm") {
       this.diagnostics.ignoredGroupV1 += 1;
       return;
     }
-    if (!account.allowExternalPeers && msg.peer_id !== account.ownerPeerId) {
-      this.diagnostics.ignoredNonOwner += 1;
-      return;
+
+    let routeProjectId = account.projectId;
+    let routeConversationId = account.conversationId;
+    let routeAccess: AccessContext = ownerAccess;
+    let routeMemberId: string | null = null;
+    let isSharedMemberRoute = false;
+
+    if (account.accountRole === "shared_invitee") {
+      isSharedMemberRoute = true;
+      if (!account.boundMemberId || msg.chat_kind !== "dm") {
+        this.diagnostics.ignoredNonOwner += 1;
+        return;
+      }
+      const member = await this.options.platform.getSharedMemberInternal(
+        this.options.tenantId,
+        account.boundMemberId,
+      );
+      if (!member || member.status !== "active") {
+        this.diagnostics.ignoredNonOwner += 1;
+        await this.options.supervisor
+          .deliverOutbound({
+            delivery_id: `shblk_${randomUUID().slice(0, 12)}`,
+            channel: account.channel,
+            external_account_id: account.externalAccountId,
+            peer_id: msg.peer_id,
+            chat_kind: "dm",
+            mode: "proactive_text",
+            text:
+              member?.status === "paused"
+                ? "你的共享访问已暂时停用，请联系主人恢复。"
+                : "当前共享访问已失效。",
+            ...(msg.reply_turn_id
+              ? { reply_to_message_id: msg.reply_turn_id }
+              : {}),
+          })
+          .catch(() => {});
+        return;
+      }
+      const quota =
+        await this.options.platform.checkAndConsumeSharedQuotaInternal({
+          tenantId: this.options.tenantId,
+          memberId: member.memberId,
+          consume: true,
+        });
+      if (!quota.allowed) {
+        await this.options.supervisor
+          .deliverOutbound({
+            delivery_id: `shqta_${randomUUID().slice(0, 12)}`,
+            channel: account.channel,
+            external_account_id: account.externalAccountId,
+            peer_id: msg.peer_id,
+            chat_kind: "dm",
+            mode: "proactive_text",
+            text:
+              quota.reason === "daily_limit"
+                ? "今日使用次数已达上限，请明天再试。"
+                : quota.reason === "monthly_limit"
+                  ? "本月使用次数已达上限，请联系主人调整。"
+                  : "当前共享访问暂不可用。",
+            ...(msg.reply_turn_id
+              ? { reply_to_message_id: msg.reply_turn_id }
+              : {}),
+          })
+          .catch(() => {});
+        return;
+      }
+      routeProjectId = member.dialogueProjectId;
+      routeConversationId = member.dialogueConversationId;
+      routeAccess = {
+        principalId: member.memberPrincipalId,
+        actantId: member.memberPrincipalId,
+      };
+      routeMemberId = member.memberId;
+    } else if (msg.peer_id !== account.ownerPeerId) {
+      // Check if this non-owner peer is a claimed shared member on a shared Bot.
+      const existingBinding =
+        msg.chat_kind === "dm"
+          ? await this.options.platform.findChannelPeerBindingInternal(
+              this.options.tenantId,
+              account.accountId,
+              msg.peer_id,
+            )
+          : null;
+      if (existingBinding) {
+        if (existingBinding.state !== "active") {
+          this.diagnostics.ignoredNonOwner += 1;
+          return;
+        }
+        const member =
+          await this.options.platform.findSharedMemberByConversationInternal(
+            this.options.tenantId,
+            existingBinding.conversationId,
+          );
+        if (!member || member.status !== "active") {
+          this.diagnostics.ignoredNonOwner += 1;
+          await this.options.supervisor
+            .deliverOutbound({
+              delivery_id: `shblk_${randomUUID().slice(0, 12)}`,
+              channel: account.channel,
+              external_account_id: account.externalAccountId,
+              peer_id: msg.peer_id,
+              chat_kind: "dm",
+              mode: "proactive_text",
+              text:
+                member?.status === "paused"
+                  ? "你的共享访问已暂时停用，请联系主人恢复。"
+                  : "当前共享访问已失效。",
+              ...(msg.reply_turn_id
+                ? { reply_to_message_id: msg.reply_turn_id }
+                : {}),
+            })
+            .catch(() => {});
+          return;
+        }
+        const quota =
+          await this.options.platform.checkAndConsumeSharedQuotaInternal({
+            tenantId: this.options.tenantId,
+            memberId: member.memberId,
+            consume: true,
+          });
+        if (!quota.allowed) {
+          await this.options.supervisor
+            .deliverOutbound({
+              delivery_id: `shqta_${randomUUID().slice(0, 12)}`,
+              channel: account.channel,
+              external_account_id: account.externalAccountId,
+              peer_id: msg.peer_id,
+              chat_kind: "dm",
+              mode: "proactive_text",
+              text:
+                quota.reason === "daily_limit"
+                  ? "今日使用次数已达上限，请明天再试。"
+                  : quota.reason === "monthly_limit"
+                    ? "本月使用次数已达上限，请联系主人调整。"
+                    : "当前共享访问暂不可用。",
+              ...(msg.reply_turn_id
+                ? { reply_to_message_id: msg.reply_turn_id }
+                : {}),
+            })
+            .catch(() => {});
+          return;
+        }
+        isSharedMemberRoute = true;
+        routeProjectId = member.dialogueProjectId;
+        routeConversationId = member.dialogueConversationId;
+        routeAccess = {
+          principalId: member.memberPrincipalId,
+          actantId: member.memberPrincipalId,
+        };
+        routeMemberId = member.memberId;
+      } else {
+        // Attempt 6-digit shared invitation code redemption for DM senders.
+        const inviteCode =
+          msg.chat_kind === "dm" ? extractSharedInviteCode(msg.text) : null;
+        if (inviteCode) {
+          const claimed =
+            await this.options.platform.claimSharedInvitationByCodeInternal({
+              tenantId: this.options.tenantId,
+              accountId: account.accountId,
+              channel: account.channel,
+              externalAccountId: account.externalAccountId,
+              peerId: msg.peer_id,
+              peerName: msg.peer_name ?? null,
+              claimCode: inviteCode,
+            });
+          if (claimed) {
+            await this.attachRuntimeOutboundListener(account, {
+              conversationId: claimed.member.dialogueConversationId,
+              projectId: claimed.member.dialogueProjectId,
+              targetPeerId: msg.peer_id,
+              listenerAccess: {
+                principalId: claimed.member.memberPrincipalId,
+                actantId: claimed.member.memberPrincipalId,
+              },
+              memberId: claimed.member.memberId,
+            });
+            this.options.onSharingChanged?.(
+              account.ownerPrincipalId,
+              `invite_claimed:${claimed.member.memberId}`,
+            );
+            await this.options.supervisor
+              .deliverOutbound({
+                delivery_id: `shack_${randomUUID().slice(0, 12)}`,
+                channel: account.channel,
+                external_account_id: account.externalAccountId,
+                peer_id: msg.peer_id,
+                chat_kind: "dm",
+                mode: "proactive_text",
+                text: "已成功接入共享智能体，现在可以直接向我发消息了。",
+                ...(msg.reply_turn_id
+                  ? { reply_to_message_id: msg.reply_turn_id }
+                  : {}),
+              })
+              .catch(() => {});
+            return;
+          }
+        }
+        if (!account.allowExternalPeers) {
+          this.diagnostics.ignoredNonOwner += 1;
+          return;
+        }
+      }
     }
 
     // Step C: Ensure background Runtime listener is attached before submitting input.
-    await this.attachRuntimeOutboundListener(account);
+    await this.attachRuntimeOutboundListener(
+      account,
+      isSharedMemberRoute
+        ? {
+            conversationId: routeConversationId,
+            projectId: routeProjectId,
+            targetPeerId: msg.peer_id,
+            listenerAccess: routeAccess,
+            memberId: routeMemberId ?? undefined,
+          }
+        : undefined,
+    );
 
     // Step D: Inbound idempotency check in Platform ledger.
     const inbound = await this.options.platform.recordInboundChannelDelivery(
       this.options.tenantId,
       {
         accountId: account.accountId,
-        conversationId: account.conversationId,
+        conversationId: routeConversationId,
         peerId: msg.peer_id,
         externalMessageId: msg.external_message_id ?? null,
         replyToMessageId: msg.reply_turn_id || null,
@@ -1576,10 +1940,12 @@ export class ChannelRouter {
         .catch(() => {});
     }
 
-    // Step G: Submit input into the account's dedicated named conversation in Runtime.
+    // Step G: Submit input into the account's or shared member's dedicated conversation in Runtime.
     // Only a verified, bound owner DM may use this Desktop's explicit setting.
     // No permission field is accepted from the gateway or the message itself.
     const ownerDM =
+      !isSharedMemberRoute &&
+      account.accountRole === "owner" &&
       account.channel === "wechat" &&
       msg.chat_kind === "dm" &&
       msg.peer_id === account.ownerPeerId &&
@@ -1595,15 +1961,15 @@ export class ChannelRouter {
     const inputId = `chin_${randomUUID().replace(/-/g, "")}`;
     const inputRecord: Workspace["inputs"][number] = {
       id: inputId,
-      projectId: account.projectId,
-      conversationId: account.conversationId,
+      projectId: routeProjectId,
+      conversationId: routeConversationId,
       artifactId: null,
       artifactRevision: null,
       selection: "",
       body,
       ...(attachments.length ? { attachments } : {}),
       ...(approval?.success ? { permissionMode: approval.data } : {}),
-      author: ownerAccess,
+      author: routeAccess,
       targetActantId: morphzAgentAccess.actantId,
       status: "recorded",
       channelOrigin: {
@@ -1615,8 +1981,8 @@ export class ChannelRouter {
     };
 
     const sessionId = this.options.runtime.channelSessionId(
-      account.projectId,
-      account.conversationId,
+      routeProjectId,
+      routeConversationId,
     );
     this.inputReplyMeta.set(inputId, {
       replyToMessageId: msg.external_message_id ?? null,
@@ -1635,17 +2001,31 @@ export class ChannelRouter {
       inputId,
     );
 
-    await this.options.runtime.as(ownerAccess, () =>
+    await this.options.runtime.as(routeAccess, () =>
       this.options.runtime.enqueuePlatformInput(inputRecord),
     );
   }
 
   private async attachRuntimeOutboundListener(
-    account: ChannelAccountView & { ownerPrincipalId: string },
+    account: ChannelAccountView & {
+      ownerPrincipalId: string;
+      accountRole?: "owner" | "shared_invitee";
+      boundMemberId?: string | null;
+    },
+    target?: {
+      conversationId: string;
+      projectId: string;
+      targetPeerId: string;
+      listenerAccess: AccessContext;
+      memberId?: string;
+    },
   ): Promise<void> {
     if (this.stopped || account.status === "paused") return;
-    if (this.runtimeListeners.has(account.accountId)) return;
-    const inflight = this.attachingListeners.get(account.accountId);
+    const convId = target?.conversationId ?? account.conversationId;
+    const projId = target?.projectId ?? account.projectId;
+    const listenerKey = `${account.accountId}:${convId}`;
+    if (this.runtimeListeners.has(listenerKey)) return;
+    const inflight = this.attachingListeners.get(listenerKey);
     if (inflight) return inflight;
 
     const promise = (async () => {
@@ -1655,10 +2035,9 @@ export class ChannelRouter {
       if (!ownerAccess || !(await this.options.humanIsCurrent(ownerAccess))) {
         return;
       }
-      const sessionId = this.options.runtime.channelSessionId(
-        account.projectId,
-        account.conversationId,
-      );
+      const listenerAccess = target?.listenerAccess ?? ownerAccess;
+      const isSharedListener = Boolean(target?.memberId);
+      const sessionId = this.options.runtime.channelSessionId(projId, convId);
       const latestSeq =
         await this.options.platform.getLatestOutboundSequenceInternal(
           this.options.tenantId,
@@ -1670,11 +2049,11 @@ export class ChannelRouter {
         {
           accountId: account.accountId,
           channel: account.channel,
-          projectId: account.projectId,
-          conversationId: account.conversationId,
+          projectId: projId,
+          conversationId: convId,
           ...(latestSeq !== null ? { initialCursor: latestSeq } : {}),
         },
-        ownerAccess,
+        listenerAccess,
         {
           onStreamDelta: STREAMING_CHANNELS.has(account.channel)
             ? (delta) => {
@@ -1688,23 +2067,37 @@ export class ChannelRouter {
                   delta.rootId,
                   delta.text,
                   meta?.replyTurnId ?? null,
+                  target?.targetPeerId ?? null,
                 );
               }
             : undefined,
           onFinalOutput: async (output) => {
             if (this.stopped) return;
             await this.finishStreamThrottle(account.accountId, output.rootId);
-            const liveAccount =
-              await this.options.platform.findActiveChannelAccountByConversationInternal(
-                this.options.tenantId,
-                account.conversationId,
-              );
+            const liveAccount = isSharedListener
+              ? await this.findAccountByIdInternal(account.accountId)
+              : await this.options.platform.findActiveChannelAccountByConversationInternal(
+                  this.options.tenantId,
+                  account.conversationId,
+                );
+            const targetPeerId =
+              target?.targetPeerId ?? liveAccount?.ownerPeerId ?? null;
             if (
               !liveAccount ||
               liveAccount.accountId !== account.accountId ||
-              !liveAccount.ownerPeerId ||
-              !this.canAutoSend(liveAccount, output.origin)
+              !targetPeerId ||
+              liveAccount.status === "paused" ||
+              !liveAccount.autoReply
             ) {
+              return;
+            }
+            if (target?.memberId) {
+              const member = await this.options.platform.getSharedMemberInternal(
+                this.options.tenantId,
+                target.memberId,
+              );
+              if (!member || member.status !== "active") return;
+            } else if (!this.canAutoSend(liveAccount, output.origin)) {
               return;
             }
             let replyToMessageId: string | null = null;
@@ -1733,7 +2126,7 @@ export class ChannelRouter {
                   runtimeInputId: output.inputId,
                   runtimeEventSeq: output.sequence,
                   origin: output.origin,
-                  peerId: liveAccount.ownerPeerId,
+                  peerId: targetPeerId,
                   deliveryMode: mode,
                   replyToMessageId,
                 },
@@ -1745,7 +2138,7 @@ export class ChannelRouter {
             await this.dispatchOutboundToGateway(
               liveAccount,
               reserved.deliveryId,
-              liveAccount.ownerPeerId,
+              targetPeerId,
               mode,
               output.text,
               replyToMessageId,
@@ -1755,7 +2148,7 @@ export class ChannelRouter {
             );
           },
           onApprovalRequired: async (approval) => {
-            if (this.stopped) return;
+            if (this.stopped || isSharedListener) return;
             const dedupKey = `${account.accountId}:${approval.eventId}`;
             if (this.approvalNotifiedKeys.has(dedupKey)) return;
             const liveAccount =
@@ -1804,7 +2197,7 @@ export class ChannelRouter {
         (error) =>
           this.options.onError?.(
             error,
-            `observeChannelSession:${account.accountId}`,
+            `observeChannelSession:${listenerKey}`,
           ),
       );
 
@@ -1812,22 +2205,28 @@ export class ChannelRouter {
         dispose();
         return;
       }
-      this.runtimeListeners.set(account.accountId, dispose);
+      this.runtimeListeners.set(listenerKey, dispose);
     })().finally(() => {
-      this.attachingListeners.delete(account.accountId);
+      this.attachingListeners.delete(listenerKey);
     });
 
-    this.attachingListeners.set(account.accountId, promise);
+    this.attachingListeners.set(listenerKey, promise);
     return promise;
   }
 
   private disposeRuntimeListener(accountId: string) {
-    const dispose = this.runtimeListeners.get(accountId);
-    if (dispose) {
+    const exact = this.runtimeListeners.get(accountId);
+    if (exact) {
       this.runtimeListeners.delete(accountId);
-      dispose();
+      exact();
     }
     const prefix = `${accountId}:`;
+    for (const [key, dispose] of this.runtimeListeners) {
+      if (key.startsWith(prefix)) {
+        this.runtimeListeners.delete(key);
+        dispose();
+      }
+    }
     for (const [key, entry] of this.streamThrottles) {
       if (key.startsWith(prefix)) {
         if (entry.timer) clearTimeout(entry.timer);
@@ -1863,6 +2262,7 @@ export class ChannelRouter {
     rootId: string,
     text: string,
     replyToMessageId: string | null,
+    targetPeerId: string | null = null,
   ) {
     const key = `${account.accountId}:${rootId}`;
     if (this.completedStreamRoots.has(key)) return;
@@ -1881,6 +2281,7 @@ export class ChannelRouter {
         lastLen: 0,
         latestText: text,
         account,
+        targetPeerId,
         rootId,
         replyToMessageId,
         timer: null,
@@ -1890,6 +2291,7 @@ export class ChannelRouter {
     }
     entry.latestText = text;
     entry.account = account;
+    entry.targetPeerId = targetPeerId;
     entry.replyToMessageId = replyToMessageId;
 
     const flush = () => {
@@ -1905,13 +2307,16 @@ export class ChannelRouter {
       const accountSnapshot = cur.account;
       const rootIdSnapshot = cur.rootId;
       const replyToSnapshot = cur.replyToMessageId;
+      const peerSnapshot = cur.targetPeerId;
       cur.inFlight = cur.inFlight
         .catch(() => {})
         .then(async () => {
           const live = await this.findAccountByIdInternal(
             accountSnapshot.accountId,
           );
-          if (!live?.ownerPeerId || !this.canAutoSend(live, cur.origin)) return;
+          const peerId = peerSnapshot ?? live?.ownerPeerId ?? null;
+          if (!live || !peerId || live.status === "paused" || !live.autoReply) return;
+          if (!peerSnapshot && !this.canAutoSend(live, cur.origin)) return;
           const access = this.options.resolveOwnerAccess(live.ownerPrincipalId);
           if (
             !access ||
@@ -1924,7 +2329,7 @@ export class ChannelRouter {
             delivery_id: `prog_${randomUUID().slice(0, 12)}`,
             channel: accountSnapshot.channel,
             external_account_id: accountSnapshot.externalAccountId,
-            peer_id: live.ownerPeerId,
+            peer_id: peerId,
             chat_kind: "dm",
             mode: "progress_chunk",
             text: chunkText,

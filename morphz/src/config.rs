@@ -1826,6 +1826,13 @@ pub struct ResolvedConfig {
     pub warnings: Vec<String>,
 }
 
+pub(crate) fn personal_workspace_owner_principal_id(namespace: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(namespace.as_bytes());
+    let hex = format!("{digest:x}");
+    format!("morphz:owner:{}", &hex[..16])
+}
+
 impl ResolvedConfig {
     pub fn enable_personal_workspace(&mut self, namespace: &str) -> Result<(), String> {
         if self.config.server.identity.mode != ServerIdentityMode::TrustedGateway

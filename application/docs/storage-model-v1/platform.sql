@@ -824,6 +824,8 @@ CREATE TABLE channel_accounts (
   credential_ref TEXT NOT NULL,
   owner_identity_id TEXT,
   owner_peer_id TEXT,
+  account_role TEXT NOT NULL DEFAULT 'owner' CHECK (account_role IN ('owner','shared_invitee')),
+  bound_member_id TEXT,
   claim_code_hash TEXT CHECK (claim_code_hash IS NULL OR length(claim_code_hash) = 64),
   claim_expires_at TEXT,
   status TEXT NOT NULL CHECK (status IN ('connecting','online','reconnecting','paused','auth_expired','error','stopped')),
@@ -1177,3 +1179,75 @@ CREATE INDEX idx_cognitive_app_transport_configs_mode
 CREATE INDEX receipts_by_object_origin ON command_receipts(tenant_id, result_ref, committed_at, command_id)
   WHERE runtime_input_id IS NOT NULL AND operation IN ('create-task','create-project','create-project-for-content','record-content');
 -- END object-origin-v27
+
+-- BEGIN shared-agent-v29
+CREATE INDEX channel_accounts_by_role_member
+  ON channel_accounts(tenant_id, owner_principal_id, account_role, bound_member_id, account_id)
+  WHERE deleted_at IS NULL;
+
+CREATE TABLE shared_members (
+  tenant_id TEXT NOT NULL,
+  member_id TEXT NOT NULL,
+  owner_principal_id TEXT NOT NULL,
+  member_principal_id TEXT NOT NULL,
+  runtime_principal_id TEXT NOT NULL,
+  dialogue_project_id TEXT NOT NULL,
+  dialogue_conversation_id TEXT NOT NULL,
+  display_name TEXT NOT NULL CHECK (length(display_name) BETWEEN 1 AND 120),
+  relationship_label TEXT CHECK (relationship_label IS NULL OR length(relationship_label) BETWEEN 1 AND 60),
+  status TEXT NOT NULL CHECK (status IN ('active','paused','revoked')),
+  permissions_json TEXT NOT NULL CHECK (length(permissions_json) BETWEEN 2 AND 16384),
+  quota_json TEXT CHECK (quota_json IS NULL OR length(quota_json) BETWEEN 2 AND 4096),
+  revision BIGINT NOT NULL CHECK (revision > 0),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  revoked_at TEXT,
+  PRIMARY KEY (tenant_id, member_id),
+  UNIQUE (tenant_id, member_principal_id),
+  UNIQUE (tenant_id, runtime_principal_id),
+  UNIQUE (tenant_id, dialogue_conversation_id),
+  FOREIGN KEY (tenant_id) REFERENCES tenants(tenant_id),
+  FOREIGN KEY (tenant_id, dialogue_project_id) REFERENCES projects(tenant_id, project_id),
+  FOREIGN KEY (tenant_id, dialogue_conversation_id) REFERENCES conversations(tenant_id, conversation_id)
+);
+CREATE INDEX shared_members_by_owner
+  ON shared_members(tenant_id, owner_principal_id, status, updated_at DESC, member_id DESC);
+
+CREATE TABLE shared_invitations (
+  tenant_id TEXT NOT NULL,
+  invitation_id TEXT NOT NULL,
+  owner_principal_id TEXT NOT NULL,
+  member_id TEXT NOT NULL,
+  channel TEXT NOT NULL CHECK (channel IN ('wechat','wecom','feishu','dingtalk','telegram','discord','any')),
+  account_id TEXT,
+  code_hash TEXT NOT NULL CHECK (length(code_hash) = 64),
+  code_hint TEXT NOT NULL CHECK (length(code_hint) BETWEEN 1 AND 16),
+  status TEXT NOT NULL CHECK (status IN ('pending','claimed','expired','revoked')),
+  expires_at TEXT NOT NULL,
+  claimed_at TEXT,
+  claimed_peer_id TEXT,
+  claimed_account_id TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (tenant_id, invitation_id),
+  FOREIGN KEY (tenant_id) REFERENCES tenants(tenant_id),
+  FOREIGN KEY (tenant_id, member_id) REFERENCES shared_members(tenant_id, member_id)
+);
+CREATE INDEX shared_invitations_by_member
+  ON shared_invitations(tenant_id, owner_principal_id, member_id, created_at DESC, invitation_id DESC);
+CREATE INDEX shared_invitations_pending_hash
+  ON shared_invitations(tenant_id, code_hash)
+  WHERE status = 'pending';
+
+CREATE TABLE shared_quota_usage (
+  tenant_id TEXT NOT NULL,
+  member_id TEXT NOT NULL,
+  period_key TEXT NOT NULL CHECK (length(period_key) BETWEEN 1 AND 32),
+  message_count BIGINT NOT NULL DEFAULT 0 CHECK (message_count >= 0),
+  input_tokens BIGINT NOT NULL DEFAULT 0 CHECK (input_tokens >= 0),
+  output_tokens BIGINT NOT NULL DEFAULT 0 CHECK (output_tokens >= 0),
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (tenant_id, member_id, period_key),
+  FOREIGN KEY (tenant_id, member_id) REFERENCES shared_members(tenant_id, member_id)
+);
+-- END shared-agent-v29

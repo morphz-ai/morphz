@@ -1,3 +1,23 @@
+import { renderSVG } from "uqr";
+import { deriveFamilyPrincipalId } from "./runtime-principal.js";
+
+function toQrSvgDataUrl(qrUrl?: string | null): string | undefined {
+  if (!qrUrl) return undefined;
+  if (qrUrl.startsWith("data:image/")) return qrUrl;
+  try {
+    const svg = renderSVG(qrUrl, { ecc: "M", border: 4 });
+    return `data:image/svg+xml;base64,${Buffer.from(svg, "utf8").toString("base64")}`;
+  } catch {
+    return undefined;
+  }
+}
+import { inlinePackageHtmlAssets } from "./package-html-inliner.js";
+import {
+  sharedInvitationChannelSchema,
+  sharedMemberPermissionsSchema,
+  sharedMemberQuotaSchema,
+  sharedMemberStatusSchema,
+} from "../../core/src/sharing.js";
 import { RoutineService } from "./routine-service.js";
 import { sourceRequestSchema, moreReferencesSchema } from "../../core/src/object-reference.js";
 import {
@@ -6,6 +26,7 @@ import {
   type ChannelAccountView,
   type ChannelCatalogEntry,
   type ChannelDeliveryView,
+  type ChannelKind,
   type ChannelLiveEvent,
   type ChannelLoginSnapshot,
 } from "../../core/src/channels.js";
@@ -58,8 +79,6 @@ import {
   applicationManifestSchema,
 } from "../../../packages/core/src/applications.js";
 import {
-  cognitiveAppFormat,
-  parseCognitiveAppDefinition,
   parseCognitiveAppManifestV1,
 } from "../../cognitive-app-sdk/src/protocol.js";
 import { OAuthSessionManager } from "./cognitive-app-oauth-session.js";
@@ -431,6 +450,22 @@ export type ApplicationOptions = {
       externalAccountId: string;
       deleted: boolean;
     }>;
+    startSharedInviteeWechatLogin?(
+      access: AccessContext,
+      memberId: string,
+      assertActive: () => void,
+    ): Promise<ChannelLoginSnapshot>;
+    getSharedInviteeLoginSnapshot?(
+      ownerPrincipalId: string,
+      loginId: string,
+    ): { memberId: string; snapshot: ChannelLoginSnapshot } | null;
+    stopSharedAccounts?(
+      accounts: ReadonlyArray<{
+        accountId: string;
+        channel: ChannelKind;
+        externalAccountId: string;
+      }>,
+    ): Promise<void>;
     claimManual(
       access: AccessContext,
       raw: unknown,
@@ -5056,63 +5091,77 @@ export class ApplicationSession {
     return this.withPlatformPrivateStore(async (platform, actor) => {
       let registeredInUiPackages = false;
       const cognitiveDomain = this.options.cognitiveApps;
-      if (cognitiveDomain && entryAsset) {
-        try {
-          const legacyCandidate = parseCognitiveAppDefinition({
-            format: cognitiveAppFormat,
-            protocol: parsedManifest.protocol,
-            id: parsedManifest.id,
-            version: parsedManifest.version,
-            title: parsedManifest.title,
-            description: parsedManifest.description,
-            icon: parsedManifest.icon,
-            ...(parsedManifest.iconImage
-              ? { iconImage: parsedManifest.iconImage }
-              : {}),
-            harness: parsedManifest.harness,
-            ui: parsedManifest.ui
-              ? {
-                  packageVersion: parsedManifest.ui.packageVersion,
-                  sha256: entryAsset.sha256,
-                }
-              : null,
-            operations: parsedManifest.operations.map((op) => ({
-              id: op.id,
-              title: op.title,
-              description: op.description,
-              effect: op.effect,
-              scope: op.scope === "workspace" ? "project" : op.scope,
-              inputSchema: op.inputSchema,
-              outputSchema: op.outputSchema,
-              ...(op.compose ? { compose: op.compose } : {}),
-            })),
-          });
-          const sandboxManifest = applicationManifestSchema.parse({
-            format: "morphz-app/v1",
-            id: parsedManifest.id,
-            version: parsedManifest.version,
-            title: parsedManifest.title,
-            description: parsedManifest.description,
-            icon: parsedManifest.icon,
-            ...(parsedManifest.iconImage
-              ? { iconImage: parsedManifest.iconImage }
-              : {}),
-            permissions: [],
-            harness: parsedManifest.harness,
-            ui: {
-              type: "sandbox",
-              html: entryAsset.buffer.toString("utf8"),
-            },
-          });
-          await cognitiveDomain.service.install(actor, {
-            definition: legacyCandidate,
-            manifest: sandboxManifest,
-            commandId: randomUUID(),
-          });
-          registeredInUiPackages = true;
-        } catch {
-          // Extended v1.1 manifests remain recorded in SDK private package store + trust policies.
+      const isSandboxOnly =
+        parsedManifest.runtimeMode === "sandbox-only" ||
+        (!parsedManifest.runtimeMode &&
+          parsedManifest.operations.length === 0 &&
+          Boolean(entryAsset));
+      const inlinedHtml = entryAsset
+        ? inlinePackageHtmlAssets(
+            entryAsset.path,
+            entryAsset.buffer.toString("utf8"),
+            verifiedAssets,
+          )
+        : null;
+      const inlinedBytes = inlinedHtml ? Buffer.from(inlinedHtml, "utf8") : null;
+      const inlinedSha256 = inlinedBytes
+        ? createHash("sha256").update(inlinedBytes).digest("hex")
+        : null;
+      const hasComposeOp = parsedManifest.operations.some(
+        (op) => op.compose !== undefined,
+      );
+
+      if (cognitiveDomain && entryAsset && inlinedHtml && inlinedBytes && inlinedSha256) {
+        if (inlinedBytes.byteLength > 1_000_000) {
+          throw new DomainError(
+            "invalid",
+            "内联后的应用界面体积超过 1 MB 上限，请精简资源后重试。",
+          );
         }
+        const nativeV11Definition = parseCognitiveAppManifestV1({
+          ...parsedManifest,
+          ...(isSandboxOnly ? { runtimeMode: "sandbox-only" } : {}),
+          ui: parsedManifest.ui
+            ? {
+                ...parsedManifest.ui,
+                packageVersion: parsedManifest.version,
+                sha256: inlinedSha256,
+              }
+            : {
+                packageVersion: parsedManifest.version,
+                sha256: inlinedSha256,
+              },
+        });
+        const sandboxManifest = applicationManifestSchema.parse({
+          format: "morphz-app/v1",
+          id: parsedManifest.id,
+          version: parsedManifest.version,
+          title: parsedManifest.title,
+          description: parsedManifest.description,
+          icon: parsedManifest.icon,
+          ...(parsedManifest.iconImage
+            ? { iconImage: parsedManifest.iconImage }
+            : {}),
+          permissions: hasComposeOp ? ["input.compose"] : [],
+          harness: parsedManifest.harness,
+          ui: {
+            type: "sandbox",
+            html: inlinedHtml,
+          },
+        });
+        await cognitiveDomain.service.install(actor, {
+          definition: nativeV11Definition,
+          manifest: sandboxManifest,
+          commandId: randomUUID(),
+        });
+        registeredInUiPackages = true;
+      }
+
+      if (registeredInUiPackages && isSandboxOnly) {
+        await platform.ensureSandboxCognitiveConnection(actor, {
+          appId: parsedManifest.id,
+          version: parsedManifest.version,
+        });
       }
 
       if (registeredInUiPackages) {
@@ -5137,11 +5186,14 @@ export class ApplicationSession {
         appId: parsedManifest.id,
         scopeKey: "__host_package__",
         storeKey: "installed",
+        allowHostReserved: true,
         valueJson: JSON.stringify({
           appId: parsedManifest.id,
           version: parsedManifest.version,
           title: parsedManifest.title,
           trustTier: parsedManifest.trustTier,
+          runtimeMode: isSandboxOnly ? "sandbox-only" : parsedManifest.runtimeMode ?? "remote-https",
+          capabilities: parsedManifest.capabilities,
           assetCount: verifiedAssets.length,
           installedAt: new Date().toISOString(),
         }),
@@ -5159,6 +5211,8 @@ export class ApplicationSession {
         version: parsedManifest.version,
         title: parsedManifest.title,
         trustTier: policy.trustTier,
+        runtimeMode: isSandboxOnly ? "sandbox-only" : parsedManifest.runtimeMode ?? "remote-https",
+        capabilities: parsedManifest.capabilities,
         assetCount: verifiedAssets.length,
         registeredInCatalog: registeredInUiPackages,
       };
@@ -5192,6 +5246,7 @@ export class ApplicationSession {
         appId: req.appId,
         scopeKey: "__host_oauth__",
         storeKey: "connection",
+        allowHostReserved: true,
         valueJson: JSON.stringify(summary),
       });
       return summary;
@@ -5204,6 +5259,7 @@ export class ApplicationSession {
         appId: req.appId,
         scopeKey: "__host_oauth__",
         storeKey: "connection",
+        allowHostReserved: true,
       });
       if (!entry) return { connected: false as const };
       try {
@@ -8066,6 +8122,267 @@ export class ApplicationSession {
     );
   }
 
+  private assertSharingOwner() {
+    this.active();
+    const isTeam = Boolean(this.options.runtime?.isTeamWorkspace);
+    if (!isTeam && this.access.principalId !== localAccess.principalId) {
+      throw new DomainError("forbidden", "只有工作区主人可以管理共享成员。");
+    }
+    if (this.access.principalId.startsWith("collab_") || this.access.principalId.startsWith("shmem_")) {
+      throw new DomainError("forbidden", "只有工作区主人可以管理共享成员。");
+    }
+  }
+
+  async sharingMembersList(raw: unknown) {
+    this.assertSharingOwner();
+    const schema = z
+      .object({
+        status: sharedMemberStatusSchema.optional(),
+        limit: z.number().int().min(1).max(50).optional(),
+        after: z
+          .object({ updatedAt: z.string().min(1), memberId: z.string().min(1) })
+          .strict()
+          .optional(),
+      })
+      .strict();
+    const req = schema.parse(raw ?? {});
+    return this.withPlatformPrivateStore((platform, actor) =>
+      platform.listSharedMembers(actor, req),
+    );
+  }
+
+  async sharingMembersCreate(raw: unknown) {
+    this.assertSharingOwner();
+    const schema = z
+      .object({
+        displayName: z.string().min(1).max(120),
+        relationshipLabel: z.string().max(60).nullable().optional(),
+        permissions: sharedMemberPermissionsSchema.partial().optional(),
+        quota: sharedMemberQuotaSchema.nullable().optional(),
+      })
+      .strict();
+    const req = schema.parse(raw);
+    return this.withPlatformPrivateStore((platform, actor) =>
+      platform.createSharedMember(actor, {
+        ...req,
+        deriveRuntimePrincipalId: (memberPrincipalId) =>
+          this.options.runtime?.usesTrustedGateway
+            ? this.options.runtime.principalId(memberPrincipalId)
+            : deriveFamilyPrincipalId("local", memberPrincipalId),
+      }),
+    );
+  }
+
+  async sharingMembersUpdate(raw: unknown) {
+    this.assertSharingOwner();
+    const schema = z
+      .object({
+        memberId: z.string().min(1).max(128),
+        displayName: z.string().min(1).max(120).optional(),
+        relationshipLabel: z.string().max(60).nullable().optional(),
+        permissions: sharedMemberPermissionsSchema.partial().optional(),
+        quota: sharedMemberQuotaSchema.nullable().optional(),
+        expectedRevision: z.number().int().min(1).optional(),
+      })
+      .strict();
+    const req = schema.parse(raw);
+    return this.withPlatformPrivateStore((platform, actor) =>
+      platform.updateSharedMember(actor, req),
+    );
+  }
+
+  async sharingMembersPause(raw: unknown) {
+    this.assertSharingOwner();
+    const req = z.object({ memberId: z.string().min(1).max(128) }).strict().parse(raw);
+    return this.withPlatformPrivateStore(async (platform, actor) => {
+      const result = await platform.setSharedMemberStatus(actor, {
+        memberId: req.memberId,
+        status: "paused",
+      });
+      return result.member;
+    });
+  }
+
+  async sharingMembersResume(raw: unknown) {
+    this.assertSharingOwner();
+    const req = z.object({ memberId: z.string().min(1).max(128) }).strict().parse(raw);
+    return this.withPlatformPrivateStore(async (platform, actor) => {
+      const result = await platform.setSharedMemberStatus(actor, {
+        memberId: req.memberId,
+        status: "active",
+      });
+      return result.member;
+    });
+  }
+
+  async sharingMembersRevoke(raw: unknown) {
+    this.assertSharingOwner();
+    const req = z.object({ memberId: z.string().min(1).max(128) }).strict().parse(raw);
+    return this.withPlatformPrivateStore(async (platform, actor) => {
+      const result = await platform.setSharedMemberStatus(actor, {
+        memberId: req.memberId,
+        status: "revoked",
+      });
+      if (result.stoppedAccounts.length && this.options.channels?.stopSharedAccounts) {
+        await this.options.channels.stopSharedAccounts(result.stoppedAccounts);
+      }
+      return result.member;
+    });
+  }
+
+  async sharingInvitationsList(raw: unknown) {
+    this.assertSharingOwner();
+    const req = z
+      .object({
+        memberId: z.string().min(1).max(128).optional(),
+        limit: z.number().int().min(1).max(50).optional(),
+      })
+      .strict()
+      .parse(raw ?? {});
+    return this.withPlatformPrivateStore(async (platform, actor) => ({
+      invitations: await platform.listSharedInvitations(actor, req),
+    }));
+  }
+
+  async sharingInvitationsCreate(raw: unknown) {
+    this.assertSharingOwner();
+    const req = z
+      .object({
+        memberId: z.string().min(1).max(128),
+        channel: sharedInvitationChannelSchema,
+        accountId: z.string().min(1).max(128).nullable().optional(),
+        ttlMinutes: z.number().int().min(10).max(7 * 24 * 60).optional(),
+      })
+      .strict()
+      .parse(raw);
+    return this.withPlatformPrivateStore((platform, actor) =>
+      platform.createSharedInvitation(actor, req),
+    );
+  }
+
+  async sharingInvitationsRevoke(raw: unknown) {
+    this.assertSharingOwner();
+    const req = z
+      .object({ invitationId: z.string().min(1).max(128) })
+      .strict()
+      .parse(raw);
+    return this.withPlatformPrivateStore((platform, actor) =>
+      platform.revokeSharedInvitation(actor, req),
+    );
+  }
+
+  async sharingChannelsAvailable(_raw: unknown) {
+    this.assertSharingOwner();
+    return this.withPlatformPrivateStore(async (platform, actor) => ({
+      channels: await platform.listAvailableSharedChannels(actor),
+    }));
+  }
+
+  async sharingChannelsWechatStart(raw: unknown) {
+    this.assertSharingOwner();
+    const req = z
+      .object({ memberId: z.string().min(1).max(128) })
+      .strict()
+      .parse(raw);
+    if (!this.options.channels?.startSharedInviteeWechatLogin)
+      throw new ApplicationUnavailable("消息通道服务尚未启用。");
+    const snap = await this.options.channels.startSharedInviteeWechatLogin(
+      this.access,
+      req.memberId,
+      () => this.active(),
+    );
+    const qrSvgDataUrl = toQrSvgDataUrl(snap.qrUrl);
+    return {
+      loginId: snap.loginId,
+      memberId: req.memberId,
+      status: snap.status,
+      qrUrl: snap.qrUrl ?? null,
+      ...(qrSvgDataUrl ? { qrSvgDataUrl } : {}),
+      expiresInSecs: snap.expiresInSecs ?? null,
+      message: snap.message ?? null,
+    };
+  }
+
+  async sharingChannelsWechatGet(raw: unknown) {
+    this.assertSharingOwner();
+    const req = z
+      .object({ loginId: z.string().min(1).max(128) })
+      .strict()
+      .parse(raw);
+    if (!this.options.channels?.getSharedInviteeLoginSnapshot)
+      throw new ApplicationUnavailable("消息通道服务尚未启用。");
+    const info = this.options.channels.getSharedInviteeLoginSnapshot(
+      this.access.principalId,
+      req.loginId,
+    );
+    if (!info) throw new DomainError("not_found", "未找到该扫码登录会话。");
+    const qrSvgDataUrl = toQrSvgDataUrl(info.snapshot.qrUrl);
+    return {
+      loginId: info.snapshot.loginId,
+      memberId: info.memberId,
+      status: info.snapshot.status,
+      qrUrl: info.snapshot.qrUrl ?? null,
+      ...(qrSvgDataUrl ? { qrSvgDataUrl } : {}),
+      expiresInSecs: info.snapshot.expiresInSecs ?? null,
+      message: info.snapshot.message ?? null,
+    };
+  }
+
+  async sharingChannelsWechatCancel(raw: unknown) {
+    this.assertSharingOwner();
+    const req = z
+      .object({ loginId: z.string().min(1).max(128) })
+      .strict()
+      .parse(raw);
+    if (!this.options.channels)
+      throw new ApplicationUnavailable("消息通道服务尚未启用。");
+    return this.options.channels.cancelLogin(
+      this.access,
+      { loginId: req.loginId },
+      () => this.active(),
+    );
+  }
+
+  async sharingChannelsUnbind(raw: unknown) {
+    this.assertSharingOwner();
+    const req = z
+      .object({
+        memberId: z.string().min(1).max(128),
+        bindingId: z.string().min(1).max(128),
+      })
+      .strict()
+      .parse(raw);
+    return this.withPlatformPrivateStore(async (platform, actor) => {
+      const result = await platform.unbindSharedMemberChannel(actor, req);
+      if (result.stoppedAccounts.length && this.options.channels?.stopSharedAccounts) {
+        await this.options.channels.stopSharedAccounts(result.stoppedAccounts);
+      }
+      return { unbound: true };
+    });
+  }
+
+  async sharingUsageSummary(_raw: unknown) {
+    this.assertSharingOwner();
+    return this.withPlatformPrivateStore(async (platform, actor) => {
+      const page = await platform.listSharedMembers(actor, { limit: 50 });
+      const activeMembers = page.members.filter((m) => m.status === "active").length;
+      const totalChannels = page.members.reduce(
+        (sum, m) => sum + m.channels.filter((c) => c.state === "active").length,
+        0,
+      );
+      const todayMessages = page.members.reduce(
+        (sum, m) => sum + m.usage.dailyMessages,
+        0,
+      );
+      return {
+        totalMembers: page.members.length,
+        activeMembers,
+        totalChannels,
+        todayMessages,
+      };
+    });
+  }
+
   async claimChannelAccountManual(raw: unknown) {
     this.active();
     if (!this.options.channels)
@@ -8596,6 +8913,36 @@ export function invokeApplication(
       return session.cognitiveAppSdkOAuthComplete(params);
     case "cognitive-app-sdk.oauth.status":
       return session.cognitiveAppSdkOAuthStatus(params);
+    case "sharing.members.list":
+      return session.sharingMembersList(params);
+    case "sharing.members.create":
+      return session.sharingMembersCreate(params);
+    case "sharing.members.update":
+      return session.sharingMembersUpdate(params);
+    case "sharing.members.pause":
+      return session.sharingMembersPause(params);
+    case "sharing.members.resume":
+      return session.sharingMembersResume(params);
+    case "sharing.members.revoke":
+      return session.sharingMembersRevoke(params);
+    case "sharing.invitations.list":
+      return session.sharingInvitationsList(params);
+    case "sharing.invitations.create":
+      return session.sharingInvitationsCreate(params);
+    case "sharing.invitations.revoke":
+      return session.sharingInvitationsRevoke(params);
+    case "sharing.channels.available":
+      return session.sharingChannelsAvailable(params);
+    case "sharing.channels.wechat.start":
+      return session.sharingChannelsWechatStart(params);
+    case "sharing.channels.wechat.get":
+      return session.sharingChannelsWechatGet(params);
+    case "sharing.channels.wechat.cancel":
+      return session.sharingChannelsWechatCancel(params);
+    case "sharing.channels.unbind":
+      return session.sharingChannelsUnbind(params);
+    case "sharing.usage.summary":
+      return session.sharingUsageSummary(params);
     case "models":
       return session.models();
     case "model-settings.read":

@@ -48,6 +48,9 @@ export function deriveRuntimePrincipalId(
   if (platformPrincipalId.startsWith("collab_")) {
     return deriveCollaboratorPrincipalId(namespace, platformPrincipalId);
   }
+  if (platformPrincipalId.startsWith("shmem_")) {
+    return deriveFamilyPrincipalId(namespace, platformPrincipalId);
+  }
   const digest = sha256Hex(`${namespace}:member:${platformPrincipalId}`).slice(
     0,
     32,

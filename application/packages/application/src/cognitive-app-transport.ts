@@ -366,6 +366,12 @@ export type CognitiveAppTransportLease = {
     payload: unknown,
     signal?: AbortSignal,
   ): Promise<JsonValue>;
+  postLocal?(
+    dispatch: (path: CognitiveAppPath, payload: unknown, signal: AbortSignal) => Promise<JsonValue>,
+    path: CognitiveAppPath,
+    payload: unknown,
+    signal?: AbortSignal,
+  ): Promise<JsonValue>;
   release(): void;
 };
 const issuedLeases = new WeakSet<object>();
@@ -508,6 +514,41 @@ export class CognitiveAppTransport {
           // but its retained permit prevents a stream of timed-out DNS jobs.
           if (dnsPending && dnsWork) void dnsWork.then(releaseCount);
           else releaseCount();
+        }
+      },
+      postLocal: async (
+        dispatch: (
+          path: CognitiveAppPath,
+          payload: unknown,
+          signal: AbortSignal,
+        ) => Promise<JsonValue>,
+        path: CognitiveAppPath,
+        payload: unknown,
+        signal?: AbortSignal,
+      ): Promise<JsonValue> => {
+        if (state !== "ready") fail("lease-used");
+        state = "running";
+        const controller = new AbortController();
+        let timedOut = false;
+        const timer = setTimeout(() => {
+          timedOut = true;
+          controller.abort();
+        }, this.deadlineMs);
+        const cancel = () => controller.abort();
+        signal?.addEventListener("abort", cancel, { once: true });
+        try {
+          if (signal?.aborted) fail("cancelled");
+          return await dispatch(path, payload, controller.signal);
+        } catch (error) {
+          if (controller.signal.aborted)
+            fail(timedOut ? "timeout" : "cancelled");
+          if (error instanceof CognitiveAppTransportError) throw error;
+          fail("network");
+        } finally {
+          clearTimeout(timer);
+          signal?.removeEventListener("abort", cancel);
+          state = "finished";
+          releaseCount();
         }
       },
     });

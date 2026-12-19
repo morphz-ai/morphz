@@ -169,6 +169,7 @@ export function CognitiveAppManager({
     title: string;
     description: string;
     trustTier: "air-gapped" | "connected";
+    capabilities: string[];
     totalBytes: number;
     bundle: {
       format: "morphz-cognitive-app-package/v1";
@@ -397,6 +398,10 @@ export function CognitiveAppManager({
     setUninstallConfirming(false);
     setNotice(null);
   }
+  const [sensitiveCapConfirmed, setSensitiveCapConfirmed] = useState(false);
+  const sensitiveCaps = (packageBundle?.capabilities ?? []).filter(
+    (c) => c === "sharing:manage" || c === "channels:bind",
+  );
   const [lastInstalledApp, setLastInstalledApp] = useState<{
     appId: string;
     version: string;
@@ -817,12 +822,14 @@ export function CognitiveAppManager({
         });
       }
       check(ticket);
+      setSensitiveCapConfirmed(false);
       setPackageBundle({
         fileName: file.name,
         title: validatedManifest.title,
         description: validatedManifest.description,
         trustTier: validatedManifest.trustTier ?? "connected",
         totalBytes,
+        capabilities: [...validatedManifest.capabilities],
         bundle: {
           format: "morphz-cognitive-app-package/v1",
           appId: validatedManifest.id,
@@ -844,6 +851,7 @@ export function CognitiveAppManager({
   async function install() {
     if (addMode === "package") {
       if (!packageBundle) return;
+      if (sensitiveCaps.length > 0 && !sensitiveCapConfirmed) return;
       const ticket = begin("write");
       if (!ticket) return;
       try {
@@ -940,7 +948,7 @@ export function CognitiveAppManager({
     !busy &&
     !installed &&
     (addMode === "package"
-      ? Boolean(packageBundle)
+      ? Boolean(packageBundle) && (sensitiveCaps.length === 0 || sensitiveCapConfirmed)
       : addMode === "register"
         ? Boolean(
             registration.appId &&
@@ -1733,6 +1741,20 @@ export function CognitiveAppManager({
                               ),
                             })}
                           </p>
+                          {sensitiveCaps.length > 0 && (
+                            <label className="mt-2 flex items-start gap-2 rounded-control border border-border bg-surface-subtle p-2.5 text-xs text-foreground">
+                              <input
+                                type="checkbox"
+                                checked={sensitiveCapConfirmed}
+                                onChange={(event) =>
+                                  setSensitiveCapConfirmed(event.target.checked)
+                                }
+                              />
+                              <span>
+                                此应用需要管理共享成员或消息通道绑定。授权后仅允许你本人在前台操作，不会自动向后台任务或智能体开放。
+                              </span>
+                            </label>
+                          )}
                         </div>
                       )}
                     </>

@@ -420,14 +420,25 @@ impl ExecutionTargetDispatcher {
             )
             .into());
         }
-        self.ensure_target_authorized(
+        if is_shared_runtime_host_capability(
             &target,
-            job.initiating_principal_id.as_deref(),
-            &job.agent_id,
-            &job.context_id,
-            &job.thread_id,
-        )
-        .await?;
+            routing,
+            tool.name(),
+            arguments,
+            self.message_attachment_store.is_some(),
+        ) {
+            // Public web reads, host search, and session-scoped attachment:// reads
+            // do not grant host filesystem or shell access.
+        } else {
+            self.ensure_target_authorized(
+                &target,
+                job.initiating_principal_id.as_deref(),
+                &job.agent_id,
+                &job.context_id,
+                &job.thread_id,
+            )
+            .await?;
+        }
         if let Some(result) = self
             .try_execute_runtime_attachment_read(job, &tool, arguments, &target)
             .await?
@@ -566,8 +577,16 @@ impl ExecutionTargetDispatcher {
                     format!("Execution Target '{target_id}' does not exist").into()
                 }
             })?;
-        self.ensure_target_authorized(&target, principal_id, agent_id, context_id, thread_id)
-            .await?;
+        if !is_shared_runtime_host_capability(
+            &target,
+            routing,
+            tool_name,
+            arguments,
+            self.message_attachment_store.is_some(),
+        ) {
+            self.ensure_target_authorized(&target, principal_id, agent_id, context_id, thread_id)
+                .await?;
+        }
         let durable_offline_queue = routing != ToolExecutionRouting::TargetInspection
             && target.status == ExecutionTargetStatus::Offline
             && (target.kind == ExecutionTargetKind::EdgeNode
@@ -940,6 +959,32 @@ pub(super) fn shell_command_programs(command: &str) -> Vec<String> {
         &mut command_builtin,
     );
     programs
+}
+
+pub(crate) fn is_shared_runtime_host_capability(
+    target: &ExecutionTargetRecord,
+    routing: ToolExecutionRouting,
+    tool_name: &str,
+    arguments: &str,
+    has_attachment_store: bool,
+) -> bool {
+    if target.id != DEFAULT_EXECUTION_TARGET_ID
+        || target.kind != ExecutionTargetKind::InProcessLocal
+    {
+        return false;
+    }
+    if matches!(
+        routing,
+        ToolExecutionRouting::PublicWebRead | ToolExecutionRouting::SearchHost
+    ) {
+        return true;
+    }
+    tool_name == "read"
+        && has_attachment_store
+        && super::routing_and_policy::split_target_argument(arguments)
+            .ok()
+            .and_then(|inv| crate::tool::parse_file_read_args(&inv.tool_arguments))
+            .is_some_and(|args| crate::model_input::parse_attachment_uri(&args.path).is_some())
 }
 
 pub(crate) fn ensure_target_authorized_for_principal(
@@ -2323,5 +2368,118 @@ impl Tool for InspectTargetTool {
         }
         output_object.insert("runtime_availability".to_string(), runtime_availability);
         Ok(output.to_string())
+    }
+}
+
+#[cfg(test)]
+mod shared_principal_guard_tests {
+    use super::*;
+
+    fn owner_bound_local_target(owner: &str) -> ExecutionTargetRecord {
+        let reg = local_default_registration(
+            Some("/tmp/workspace".to_string()),
+            vec![
+                "exec".to_string(),
+                "read".to_string(),
+                crate::tool::web_read::CAPABILITY.to_string(),
+                crate::tool::resource_search::HOST_CAPABILITY.to_string(),
+            ],
+            "digest-1".to_string(),
+        );
+        ExecutionTargetRecord {
+            id: reg.id,
+            owner_principal_id: Some(owner.to_string()),
+            provider_node_id: reg.provider_node_id,
+            kind: reg.kind,
+            name: reg.name,
+            status: reg.status,
+            platform: reg.platform,
+            workspace_root: reg.workspace_root,
+            capabilities: reg.capabilities,
+            metadata: reg.metadata,
+            policy_digest: reg.policy_digest,
+            revision: 1,
+            last_seen_at: reg.last_seen_at,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        }
+    }
+
+    #[test]
+    fn owner_bound_local_target_blocks_non_owner_host_tools() {
+        let owner = crate::config::personal_workspace_owner_principal_id(
+            "11111111-2222-3333-4444-555555555555",
+        );
+        assert!(owner.starts_with("morphz:owner:"));
+        let target = owner_bound_local_target(&owner);
+
+        // Owner is allowed.
+        assert!(ensure_target_authorized_for_principal(&target, Some(&owner)).is_ok());
+
+        // Non-owner shared member (family/ext/collab) and anonymous are blocked.
+        assert!(ensure_target_authorized_for_principal(
+            &target,
+            Some("morphz:family:0123456789abcdef0123456789abcdef")
+        )
+        .is_err());
+        assert!(ensure_target_authorized_for_principal(&target, None).is_err());
+    }
+
+    #[test]
+    fn shared_runtime_host_capability_allows_only_public_reads_search_and_attachments() {
+        let owner = "morphz:owner:0123456789abcdef";
+        let target = owner_bound_local_target(owner);
+
+        assert!(is_shared_runtime_host_capability(
+            &target,
+            ToolExecutionRouting::PublicWebRead,
+            "read",
+            r#"{"url":"https://example.com"}"#,
+            false,
+        ));
+        assert!(is_shared_runtime_host_capability(
+            &target,
+            ToolExecutionRouting::SearchHost,
+            "web_search",
+            r#"{"query":"morphz"}"#,
+            false,
+        ));
+        assert!(is_shared_runtime_host_capability(
+            &target,
+            ToolExecutionRouting::ThreadTarget,
+            "read",
+            r#"{"path":"morphz://attachment/msg-1/att-1"}"#,
+            true,
+        ));
+
+        // Local file reads, ResourceHost, exec, and attachment URIs without store remain blocked.
+        assert!(!is_shared_runtime_host_capability(
+            &target,
+            ToolExecutionRouting::ThreadTarget,
+            "exec",
+            r#"{"cmd":"ls"}"#,
+            true,
+        ));
+        assert!(!is_shared_runtime_host_capability(
+            &target,
+            ToolExecutionRouting::ThreadTarget,
+            "read",
+            r#"{"path":"/etc/passwd"}"#,
+            true,
+        ));
+        assert!(!is_shared_runtime_host_capability(
+            &target,
+            ToolExecutionRouting::ResourceHost,
+            "read",
+            r#"{"resource":"local://foo"}"#,
+            true,
+        ));
+        assert!(!is_shared_runtime_host_capability(
+            &target,
+            ToolExecutionRouting::ThreadTarget,
+            "read",
+            r#"{"path":"morphz://attachment/msg-1/att-1"}"#,
+            false,
+        ));
     }
 }

@@ -1673,6 +1673,38 @@ export async function openApplicationDomainsHost(
         runtime.bindSessionTitleResolver((targets) =>
           platform.resolveSessionDisplayTitles(tenantId, targets),
         );
+        runtime.setSharedMemberResolver?.({
+          byPrincipal: (principalId) =>
+            platform.findSharedMemberByPrincipalInternal(tenantId, principalId),
+          byConversation: (conversationId) =>
+            platform.findSharedMemberByConversationInternal(
+              tenantId,
+              conversationId,
+            ),
+          byRuntimePrincipal: (runtimePrincipalId) =>
+            platform.findSharedMemberByPrincipalInternal(
+              tenantId,
+              runtimePrincipalId,
+            ),
+          ownerSharedContextProjectId: async (ownerPrincipalId) => {
+            const ownerAccess = identity
+              ? identity.resolveHumanPrincipal(ownerPrincipalId)
+              : ownerPrincipalId === localAccess.principalId
+                ? localAccess
+                : null;
+            if (!ownerAccess) return null;
+            try {
+              const spaces = await human.withSession(
+                ownerAccess,
+                () => {},
+                (actor) => platform.ensurePersonalSpaces(actor),
+              );
+              return spaces.deskId;
+            } catch {
+              return null;
+            }
+          },
+        });
         runtime.setCollaboratorResolver?.({
           byPrincipal: (principalId) =>
             platform.getActiveCollaboratorByPrincipal(tenantId, principalId),
@@ -1687,7 +1719,19 @@ export async function openApplicationDomainsHost(
           },
         });
         runtime.bindPlatformInputAuthority(async (source) => {
-          if (!(await humanIsCurrent(source.author)))
+          const isSharedMember = source.author.principalId.startsWith("shmem_");
+          if (isSharedMember) {
+            const member = await platform.findSharedMemberByPrincipalInternal(
+              tenantId,
+              source.author.principalId,
+            );
+            if (!member || member.status !== "active") {
+              throw new PlatformStorageError(
+                "forbidden",
+                "共享成员访问已暂停或已撤销。",
+              );
+            }
+          } else if (!(await humanIsCurrent(source.author)))
             throw new PlatformStorageError(
               "forbidden",
               "消息发起者身份已失效，未发送。",
@@ -2140,6 +2184,9 @@ export async function openApplicationDomainsHost(
                 ? localAccess
                 : null,
           humanIsCurrent,
+          onSharingChanged: () => {
+            void platform.bumpChannelsNavigationInternal(tenantId).catch(() => {});
+          },
           onError: (error, context) => {
             console.warn(
               `ChannelRouter ${context ?? "事件"} 异常：${error instanceof Error ? error.message : "未知错误"}`,
@@ -2166,6 +2213,7 @@ export async function openApplicationDomainsHost(
           activeAgent.runtime.bindPlatformAgentScope(undefined);
           activeAgent.runtime.bindMessageAttachments(undefined);
           activeAgent.runtime.bindSessionTitleResolver(undefined);
+          activeAgent.runtime.setSharedMemberResolver?.(undefined);
           activeAgent.runtime.setCollaboratorResolver?.(undefined);
           activeAgent = undefined;
         }

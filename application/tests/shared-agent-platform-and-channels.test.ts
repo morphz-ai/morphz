@@ -1,0 +1,407 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import test from "node:test";
+import { localAccess, morphzAgentAccess } from "../packages/core/src/model.js";
+import { extractSharedInviteCode } from "../packages/core/src/sharing.js";
+import { deriveFamilyPrincipalId } from "../packages/application/src/runtime-principal.js";
+import { platformSchemaSql } from "../packages/platform/src/schema.js";
+import { PlatformStore, PlatformStorageError } from "../packages/platform/src/store.js";
+import { schemaHash } from "../packages/storage/src/sql.js";
+import { platformV28Hash, platformV28Sql } from "./fixtures/platform-schema-history.js";
+
+const require = createRequire(import.meta.url);
+const { sanitizeStagedWorkspaceSqlite } = require("../apps/desktop/local-agent-uploader.cjs") as {
+  sanitizeStagedWorkspaceSqlite: (path: string, ownerPrincipalId: string) => void;
+};
+
+function makeStoreOptions(tenantId: string) {
+  return {
+    resolveActor: async () => ({
+      tenantId,
+      principalId: localAccess.principalId,
+      actantId: localAccess.actantId,
+      kind: "human" as const,
+      runtimeInputId: null,
+    }),
+    resolveActant: async () => ({
+      principalId: localAccess.principalId,
+      kind: "human" as const,
+    }),
+    resolveProjectAgent: async () => morphzAgentAccess,
+    verifyApplicationObject: async () => true,
+  };
+}
+
+function makeTempDir(prefix: string): string {
+  return mkdtempSync(join(tmpdir(), prefix));
+}
+
+test("Platform SQLite 从 v28 迁移到 v29 保留现有通道并创建共享智能体表", async () => {
+  const dir = makeTempDir("morphz-v29-mig-");
+  const dbPath = join(dir, "platform.sqlite");
+  try {
+    const raw = new DatabaseSync(dbPath);
+    raw.exec("PRAGMA foreign_keys = ON;");
+    raw.exec(
+      "CREATE TABLE platform_schema_version (version INTEGER PRIMARY KEY, schema_sha256 TEXT NOT NULL)",
+    );
+    raw.exec(platformV28Sql);
+    raw
+      .prepare("INSERT INTO platform_schema_version(version, schema_sha256) VALUES(28, ?)")
+      .run(platformV28Hash);
+    raw.prepare("INSERT INTO tenants(tenant_id, created_at) VALUES('t1', '2026-12-01T00:00:00.000Z')").run();
+    raw.close();
+
+    const store = await PlatformStore.sqlite(dbPath, makeStoreOptions("t1"));
+    await store.close();
+
+    const check = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      const ver = check
+        .prepare("SELECT version, schema_sha256 FROM platform_schema_version")
+        .get() as { version: number; schema_sha256: string };
+      assert.equal(ver.version, 29);
+      assert.equal(ver.schema_sha256, schemaHash(platformSchemaSql));
+
+      const tables = check
+        .prepare(
+          "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('shared_members','shared_invitations','shared_quota_usage') ORDER BY name",
+        )
+        .all() as Array<{ name: string }>;
+      assert.deepEqual(
+        tables.map((t) => t.name),
+        ["shared_invitations", "shared_members", "shared_quota_usage"],
+      );
+
+      const channelCols = (
+        check.prepare("PRAGMA table_info(channel_accounts)").all() as Array<{ name: string }>
+      ).map((c) => c.name);
+      assert.ok(channelCols.includes("account_role"));
+      assert.ok(channelCols.includes("bound_member_id"));
+    } finally {
+      check.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("共享成员拥有独立对称隐私 dialogue 空间，Owner 不在成员列表中且通道不串号", async () => {
+  const dir = makeTempDir("morphz-shared-privacy-");
+  const dbPath = join(dir, "platform.sqlite");
+  const ns = "11111111-2222-3333-4444-555555555555";
+  const tenantId = "tenant-test";
+  try {
+    const store = await PlatformStore.sqlite(dbPath, makeStoreOptions(tenantId));
+    await store.provisionTenant(tenantId);
+    const ownerActor = { credential: "owner" };
+    await store.ensurePersonalSpaces(ownerActor);
+
+    // Owner binds their own WeChat account.
+    await store.ensureOwnerBootstrapIdentity(ownerActor, {
+      runtimePrincipalId: `morphz:owner:0123456789abcdef`,
+      providerKind: "local",
+    });
+    const ownerWechat = await store.ensureChannelAccount(ownerActor, {
+      channel: "wechat",
+      externalAccountId: "wx_owner_001",
+      displayName: "我的微信",
+      credentialRef: "cred_owner.json",
+      runtimePrincipalId: "morphz:owner:0123456789abcdef",
+      ownerPeerId: "wx_owner_001",
+    });
+    const ownerBot = await store.ensureChannelAccount(ownerActor, {
+      channel: "feishu",
+      externalAccountId: "fs_bot_001",
+      displayName: "飞书机器人",
+      credentialRef: "cred_bot.json",
+      runtimePrincipalId: "morphz:owner:0123456789abcdef",
+      ownerPeerId: "fs_owner_peer",
+    });
+
+    // Create shared member with default unlimited quota.
+    const member = await store.createSharedMember(ownerActor, {
+      displayName: "林悦",
+      relationshipLabel: "家人",
+      deriveRuntimePrincipalId: (id) => deriveFamilyPrincipalId(ns, id),
+    });
+    assert.equal(member.status, "active");
+    assert.equal(member.quota, null);
+    assert.equal(member.usage.dailyLimit, null);
+    assert.equal(member.usage.monthlyLimit, null);
+
+    // Verify symmetric privacy in SQLite: Owner is NOT in member's dialogue project_members.
+    const internalMember = await store.getSharedMemberInternal(tenantId, member.memberId);
+    assert.ok(internalMember);
+    const check = new DatabaseSync(dbPath, { readOnly: true });
+    const members = check
+      .prepare("SELECT principal_id FROM project_members WHERE tenant_id=? AND project_id=? ORDER BY principal_id")
+      .all(tenantId, internalMember.dialogueProjectId) as Array<{ principal_id: string }>;
+    check.close();
+    assert.deepEqual(
+      members.map((m) => m.principal_id).sort(),
+      [internalMember.memberPrincipalId, morphzAgentAccess.principalId].sort(),
+    );
+
+    // Owner cannot hijack their own WeChat as an invitee account.
+    await assert.rejects(
+      () =>
+        store.bindSharedInviteeWechatAccountInternal({
+          tenantId,
+          ownerPrincipalId: localAccess.principalId,
+          memberId: member.memberId,
+          externalAccountId: "wx_owner_001",
+          peerId: "wx_owner_001",
+          credentialRef: "cred_clash.json",
+        }),
+      (err: unknown) => err instanceof PlatformStorageError && err.code === "conflict",
+    );
+
+    // Bind dedicated invitee WeChat account; owner's listChannelAccounts (default role=owner) excludes it.
+    const bound = await store.bindSharedInviteeWechatAccountInternal({
+      tenantId,
+      ownerPrincipalId: localAccess.principalId,
+      memberId: member.memberId,
+      externalAccountId: "wx_invitee_001",
+      peerId: "wx_invitee_001",
+      peerName: "林悦微信",
+      credentialRef: "cred_invitee.json",
+    });
+    assert.equal(bound.account.accountRole, "shared_invitee");
+    assert.equal(bound.account.boundMemberId, member.memberId);
+    const ownerAccounts = await store.listChannelAccounts(ownerActor, { limit: 20 });
+    assert.deepEqual(
+      ownerAccounts.accounts.map((a) => a.accountId).sort(),
+      [ownerBot.accountId, ownerWechat.accountId].sort(),
+    );
+
+    // Rebinding a new WeChat for the same member stops & replaces the previous one cleanly.
+    const rebound = await store.bindSharedInviteeWechatAccountInternal({
+      tenantId,
+      ownerPrincipalId: localAccess.principalId,
+      memberId: member.memberId,
+      externalAccountId: "wx_invitee_002",
+      peerId: "wx_invitee_002",
+      peerName: "林悦新微信",
+      credentialRef: "cred_invitee_2.json",
+    });
+    assert.equal(rebound.stoppedAccounts.length, 1);
+    assert.equal(rebound.stoppedAccounts[0]!.externalAccountId, "wx_invitee_001");
+
+    // 6-digit Bot invite code creation, extraction, claim, and one-time replay rejection.
+    const createdInv = await store.createSharedInvitation(ownerActor, {
+      memberId: member.memberId,
+      channel: "feishu",
+      accountId: ownerBot.accountId,
+    });
+    assert.match(createdInv.claimCode, /^\d{6}$/);
+    assert.equal(extractSharedInviteCode(createdInv.claimCode), createdInv.claimCode);
+    assert.equal(extractSharedInviteCode(`绑定 ${createdInv.claimCode}`), createdInv.claimCode);
+    assert.equal(extractSharedInviteCode("普通消息 123456"), null);
+
+    const claimed = await store.claimSharedInvitationByCodeInternal({
+      tenantId,
+      accountId: ownerBot.accountId,
+      channel: "feishu",
+      externalAccountId: ownerBot.externalAccountId,
+      peerId: "fs_invitee_peer",
+      peerName: "林悦飞书",
+      claimCode: createdInv.claimCode,
+    });
+    assert.ok(claimed);
+    assert.equal(claimed.member.memberId, member.memberId);
+
+    const replay = await store.claimSharedInvitationByCodeInternal({
+      tenantId,
+      accountId: ownerBot.accountId,
+      channel: "feishu",
+      externalAccountId: ownerBot.externalAccountId,
+      peerId: "fs_other_peer",
+      claimCode: createdInv.claimCode,
+    });
+    assert.equal(replay, null);
+
+    // Optional quota enforcement: unlimited by default, then enforce dailyMessages = 1.
+    const unlimited1 = await store.checkAndConsumeSharedQuotaInternal({
+      tenantId,
+      memberId: member.memberId,
+      now: "2026-12-19T10:00:00.000Z",
+    });
+    assert.equal(unlimited1.allowed, true);
+    assert.equal(unlimited1.dailyMessages, 1);
+
+    await store.updateSharedMember(ownerActor, {
+      memberId: member.memberId,
+      quota: { dailyMessages: 2 },
+    });
+    const allowed2 = await store.checkAndConsumeSharedQuotaInternal({
+      tenantId,
+      memberId: member.memberId,
+      now: "2026-12-19T10:05:00.000Z",
+    });
+    assert.equal(allowed2.allowed, true);
+    const blocked3 = await store.checkAndConsumeSharedQuotaInternal({
+      tenantId,
+      memberId: member.memberId,
+      now: "2026-12-19T10:06:00.000Z",
+    });
+    assert.equal(blocked3.allowed, false);
+    assert.equal(blocked3.reason, "daily_limit");
+
+    // Pause blocks immediately; resume restores; revoke blocks all bindings and stops invitee WeChat without touching owner channels.
+    await store.setSharedMemberStatus(ownerActor, { memberId: member.memberId, status: "paused" });
+    const pausedCheck = await store.checkAndConsumeSharedQuotaInternal({
+      tenantId,
+      memberId: member.memberId,
+      consume: false,
+    });
+    assert.equal(pausedCheck.allowed, false);
+    assert.equal(pausedCheck.reason, "member_paused");
+
+    const revoked = await store.setSharedMemberStatus(ownerActor, {
+      memberId: member.memberId,
+      status: "revoked",
+    });
+    assert.equal(revoked.member.status, "revoked");
+    assert.equal(revoked.stoppedAccounts.length, 1);
+    assert.equal(revoked.stoppedAccounts[0]!.externalAccountId, "wx_invitee_002");
+
+    // Owner channels remain completely active and intact.
+    const remainingOwner = await store.listChannelAccounts(ownerActor, { limit: 20 });
+    assert.equal(remainingOwner.accounts.length, 2);
+
+    // Invitee Bot binding is blocked.
+    const peerBinding = await store.findChannelPeerBindingInternal(
+      tenantId,
+      ownerBot.accountId,
+      "fs_invitee_peer",
+    );
+    assert.equal(peerBinding?.state, "blocked");
+
+    // Cannot resume a revoked member.
+    await assert.rejects(
+      () =>
+        store.setSharedMemberStatus(ownerActor, {
+          memberId: member.memberId,
+          status: "active",
+        }),
+      (err: unknown) => err instanceof PlatformStorageError && err.code === "conflict",
+    );
+
+    await store.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("app_private_store 支持 expectedRevision CAS 并拒绝访问 __host_ 保留命名空间", async () => {
+  const dir = makeTempDir("morphz-priv-store-cas-");
+  const dbPath = join(dir, "platform.sqlite");
+  const tenantId = "tenant-cas";
+  try {
+    const store = await PlatformStore.sqlite(dbPath, makeStoreOptions(tenantId));
+    await store.provisionTenant(tenantId);
+    const actor = { credential: "owner" };
+
+    const first = await store.setAppPrivateStoreEntry(actor, {
+      appId: "io.example.app",
+      scopeKey: "prefs",
+      storeKey: "theme",
+      valueJson: JSON.stringify({ compact: true }),
+      expectedRevision: 0,
+    });
+    assert.equal(first.revision, 1);
+
+    await assert.rejects(
+      () =>
+        store.setAppPrivateStoreEntry(actor, {
+          appId: "io.example.app",
+          scopeKey: "prefs",
+          storeKey: "theme",
+          valueJson: JSON.stringify({ compact: false }),
+          expectedRevision: 0,
+        }),
+      (err: unknown) => err instanceof PlatformStorageError && err.code === "conflict",
+    );
+
+    const second = await store.setAppPrivateStoreEntry(actor, {
+      appId: "io.example.app",
+      scopeKey: "prefs",
+      storeKey: "theme",
+      valueJson: JSON.stringify({ compact: false }),
+      expectedRevision: 1,
+    });
+    assert.equal(second.revision, 2);
+
+    await assert.rejects(
+      () =>
+        store.getAppPrivateStoreEntry(actor, {
+          appId: "io.example.app",
+          scopeKey: "__host_package__",
+          storeKey: "installed",
+        }),
+      (err: unknown) => err instanceof PlatformStorageError && err.code === "forbidden",
+    );
+
+    const allowedHost = await store.setAppPrivateStoreEntry(actor, {
+      appId: "io.example.app",
+      scopeKey: "__host_package__",
+      storeKey: "installed",
+      valueJson: JSON.stringify({ ok: true }),
+      allowHostReserved: true,
+    });
+    assert.equal(allowedHost.revision, 1);
+    await store.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("local-agent-uploader 迁移至云端时保留非 Owner runtimePrincipalId", () => {
+  const dir = makeTempDir("morphz-uploader-principal-");
+  const sqlitePath = join(dir, "workspace.sqlite");
+  try {
+    const db = new DatabaseSync(sqlitePath);
+    db.exec(`
+      CREATE TABLE runtime_state (id TEXT PRIMARY KEY, body TEXT NOT NULL);
+      CREATE TABLE runtime_sessions (id TEXT PRIMARY KEY, body TEXT NOT NULL);
+    `);
+    db.prepare("INSERT INTO runtime_state(id, body) VALUES('main', ?)").run(
+      JSON.stringify({ identityMode: "trusted-gateway", endpoint: "http://127.0.0.1:18089" }),
+    );
+    db.prepare("INSERT INTO runtime_sessions(id, body) VALUES('s_owner', ?)").run(
+      JSON.stringify({ runtimePrincipalId: "morphz:owner:0123456789abcdef" }),
+    );
+    db.prepare("INSERT INTO runtime_sessions(id, body) VALUES('s_family', ?)").run(
+      JSON.stringify({ runtimePrincipalId: "morphz:family:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }),
+    );
+    db.prepare("INSERT INTO runtime_sessions(id, body) VALUES('s_empty', ?)").run(
+      JSON.stringify({}),
+    );
+    db.close();
+
+    sanitizeStagedWorkspaceSqlite(sqlitePath, "cloud-owner-principal");
+
+    const verify = new DatabaseSync(sqlitePath, { readOnly: true });
+    const owner = JSON.parse(
+      (verify.prepare("SELECT body FROM runtime_sessions WHERE id='s_owner'").get() as { body: string }).body,
+    );
+    const family = JSON.parse(
+      (verify.prepare("SELECT body FROM runtime_sessions WHERE id='s_family'").get() as { body: string }).body,
+    );
+    const empty = JSON.parse(
+      (verify.prepare("SELECT body FROM runtime_sessions WHERE id='s_empty'").get() as { body: string }).body,
+    );
+    verify.close();
+
+    assert.equal(owner.runtimePrincipalId, "cloud-owner-principal");
+    assert.equal(family.runtimePrincipalId, "morphz:family:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    assert.equal(empty.runtimePrincipalId, "cloud-owner-principal");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

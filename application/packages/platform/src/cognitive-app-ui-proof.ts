@@ -6,7 +6,7 @@ import {
 import { DomainError } from "../../core/src/model.js";
 import {
   isPortableText,
-  parseCognitiveAppDefinition,
+  parseAnyCognitiveAppDefinition,
 } from "../../cognitive-app-sdk/src/protocol.js";
 import { canonicalJsonBytes } from "../../cognitive-app-sdk/src/domain-wire.js";
 
@@ -62,7 +62,7 @@ export function parseCognitiveAppUiHeader(
   headerInput: unknown,
 ): UiPackageHeader {
   try {
-    const definition = parseCognitiveAppDefinition(definitionInput);
+    const definition = parseAnyCognitiveAppDefinition(definitionInput);
     const header = uiPackageHeaderSchema.parse(headerInput);
     valid(definition.ui !== null);
     valid(
@@ -103,7 +103,7 @@ export function verifyCognitiveAppUiBytes(input: {
     const { tenantId, principalId, entry, stored, bytes } = input;
     identity(tenantId);
     identity(principalId);
-    const definition = parseCognitiveAppDefinition(input.definition);
+    const definition = parseAnyCognitiveAppDefinition(input.definition);
     const header = parseCognitiveAppUiHeader(definition, entry.header);
     valid(definition.ui !== null);
     valid(

@@ -1,3 +1,30 @@
+import {
+  SharedAgentStoreError,
+  checkAndConsumeSharedQuotaTx,
+  claimSharedInvitationByCodeTx,
+  createSharedInvitationTx,
+  createSharedMemberTx,
+  findSharedMemberByConversationTx,
+  findSharedMemberByPrincipalTx,
+  getSharedMemberRowTx,
+  hydrateSharedMemberViewsTx,
+  listAvailableSharedChannelsTx,
+  listSharedInvitationsTx,
+  listSharedMembersTx,
+  revokeSharedInvitationTx,
+  setSharedMemberStatusTx,
+  updateSharedMemberTx,
+  type SharedMemberInternalRecord,
+} from "./shared-agent-store.js";
+import type {
+  SharedAvailableChannel,
+  SharedInvitationChannel,
+  SharedInvitationView,
+  SharedMemberPermissions,
+  SharedMemberQuota,
+  SharedMemberStatus,
+  SharedMemberView,
+} from "../../core/src/sharing.js";
 import { RoutineRepository, routineColumn, routineRetirementPage } from "./routine-store.js";
 import { routineAppId } from "../../core/src/routine.js";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -146,12 +173,14 @@ import {
 } from "../../cognitive-app-sdk/src/browser-wire.js";
 import {
   domainProtocol,
-  parseCognitiveAppDefinition,
+  parseAnyCognitiveAppDefinition,
   validateOperationValue,
   parseOperationResources,
   parseProtocolValue,
   parseWireJson,
+  resolveOperationAuthority,
   type CognitiveAppDefinition,
+  type CognitiveAppManifestV1,
   type ConversationReadTier,
   type JsonValue,
   type OperationAuthority,
@@ -1609,17 +1638,17 @@ export class PlatformStore {
   ) {
     const now = request.now ?? new Date().toISOString();
     const proof = readCognitiveAppUiByteProof(request.verifiedUi);
-    let definition: CognitiveAppDefinition;
+    let definition: CognitiveAppDefinition | CognitiveAppManifestV1;
     try {
       // Independent bounded snapshot before identity I/O yields to the caller;
       // retain the genuine frozen proof reference, never clone its capability.
       // Schema parsers validate their JSON subtrees but may retain references.
       // Detach the entire bounded declaration, including nested Schema enum,
       // properties and required arrays, before the first identity await.
-      definition = parseCognitiveAppDefinition(
+      definition = parseAnyCognitiveAppDefinition(
         JSON.parse(
           Buffer.from(
-            canonicalJsonBytes(parseCognitiveAppDefinition(request.definition)),
+            canonicalJsonBytes(parseAnyCognitiveAppDefinition(request.definition)),
           ).toString("utf8"),
         ),
       );
@@ -2309,14 +2338,15 @@ export class PlatformStore {
     operation: OperationDefinition & { readonly authority?: OperationAuthority },
   ) {
     const sourceKind = prepared.domainActor.source.kind;
-    if (operation.authority === "human-only" && sourceKind !== "human") {
+    const effectiveAuthority = resolveOperationAuthority(operation);
+    if (effectiveAuthority === "human-only" && sourceKind !== "human") {
       throw new PlatformStorageError(
         "forbidden",
         "该操作仅允许前台人类直接执行。",
       );
     }
     if (
-      operation.authority === "foreground-delegable" &&
+      effectiveAuthority === "foreground-delegable" &&
       sourceKind === "task-run"
     ) {
       throw new PlatformStorageError(
@@ -3821,6 +3851,8 @@ export class PlatformStore {
       const v24SchemaSha256 =
         "9df30a905686c17d8f64a676171d09790b71bed03cbd118f6b97c3da25648c91";
       const v26SchemaSha256 = "ebb2662a4a13409f26c8e8b9cca2e70734bffbfdca2e88c963d2312f06548d70";
+      const v28SchemaSha256 =
+        "67af9e37d7727ae10690abfe5e962d5590778dab65d912edbb4ae82080b1a87f";
       const v25SchemaSha256 =
         "a89e1cf1ee74728fd688636658b95b1b68bb400206737edf4dc255880ea81043";
       const v23SchemaSha256 =
@@ -3872,7 +3904,8 @@ export class PlatformStore {
           version !== 25 &&
           version !== 26 &&
           version !== 27 &&
-          version !== 28
+          version !== 28 &&
+          version !== 29
         )
           throw new PlatformStorageError(
             "conflict",
@@ -3919,7 +3952,8 @@ export class PlatformStore {
           (version === 24 && installedHash !== v24SchemaSha256) ||
           (version === 25 && installedHash !== v25SchemaSha256) ||
           (version === 26 && installedHash !== v26SchemaSha256) ||
-          ((version === 27 || version === 28) && installedHash !== schemaSha256)
+          ((version === 27 || version === 28) && installedHash !== v28SchemaSha256) ||
+          (version === 29 && installedHash !== schemaSha256)
         )
           throw new PlatformStorageError(
             "conflict",
@@ -4548,7 +4582,7 @@ export class PlatformStore {
           await q.exec(platformSchemaSql.slice(start, end));
           const advanced = await q.change(
             "UPDATE platform_schema_version SET version=27,schema_sha256=? WHERE version=26 AND schema_sha256=?",
-            [schemaSha256, v26SchemaSha256],
+            [v28SchemaSha256, v26SchemaSha256],
           );
           if (advanced !== 1)
             throw new PlatformStorageError("conflict", "对象来源索引迁移未能确认旧版本。");
@@ -4577,10 +4611,42 @@ export class PlatformStore {
           await q.change("UPDATE app_view_instances SET app_id=? WHERE app_id=?", [routineAppId, oldId]);
           const advanced = await q.change(
             "UPDATE platform_schema_version SET version=28 WHERE version=27 AND schema_sha256=?",
-            [schemaSha256],
+            [v28SchemaSha256],
           );
           if (advanced !== 1)
             throw new PlatformStorageError("conflict", "日常应用标识迁移未能确认旧版本。");
+        }
+        if (version < 29) {
+          const channelCols =
+            this.backend.kind === "postgres"
+              ? (
+                  await q.all<{ name: string }>(
+                    "SELECT column_name AS name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'channel_accounts'",
+                  )
+                ).map((c) => c.name)
+              : (
+                  await q.all<{ name: string }>("PRAGMA table_info(channel_accounts)")
+                ).map((c) => c.name);
+          if (!channelCols.includes("account_role")) {
+            await q.exec(
+              "ALTER TABLE channel_accounts ADD COLUMN account_role TEXT NOT NULL DEFAULT 'owner' CHECK (account_role IN ('owner','shared_invitee'))",
+            );
+          }
+          if (!channelCols.includes("bound_member_id")) {
+            await q.exec(
+              "ALTER TABLE channel_accounts ADD COLUMN bound_member_id TEXT",
+            );
+          }
+          const start = platformSchemaSql.indexOf("-- BEGIN shared-agent-v29");
+          const end = platformSchemaSql.indexOf("-- END shared-agent-v29", start);
+          if (start < 0 || end < 0) throw new Error("缺少共享智能体结构定义。");
+          await q.exec(platformSchemaSql.slice(start, end));
+          const advanced = await q.change(
+            "UPDATE platform_schema_version SET version=29,schema_sha256=? WHERE version=28 AND schema_sha256=?",
+            [schemaSha256, v28SchemaSha256],
+          );
+          if (advanced !== 1)
+            throw new PlatformStorageError("conflict", "共享智能体结构迁移未能确认旧版本。");
         }
         try {
           await verifySchemaObjects(q, this.backend.kind, platformSchemaSql, [
@@ -4598,7 +4664,7 @@ export class PlatformStore {
         );
       await q.exec(platformSchemaSql);
       await q.change(
-        "INSERT INTO platform_schema_version(version,schema_sha256) VALUES(28,?)",
+        "INSERT INTO platform_schema_version(version,schema_sha256) VALUES(29,?)",
         [schemaSha256],
       );
     });
@@ -10362,7 +10428,7 @@ export class PlatformStore {
           (SELECT COUNT(*) || ':' || COALESCE(SUM(revision),0) || ':' || COALESCE(SUM(CASE state WHEN 'active' THEN 1 WHEN 'disabled' THEN 2 ELSE 4 END),0) || ':' || COALESCE(MAX(updated_at),'') FROM ${tbl("cognitive_app_connections")} WHERE tenant_id=? AND owner_principal_id=?) AS cognitive_connections_agg,
           (SELECT COALESCE((SELECT mode || ':' || revision FROM ${tbl("notification_preferences")} WHERE tenant_id=? AND principal_id=?),'none:0') || '|' || COALESCE((SELECT COUNT(*) || ':' || COALESCE(MAX(read_order),0) FROM ${tbl("notification_reads")} WHERE tenant_id=? AND principal_id=?),'0:0')) AS notifications_agg,
           (SELECT COALESCE((SELECT revision FROM ${tbl("profile_avatar_heads")} WHERE tenant_id=? AND subject_kind='human' AND subject_id=?),0) || ':' || COALESCE((SELECT revision FROM ${tbl("profile_avatar_heads")} WHERE tenant_id=? AND subject_kind='agent' AND subject_id=?),0)) AS avatars_agg,
-          (SELECT COUNT(*) || ':' || COALESCE(SUM(x.revision),0) || ':' || COALESCE(MAX(x.updated_at),'') || ':' || COALESCE(SUM(CASE x.status WHEN 'online' THEN 1 WHEN 'connecting' THEN 2 WHEN 'reconnecting' THEN 4 WHEN 'paused' THEN 8 WHEN 'auth_expired' THEN 16 WHEN 'error' THEN 32 ELSE 64 END),0) || ':' || COUNT(x.owner_peer_id) FROM ${tbl("channel_accounts")} x WHERE x.tenant_id=? AND x.owner_principal_id=? AND x.deleted_at IS NULL) AS channels_agg,
+          (SELECT COUNT(*) || ':' || COALESCE(SUM(x.revision),0) || ':' || COALESCE(MAX(x.updated_at),'') || ':' || COALESCE(SUM(CASE x.status WHEN 'online' THEN 1 WHEN 'connecting' THEN 2 WHEN 'reconnecting' THEN 4 WHEN 'paused' THEN 8 WHEN 'auth_expired' THEN 16 WHEN 'error' THEN 32 ELSE 64 END),0) || ':' || COUNT(x.owner_peer_id) FROM ${tbl("channel_accounts")} x WHERE x.tenant_id=? AND x.owner_principal_id=? AND x.deleted_at IS NULL) || '|' || COALESCE((SELECT channels_revision FROM ${tbl("navigation_heads")} WHERE tenant_id=?), 0) AS channels_agg,
           (SELECT COUNT(*) || ':' || COALESCE(SUM(x.revision),0) || ':' || COALESCE(MAX(x.published_at),'') FROM ${tbl("project_understanding_versions")} x${memberJoin}) AS understanding_agg`,
         [
           ...args,
@@ -10386,6 +10452,7 @@ export class PlatformStore {
           actor.tenantId,
           avatarAgentId,
           ...args,
+          actor.tenantId,
           actor.tenantId,
         ],
       );
@@ -10436,7 +10503,7 @@ export class PlatformStore {
           (SELECT COUNT(*) || ':' || COALESCE(SUM(revision),0) || ':' || COALESCE(SUM(CASE state WHEN 'active' THEN 1 WHEN 'disabled' THEN 2 ELSE 4 END),0) || ':' || COALESCE(MAX(updated_at),'') FROM cognitive_app_connections WHERE tenant_id=? AND owner_principal_id=?) AS cognitive_connections_agg,
           (SELECT COALESCE((SELECT mode || ':' || revision FROM notification_preferences WHERE tenant_id=? AND principal_id=?),'none:0') || '|' || COALESCE((SELECT COUNT(*) || ':' || COALESCE(MAX(read_order),0) FROM notification_reads WHERE tenant_id=? AND principal_id=?),'0:0')) AS notifications_agg,
           (SELECT COALESCE((SELECT revision FROM profile_avatar_heads WHERE tenant_id=? AND subject_kind='human' AND subject_id=?),0) || ':' || COALESCE((SELECT revision FROM profile_avatar_heads WHERE tenant_id=? AND subject_kind='agent' AND subject_id=?),0)) AS avatars_agg,
-          (SELECT COUNT(*) || ':' || COALESCE(SUM(x.revision),0) || ':' || COALESCE(MAX(x.updated_at),'') || ':' || COALESCE(SUM(CASE x.status WHEN 'online' THEN 1 WHEN 'connecting' THEN 2 WHEN 'reconnecting' THEN 4 WHEN 'paused' THEN 8 WHEN 'auth_expired' THEN 16 WHEN 'error' THEN 32 ELSE 64 END),0) || ':' || COUNT(x.owner_peer_id) FROM channel_accounts x WHERE x.tenant_id=? AND x.owner_principal_id=? AND x.deleted_at IS NULL) AS channels_agg,
+          (SELECT COUNT(*) || ':' || COALESCE(SUM(x.revision),0) || ':' || COALESCE(MAX(x.updated_at),'') || ':' || COALESCE(SUM(CASE x.status WHEN 'online' THEN 1 WHEN 'connecting' THEN 2 WHEN 'reconnecting' THEN 4 WHEN 'paused' THEN 8 WHEN 'auth_expired' THEN 16 WHEN 'error' THEN 32 ELSE 64 END),0) || ':' || COUNT(x.owner_peer_id) FROM channel_accounts x WHERE x.tenant_id=? AND x.owner_principal_id=? AND x.deleted_at IS NULL) || '|' || COALESCE((SELECT channels_revision FROM navigation_heads WHERE tenant_id=?), 0) AS channels_agg,
           (SELECT COUNT(*) || ':' || COALESCE(SUM(x.revision),0) || ':' || COALESCE(MAX(x.published_at),'') FROM project_understanding_versions x${memberJoin}) AS understanding_agg`,
         [
           ...args,
@@ -10458,6 +10525,7 @@ export class PlatformStore {
           actor.tenantId,
           avatarAgentId,
           ...args,
+          actor.tenantId,
           actor.tenantId,
         ],
       );
@@ -11903,27 +11971,45 @@ export class PlatformStore {
         actor.tenantId,
         projectId,
       );
-      const countsRows = await q.all<OverviewCountsRaw>(
-        "SELECT COUNT(*) AS total, COALESCE(SUM(CASE WHEN execution NOT IN ('completed','cancelled') THEN 1 ELSE 0 END),0) AS open, COALESCE(SUM(CASE WHEN execution='active' THEN 1 ELSE 0 END),0) AS active, COALESCE(SUM(CASE WHEN execution='waiting' THEN 1 ELSE 0 END),0) AS waiting, COALESCE(SUM(CASE WHEN execution NOT IN ('completed','cancelled') AND delivery='ready' THEN 1 ELSE 0 END),0) AS review_ready, COALESCE(SUM(CASE WHEN execution='completed' THEN 1 ELSE 0 END),0) AS completed FROM tasks WHERE tenant_id=? AND project_id=? AND deleted_at IS NULL",
-        [actor.tenantId, projectId],
-      );
-      const taskRows = await q.all<OverviewTaskRaw>(
-        `SELECT ${taskSelectColumns("t")} FROM tasks t WHERE t.tenant_id=? AND t.project_id=? AND t.deleted_at IS NULL AND t.execution NOT IN ('completed','cancelled') ORDER BY CASE WHEN t.delivery='ready' THEN 0 WHEN t.execution='active' THEN 1 WHEN t.execution='waiting' THEN 2 ELSE 3 END ASC, t.order_rank ASC, t.task_id ASC LIMIT 5`,
-        [actor.tenantId, projectId],
-      );
-      const focusTasks = await this.attachTaskHeads(
-        q,
-        actor.tenantId,
-        taskRows.map((row) => ({
-          ...row,
-          order_rank: safeInteger(row.order_rank, "事项顺序"),
-          revision: safeInteger(row.revision, "事项修订"),
-        })),
-      );
-      const conversationRows = await q.all<ConversationRow & Row>(
-        "SELECT conversation_id,project_id,kind,title,revision,created_at,updated_at,archived_at FROM conversations WHERE tenant_id=? AND project_id=? AND kind='named' ORDER BY CASE WHEN archived_at IS NULL THEN 0 ELSE 1 END ASC, updated_at DESC, conversation_id ASC LIMIT 5",
-        [actor.tenantId, projectId],
-      );
+      const collaboratorGrant = this.collaboratorOf(actor);
+      const canReadTasks =
+        !collaboratorGrant || collaboratorGrant.scopes.includes("tasks:read");
+      const canReadChat =
+        !collaboratorGrant || collaboratorGrant.scopes.includes("chat:read");
+      const countsRows = canReadTasks
+        ? await q.all<OverviewCountsRaw>(
+            "SELECT COUNT(*) AS total, COALESCE(SUM(CASE WHEN execution NOT IN ('completed','cancelled') THEN 1 ELSE 0 END),0) AS open, COALESCE(SUM(CASE WHEN execution='active' THEN 1 ELSE 0 END),0) AS active, COALESCE(SUM(CASE WHEN execution='waiting' THEN 1 ELSE 0 END),0) AS waiting, COALESCE(SUM(CASE WHEN execution NOT IN ('completed','cancelled') AND delivery='ready' THEN 1 ELSE 0 END),0) AS review_ready, COALESCE(SUM(CASE WHEN execution='completed' THEN 1 ELSE 0 END),0) AS completed FROM tasks WHERE tenant_id=? AND project_id=? AND deleted_at IS NULL",
+            [actor.tenantId, projectId],
+          )
+        : [{ total: 0, open: 0, active: 0, waiting: 0, review_ready: 0, completed: 0 }];
+      const taskRows = canReadTasks
+        ? await q.all<OverviewTaskRaw>(
+            `SELECT ${taskSelectColumns("t")} FROM tasks t WHERE t.tenant_id=? AND t.project_id=? AND t.deleted_at IS NULL AND t.execution NOT IN ('completed','cancelled') ORDER BY CASE WHEN t.delivery='ready' THEN 0 WHEN t.execution='active' THEN 1 WHEN t.execution='waiting' THEN 2 ELSE 3 END ASC, t.order_rank ASC, t.task_id ASC LIMIT 5`,
+            [actor.tenantId, projectId],
+          )
+        : [];
+      const focusTasks = canReadTasks
+        ? await this.attachTaskHeads(
+            q,
+            actor.tenantId,
+            taskRows.map((row) => ({
+              ...row,
+              order_rank: safeInteger(row.order_rank, "事项顺序"),
+              revision: safeInteger(row.revision, "事项修订"),
+            })),
+          )
+        : [];
+      const conversationRows = canReadChat
+        ? collaboratorGrant
+          ? await q.all<ConversationRow & Row>(
+              "SELECT conversation_id,project_id,kind,title,revision,created_at,updated_at,archived_at FROM conversations WHERE tenant_id=? AND project_id=? AND conversation_id=? AND kind='named' ORDER BY CASE WHEN archived_at IS NULL THEN 0 ELSE 1 END ASC, updated_at DESC, conversation_id ASC LIMIT 5",
+              [actor.tenantId, projectId, collaboratorGrant.conversationId],
+            )
+          : await q.all<ConversationRow & Row>(
+              "SELECT conversation_id,project_id,kind,title,revision,created_at,updated_at,archived_at FROM conversations WHERE tenant_id=? AND project_id=? AND kind='named' ORDER BY CASE WHEN archived_at IS NULL THEN 0 ELSE 1 END ASC, updated_at DESC, conversation_id ASC LIMIT 5",
+              [actor.tenantId, projectId],
+            )
+        : [];
       const appLinkTotalRows = await q.all<{ total: number | string }>(
         "SELECT COUNT(*) AS total FROM project_app_links WHERE tenant_id=? AND project_id=? AND deleted_at IS NULL",
         [actor.tenantId, projectId],
@@ -23001,6 +23087,7 @@ export class PlatformStore {
     options: {
       limit?: number;
       after?: { updatedAt: string; accountId: string };
+      role?: "owner" | "shared_invitee" | "all";
     } = {},
   ): Promise<{
     accounts: ChannelAccountView[];
@@ -23013,7 +23100,13 @@ export class PlatformStore {
     const limit = options.limit ?? 20;
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50)
       throw new PlatformStorageError("invalid", "通道分页大小无效。");
+    const role = options.role ?? "owner";
     const values: Scalar[] = [actor.tenantId, actor.principalId];
+    let roleFilter = "";
+    if (role !== "all") {
+      roleFilter = " AND a.account_role=?";
+      values.push(role);
+    }
     let cursor = "";
     if (options.after) {
       requireIsoTimestamp(options.after.updatedAt, "游标时间");
@@ -23048,7 +23141,7 @@ export class PlatformStore {
         created_at: string;
         updated_at: string;
       }>(
-        `SELECT a.*, c.project_id FROM channel_accounts a JOIN conversations c ON c.tenant_id=a.tenant_id AND c.conversation_id=a.conversation_id WHERE a.tenant_id=? AND a.owner_principal_id=? AND a.deleted_at IS NULL${cursor} ORDER BY a.updated_at DESC, a.account_id DESC LIMIT ?`,
+        `SELECT a.*, c.project_id FROM channel_accounts a JOIN conversations c ON c.tenant_id=a.tenant_id AND c.conversation_id=a.conversation_id WHERE a.tenant_id=? AND a.owner_principal_id=? AND a.deleted_at IS NULL${roleFilter}${cursor} ORDER BY a.updated_at DESC, a.account_id DESC LIMIT ?`,
         values,
       );
       const hasMore = rows.length > limit;
@@ -23591,7 +23684,13 @@ export class PlatformStore {
     tenantId: string,
     options: { limit?: number; afterAccountId?: string } = {},
   ): Promise<{
-    accounts: Array<ChannelAccountView & { ownerPrincipalId: string }>;
+    accounts: Array<
+      ChannelAccountView & {
+        ownerPrincipalId: string;
+        accountRole: "owner" | "shared_invitee";
+        boundMemberId: string | null;
+      }
+    >;
     hasMore: boolean;
     nextCursor: string | null;
   }> {
@@ -23611,6 +23710,8 @@ export class PlatformStore {
       const rows = await q.all<
         Parameters<PlatformStore["formatChannelAccountRow"]>[0] & {
           owner_principal_id: string;
+          account_role: "owner" | "shared_invitee";
+          bound_member_id: string | null;
         }
       >(
         `SELECT a.*, c.project_id FROM channel_accounts a JOIN conversations c ON c.tenant_id=a.tenant_id AND c.conversation_id=a.conversation_id WHERE a.tenant_id=? AND a.deleted_at IS NULL AND a.status<>'paused'${cursor} ORDER BY a.account_id LIMIT ?`,
@@ -23622,6 +23723,8 @@ export class PlatformStore {
         accounts: slice.map((row) => ({
           ...this.formatChannelAccountRow(row),
           ownerPrincipalId: row.owner_principal_id,
+          accountRole: row.account_role,
+          boundMemberId: row.bound_member_id,
         })),
         hasMore,
         nextCursor: hasMore ? slice[slice.length - 1]!.account_id : null,
@@ -23638,6 +23741,8 @@ export class PlatformStore {
     | (ChannelAccountView & {
         ownerPrincipalId: string;
         claimCodeHash: string | null;
+        accountRole: "owner" | "shared_invitee";
+        boundMemberId: string | null;
       })
     | null
   > {
@@ -23648,6 +23753,8 @@ export class PlatformStore {
       const rows = await q.all<
         Parameters<PlatformStore["formatChannelAccountRow"]>[0] & {
           owner_principal_id: string;
+          account_role: "owner" | "shared_invitee";
+          bound_member_id: string | null;
         }
       >(
         "SELECT a.*, c.project_id FROM channel_accounts a JOIN conversations c ON c.tenant_id=a.tenant_id AND c.conversation_id=a.conversation_id WHERE a.tenant_id=? AND a.channel=? AND a.external_account_id=? AND a.deleted_at IS NULL LIMIT 2",
@@ -23664,6 +23771,8 @@ export class PlatformStore {
         ...this.formatChannelAccountRow(row),
         ownerPrincipalId: row.owner_principal_id,
         claimCodeHash: row.claim_code_hash,
+        accountRole: row.account_role,
+        boundMemberId: row.bound_member_id,
       };
     }, "read");
   }
@@ -23672,7 +23781,14 @@ export class PlatformStore {
   async getChannelAccountInternal(
     tenantId: string,
     accountId: string,
-  ): Promise<(ChannelAccountView & { ownerPrincipalId: string }) | null> {
+  ): Promise<
+    | (ChannelAccountView & {
+        ownerPrincipalId: string;
+        accountRole: "owner" | "shared_invitee";
+        boundMemberId: string | null;
+      })
+    | null
+  > {
     requireId(tenantId, "租户标识");
     requireBoundedText(accountId, "通道账号标识", 128);
     return this.transaction(async (q) => {
@@ -23680,6 +23796,8 @@ export class PlatformStore {
         await q.all<
           Parameters<PlatformStore["formatChannelAccountRow"]>[0] & {
             owner_principal_id: string;
+            account_role: "owner" | "shared_invitee";
+            bound_member_id: string | null;
           }
         >(
           "SELECT a.*, c.project_id FROM channel_accounts a JOIN conversations c ON c.tenant_id=a.tenant_id AND c.conversation_id=a.conversation_id WHERE a.tenant_id=? AND a.account_id=? AND a.deleted_at IS NULL",
@@ -23690,6 +23808,8 @@ export class PlatformStore {
       return {
         ...this.formatChannelAccountRow(row),
         ownerPrincipalId: row.owner_principal_id,
+        accountRole: row.account_role,
+        boundMemberId: row.bound_member_id,
       };
     }, "read");
   }
@@ -25943,9 +26063,12 @@ export class PlatformStore {
       readonly appId: string;
       readonly scopeKey: string;
       readonly storeKey: string;
+      readonly allowHostReserved?: boolean;
     },
   ): Promise<AppPrivateStoreEntry | null> {
     if(input.appId===routineAppId) throw new PlatformStorageError("forbidden","请通过「日常」访问。");
+    if(!input.allowHostReserved && input.scopeKey.startsWith("__host_"))
+      throw new PlatformStorageError("forbidden","无权访问宿主保留存储命名空间。");
     const actor = await this.authorize(access);
     if (actor.kind === "provider")
       throw new PlatformStorageError("forbidden", "外部提供方无权访问应用私有存储。");
@@ -25971,9 +26094,13 @@ export class PlatformStore {
       readonly scopeKey: string;
       readonly storeKey: string;
       readonly valueJson: string;
+      readonly expectedRevision?: number;
+      readonly allowHostReserved?: boolean;
     },
   ): Promise<AppPrivateStoreEntry> {
     if(input.appId===routineAppId) throw new PlatformStorageError("forbidden","请通过「日常」访问。");
+    if(!input.allowHostReserved && input.scopeKey.startsWith("__host_"))
+      throw new PlatformStorageError("forbidden","无权写入宿主保留存储命名空间。");
     const actor = await this.authorize(access);
     if (actor.kind === "provider")
       throw new PlatformStorageError("forbidden", "外部提供方无权写入应用私有存储。");
@@ -25989,6 +26116,9 @@ export class PlatformStore {
         input.storeKey,
         input.valueJson,
         now,
+        input.expectedRevision !== undefined
+          ? { expectedRevision: input.expectedRevision }
+          : undefined,
       ),
     );
   }
@@ -25999,9 +26129,12 @@ export class PlatformStore {
       readonly appId: string;
       readonly scopeKey: string;
       readonly storeKey: string;
+      readonly allowHostReserved?: boolean;
     },
   ): Promise<boolean> {
     if(input.appId===routineAppId) throw new PlatformStorageError("forbidden","请通过「日常」访问。");
+    if(!input.allowHostReserved && input.scopeKey.startsWith("__host_"))
+      throw new PlatformStorageError("forbidden","无权删除宿主保留存储命名空间。");
     const actor = await this.authorize(access);
     if (actor.kind === "provider")
       throw new PlatformStorageError("forbidden", "外部提供方无权删除应用私有存储。");
@@ -26025,9 +26158,12 @@ export class PlatformStore {
       readonly scopeKey: string;
       readonly afterKey?: string;
       readonly limit?: number;
+      readonly allowHostReserved?: boolean;
     },
   ): Promise<AppPrivateStorePage> {
     if(input.appId===routineAppId) throw new PlatformStorageError("forbidden","请通过「日常」访问。");
+    if(!input.allowHostReserved && input.scopeKey.startsWith("__host_"))
+      throw new PlatformStorageError("forbidden","无权列举宿主保留存储命名空间。");
     const actor = await this.authorize(access);
     if (actor.kind === "provider")
       throw new PlatformStorageError("forbidden", "外部提供方无权列举应用私有存储。");
@@ -26304,6 +26440,773 @@ export class PlatformStore {
         now,
       ),
     );
+  }
+
+  /** Create or reuse the controlled local-sandbox authority & connection for a
+   * `runtimeMode: "sandbox-only"` cognitive app so it opens directly without an
+   * external Mode C endpoint while reusing the full view/document security chain. */
+  async ensureSandboxCognitiveConnection(
+    access: PlatformActor,
+    input: { appId: string; version: string; now?: string },
+  ): Promise<{ instanceId: string; connectionId: string }> {
+    const actor = await this.authorize(access);
+    if (actor.kind !== "human")
+      throw new PlatformStorageError("forbidden", "只有用户可以建立沙箱应用连接。");
+    const now = input.now ?? new Date().toISOString();
+    const serviceId = "morphz-sandbox";
+    const dataAuthorityId = "workspace";
+    const hostBindingId = "sandbox.local";
+    return this.transaction(async (q) => {
+      const registry = this.cognitiveRegistry(q, actor);
+      const existingGrant = (
+        await q.all<{ state: string; revision: number | string }>(
+          `SELECT state, revision FROM cognitive_app_grants
+           WHERE tenant_id=? AND principal_id=? AND app_id=? AND version=?`,
+          [actor.tenantId, actor.principalId, input.appId, input.version],
+        )
+      )[0];
+      if (!existingGrant) {
+        await registry.changeOwnGrant({
+          appId: input.appId,
+          version: input.version,
+          expectedRevision: 0,
+          state: "active",
+          now,
+        });
+      } else if (existingGrant.state !== "active") {
+        await registry.changeOwnGrant({
+          appId: input.appId,
+          version: input.version,
+          expectedRevision: safeInteger(existingGrant.revision, "应用许可修订"),
+          state: "active",
+          now,
+        });
+      }
+
+      const authority = await registry.ensureAuthority({
+        appId: input.appId,
+        serviceId,
+        dataAuthorityId,
+        now,
+      });
+
+      const existingConn = (
+        await q.all<{
+          connection_id: string;
+          state: string;
+          revision: number | string;
+          host_binding_id: string;
+        }>(
+          `SELECT connection_id, state, revision, host_binding_id FROM cognitive_app_connections
+           WHERE tenant_id=? AND owner_principal_id=? AND app_id=? AND instance_id=?
+             AND service_id=? AND data_authority_id=? AND host_binding_id=? LIMIT 1`,
+          [
+            actor.tenantId,
+            actor.principalId,
+            input.appId,
+            authority.instanceId,
+            serviceId,
+            dataAuthorityId,
+            hostBindingId,
+          ],
+        )
+      )[0];
+      const connectionId =
+        existingConn?.connection_id ??
+        `conn_sbx_${createHash("sha256").update(`${actor.tenantId}:${actor.principalId}:${input.appId}`).digest("hex").slice(0, 24)}`;
+      if (!existingConn) {
+        await registry.createOwnConnection({
+          appId: input.appId,
+          version: input.version,
+          serviceId,
+          dataAuthorityId,
+          connectionId,
+          hostBindingId,
+          expectedRevision: 0,
+          now,
+        });
+      } else if (existingConn.state !== "active") {
+        await registry.changeOwnConnection({
+          expectedAppId: input.appId,
+          connectionId,
+          expectedRevision: safeInteger(existingConn.revision, "应用连接修订"),
+          serviceId,
+          dataAuthorityId,
+          hostBindingId,
+          state: "active",
+          now,
+        });
+      }
+      if (hasSqlChanges(q))
+        await this.advanceNavigation(q, actor.tenantId, ["access"]);
+      return { instanceId: authority.instanceId, connectionId };
+    });
+  }
+
+  private wrapSharedError(error: unknown): never {
+    if (error instanceof SharedAgentStoreError) {
+      throw new PlatformStorageError(error.code, error.message);
+    }
+    throw error;
+  }
+
+  async createSharedMember(
+    access: PlatformActor,
+    input: {
+      displayName: string;
+      relationshipLabel?: string | null;
+      permissions?: Partial<SharedMemberPermissions>;
+      quota?: SharedMemberQuota | null;
+      deriveRuntimePrincipalId: (memberPrincipalId: string) => string;
+      now?: string;
+    },
+  ): Promise<SharedMemberView> {
+    const actor = await this.authorize(access);
+    if (actor.kind !== "human")
+      throw new PlatformStorageError("forbidden", "只有工作区所有者可以创建共享成员。");
+    const now = input.now ?? new Date().toISOString();
+    try {
+      return await this.transaction(async (q) => {
+        const record = await createSharedMemberTx(q, {
+          tenantId: actor.tenantId,
+          ownerPrincipalId: actor.principalId,
+          displayName: input.displayName,
+          relationshipLabel: input.relationshipLabel,
+          permissions: input.permissions,
+          quota: input.quota,
+          deriveRuntimePrincipalId: input.deriveRuntimePrincipalId,
+          now,
+        });
+        await this.advanceNavigation(q, actor.tenantId, ["channels"]);
+        const [view] = await hydrateSharedMemberViewsTx(q, [record], now);
+        return view!;
+      });
+    } catch (error) {
+      this.wrapSharedError(error);
+    }
+  }
+
+  async listSharedMembers(
+    access: PlatformActor,
+    options: {
+      status?: SharedMemberStatus;
+      limit?: number;
+      after?: { updatedAt: string; memberId: string };
+      now?: string;
+    } = {},
+  ): Promise<{
+    members: SharedMemberView[];
+    hasMore: boolean;
+    nextCursor: { updatedAt: string; memberId: string } | null;
+  }> {
+    const actor = await this.authorize(access);
+    if (actor.kind !== "human")
+      throw new PlatformStorageError("forbidden", "只有工作区所有者可以查看共享成员。");
+    const now = options.now ?? new Date().toISOString();
+    return this.transaction(
+      (q) =>
+        listSharedMembersTx(q, {
+          tenantId: actor.tenantId,
+          ownerPrincipalId: actor.principalId,
+          status: options.status,
+          limit: options.limit,
+          after: options.after,
+          now,
+        }),
+      "read",
+    );
+  }
+
+  async updateSharedMember(
+    access: PlatformActor,
+    input: {
+      memberId: string;
+      displayName?: string;
+      relationshipLabel?: string | null;
+      permissions?: Partial<SharedMemberPermissions>;
+      quota?: SharedMemberQuota | null;
+      expectedRevision?: number;
+      now?: string;
+    },
+  ): Promise<SharedMemberView> {
+    const actor = await this.authorize(access);
+    if (actor.kind !== "human")
+      throw new PlatformStorageError("forbidden", "只有工作区所有者可以更新共享成员。");
+    try {
+      return await this.transaction((q) =>
+        updateSharedMemberTx(q, {
+          tenantId: actor.tenantId,
+          ownerPrincipalId: actor.principalId,
+          memberId: input.memberId,
+          displayName: input.displayName,
+          relationshipLabel: input.relationshipLabel,
+          permissions: input.permissions,
+          quota: input.quota,
+          expectedRevision: input.expectedRevision,
+          now: input.now ?? new Date().toISOString(),
+        }),
+      );
+    } catch (error) {
+      this.wrapSharedError(error);
+    }
+  }
+
+  async setSharedMemberStatus(
+    access: PlatformActor,
+    input: {
+      memberId: string;
+      status: SharedMemberStatus;
+      now?: string;
+    },
+  ): Promise<{
+    member: SharedMemberView;
+    stoppedAccounts: Array<{
+      accountId: string;
+      channel: ChannelKind;
+      externalAccountId: string;
+    }>;
+  }> {
+    const actor = await this.authorize(access);
+    if (actor.kind !== "human")
+      throw new PlatformStorageError("forbidden", "只有工作区所有者可以管理共享成员状态。");
+    try {
+      const result = await this.transaction((q) =>
+        setSharedMemberStatusTx(q, {
+          tenantId: actor.tenantId,
+          ownerPrincipalId: actor.principalId,
+          memberId: input.memberId,
+          status: input.status,
+          now: input.now ?? new Date().toISOString(),
+        }),
+      );
+      return { member: result.member, stoppedAccounts: result.stoppedAccountIds };
+    } catch (error) {
+      this.wrapSharedError(error);
+    }
+  }
+
+  async createSharedInvitation(
+    access: PlatformActor,
+    input: {
+      memberId: string;
+      channel: SharedInvitationChannel;
+      accountId?: string | null;
+      ttlMinutes?: number;
+      now?: string;
+    },
+  ): Promise<{ invitation: SharedInvitationView; claimCode: string }> {
+    const actor = await this.authorize(access);
+    if (actor.kind !== "human")
+      throw new PlatformStorageError("forbidden", "只有工作区所有者可以生成共享邀请码。");
+    try {
+      return await this.transaction((q) =>
+        createSharedInvitationTx(q, {
+          tenantId: actor.tenantId,
+          ownerPrincipalId: actor.principalId,
+          memberId: input.memberId,
+          channel: input.channel,
+          accountId: input.accountId,
+          ttlMinutes: input.ttlMinutes,
+          now: input.now ?? new Date().toISOString(),
+        }),
+      );
+    } catch (error) {
+      this.wrapSharedError(error);
+    }
+  }
+
+  async listSharedInvitations(
+    access: PlatformActor,
+    options: { memberId?: string; limit?: number } = {},
+  ): Promise<SharedInvitationView[]> {
+    const actor = await this.authorize(access);
+    if (actor.kind !== "human")
+      throw new PlatformStorageError("forbidden", "只有工作区所有者可以查看共享邀请码。");
+    return this.transaction(
+      (q) =>
+        listSharedInvitationsTx(q, {
+          tenantId: actor.tenantId,
+          ownerPrincipalId: actor.principalId,
+          memberId: options.memberId,
+          limit: options.limit,
+        }),
+      "read",
+    );
+  }
+
+  async revokeSharedInvitation(
+    access: PlatformActor,
+    input: { invitationId: string; now?: string },
+  ): Promise<SharedInvitationView> {
+    const actor = await this.authorize(access);
+    if (actor.kind !== "human")
+      throw new PlatformStorageError("forbidden", "只有工作区所有者可以撤销邀请码。");
+    try {
+      return await this.transaction((q) =>
+        revokeSharedInvitationTx(q, {
+          tenantId: actor.tenantId,
+          ownerPrincipalId: actor.principalId,
+          invitationId: input.invitationId,
+          now: input.now ?? new Date().toISOString(),
+        }),
+      );
+    } catch (error) {
+      this.wrapSharedError(error);
+    }
+  }
+
+  async listAvailableSharedChannels(
+    access: PlatformActor,
+  ): Promise<SharedAvailableChannel[]> {
+    const actor = await this.authorize(access);
+    if (actor.kind !== "human")
+      throw new PlatformStorageError("forbidden", "只有工作区所有者可以查看可用通道。");
+    return this.transaction(
+      (q) =>
+        listAvailableSharedChannelsTx(q, actor.tenantId, actor.principalId),
+      "read",
+    );
+  }
+
+  /** Host-only: bind a dedicated WeChat account for a shared invitee without touching owner accounts. */
+  async bindSharedInviteeWechatAccountInternal(params: {
+    tenantId: string;
+    ownerPrincipalId: string;
+    memberId: string;
+    externalAccountId: string;
+    peerId: string;
+    peerName?: string | null;
+    credentialRef: string;
+    now?: string;
+  }): Promise<{
+    account: ChannelAccountView & {
+      ownerPrincipalId: string;
+      accountRole: "shared_invitee";
+      boundMemberId: string;
+    };
+    member: SharedMemberInternalRecord;
+    stoppedAccounts: Array<{
+      accountId: string;
+      channel: ChannelKind;
+      externalAccountId: string;
+    }>;
+  }> {
+    const now = params.now ?? new Date().toISOString();
+    try {
+      return await this.transaction(async (q) => {
+        const member = await getSharedMemberRowTx(
+          q,
+          params.tenantId,
+          params.memberId,
+          params.ownerPrincipalId,
+        );
+        if (!member || member.status === "revoked") {
+          throw new SharedAgentStoreError("not_found", "未找到有效的共享成员。");
+        }
+        // Prevent hijacking or colliding with ANY active owner channel account.
+        const existingExt = await q.all<{
+          account_id: string;
+          account_role: "owner" | "shared_invitee";
+          bound_member_id: string | null;
+        }>(
+          `SELECT account_id, account_role, bound_member_id
+           FROM channel_accounts
+           WHERE tenant_id = ? AND channel = 'wechat' AND external_account_id = ? AND deleted_at IS NULL
+           LIMIT 2`,
+          [params.tenantId, params.externalAccountId],
+        );
+        const ownerClash = existingExt.some((r) => r.account_role === "owner");
+        if (ownerClash) {
+          throw new SharedAgentStoreError(
+            "conflict",
+            "该微信账号已绑定为主人本人通道，不能再绑定为受邀成员。",
+          );
+        }
+        const otherMemberClash = existingExt.some(
+          (r) =>
+            r.account_role === "shared_invitee" &&
+            r.bound_member_id !== params.memberId,
+        );
+        if (otherMemberClash) {
+          throw new SharedAgentStoreError(
+            "conflict",
+            "该微信账号已绑定给其他共享成员。",
+          );
+        }
+
+        // Stop & soft-delete any previous active shared_invitee WeChat account for this member
+        // (and any duplicate entry for the same external account) to satisfy channel_accounts_active_conversation.
+        const stoppedAccounts: Array<{
+          accountId: string;
+          channel: ChannelKind;
+          externalAccountId: string;
+        }> = [];
+        const prevRows = await q.all<{
+          account_id: string;
+          channel: ChannelKind;
+          external_account_id: string;
+        }>(
+          `SELECT account_id, channel, external_account_id
+           FROM channel_accounts
+           WHERE tenant_id = ? AND account_role = 'shared_invitee'
+             AND (bound_member_id = ? OR (channel = 'wechat' AND external_account_id = ?))
+             AND deleted_at IS NULL`,
+          [params.tenantId, params.memberId, params.externalAccountId],
+        );
+        for (const prev of prevRows) {
+          await q.change(
+            `UPDATE channel_accounts
+             SET status = 'stopped', deleted_at = ?, revision = revision + 1, updated_at = ?
+             WHERE tenant_id = ? AND account_id = ?`,
+            [now, now, params.tenantId, prev.account_id],
+          );
+          await q.change(
+            `UPDATE channel_peer_bindings
+             SET state = 'blocked', updated_at = ?
+             WHERE tenant_id = ? AND account_id = ?`,
+            [now, params.tenantId, prev.account_id],
+          );
+          stoppedAccounts.push({
+            accountId: prev.account_id,
+            channel: prev.channel,
+            externalAccountId: prev.external_account_id,
+          });
+        }
+
+        const identityId = await this.upsertPrincipalIdentityTx(q, {
+          tenantId: params.tenantId,
+          platformPrincipalId: member.memberPrincipalId,
+          runtimePrincipalId: member.runtimePrincipalId,
+          subjectKind: "family_member",
+          providerKind: "wechat",
+          providerAccountId: params.externalAccountId,
+          externalSubjectId: params.peerId,
+          displayName: params.peerName?.slice(0, 180) ?? member.displayName,
+          verifiedBy: "qr_user_info",
+          now,
+        });
+
+        const accountId = `chacc_${randomUUID()}`;
+        const displayName = `${member.displayName} 的微信`.slice(0, 180);
+        await q.change(
+          `INSERT INTO channel_accounts(
+             tenant_id, account_id, owner_principal_id, channel, external_account_id,
+             display_name, credential_ref, owner_identity_id, owner_peer_id,
+             account_role, bound_member_id,
+             claim_code_hash, claim_expires_at, status, auto_reply, sync_ui_replies,
+             allow_external_peers, allow_groups, conversation_id, revision, last_error,
+             created_at, updated_at, deleted_at
+           ) VALUES (?, ?, ?, 'wechat', ?, ?, ?, ?, ?, 'shared_invitee', ?, NULL, NULL, 'online', 1, 0, 0, 0, ?, 1, NULL, ?, ?, NULL)`,
+          [
+            params.tenantId,
+            accountId,
+            params.ownerPrincipalId,
+            params.externalAccountId,
+            displayName,
+            params.credentialRef,
+            identityId,
+            params.peerId,
+            params.memberId,
+            member.dialogueConversationId,
+            now,
+            now,
+          ],
+        );
+
+        const bindingId = `chbind_${randomUUID()}`;
+        await q.change(
+          `INSERT INTO channel_peer_bindings(
+             tenant_id, binding_id, account_id, scope, peer_id, peer_name,
+             identity_id, runtime_principal_id, conversation_id, project_id,
+             state, last_inbound_at, created_at, updated_at
+           ) VALUES (?, ?, ?, 'family_dm', ?, ?, ?, ?, ?, ?, 'active', NULL, ?, ?)`,
+          [
+            params.tenantId,
+            bindingId,
+            accountId,
+            params.peerId,
+            params.peerName?.slice(0, 180) ?? member.displayName,
+            identityId,
+            member.runtimePrincipalId,
+            member.dialogueConversationId,
+            member.dialogueProjectId,
+            now,
+            now,
+          ],
+        );
+
+        return {
+          account: {
+            ...this.formatChannelAccountRow({
+              account_id: accountId,
+              channel: "wechat",
+              external_account_id: params.externalAccountId,
+              display_name: displayName,
+              owner_peer_id: params.peerId,
+              claim_code_hash: null,
+              claim_expires_at: null,
+              status: "online",
+              auto_reply: 1,
+              sync_ui_replies: 0,
+              allow_external_peers: 0,
+              allow_groups: 0,
+              conversation_id: member.dialogueConversationId,
+              project_id: member.dialogueProjectId,
+              revision: 1,
+              last_error: null,
+              created_at: now,
+              updated_at: now,
+            }),
+            ownerPrincipalId: params.ownerPrincipalId,
+            accountRole: "shared_invitee" as const,
+            boundMemberId: params.memberId,
+          },
+          member,
+          stoppedAccounts,
+        };
+      });
+    } catch (error) {
+      this.wrapSharedError(error);
+    }
+  }
+
+  async unbindSharedMemberChannel(
+    access: PlatformActor,
+    input: { memberId: string; bindingId: string; now?: string },
+  ): Promise<{
+    stoppedAccounts: Array<{
+      accountId: string;
+      channel: ChannelKind;
+      externalAccountId: string;
+    }>;
+  }> {
+    const actor = await this.authorize(access);
+    if (actor.kind !== "human")
+      throw new PlatformStorageError("forbidden", "只有工作区所有者可以解绑成员通道。");
+    const now = input.now ?? new Date().toISOString();
+    return this.transaction(async (q) => {
+      const member = await getSharedMemberRowTx(
+        q,
+        actor.tenantId,
+        input.memberId,
+        actor.principalId,
+      );
+      if (!member)
+        throw new PlatformStorageError("not_found", "未找到该共享成员。");
+      const rows = await q.all<{
+        binding_id: string;
+        account_id: string;
+        identity_id: string;
+        account_role: "owner" | "shared_invitee";
+        channel: ChannelKind;
+        external_account_id: string;
+      }>(
+        `SELECT b.binding_id, b.account_id, b.identity_id, a.account_role, a.channel, a.external_account_id
+         FROM channel_peer_bindings b
+         INNER JOIN channel_accounts a
+           ON a.tenant_id = b.tenant_id AND a.account_id = b.account_id
+         WHERE b.tenant_id = ? AND b.binding_id = ? AND b.conversation_id = ?`,
+        [actor.tenantId, input.bindingId, member.dialogueConversationId],
+      );
+      const binding = rows[0];
+      if (!binding)
+        throw new PlatformStorageError("not_found", "未找到该通道绑定。");
+      await q.change(
+        `UPDATE channel_peer_bindings SET state = 'blocked', updated_at = ?
+         WHERE tenant_id = ? AND binding_id = ?`,
+        [now, actor.tenantId, binding.binding_id],
+      );
+      await q.change(
+        `UPDATE principal_identities SET revoked_at = ?, updated_at = ?
+         WHERE tenant_id = ? AND identity_id = ? AND revoked_at IS NULL`,
+        [now, now, actor.tenantId, binding.identity_id],
+      );
+      const stoppedAccounts: Array<{
+        accountId: string;
+        channel: ChannelKind;
+        externalAccountId: string;
+      }> = [];
+      if (binding.account_role === "shared_invitee") {
+        await q.change(
+          `UPDATE channel_accounts
+           SET status = 'stopped', deleted_at = ?, revision = revision + 1, updated_at = ?
+           WHERE tenant_id = ? AND account_id = ?`,
+          [now, now, actor.tenantId, binding.account_id],
+        );
+        stoppedAccounts.push({
+          accountId: binding.account_id,
+          channel: binding.channel,
+          externalAccountId: binding.external_account_id,
+        });
+      }
+      return { stoppedAccounts };
+    });
+  }
+
+  /** Host-only: notify connected clients that shared-agent or channel state changed. */
+  async bumpChannelsNavigationInternal(tenantId: string): Promise<void> {
+    await this.transaction((q) =>
+      this.advanceNavigation(q, tenantId, ["channels"]),
+    );
+  }
+
+  /** Host-only: lookup a member by ID for routing/quota enforcement. */
+  async getSharedMemberInternal(
+    tenantId: string,
+    memberId: string,
+  ): Promise<SharedMemberInternalRecord | null> {
+    return this.transaction(
+      (q) => getSharedMemberRowTx(q, tenantId, memberId),
+      "read",
+    );
+  }
+
+  /** Host-only: lookup a member by dialogue conversationId. */
+  async findSharedMemberByConversationInternal(
+    tenantId: string,
+    conversationId: string,
+  ): Promise<SharedMemberInternalRecord | null> {
+    return this.transaction(
+      (q) => findSharedMemberByConversationTx(q, tenantId, conversationId),
+      "read",
+    );
+  }
+
+  /** Host-only: lookup a member by platform or runtime principalId. */
+  async findSharedMemberByPrincipalInternal(
+    tenantId: string,
+    principalId: string,
+  ): Promise<SharedMemberInternalRecord | null> {
+    return this.transaction(
+      (q) => findSharedMemberByPrincipalTx(q, tenantId, principalId),
+      "read",
+    );
+  }
+
+  /** Host-only: check and atomically consume member message quota (unlimited by default). */
+  async checkAndConsumeSharedQuotaInternal(params: {
+    tenantId: string;
+    memberId: string;
+    now?: string;
+    consume?: boolean;
+  }) {
+    return this.transaction((q) =>
+      checkAndConsumeSharedQuotaTx(q, {
+        tenantId: params.tenantId,
+        memberId: params.memberId,
+        now: params.now ?? new Date().toISOString(),
+        consume: params.consume,
+      }),
+    );
+  }
+
+  /** Host-only: claim a pending 6-digit shared invitation code sent via a bot DM. */
+  async claimSharedInvitationByCodeInternal(params: {
+    tenantId: string;
+    accountId: string;
+    channel: ChannelKind;
+    externalAccountId: string;
+    peerId: string;
+    peerName?: string | null;
+    claimCode: string;
+    now?: string;
+  }) {
+    return this.transaction((q) =>
+      claimSharedInvitationByCodeTx(q, {
+        tenantId: params.tenantId,
+        accountId: params.accountId,
+        channel: params.channel,
+        externalAccountId: params.externalAccountId,
+        peerId: params.peerId,
+        peerName: params.peerName,
+        claimCode: params.claimCode,
+        upsertIdentity: (args) => this.upsertPrincipalIdentityTx(q, args),
+        now: params.now ?? new Date().toISOString(),
+      }),
+    );
+  }
+
+  /** Host-only: indexed lookup of a peer binding on an account for inbound routing. */
+  async findChannelPeerBindingInternal(
+    tenantId: string,
+    accountId: string,
+    peerId: string,
+  ): Promise<{
+    bindingId: string;
+    scope: string;
+    peerId: string;
+    peerName: string | null;
+    runtimePrincipalId: string;
+    conversationId: string;
+    projectId: string;
+    state: "active" | "muted" | "blocked";
+  } | null> {
+    return this.transaction(async (q) => {
+      const rows = await q.all<{
+        binding_id: string;
+        scope: string;
+        peer_id: string;
+        peer_name: string | null;
+        runtime_principal_id: string;
+        conversation_id: string;
+        project_id: string;
+        state: "active" | "muted" | "blocked";
+      }>(
+        `SELECT binding_id, scope, peer_id, peer_name, runtime_principal_id,
+                conversation_id, project_id, state
+         FROM channel_peer_bindings
+         WHERE tenant_id = ? AND account_id = ? AND peer_id = ?
+           AND scope IN ('family_dm','external_dm')
+         ORDER BY updated_at DESC LIMIT 1`,
+        [tenantId, accountId, peerId],
+      );
+      const row = rows[0];
+      if (!row) return null;
+      return {
+        bindingId: row.binding_id,
+        scope: row.scope,
+        peerId: row.peer_id,
+        peerName: row.peer_name,
+        runtimePrincipalId: row.runtime_principal_id,
+        conversationId: row.conversation_id,
+        projectId: row.project_id,
+        state: row.state,
+      };
+    }, "read");
+  }
+
+  /** Host-only: list non-owner peer bindings for an account (used by outbound listeners/recovery). */
+  async listSharedPeerBindingsByConversationInternal(
+    tenantId: string,
+    conversationId: string,
+  ): Promise<
+    Array<{
+      bindingId: string;
+      accountId: string;
+      peerId: string;
+      state: "active" | "muted" | "blocked";
+    }>
+  > {
+    return this.transaction(async (q) => {
+      const rows = await q.all<{
+        binding_id: string;
+        account_id: string;
+        peer_id: string;
+        state: "active" | "muted" | "blocked";
+      }>(
+        `SELECT binding_id, account_id, peer_id, state
+         FROM channel_peer_bindings
+         WHERE tenant_id = ? AND conversation_id = ? AND scope IN ('family_dm','external_dm')
+         LIMIT 50`,
+        [tenantId, conversationId],
+      );
+      return rows.map((r) => ({
+        bindingId: r.binding_id,
+        accountId: r.account_id,
+        peerId: r.peer_id,
+        state: r.state,
+      }));
+    }, "read");
   }
 
   async close() {

@@ -18,7 +18,8 @@ import {
   type PrivateStoreEntry,
 } from "./browser-wire.js";
 import { canonicalJsonBytes } from "./domain-wire.js";
-import { sanitizeComposedText, type JsonValue } from "./protocol.js";
+import { type JsonValue } from "./protocol.js";
+import { applyMorphzThemeTokens } from "./tokens.js";
 
 export * from "./browser-wire.js";
 export type BrowserErrorCode =
@@ -78,6 +79,15 @@ export type CognitiveBrowserClient = Readonly<{
   recoverReceipt(
     commandId: string,
   ): Promise<BrowserResultMap["recoverReceipt"]>;
+  privateStore: BrowserPrivateStoreClient;
+  capabilityCall<T extends JsonValue = JsonValue>(
+    request: Omit<BrowserRequestFor<"capabilityCall">, "method">,
+  ): Promise<T>;
+  setToolbarActions(
+    actions: readonly DeclarativeToolbarAction[],
+  ): Promise<BrowserResultMap["setToolbarActions"]>;
+  onInvalidated(listener: (event: AppInvalidationMessage) => void): () => void;
+  onToolbarAction(listener: (actionId: string) => void): () => void;
   onContextChange(listener: (context: BrowserContext) => void): () => void;
   dispose(): void;
 }>;
@@ -179,6 +189,36 @@ export function connectMorphz(): Promise<CognitiveBrowserClient> {
   let unsubscribe: (() => void) | undefined;
   const pending = new Map<string, Pending>();
   const observers = new Set<(context: BrowserContext) => void>();
+  const invalidationObservers = new Set<(event: AppInvalidationMessage) => void>();
+  const toolbarActionObservers = new Set<(actionId: string) => void>();
+  let pendingHiddenInvalidation: AppInvalidationMessage | null = null;
+  let visibilityBound = false;
+  const onVisibilityChange = () => {
+    if (
+      typeof document !== "undefined" &&
+      document.hidden !== true &&
+      pendingHiddenInvalidation
+    ) {
+      const queued = pendingHiddenInvalidation;
+      pendingHiddenInvalidation = null;
+      for (const listener of [...invalidationObservers]) {
+        try {
+          listener(queued);
+        } catch {
+          /* Observer failures must not break the channel. */
+        }
+      }
+    }
+  };
+  const syncTheme = (next: BrowserContext) => {
+    try {
+      if (typeof document !== "undefined" && document.documentElement) {
+        applyMorphzThemeTokens(document.documentElement, next.theme);
+      }
+    } catch {
+      /* Theme mirroring failures never break the channel. */
+    }
+  };
   let resolveConnection: (client: CognitiveBrowserClient) => void;
   let rejectConnection: (error: CognitiveBrowserError) => void;
   const connected = new Promise<CognitiveBrowserClient>((accept, reject) => {
@@ -200,6 +240,13 @@ export function connectMorphz(): Promise<CognitiveBrowserClient> {
       item.reject(new CognitiveBrowserError(code, commandOf(item.request)));
     }
     pending.clear();
+    invalidationObservers.clear();
+    toolbarActionObservers.clear();
+    pendingHiddenInvalidation = null;
+    if (visibilityBound && typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      visibilityBound = false;
+    }
     observers.clear();
     try {
       unsubscribe?.();
@@ -250,6 +297,7 @@ export function connectMorphz(): Promise<CognitiveBrowserClient> {
     const frozen = freeze(next);
     if (!active()) return;
     context = frozen;
+    syncTheme(frozen);
     if (!changed) return;
     // Notification is UI-only: no operation/read/recovery is triggered here.
     // Isolate author callback failures; never log its potentially private data.
@@ -302,6 +350,7 @@ export function connectMorphz(): Promise<CognitiveBrowserClient> {
       const frozen = freeze(message.context);
       if (!active()) return;
       context = frozen;
+      syncTheme(frozen);
       clearLocalTimer(connectionTimer);
       if (!active()) return;
       resolveConnection(client);
@@ -317,6 +366,31 @@ export function connectMorphz(): Promise<CognitiveBrowserClient> {
       return;
     if (message.type === "morphz-cognitive-ui/v1:retire") {
       retire("disposed");
+      return;
+    }
+    if (message.type === "morphz-cognitive-ui/v1:event") {
+      const event = freeze(message.event);
+      if (typeof document !== "undefined" && document.hidden === true) {
+        pendingHiddenInvalidation = event;
+        return;
+      }
+      for (const listener of [...invalidationObservers]) {
+        try {
+          listener(event);
+        } catch {
+          /* Author listener failures must not disrupt the channel. */
+        }
+      }
+      return;
+    }
+    if (message.type === "morphz-cognitive-ui/v1:toolbarAction") {
+      for (const listener of [...toolbarActionObservers]) {
+        try {
+          listener(message.actionId);
+        } catch {
+          /* Author listener failures must not disrupt the channel. */
+        }
+      }
       return;
     }
     const item = pending.get(message.requestId);
@@ -510,15 +584,64 @@ export function connectMorphz(): Promise<CognitiveBrowserClient> {
     invoke: (input) => request("invoke", input),
     readObject: (input) => request("readObject", input),
     openObject: (input) => request("openObject", input),
-    compose: (input) =>
-      request("compose", {
-        ...input,
-        text: sanitizeComposedText(input.text),
-      }),
+    compose: (input) => request("compose", input),
     saveState: (input) => request("saveState", input),
     bindProject: (input) => request("bindProject", input),
     commandStatus: (commandId) => request("commandStatus", { commandId }),
     recoverReceipt: (commandId) => request("recoverReceipt", { commandId }),
+    privateStore: Object.freeze({
+      get: async (key: string) =>
+        (await request("privateStore", { action: "get", key })) as PrivateStoreEntry | null,
+      set: async (key: string, value: JsonValue, expectedRevision?: number) =>
+        (await request("privateStore", {
+          action: "set",
+          key,
+          value,
+          ...(expectedRevision !== undefined ? { expectedRevision } : {}),
+        })) as PrivateStoreEntry,
+      delete: async (key: string) => {
+        const res = (await request("privateStore", {
+          action: "delete",
+          key,
+        })) as { readonly deleted: boolean };
+        return res.deleted;
+      },
+      list: async (params?: { afterKey?: string; limit?: number }) =>
+        (await request("privateStore", {
+          action: "list",
+          ...(params?.afterKey !== undefined ? { afterKey: params.afterKey } : {}),
+          ...(params?.limit !== undefined ? { limit: params.limit } : {}),
+        })) as {
+          readonly entries: readonly PrivateStoreEntry[];
+          readonly nextCursor: string | null;
+        },
+    }),
+    capabilityCall: async <T extends JsonValue = JsonValue>(
+      input: Omit<BrowserRequestFor<"capabilityCall">, "method">,
+    ): Promise<T> => (await request("capabilityCall", input)) as T,
+    setToolbarActions: (actions) => request("setToolbarActions", { actions }),
+    onInvalidated: (listener) => {
+      if (!active()) throw new CognitiveBrowserError("disposed");
+      if (typeof listener !== "function")
+        throw new CognitiveBrowserError("invalid");
+      if (!visibilityBound && typeof document !== "undefined") {
+        document.addEventListener("visibilitychange", onVisibilityChange);
+        visibilityBound = true;
+      }
+      invalidationObservers.add(listener);
+      return () => {
+        invalidationObservers.delete(listener);
+      };
+    },
+    onToolbarAction: (listener) => {
+      if (!active()) throw new CognitiveBrowserError("disposed");
+      if (typeof listener !== "function")
+        throw new CognitiveBrowserError("invalid");
+      toolbarActionObservers.add(listener);
+      return () => {
+        toolbarActionObservers.delete(listener);
+      };
+    },
     onContextChange: (listener) => {
       if (!active()) throw new CognitiveBrowserError("disposed");
       if (typeof listener !== "function")

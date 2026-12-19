@@ -3,12 +3,16 @@ import {
   CognitiveAppProtocolError,
   isPortableText,
   parseCognitiveAppDefinition,
+  parseCognitiveAppManifestV1,
   parseOperationResources,
   parseProtocolValue,
   parseWireJson,
   sanitizeComposedText,
   validateOperationValue,
+  validateOperationValueV1,
+  type CognitiveAppCapability,
   type CognitiveAppDefinition,
+  type CognitiveAppManifestV1,
   type JsonValue,
   type OperationResourceReference,
 } from "./protocol.js";
@@ -76,10 +80,15 @@ const contextShape = z
       })
       .strict(),
     ui: z.object({ compose: z.boolean() }).strict(),
+    capabilities: z.array(opaque).max(32).optional(),
     theme: z
       .object({
         appearance: z.enum(["system", "light", "dark"]),
         accent: z.enum(["cyan", "iris", "coral", "mono"]),
+        resolvedScheme: z.enum(["light", "dark"]).optional(),
+        reducedTransparency: z.boolean().optional(),
+        nativeContrast: z.boolean().optional(),
+        motion: z.enum(["full", "reduced"]).optional(),
       })
       .strict(),
     presentation: z
@@ -99,12 +108,13 @@ const contextShape = z
   })
   .strict();
 export type BrowserContext = {
-  readonly definition: CognitiveAppDefinition;
+  readonly definition: CognitiveAppDefinition | CognitiveAppManifestV1;
   readonly authority: DomainAuthorityReference;
   readonly view: Readonly<
     Omit<z.infer<typeof contextShape>["view"], "state">
   > & { readonly state: BrowserNavigationState };
   readonly ui: Readonly<z.infer<typeof contextShape>["ui"]>;
+  readonly capabilities?: readonly CognitiveAppCapability[];
   readonly theme: Readonly<z.infer<typeof contextShape>["theme"]>;
   readonly presentation: {
     readonly mode: "workspace" | "immersive";
@@ -225,6 +235,8 @@ const appInvalidationMessageShape = z
           "executions",
           "workspace",
           "private-store",
+          "sharing",
+          "channels",
         ]),
       )
       .max(16),
@@ -304,7 +316,11 @@ function same(actual: unknown, expected: unknown) {
 }
 export function parseBrowserContext(input: unknown): BrowserContext {
   const context = contextShape.parse(detached(input));
-  const definition = parseCognitiveAppDefinition(context.definition);
+  const rawDef = context.definition as { format?: unknown };
+  const definition =
+    rawDef?.format === "morphz-cognitive-app/v1.1"
+      ? parseCognitiveAppManifestV1(context.definition)
+      : parseCognitiveAppDefinition(context.definition);
   const authority = parseDomainAuthority(context.authority);
   check(
     definition.ui !== null,
@@ -315,8 +331,57 @@ export function parseBrowserContext(input: unknown): BrowserContext {
       definition.version === authority.version,
     "Browser context definition differs from its fixed authority.",
   );
-  return { ...context, definition, authority };
+  const { capabilities, ...rest } = context;
+  return {
+    ...rest,
+    definition,
+    authority,
+    ...(capabilities
+      ? { capabilities: capabilities as readonly CognitiveAppCapability[] }
+      : {}),
+  };
 }
+
+export const browserCapabilityCallTargets = Object.freeze([
+  "sharing:manage",
+  "channels:bind",
+] as const);
+export type BrowserCapabilityCallTarget =
+  (typeof browserCapabilityCallTargets)[number];
+
+const privateStoreRequestShape = z.discriminatedUnion("action", [
+  z
+    .object({
+      method: z.literal("privateStore"),
+      action: z.literal("get"),
+      key: z.string().min(1).max(200).refine(isPortableText),
+    })
+    .strict(),
+  z
+    .object({
+      method: z.literal("privateStore"),
+      action: z.literal("set"),
+      key: z.string().min(1).max(200).refine(isPortableText),
+      value: z.unknown(),
+      expectedRevision: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      method: z.literal("privateStore"),
+      action: z.literal("delete"),
+      key: z.string().min(1).max(200).refine(isPortableText),
+    })
+    .strict(),
+  z
+    .object({
+      method: z.literal("privateStore"),
+      action: z.literal("list"),
+      afterKey: z.string().min(1).max(200).refine(isPortableText).optional(),
+      limit: z.number().int().min(1).max(100).optional(),
+    })
+    .strict(),
+]);
 
 const requestShape = z.discriminatedUnion("method", [
   z.object({ method: z.literal("ready") }).strict(),
@@ -379,16 +444,61 @@ const requestShape = z.discriminatedUnion("method", [
     .strict(),
   z.object({ method: z.literal("commandStatus"), commandId: id }).strict(),
   z.object({ method: z.literal("recoverReceipt"), commandId: id }).strict(),
+  z
+    .object({
+      method: z.literal("privateStore"),
+      action: z.enum(["get", "set", "delete", "list"]),
+      key: z.string().min(1).max(200).refine(isPortableText).optional(),
+      value: z.unknown().optional(),
+      expectedRevision: z
+        .number()
+        .int()
+        .min(0)
+        .max(Number.MAX_SAFE_INTEGER)
+        .optional(),
+      afterKey: z.string().min(1).max(200).refine(isPortableText).optional(),
+      limit: z.number().int().min(1).max(100).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      method: z.literal("capabilityCall"),
+      capability: z.enum(browserCapabilityCallTargets),
+      action: opaque,
+      params: z.unknown().optional(),
+    })
+    .strict(),
+  z
+    .object({
+      method: z.literal("setToolbarActions"),
+      actions: z.array(toolbarActionShape).max(8),
+    })
+    .strict(),
 ]);
 type RequestShape = z.infer<typeof requestShape>;
 export type BrowserRequest =
-  | Exclude<RequestShape, { method: "invoke" }>
+  | Exclude<RequestShape, { method: "invoke" | "capabilityCall" | "privateStore" }>
   | {
       readonly method: "invoke";
       readonly operationId: string;
       readonly parameters: JsonValue;
       readonly resources: readonly OperationResourceReference[];
       readonly commandId: string | null;
+    }
+  | {
+      readonly method: "privateStore";
+      readonly action: "get" | "set" | "delete" | "list";
+      readonly key?: string;
+      readonly value?: JsonValue;
+      readonly expectedRevision?: number;
+      readonly afterKey?: string;
+      readonly limit?: number;
+    }
+  | {
+      readonly method: "capabilityCall";
+      readonly capability: BrowserCapabilityCallTarget;
+      readonly action: string;
+      readonly params?: JsonValue;
     };
 export type BrowserMethod = BrowserRequest["method"];
 export type BrowserRequestFor<M extends BrowserMethod> = Extract<
@@ -397,13 +507,34 @@ export type BrowserRequestFor<M extends BrowserMethod> = Extract<
 >;
 function requestWire(input: unknown): BrowserRequest {
   const request = requestShape.parse(detached(input));
-  return request.method === "invoke"
-    ? {
-        ...request,
-        parameters: parseProtocolValue(request.parameters),
-        resources: parseOperationResources("project", request.resources),
-      }
-    : request;
+  if (request.method === "invoke") {
+    return {
+      ...request,
+      parameters: parseProtocolValue(request.parameters),
+      resources: parseOperationResources("project", request.resources),
+    };
+  }
+  if (request.method === "privateStore") {
+    const checked = privateStoreRequestShape.parse(detached(input));
+    if (checked.action === "set") {
+      const value = parseWireJson(checked.value);
+      const bytes = new TextEncoder().encode(JSON.stringify(value)).byteLength;
+      check(bytes <= 65_536, "Private store value exceeds 64 KiB budget.");
+      return { ...checked, value };
+    }
+    return checked;
+  }
+  if (request.method === "capabilityCall") {
+    return {
+      method: "capabilityCall",
+      capability: request.capability,
+      action: request.action,
+      ...(request.params !== undefined
+        ? { params: parseWireJson(request.params) }
+        : {}),
+    };
+  }
+  return request;
 }
 export function parseBrowserRequest(
   input: unknown,
@@ -419,13 +550,16 @@ export function parseBrowserRequest(
     (operation.effect === "read") === (request.commandId === null),
     "Read requires commandId:null; write/execute require an explicit original commandId.",
   );
+  const validateFn =
+    context.definition.format === "morphz-cognitive-app/v1.1"
+      ? validateOperationValueV1
+      : validateOperationValue;
+  const scope =
+    operation.scope === "workspace" ? "project" : operation.scope;
   return {
     ...request,
-    parameters: validateOperationValue(
-      operation.inputSchema,
-      request.parameters,
-    ),
-    resources: parseOperationResources(operation.scope, request.resources),
+    parameters: validateFn(operation.inputSchema, request.parameters),
+    resources: parseOperationResources(scope, request.resources),
   };
 }
 
@@ -518,6 +652,16 @@ export type BrowserResultMap = {
     | { readonly status: "cancelled" };
   commandStatus: BrowserCommandFacts;
   recoverReceipt: BrowserCommandResult;
+  privateStore:
+    | PrivateStoreEntry
+    | null
+    | { readonly deleted: boolean }
+    | {
+        readonly entries: readonly PrivateStoreEntry[];
+        readonly nextCursor: string | null;
+      };
+  capabilityCall: JsonValue;
+  setToolbarActions: { readonly updated: true };
 };
 function validateSummaries(objects: readonly DomainObjectSummary[]) {
   check(
@@ -754,6 +898,32 @@ export function parseBrowserResult(
     }
     case "recoverReceipt":
       return commandResult(raw, request.commandId, context);
+    case "privateStore": {
+      if (request.action === "get") {
+        return raw === null ? null : parsePrivateStoreEntry(raw);
+      }
+      if (request.action === "set") {
+        return parsePrivateStoreEntry(raw);
+      }
+      if (request.action === "delete") {
+        return z.object({ deleted: z.boolean() }).strict().parse(raw);
+      }
+      const page = z
+        .object({
+          entries: z.array(z.unknown()).max(100),
+          nextCursor: z.string().min(1).max(200).nullable(),
+        })
+        .strict()
+        .parse(raw);
+      return {
+        entries: page.entries.map((entry) => parsePrivateStoreEntry(entry)),
+        nextCursor: page.nextCursor,
+      };
+    }
+    case "capabilityCall":
+      return parseWireJson(raw);
+    case "setToolbarActions":
+      return z.object({ updated: z.literal(true) }).strict().parse(raw);
   }
 }
 
@@ -809,6 +979,20 @@ const messageShape = z.union([
       requestId: uuid,
       ok: z.literal(false),
       error: errorShape,
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal(`${cognitiveBrowserProtocol}:event`),
+      channel: uuid,
+      event: appInvalidationMessageShape,
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal(`${cognitiveBrowserProtocol}:toolbarAction`),
+      channel: uuid,
+      actionId: opaque,
     })
     .strict(),
 ]);

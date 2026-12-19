@@ -584,8 +584,19 @@ function sanitizeStagedWorkspaceSqlite(stagedWorkspaceSqlitePath, ownerPrincipal
         try {
           const parsed = JSON.parse(row.raw);
           if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-            parsed.runtimePrincipalId = normalizedPrincipal;
-            upd.run(JSON.stringify(parsed), row.rid);
+            const current =
+              typeof parsed.runtimePrincipalId === "string"
+                ? parsed.runtimePrincipalId.trim()
+                : "";
+            const isIndependentNonOwner =
+              current.startsWith("morphz:family:") ||
+              current.startsWith("morphz:ext:") ||
+              current.startsWith("morphz:collab:") ||
+              current.startsWith("morphz:group:");
+            if (!isIndependentNonOwner) {
+              parsed.runtimePrincipalId = normalizedPrincipal;
+              upd.run(JSON.stringify(parsed), row.rid);
+            }
           }
         } catch {
           // Skip unparseable rows
@@ -1263,6 +1274,7 @@ module.exports = {
   LocalAgentUploadManager,
   preflightLocalAgentData,
   resolveLocalAgentPaths,
+  sanitizeStagedWorkspaceSqlite,
   stageAndPackLocalAgentBundle,
   stripLocalPathsFromMorphzToml,
   uploadMultipartBundle,

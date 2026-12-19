@@ -85,7 +85,13 @@ export type CognitiveAppCapability =
   | "workspace:fs"
   | "workspace:git"
   | "workspace:checkpoint"
-  | "runtime:cognitive-version";
+  | "runtime:cognitive-version"
+  | "sharing:manage"
+  | "channels:bind";
+export type CognitiveAppRuntimeMode =
+  | "sandbox-only"
+  | "local-ipc"
+  | "remote-https";
 export type ShellSlotDeclarations = {
   readonly sidebar?: {
     readonly enabled: boolean;
@@ -754,6 +760,7 @@ export type CognitiveAppManifestV1 = {
   readonly icon: "layers" | "document" | "globe" | "code" | "book" | "film";
   readonly iconImage?: string;
   readonly trustTier: TrustTier;
+  readonly runtimeMode?: CognitiveAppRuntimeMode;
   readonly capabilities: readonly CognitiveAppCapability[];
   readonly shellSlots?: ShellSlotDeclarations;
   readonly harness: { readonly id: string; readonly version: string } | null;
@@ -1178,6 +1185,8 @@ const capabilityEnum = z.enum([
   "workspace:git",
   "workspace:checkpoint",
   "runtime:cognitive-version",
+  "sharing:manage",
+  "channels:bind",
 ]);
 
 const uiAssetShape = z
@@ -1279,6 +1288,9 @@ const v11DefinitionShape = z
       .regex(/^data:image\/png;base64,[A-Za-z0-9+/]+=*$/)
       .optional(),
     trustTier: z.enum(["air-gapped", "connected"]),
+    runtimeMode: z
+      .enum(["sandbox-only", "local-ipc", "remote-https"])
+      .optional(),
     capabilities: z.array(capabilityEnum).max(32),
     shellSlots: shellSlotsShape.optional(),
     harness: z.object({ id: name, version: name }).strict().nullable(),
@@ -1380,6 +1392,21 @@ export function parseCognitiveAppManifestV1(
       outputSchema: parseOperationSchemaV1(operation.outputSchema),
     })),
   };
+}
+
+/** Validates either a frozen v1 definition (strictly preserving v1 canonical JSON)
+ * or an extended v1.1 manifest (preserving trustTier, runtimeMode, capabilities,
+ * shellSlots, authority, workspace scope, and extended JSON Schemas). */
+export function parseAnyCognitiveAppDefinition(
+  input: unknown,
+): CognitiveAppDefinition | CognitiveAppManifestV1 {
+  if (
+    record(input) &&
+    input.format === cognitiveAppV1Format
+  ) {
+    return parseCognitiveAppManifestV1(input);
+  }
+  return parseCognitiveAppDefinition(input);
 }
 
 /** One-way data diode sanitization for UI compose() text: strips invisible/zero-width

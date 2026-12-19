@@ -60,7 +60,7 @@ export function createCognitiveAppHost(options: {
   let bindings: Pick<
     CognitiveAppBindings,
     "prepareConnection" | "resolveConnection" | "resolveReceipt"
-  >;
+  > & { close?: () => void };
   try {
     if (
       options.config?.egress !== undefined &&
@@ -306,6 +306,7 @@ export function createCognitiveAppHost(options: {
         // Await storage/late disclosure gates as well as sockets. A network
         // deadline is not permission to close SQL under a receipt transaction.
         while (pending.size) await Promise.allSettled([...pending]);
+        bindings.close?.();
       })());
     },
   };

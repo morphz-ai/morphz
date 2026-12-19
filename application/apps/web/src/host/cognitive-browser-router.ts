@@ -6,9 +6,14 @@ import {
   type BrowserRequest,
   type BrowserHostErrorCode,
   type BrowserResultMap,
+  type DeclarativeToolbarAction,
 } from "../../../../packages/cognitive-app-sdk/src/browser-wire.js";
 import { canonicalJsonBytes } from "../../../../packages/cognitive-app-sdk/src/domain-wire.js";
-import type { OperationResourceReference } from "../../../../packages/cognitive-app-sdk/src/protocol.js";
+import type {
+  CognitiveAppCapability,
+  CognitiveAppManifestV1,
+  OperationResourceReference,
+} from "../../../../packages/cognitive-app-sdk/src/protocol.js";
 import {
   parseCognitiveAppViewResponse,
   type CognitiveAppViewUi,
@@ -52,6 +57,7 @@ export interface CognitiveBrowserRouterPorts {
     },
     signal: AbortSignal,
   ): Promise<BrowserResultMap["bindProject"]>;
+  setToolbarActions?(actions: readonly DeclarativeToolbarAction[]): void;
   /** Optional v1 SDK host extensions for private storage, live stream & invalidation. */
   v1Extensions?: {
     privateStore?: {
@@ -91,12 +97,40 @@ const requireMatch = (condition: unknown, code: BrowserHostErrorCode) => {
  * mutations and receipts; this leaf never calls Agent tools or legacy UI RPC.
  * Wire validity is not an authorization. Every request crosses the current
  * same-view readUi gate before and after the work, including owner callbacks. */
+const CAPABILITY_ACTION_TO_METHOD: Record<string, Record<string, ApplicationMethod>> = {
+  "sharing:manage": {
+    "members.list": "sharing.members.list",
+    "members.create": "sharing.members.create",
+    "members.update": "sharing.members.update",
+    "members.pause": "sharing.members.pause",
+    "members.resume": "sharing.members.resume",
+    "members.revoke": "sharing.members.revoke",
+    "invitations.list": "sharing.invitations.list",
+    "invitations.create": "sharing.invitations.create",
+    "invitations.revoke": "sharing.invitations.revoke",
+    "usage.summary": "sharing.usage.summary",
+  },
+  "channels:bind": {
+    "channels.available": "sharing.channels.available",
+    "channels.unbind": "sharing.channels.unbind",
+    "wechat.start": "sharing.channels.wechat.start",
+    "wechat.get": "sharing.channels.wechat.get",
+    "wechat.cancel": "sharing.channels.wechat.cancel",
+  },
+};
+
 export function createCognitiveBrowserRouter(
   initial: CognitiveAppViewUi,
   ports: CognitiveBrowserRouterPorts,
 ) {
   const fixed = parseCognitiveAppViewResponse("readUi", initial);
   const compose = fixed.manifest.permissions.includes("input.compose");
+  const declaredCapabilities: readonly CognitiveAppCapability[] =
+    (fixed.definition as unknown as { format?: string }).format === "morphz-cognitive-app/v1.1"
+      ? (fixed.definition as unknown as CognitiveAppManifestV1).capabilities
+      : [];
+  const hasCapability = (cap: CognitiveAppCapability) =>
+    declaredCapabilities.includes(cap);
   const target = {
     projectId: fixed.binding.projectId,
     appId: fixed.binding.appId,
@@ -184,6 +218,9 @@ export function createCognitiveBrowserRouter(
           state: fixed.view.state,
         },
         ui: { compose },
+        ...(declaredCapabilities.length
+          ? { capabilities: declaredCapabilities }
+          : {}),
         theme: presentation.theme,
         presentation: presentation.presentation,
       });
@@ -320,6 +357,94 @@ export function createCognitiveBrowserRouter(
             }),
             signal,
           );
+          break;
+        }
+        case "privateStore": {
+          requireMatch(hasCapability("storage:private"), "forbidden");
+          const scopeKey = `view:${fixed.binding.appId}`;
+          if (request.action === "get") {
+            const entry = (await ports.call(
+              "app-private-store.get",
+              { appId: fixed.binding.appId, scopeKey, storeKey: request.key },
+              { signal },
+            )) as { storeKey: string; valueJson: string; revision: number; updatedAt: string } | null;
+            result = entry
+              ? {
+                  key: entry.storeKey,
+                  value: JSON.parse(entry.valueJson),
+                  revision: entry.revision,
+                  updatedAt: entry.updatedAt,
+                }
+              : null;
+          } else if (request.action === "set") {
+            const saved = (await ports.call(
+              "app-private-store.set",
+              {
+                appId: fixed.binding.appId,
+                scopeKey,
+                storeKey: request.key,
+                valueJson: JSON.stringify(request.value),
+                ...(request.expectedRevision !== undefined
+                  ? { expectedRevision: request.expectedRevision }
+                  : {}),
+              },
+              { signal },
+            )) as { storeKey: string; valueJson: string; revision: number; updatedAt: string };
+            result = {
+              key: saved.storeKey,
+              value: JSON.parse(saved.valueJson),
+              revision: saved.revision,
+              updatedAt: saved.updatedAt,
+            };
+          } else if (request.action === "delete") {
+            const deleted = Boolean(
+              await ports.call(
+                "app-private-store.remove",
+                { appId: fixed.binding.appId, scopeKey, storeKey: request.key },
+                { signal },
+              ),
+            );
+            result = { deleted };
+          } else {
+            const page = (await ports.call(
+              "app-private-store.list",
+              {
+                appId: fixed.binding.appId,
+                scopeKey,
+                ...(request.afterKey !== undefined ? { afterKey: request.afterKey } : {}),
+                ...(request.limit !== undefined ? { limit: request.limit } : {}),
+              },
+              { signal },
+            )) as {
+              entries: Array<{ storeKey: string; valueJson: string; revision: number; updatedAt: string }>;
+              nextCursor: string | null;
+            };
+            result = {
+              entries: page.entries.map((entry) => ({
+                key: entry.storeKey,
+                value: JSON.parse(entry.valueJson),
+                revision: entry.revision,
+                updatedAt: entry.updatedAt,
+              })),
+              nextCursor: page.nextCursor,
+            };
+          }
+          break;
+        }
+        case "capabilityCall": {
+          requireMatch(hasCapability(request.capability), "forbidden");
+          const method = CAPABILITY_ACTION_TO_METHOD[request.capability]?.[request.action];
+          requireMatch(Boolean(method), "not_found");
+          result = await ports.call(
+            method!,
+            request.params !== undefined ? structuredClone(request.params) : {},
+            { signal },
+          );
+          break;
+        }
+        case "setToolbarActions": {
+          ports.setToolbarActions?.(structuredClone(request.actions));
+          result = { updated: true };
           break;
         }
       }

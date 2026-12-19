@@ -1,0 +1,387 @@
+import { test, expect, type Page, type FrameLocator } from "@playwright/test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { createAppServer } from "../apps/service/src/http.js";
+import { openApplicationDomainsHost } from "../packages/application/src/application-domains-host.js";
+import { WorkspaceStore } from "../packages/application/src/store.js";
+import { localAccess } from "../packages/core/src/model.js";
+import { openWorkspaceDesk } from "./interaction-helpers.js";
+
+import type { ChannelLoginSnapshot } from "../packages/core/src/channels.js";
+
+const WEB_ROOT =
+  process.env.MORPHZ_SHARING_E2E_WEB_ROOT ?? "/tmp/morphz-sharing-web-dist";
+const PACKAGE_PATH = resolve(
+  process.cwd(),
+  "apps/sharing-sdk-app/dist/io.morphz.sharing.morphzapp.json",
+);
+const SCREENSHOT_DIR =
+  "/Users/shafreeck/.gemini/antigravity/brain/4f420df9-3f7c-4819-bafd-9791c980bba6/screenshots";
+
+const SECRET_OWNER_MESSAGE = "OWNER_PRIVATE_TRANSCRIPT_SECRET_948271";
+
+let tmpDir = "";
+let workspace: WorkspaceStore;
+let domains: Awaited<ReturnType<typeof openApplicationDomainsHost>>;
+let server: ReturnType<typeof createAppServer>;
+let baseURL = "";
+let tenantId = "";
+
+const wechatLogins = new Map<
+  string,
+  { ownerPrincipalId: string; memberId: string; snapshot: ChannelLoginSnapshot }
+>();
+
+function seedOwnerBotAndSecretTranscript(dir: string) {
+  const db = new DatabaseSync(join(dir, "platform.sqlite"));
+  try {
+    const head = db
+      .prepare("SELECT tenant_id FROM navigation_heads LIMIT 1")
+      .get() as { tenant_id: string } | undefined;
+    tenantId = head?.tenant_id ?? "local";
+    const ownerPrincipalId = localAccess.principalId;
+    const now = new Date().toISOString();
+
+    db.prepare(
+      `INSERT OR IGNORE INTO projects(tenant_id, project_id, kind, owner_principal_id, title, revision, created_at, updated_at)
+       VALUES (?, ?, 'project', ?, ?, 1, ?, ?)`,
+    ).run(
+      tenantId,
+      "proj_sharing_e2e",
+      ownerPrincipalId,
+      "共享验证工作区",
+      now,
+      now,
+    );
+    db.prepare(
+      `INSERT OR IGNORE INTO project_members(tenant_id, project_id, principal_id, joined_at)
+       VALUES (?, ?, ?, ?)`,
+    ).run(tenantId, "proj_sharing_e2e", ownerPrincipalId, now);
+    // Seed an owner-only private conversation row to assert zero transcript leakage.
+    db.prepare(
+      `INSERT OR IGNORE INTO conversations(tenant_id, conversation_id, project_id, kind, title, revision, created_at, updated_at)
+       VALUES (?, ?, ?, 'named', ?, 1, ?, ?)`,
+    ).run(
+      tenantId,
+      "conv_owner_secret",
+      "proj_sharing_e2e",
+      SECRET_OWNER_MESSAGE,
+      now,
+      now,
+    );
+    // Conversation for the Feishu bot account.
+    db.prepare(
+      `INSERT OR IGNORE INTO conversations(tenant_id, conversation_id, project_id, kind, title, revision, created_at, updated_at)
+       VALUES (?, ?, ?, 'named', ?, 1, ?, ?)`,
+    ).run(
+      tenantId,
+      "conv_feishu_e2e_1",
+      "proj_sharing_e2e",
+      "飞书通道会话",
+      now,
+      now,
+    );
+    // Seed an active Feishu bot account so 6-digit invite code flow runs end-to-end against SQLite.
+    db.prepare(
+      `INSERT OR REPLACE INTO channel_accounts(
+        tenant_id, account_id, owner_principal_id, channel, external_account_id,
+        display_name, credential_ref, account_role, bound_member_id,
+        status, auto_reply, sync_ui_replies, allow_external_peers, allow_groups,
+        conversation_id, revision, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, 1, 0, ?, 1, ?, ?)`,
+    ).run(
+      tenantId,
+      "acc_feishu_e2e_1",
+      ownerPrincipalId,
+      "feishu",
+      "feishu_bot_e2e_1",
+      "家庭飞书助手",
+      "cred_feishu_e2e_1",
+      "owner",
+      null,
+      "online",
+      "conv_feishu_e2e_1",
+      now,
+      now,
+    );
+  } finally {
+    db.close();
+  }
+}
+
+test.beforeAll(async () => {
+  tmpDir = mkdtempSync(join(tmpdir(), "morphz-sharing-e2e-"));
+  workspace = new WorkspaceStore(join(tmpDir, "workspace.sqlite"));
+  domains = await openApplicationDomainsHost(tmpDir, workspace);
+  seedOwnerBotAndSecretTranscript(tmpDir);
+
+  const probe = createServer();
+  await new Promise<void>((r) => probe.listen(0, "127.0.0.1", r));
+  const port = (probe.address() as { port: number }).port;
+  await new Promise<void>((r) => probe.close(() => r()));
+
+  const channelsAdapter = Object.assign(
+    Object.create(Object.getPrototypeOf(domains.channels)),
+    domains.channels,
+    {
+      async startSharedInviteeWechatLogin(
+        access: { principalId: string },
+        memberId: string,
+      ): Promise<ChannelLoginSnapshot> {
+        const loginId = `wx_e2e_${Date.now()}`;
+        const snapshot: ChannelLoginSnapshot = {
+          loginId,
+          channel: "wechat",
+          mode: "qr",
+          status: "qr_ready",
+          qrUrl: "https://wx.qq.com/qr/morphz-sharing-e2e-code",
+          message: "等待受邀人扫码确认",
+          expiresInSecs: 300,
+        };
+        wechatLogins.set(loginId, {
+          ownerPrincipalId: access.principalId,
+          memberId,
+          snapshot,
+        });
+        return snapshot;
+      },
+      getSharedInviteeLoginSnapshot(ownerPrincipalId: string, loginId: string) {
+        const entry = wechatLogins.get(loginId);
+        if (!entry || entry.ownerPrincipalId !== ownerPrincipalId) return null;
+        return { memberId: entry.memberId, snapshot: entry.snapshot };
+      },
+      async cancelLogin(_access: unknown, req: { loginId: string }) {
+        wechatLogins.delete(req.loginId);
+        return { cancelled: true };
+      },
+    },
+  );
+
+  server = createAppServer(workspace, {
+    port,
+    webRoot: WEB_ROOT,
+    uiPackages: domains.uiPackages,
+    cognitiveApps: domains.cognitiveApps,
+    platformWork: domains.work,
+    platformDocuments: domains.content,
+    platformScripts: domains.content,
+    platformReader: domains.reader,
+    profiles: domains.profiles,
+    workspaceChanges: domains.workspaceChanges,
+    notifications: domains.notifications,
+    channels: channelsAdapter,
+  });
+  await new Promise<void>((r) => server.listen(port, "127.0.0.1", r));
+  baseURL = `http://127.0.0.1:${port}`;
+});
+
+test.afterAll(async () => {
+  if (server?.listening) await new Promise<void>((r) => server.close(() => r()));
+  await domains?.close();
+  workspace?.close();
+  if (tmpDir) rmSync(tmpDir, { recursive: true, force: true });
+});
+
+async function openAppsDialog(page: Page) {
+  const heading = page.getByRole("heading", { name: "应用管理", exact: true });
+  if (await heading.isVisible().catch(() => false)) return;
+  await openWorkspaceDesk(page);
+  await expect(heading).toBeVisible({ timeout: 15_000 });
+}
+
+function sharingFrame(page: Page): FrameLocator {
+  return page
+    .frameLocator("iframe.cognitive-application-frame")
+    .frameLocator("iframe");
+}
+
+test("io.morphz.sharing 完整第三方 SDK 端到端链路：敏感能力确认安装、直开免选择器、成员与邀请码、微信扫码推送、配额与暂停撤销、零消息泄露及明暗主题截图", async ({
+  page,
+}) => {
+  const consoleErrors: string[] = [];
+  page.on("console", (msg) => {
+    if (msg.type() === "error") consoleErrors.push(msg.text());
+  });
+  const sharingApiResponses: string[] = [];
+  page.on("response", async (res) => {
+    if (res.url().includes("/api/platform/sharing/")) {
+      sharingApiResponses.push(await res.text().catch(() => ""));
+    }
+  });
+
+  await page.goto(baseURL, { waitUntil: "domcontentloaded" });
+  // Ensure the workspace shell finished bootstrapping.
+  await expect(
+    page.getByRole("navigation", { name: "主导航" }),
+  ).toBeVisible({ timeout: 20_000 });
+
+  // 1. Open 应用管理 -> 接入应用 -> 添加应用 -> 导入应用包 -> upload io.morphz.sharing.morphzapp.json
+  await openAppsDialog(page);
+  await page.getByRole("button", { name: "接入应用", exact: true }).click();
+  const managerDialog = page.getByRole("dialog", { name: "管理应用" });
+  await expect(managerDialog).toBeVisible({ timeout: 10_000 });
+  await managerDialog.getByRole("button", { name: "添加应用", exact: true }).click();
+  const pkgTab = managerDialog.getByRole("button", { name: "导入应用包", exact: true });
+  await expect(pkgTab).toBeVisible({ timeout: 10_000 });
+  await pkgTab.click();
+
+  const fileInput = page.locator('input[type="file"][accept*=".morphzapp.json"]');
+  await fileInput.setInputFiles(PACKAGE_PATH);
+
+  // Assert sensitive-capability checkbox appears and blocks install until checked.
+  const confirmCheckbox = managerDialog.locator(
+    'label:has-text("管理共享成员或消息通道绑定") input[type="checkbox"]',
+  );
+  await expect(confirmCheckbox).toBeVisible({ timeout: 10_000 });
+  const installBtn = managerDialog.getByRole("button", { name: "安装应用", exact: true });
+  await expect(installBtn).toBeDisabled();
+
+  await confirmCheckbox.check();
+  await expect(installBtn).toBeEnabled();
+  await installBtn.click();
+
+  // Wait for manager dialog to auto-close after successful package import.
+  await expect(managerDialog).toHaveCount(0, { timeout: 15_000 });
+
+  // 2. Stay in 应用管理 and direct-open 「共享」 from 应用列表 without any connection-picker modal!
+  const sharingCard = page
+    .getByRole("list", { name: "应用列表" })
+    .getByRole("button", { name: /打开界面：共享/ })
+    .first();
+  await expect(sharingCard).toBeVisible({ timeout: 15_000 });
+  await sharingCard.click();
+
+  // Wait for sandboxed iframe and confirm NO connection picker dialog is shown.
+  const frameEl = page.locator("iframe.cognitive-application-frame");
+  await expect(frameEl).toBeVisible({ timeout: 15_000 });
+  await expect(
+    page.getByRole("dialog", { name: /选择连接|连接目标/ }),
+  ).toHaveCount(0);
+
+  const frame = sharingFrame(page);
+  await expect(frame.getByRole("heading", { name: "共享", exact: true })).toBeVisible({
+    timeout: 15_000,
+  });
+
+  // Verify light mode theme token mirroring.
+  await expect
+    .poll(async () =>
+      frame.locator("html").getAttribute("data-scheme"),
+    )
+    .toBe("light");
+
+  // 3. Create a shared member ("妈妈", "家人") via Morphz native topbar action (verifying toolbarAction round-trip!).
+  const topbarInviteBtn = page.getByRole("button", { name: "邀请成员", exact: true });
+  await expect(topbarInviteBtn).toBeVisible({ timeout: 10_000 });
+  // Confirm duplicate inline .header-actions inside the iframe is hidden when native toolbar is active.
+  await expect(frame.locator(".header-actions")).toBeHidden();
+  await topbarInviteBtn.click();
+  await frame.locator("#inputDisplayName").fill("妈妈");
+  await frame.locator("#inputRelationship").fill("家人");
+  await frame.locator('input[name="channelKind"][value="bot"]').check();
+  await expect(frame.locator("#botPickerField")).toBeVisible();
+  await frame.locator("#btnSubmitInvite").click();
+
+  const codeText = frame.locator("#generatedCodeText");
+  await expect(codeText).toHaveText(/^\d{6}$/, { timeout: 10_000 });
+  await frame.locator("#btnDoneCode").click();
+
+  // Confirm member card appears with default unlimited quota.
+  await expect(frame.locator("#memberList")).toContainText("妈妈");
+  await expect(frame.locator("#memberList")).toContainText("家人");
+  await expect(frame.locator("#memberList")).toContainText("不限额度");
+  await expect(frame.locator("#summaryBar")).toContainText("1");
+
+  // Assert zero bracketed English developer terms in iframe DOM.
+  const bodyText = await frame.locator("body").innerText();
+  expect(bodyText).not.toMatch(/\(Air-Gapped\)|\(SDK|\(human-only\)/i);
+  expect(bodyText).not.toContain(SECRET_OWNER_MESSAGE);
+
+  // Capture Light Mode screenshot (with active member visible).
+  await page.screenshot({
+    path: join(SCREENSHOT_DIR, "sharing-app-light.png"),
+    fullPage: false,
+  });
+
+  // 4. Test invalidation live refresh without polling: update member label directly in SQLite & publish invalidation.
+  const db = new DatabaseSync(join(tmpDir, "platform.sqlite"));
+  try {
+    db.prepare(
+      "UPDATE shared_members SET relationship_label = ?, revision = revision + 1 WHERE display_name = ?",
+    ).run("最亲家人", "妈妈");
+  } finally {
+    db.close();
+  }
+  await domains.content.platform.bumpChannelsNavigationInternal(tenantId);
+  await expect(frame.locator("#memberList")).toContainText("最亲家人", {
+    timeout: 10_000,
+  });
+
+  // 5. Test WeChat invitee QR login flow + live status push update.
+  await topbarInviteBtn.click();
+  await frame.locator("#inviteModeSelect").selectOption({ label: "妈妈 · 最亲家人" });
+  await frame.locator('input[name="channelKind"][value="wechat"]').check();
+  await frame.locator("#btnSubmitInvite").click();
+  await expect(frame.locator("#wechatStatusText")).toContainText("等待对方扫码", {
+    timeout: 10_000,
+  });
+  // Verify scannable SVG QR data URL rendered as an <img> inside the air-gapped iframe.
+  const qrImg = frame.locator("#wechatQrBox img.qr-image");
+  await expect(qrImg).toBeVisible({ timeout: 10_000 });
+  const qrSrc = await qrImg.getAttribute("src");
+  expect(qrSrc).toMatch(/^data:image\/svg\+xml;base64,/);
+  // Simulate scanned push update from channel router.
+  for (const entry of wechatLogins.values()) {
+    entry.snapshot = { ...entry.snapshot, status: "scanned" };
+  }
+  await domains.content.platform.bumpChannelsNavigationInternal(tenantId);
+  await expect(frame.locator("#wechatStatusText")).toContainText("已扫码", {
+    timeout: 10_000,
+  });
+  await frame.locator("#btnCancelWechat").click();
+
+  // 6. Switch Morphz to Dark mode via the real 「外观设置」 UI control (no reload!) and verify live theme mirroring.
+  await page.getByRole("button", { name: "外观设置", exact: true }).click();
+  const darkOption = page.getByRole("button", { name: /深色|暗色/ }).first();
+  await expect(darkOption).toBeVisible({ timeout: 10_000 });
+  await darkOption.click();
+  await page.keyboard.press("Escape");
+  await expect
+    .poll(async () => frame.locator("html").getAttribute("data-scheme"), {
+      timeout: 10_000,
+    })
+    .toBe("dark");
+  await expect(frame.locator("#memberList")).toContainText("妈妈");
+
+  await page.screenshot({
+    path: join(SCREENSHOT_DIR, "sharing-app-dark.png"),
+    fullPage: false,
+  });
+
+  // 7. Pause -> Resume -> Update quota -> Revoke member with confirmation dialog.
+  await frame.getByRole("button", { name: "暂停" }).click();
+  await expect(frame.locator("#memberList")).toContainText("已暂停", {
+    timeout: 10_000,
+  });
+  await frame.getByRole("button", { name: "恢复" }).click();
+  await expect(frame.locator("#memberList")).toContainText("使用中", {
+    timeout: 10_000,
+  });
+  await frame.getByRole("button", { name: "撤销" }).click();
+  await expect(frame.locator("#revokeModal")).toBeVisible();
+  await frame.locator("#btnConfirmRevoke").click();
+  await expect(frame.locator("#memberList")).toContainText("已撤销", {
+    timeout: 10_000,
+  });
+
+  // 8. Assert zero transcript leakage in all sharing API payloads.
+  for (const body of sharingApiResponses) {
+    expect(body).not.toContain(SECRET_OWNER_MESSAGE);
+  }
+  expect(
+    consoleErrors.filter((e) => !e.includes("favicon")),
+  ).toEqual([]);
+});

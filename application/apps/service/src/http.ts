@@ -46,7 +46,12 @@ import type { OwnerTokenScope } from "../../../packages/core/src/collaborators.j
 import type { WorkspaceStore } from "../../../packages/application/src/store.js";
 import type { AgentTools } from "../../../packages/application/src/agent-tools.js";
 import { hostToolValidationFailure } from "../../../packages/application/src/host-tool-validation.js";
-import { cognitiveAppApplicationRoutes } from "../../../packages/core/src/application-api.js";
+import {
+  appPrivateStoreApplicationRoutes,
+  cognitiveAppApplicationRoutes,
+  cognitiveAppSdkApplicationRoutes,
+  sharingApplicationRoutes,
+} from "../../../packages/core/src/application-api.js";
 import { cognitiveAppViewApplicationRoutes } from "../../../packages/core/src/cognitive-app-view-methods.js";
 import { parseCognitiveAppViewResponse } from "../../../packages/core/src/cognitive-app-view-api.js";
 import {
@@ -3208,6 +3213,127 @@ export function createAppServer(
             200,
             await business.terminalOpen(await jsonBody(req, 8192)),
           );
+          return;
+        }
+        if (
+          url.pathname.startsWith("/api/platform/app-private-store/") ||
+          url.pathname.startsWith("/api/platform/cognitive-app-sdk/") ||
+          url.pathname.startsWith("/api/platform/sharing/")
+        ) {
+          const allRoutes = [
+            ...Object.entries(appPrivateStoreApplicationRoutes),
+            ...Object.entries(cognitiveAppSdkApplicationRoutes),
+            ...Object.entries(sharingApplicationRoutes),
+          ];
+          const matched = allRoutes.find(([, entry]) => entry.path === url.pathname);
+          if (!matched) throw new DomainError("not_found", "接口不存在。");
+          const [method] = matched;
+          platformQuery(url, []);
+          if (req.headers["content-type"] !== "application/json") {
+            json(res, 415, { message: "需要 JSON 请求。" });
+            return;
+          }
+          const maxBytes =
+            method === "cognitive-app-sdk.package.install"
+              ? 16 * 1024 * 1024
+              : 512 * 1024;
+          const payload = await cognitiveJsonBody(req, maxBytes);
+          let result: unknown;
+          switch (method) {
+            case "app-private-store.get":
+              result = await business.appPrivateStoreGet(payload);
+              break;
+            case "app-private-store.set":
+              result = await business.appPrivateStoreSet(payload);
+              break;
+            case "app-private-store.remove":
+              result = await business.appPrivateStoreRemove(payload);
+              break;
+            case "app-private-store.list":
+              result = await business.appPrivateStoreList(payload);
+              break;
+            case "cognitive-app-sdk.trust-policy.get":
+              result = await business.cognitiveAppSdkTrustPolicyGet(payload);
+              break;
+            case "cognitive-app-sdk.trust-policy.set":
+              result = await business.cognitiveAppSdkTrustPolicySet(payload);
+              break;
+            case "cognitive-app-sdk.privacy-projection.read":
+              result = await business.cognitiveAppSdkPrivacyProjectionRead(payload);
+              break;
+            case "cognitive-app-sdk.async-jobs.list":
+              result = await business.cognitiveAppSdkAsyncJobsList(payload);
+              break;
+            case "cognitive-app-sdk.async-jobs.cancel":
+              result = await business.cognitiveAppSdkAsyncJobsCancel(payload);
+              break;
+            case "cognitive-app-sdk.transport-config.get":
+              result = await business.cognitiveAppSdkTransportConfigGet(payload);
+              break;
+            case "cognitive-app-sdk.transport-config.set":
+              result = await business.cognitiveAppSdkTransportConfigSet(payload);
+              break;
+            case "cognitive-app-sdk.package.install":
+              result = await business.cognitiveAppSdkPackageInstall(payload);
+              break;
+            case "cognitive-app-sdk.oauth.start":
+              result = await business.cognitiveAppSdkOAuthStart(payload);
+              break;
+            case "cognitive-app-sdk.oauth.complete":
+              result = await business.cognitiveAppSdkOAuthComplete(payload);
+              break;
+            case "cognitive-app-sdk.oauth.status":
+              result = await business.cognitiveAppSdkOAuthStatus(payload);
+              break;
+            case "sharing.members.list":
+              result = await business.sharingMembersList(payload);
+              break;
+            case "sharing.members.create":
+              result = await business.sharingMembersCreate(payload);
+              break;
+            case "sharing.members.update":
+              result = await business.sharingMembersUpdate(payload);
+              break;
+            case "sharing.members.pause":
+              result = await business.sharingMembersPause(payload);
+              break;
+            case "sharing.members.resume":
+              result = await business.sharingMembersResume(payload);
+              break;
+            case "sharing.members.revoke":
+              result = await business.sharingMembersRevoke(payload);
+              break;
+            case "sharing.invitations.list":
+              result = await business.sharingInvitationsList(payload);
+              break;
+            case "sharing.invitations.create":
+              result = await business.sharingInvitationsCreate(payload);
+              break;
+            case "sharing.invitations.revoke":
+              result = await business.sharingInvitationsRevoke(payload);
+              break;
+            case "sharing.channels.available":
+              result = await business.sharingChannelsAvailable(payload);
+              break;
+            case "sharing.channels.wechat.start":
+              result = await business.sharingChannelsWechatStart(payload);
+              break;
+            case "sharing.channels.wechat.get":
+              result = await business.sharingChannelsWechatGet(payload);
+              break;
+            case "sharing.channels.wechat.cancel":
+              result = await business.sharingChannelsWechatCancel(payload);
+              break;
+            case "sharing.channels.unbind":
+              result = await business.sharingChannelsUnbind(payload);
+              break;
+            case "sharing.usage.summary":
+              result = await business.sharingUsageSummary(payload);
+              break;
+            default:
+              throw new DomainError("not_found", "接口不存在。");
+          }
+          json(res, 200, result);
           return;
         }
         if (url.pathname.startsWith("/api/platform/cognitive-apps/")) {

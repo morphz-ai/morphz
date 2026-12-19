@@ -1,3 +1,4 @@
+import type { AppInvalidationMessage } from "../../../../packages/cognitive-app-sdk/src/browser-wire.js";
 import { cognitiveBrowserLimits } from "../../../../packages/cognitive-app-sdk/src/browser-wire.js";
 import {
   parseCognitiveAppViewResponse,
@@ -150,6 +151,13 @@ export function createCognitiveDocumentConsumer(options: {
             ),
         }
       : {}),
+    ...(options.routerPorts.setToolbarActions
+      ? {
+          setToolbarActions: (actions) => {
+            if (current()) options.routerPorts.setToolbarActions!(actions);
+          },
+        }
+      : {}),
   });
   const frame = {
     postMessage(message: unknown, _targetOrigin: string) {
@@ -261,6 +269,14 @@ export function createCognitiveDocumentConsumer(options: {
       if (!current()) return;
       await channel!.updatePresentation(presentation);
       current();
+    },
+    emitEvent(event: AppInvalidationMessage) {
+      if (!current()) return;
+      channel?.emitEvent(event);
+    },
+    emitToolbarAction(actionId: string) {
+      if (!current()) return;
+      channel?.emitToolbarAction(actionId);
     },
   });
 }

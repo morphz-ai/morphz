@@ -138,7 +138,7 @@ test("Platform SQLite 从 v9 增加头像关系，项目原件和空头像跨重
             )
             .get(),
         },
-        { version: 28, schema_sha256: schemaHash(platformSchemaSql) },
+        { version: 29, schema_sha256: schemaHash(platformSchemaSql) },
       );
       assert.deepEqual(
         {
@@ -234,7 +234,7 @@ test(
         )
       ).rows[0];
       assert.deepEqual(version, {
-        version: "28",
+        version: "29",
         schema_sha256: schemaHash(platformSchemaSql),
       });
       const project = (

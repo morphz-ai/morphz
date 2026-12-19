@@ -196,7 +196,7 @@ test(
           imports.every(
             (name) =>
               name === "zod" ||
-              /^\.\/(?:protocol|domain-wire|browser-wire)\.js$/.test(name),
+              /^\.\/(?:protocol|domain-wire|browser-wire|tokens)\.js$/.test(name),
           ),
         );
         const isServer = /^dist\/server\./.test(filename);

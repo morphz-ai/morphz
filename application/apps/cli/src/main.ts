@@ -274,6 +274,8 @@ export async function runCli(
         outPath: flagString(flags, "out"),
         entry: flagString(flags, "entry"),
         socketPath: flagString(flags, "socket"),
+        endpoint: flagString(flags, "endpoint"),
+        token: flagString(flags, "token"),
         dryRun: flags["dry-run"] === true,
         stdout,
         stderr,

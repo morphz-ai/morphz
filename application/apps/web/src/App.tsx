@@ -7344,7 +7344,10 @@ function WorkspaceApp({
                       onRetry={cognitiveView.reload}
                       onClose={() => prefer({ cognitiveLocation: null })}
                       toolbarTarget={detailToolbarTarget}
-                      invalidationRevision={client.workspaceChangeRevision}
+                      invalidationRevision={
+                        client.workspaceChangeRevision +
+                        (client.domainChangeRevisions?.channels ?? 0)
+                      }
                     />
                   ) : cognitive.requested ? (
                     <CognitiveOriginalView

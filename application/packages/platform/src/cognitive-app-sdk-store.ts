@@ -283,6 +283,7 @@ export async function setAppPrivateStoreEntry(
   storeKey: string,
   valueJson: string,
   now: string,
+  options?: { readonly expectedRevision?: number },
 ): Promise<AppPrivateStoreEntry> {
   assertBoundedKey(appId, "应用标识", fail);
   assertBoundedKey(scopeKey, "私有存储作用域", fail);
@@ -299,16 +300,46 @@ export async function setAppPrivateStoreEntry(
   } catch {
     fail("invalid", "私有存储值必须是有效 JSON。");
   }
-  await q.change(
-    `INSERT INTO app_private_store(
-      tenant_id, app_id, principal_id, scope_key, store_key, value_json, revision, updated_at
-    ) VALUES(?, ?, ?, ?, ?, ?, 1, ?)
-    ON CONFLICT(tenant_id, app_id, principal_id, scope_key, store_key) DO UPDATE SET
-      value_json = excluded.value_json,
-      revision = app_private_store.revision + 1,
-      updated_at = excluded.updated_at`,
-    [tenantId, appId, principalId, scopeKey, storeKey, valueJson, now],
-  );
+  if (options?.expectedRevision !== undefined) {
+    const expected = options.expectedRevision;
+    if (!Number.isSafeInteger(expected) || expected < 0) {
+      fail("invalid", "私有存储期望修订无效。");
+    }
+    if (expected === 0) {
+      const changed = await q.change(
+        `INSERT INTO app_private_store(
+          tenant_id, app_id, principal_id, scope_key, store_key, value_json, revision, updated_at
+        ) VALUES(?, ?, ?, ?, ?, ?, 1, ?)
+        ON CONFLICT(tenant_id, app_id, principal_id, scope_key, store_key) DO NOTHING`,
+        [tenantId, appId, principalId, scopeKey, storeKey, valueJson, now],
+      );
+      if (changed !== 1) {
+        fail("conflict", "私有存储键已存在，请刷新后重试。");
+      }
+    } else {
+      const changed = await q.change(
+        `UPDATE app_private_store
+         SET value_json = ?, revision = revision + 1, updated_at = ?
+         WHERE tenant_id = ? AND app_id = ? AND principal_id = ?
+           AND scope_key = ? AND store_key = ? AND revision = ?`,
+        [valueJson, now, tenantId, appId, principalId, scopeKey, storeKey, expected],
+      );
+      if (changed !== 1) {
+        fail("conflict", "私有存储修订已变更，请刷新后重试。");
+      }
+    }
+  } else {
+    await q.change(
+      `INSERT INTO app_private_store(
+        tenant_id, app_id, principal_id, scope_key, store_key, value_json, revision, updated_at
+      ) VALUES(?, ?, ?, ?, ?, ?, 1, ?)
+      ON CONFLICT(tenant_id, app_id, principal_id, scope_key, store_key) DO UPDATE SET
+        value_json = excluded.value_json,
+        revision = app_private_store.revision + 1,
+        updated_at = excluded.updated_at`,
+      [tenantId, appId, principalId, scopeKey, storeKey, valueJson, now],
+    );
+  }
   const saved = await getAppPrivateStoreEntry(
     q,
     fail,

@@ -107,6 +107,11 @@ export const runtimeNavigationRequestSchema = z
     "对话范围参数不完整。",
   );
 
+export {
+  appPrivateStoreApplicationRoutes,
+  cognitiveAppSdkApplicationRoutes,
+  sharingApplicationRoutes,
+} from "./sharing.js";
 export const applicationMethods = [
   ...cognitiveAppApplicationMethods,
   ...cognitiveAppViewApplicationMethods,
@@ -351,6 +356,21 @@ export const applicationMethods = [
   "cognitive-app-sdk.oauth.start",
   "cognitive-app-sdk.oauth.complete",
   "cognitive-app-sdk.oauth.status",
+  "sharing.members.list",
+  "sharing.members.create",
+  "sharing.members.update",
+  "sharing.members.pause",
+  "sharing.members.resume",
+  "sharing.members.revoke",
+  "sharing.invitations.list",
+  "sharing.invitations.create",
+  "sharing.invitations.revoke",
+  "sharing.channels.available",
+  "sharing.channels.wechat.start",
+  "sharing.channels.wechat.get",
+  "sharing.channels.wechat.cancel",
+  "sharing.channels.unbind",
+  "sharing.usage.summary",
 ] as const;
 export type ApplicationMethod = (typeof applicationMethods)[number];
 export type ApplicationFailure = {

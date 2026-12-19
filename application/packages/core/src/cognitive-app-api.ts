@@ -2,7 +2,7 @@ import { z } from "zod";
 import {
   domainProtocol,
   isPortableText,
-  parseCognitiveAppDefinition,
+  parseAnyCognitiveAppDefinition,
   parseOperationResources,
   parseProtocolValue,
   parseUiInstallJson,
@@ -202,7 +202,7 @@ export function parseCognitiveAppRequest<M extends CognitiveAppMethod>(
   if (method === "install") {
     const install = request as z.infer<typeof schemas.install>;
     if ("mode" in install) return install as CognitiveAppRequestMap[M];
-    const definition = parseCognitiveAppDefinition(install.definition);
+    const definition = parseAnyCognitiveAppDefinition(install.definition);
     if (definition.ui === null) {
       if (install.manifest !== undefined || install.commandId !== undefined)
         throw new Error("Headless installation has no UI carrier.");
@@ -282,6 +282,11 @@ const metadataShape = z
       .nullable(),
     ui: z.object({ packageVersion: version, sha256: hash }).strict().nullable(),
     grant: grantShape.nullable(),
+    format: z.enum(["morphz-cognitive-app/v1", "morphz-cognitive-app/v1.1"]).optional(),
+    trustTier: z.enum(["air-gapped", "connected"]).optional(),
+    runtimeMode: z.enum(["sandbox-only", "local-ipc", "remote-https"]).optional(),
+    capabilities: z.array(opaque).max(32).optional(),
+    shellSlots: z.unknown().optional(),
     // Compact author declarations, not operation Schemas or authority. Older
     // definitions omit this field so their canonical bytes remain unchanged.
     creationIntents: z
@@ -484,7 +489,7 @@ export function parseCognitiveAppDescription(
   const result = z
     .union([descriptionShape, registeredDescriptionShape])
     .parse(JSON.parse(JSON.stringify(parseWireJson(input))));
-  const definition = parseCognitiveAppDefinition(result.definition);
+  const definition = parseAnyCognitiveAppDefinition(result.definition);
   if ("mode" in result && result.grant !== null)
     check(
       result.grant.appId === definition.id &&
@@ -492,7 +497,7 @@ export function parseCognitiveAppDescription(
     );
   return {
     ...result,
-    definition,
+    definition: definition as CognitiveAppDefinition,
   };
 }
 export const parseCognitiveAppInstalled = (

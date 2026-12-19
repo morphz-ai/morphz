@@ -29,8 +29,16 @@ export const platformV14Hash =
 export const platformV13Hash =
   "56d23dce974a4ed831b424985a87014ad98113d4cc42262b808f4d9061ab269a";
 
+export const platformV28Hash =
+  "67af9e37d7727ae10690abfe5e962d5590778dab65d912edbb4ae82080b1a87f";
 export const platformV26Hash = "ebb2662a4a13409f26c8e8b9cca2e70734bffbfdca2e88c963d2312f06548d70";
-export const platformV26Sql = platformSchemaSql.split("\n\n-- BEGIN object-origin-v27")[0]!;
+export const platformV28Sql = platformSchemaSql
+  .split("\n\n-- BEGIN shared-agent-v29")[0]!
+  .replace(
+    "\n  account_role TEXT NOT NULL DEFAULT 'owner' CHECK (account_role IN ('owner','shared_invitee')),\n  bound_member_id TEXT,",
+    "",
+  );
+export const platformV26Sql = platformV28Sql.split("\n\n-- BEGIN object-origin-v27")[0]!;
 export const platformV25Sql = platformV26Sql.replace(
   /\n\n-- BEGIN cognitive-app-sdk-v1-v26\n[\s\S]*?-- END cognitive-app-sdk-v1-v26\n?$/,
   "",

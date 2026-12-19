@@ -224,6 +224,8 @@ export async function runAppCommand(args: {
   readonly outPath?: string;
   readonly entry?: string;
   readonly socketPath?: string;
+  readonly endpoint?: string;
+  readonly token?: string;
   readonly dryRun?: boolean;
   readonly stdout: Writable;
   readonly stderr: Writable;
@@ -303,5 +305,41 @@ export async function runAppCommand(args: {
     });
   }
 
-  throw new Error("用法: morphz app <validate|pack|dev> [dir] [--out <file>]");
+  if (args.sub === "install") {
+    const pkgFile = resolve(targetDir);
+    if (!existsSync(pkgFile)) {
+      throw new Error(`未找到安装包文件: ${pkgFile}`);
+    }
+    const pkg = JSON.parse(readFileSync(pkgFile, "utf8")) as {
+      format?: string;
+      appId?: string;
+      version?: string;
+      manifest?: unknown;
+      assets?: unknown[];
+    };
+    if (pkg.format !== "morphz-cognitive-app-package/v1" || !pkg.appId || !pkg.version) {
+      throw new Error("安装包格式无效，需要 morphz-cognitive-app-package/v1。");
+    }
+    const endpoint = (args.endpoint ?? process.env.MORPHZ_ENDPOINT ?? "http://127.0.0.1:18804").replace(/\/+$/, "");
+    const headers: Record<string, string> = { "content-type": "application/json" };
+    if (args.token) headers.authorization = `Bearer ${args.token}`;
+    const res = await fetch(`${endpoint}/api/platform/cognitive-app-sdk/package/install`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(pkg),
+    });
+    const text = await res.text();
+    if (!res.ok) {
+      throw new Error(`安装失败 (${res.status}): ${text}`);
+    }
+    const parsed = JSON.parse(text);
+    if (args.asJson) {
+      args.stdout.write(`${JSON.stringify(parsed, null, 2)}\n`);
+    } else {
+      args.stdout.write(`安装完成: ${pkg.appId}@${pkg.version} -> ${endpoint}\n`);
+    }
+    return 0;
+  }
+
+  throw new Error("用法: morphz app <validate|pack|install|dev> [dir|package] [--out <file>] [--endpoint <url>]");
 }

@@ -1,5 +1,9 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import type {
+  AppInvalidationMessage,
+  DeclarativeToolbarAction,
+} from "../../../../../packages/cognitive-app-sdk/src/browser-wire.js";
 import type { CognitiveAppViewUi } from "../../../../../packages/core/src/cognitive-app-view-api.js";
 import type { CognitiveBrowserRouterPorts } from "../../host/cognitive-browser-router.js";
 import {
@@ -20,6 +24,8 @@ export interface CognitiveDocumentViewProps {
   routerPorts: CognitiveBrowserRouterPorts;
   presentation: CognitiveDocumentPresentation;
   toolbarTarget?: HTMLElement | null;
+  invalidationEvent?: AppInvalidationMessage | null;
+  invalidationRevision?: number;
   onRetry(): void;
   onClose(): void;
 }
@@ -47,6 +53,9 @@ export function CognitiveDocumentView(props: CognitiveDocumentViewProps) {
   const mounted = useRef<Mount | null>(null);
   const [failedPlan, setFailedPlan] = useState<Plan | null>(null);
   const [readyPlan, setReadyPlan] = useState<Plan | null>(null);
+  const [toolbarActions, setToolbarActions] = useState<
+    readonly DeclarativeToolbarAction[]
+  >([]);
   const executable = props.status === "ready" && props.source !== null;
   // Capture callbacks for this exact immutable source/owner. A subsequent
   // callback cannot lend a new owner's authority to the old Document.
@@ -121,7 +130,14 @@ export function CognitiveDocumentView(props: CognitiveDocumentViewProps) {
       const consumer = createCognitiveDocumentConsumer({
         source: plan.source,
         container: container.current,
-        routerPorts: plan.routerPorts,
+        routerPorts: {
+          ...plan.routerPorts,
+          setToolbarActions: (actions) => {
+            if (!current(mount)) return;
+            setToolbarActions(actions);
+            plan.routerPorts.setToolbarActions?.(actions);
+          },
+        },
         current: () => current(mount),
         signal: mount.controller.signal,
         presentation: props.presentation,
@@ -154,6 +170,36 @@ export function CognitiveDocumentView(props: CognitiveDocumentViewProps) {
     });
   }, [plan, props.presentation]);
 
+  useEffect(() => {
+    setToolbarActions([]);
+  }, [plan]);
+
+  useEffect(() => {
+    const mount = mounted.current;
+    if (!mount?.live || mount.plan !== plan || !mount.consumer || !props.invalidationEvent)
+      return;
+    mount.consumer.emitEvent(props.invalidationEvent);
+  }, [plan, props.invalidationEvent]);
+
+  const lastInvalidationRev = useRef<number | undefined>(props.invalidationRevision);
+  useEffect(() => {
+    if (
+      props.invalidationRevision === undefined ||
+      lastInvalidationRev.current === props.invalidationRevision
+    ) {
+      return;
+    }
+    lastInvalidationRev.current = props.invalidationRevision;
+    const mount = mounted.current;
+    if (!mount?.live || mount.plan !== plan || !mount.consumer) return;
+    mount.consumer.emitEvent({
+      type: "invalidated",
+      reason: "host_update",
+      domains: ["sharing", "channels", "workspace", "private-store"],
+      accessChanged: false,
+    });
+  }, [plan, props.invalidationRevision]);
+
   const failedCurrent = failedPlan === plan;
   const showDocument = executable && !failedCurrent;
   const handshaking = showDocument && readyPlan !== plan;
@@ -167,6 +213,18 @@ export function CognitiveDocumentView(props: CognitiveDocumentViewProps) {
       {props.toolbarTarget &&
         createPortal(
           <div className="cognitive-document-toolbar flex items-center gap-2">
+            {toolbarActions.map((action) => (
+              <Button
+                key={action.id}
+                variant={action.active ? "primary" : "secondary"}
+                size="sm"
+                className={action.active ? "" : "secondary-action"}
+                disabled={action.disabled}
+                onClick={() => mounted.current?.consumer?.emitToolbarAction(action.id)}
+              >
+                {action.label}
+              </Button>
+            ))}
             <Button
               variant="secondary"
               size="sm"

@@ -5,6 +5,8 @@ import {
   parseBrowserMessage,
   parseBrowserRequest,
   parseBrowserResult,
+  parseAppInvalidationMessage,
+  type AppInvalidationMessage,
   type BrowserContext,
   type BrowserHostErrorCode,
   type BrowserRequest,
@@ -463,6 +465,27 @@ export function createCognitiveBrowserChannel(
     },
     retire() {
       retire();
+    },
+    emitEvent(event: AppInvalidationMessage) {
+      if (!current() || !initialized) return;
+      try {
+        const checked = parseAppInvalidationMessage(event);
+        post({
+          type: "morphz-cognitive-ui/v1:event",
+          channel,
+          event: checked,
+        });
+      } catch {
+        /* Invalid invalidation events never disrupt the channel. */
+      }
+    },
+    emitToolbarAction(actionId: string) {
+      if (!current() || !initialized || !actionId || actionId.length > 200) return;
+      post({
+        type: "morphz-cognitive-ui/v1:toolbarAction",
+        channel,
+        actionId,
+      });
     },
   };
 }

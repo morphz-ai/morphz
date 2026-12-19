@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 import {
-  parseCognitiveAppDefinition,
+  parseAnyCognitiveAppDefinition,
   isPortableText,
   type CognitiveAppDefinition,
+  type CognitiveAppManifestV1,
 } from "../../cognitive-app-sdk/src/protocol.js";
 import { canonicalJsonBytes } from "../../cognitive-app-sdk/src/domain-wire.js";
 import { safeInteger, type SqlQuery } from "../../storage/src/sql.js";
@@ -118,11 +119,29 @@ export function cognitiveAppCatalogMetadata(entry: CognitiveAppCatalogVersion) {
       ? {}
       : { iconImage: definition.iconImage }),
     harness: definition.harness,
-    ui: definition.ui,
+    ui: definition.ui
+      ? {
+          packageVersion: definition.ui.packageVersion,
+          sha256: definition.ui.sha256,
+        }
+      : null,
     grant,
     registeredAt,
     installationState,
     ...(creationIntents.length ? { creationIntents } : {}),
+    ...((definition as unknown as { format?: string }).format === "morphz-cognitive-app/v1.1"
+      ? {
+          format: "morphz-cognitive-app/v1.1" as const,
+          trustTier: (definition as unknown as CognitiveAppManifestV1).trustTier,
+          ...((definition as unknown as CognitiveAppManifestV1).runtimeMode
+            ? { runtimeMode: (definition as unknown as CognitiveAppManifestV1).runtimeMode }
+            : {}),
+          capabilities: [...(definition as unknown as CognitiveAppManifestV1).capabilities],
+          ...((definition as unknown as CognitiveAppManifestV1).shellSlots
+            ? { shellSlots: (definition as unknown as CognitiveAppManifestV1).shellSlots }
+            : {}),
+        }
+      : {}),
   };
 }
 export type CognitiveAppRegistryCatalogRequest = {
@@ -402,10 +421,10 @@ export function createCognitiveAppRegistry(ctx: CognitiveAppRegistryContext) {
     return row;
   }
   function definitionDto(row: VersionRow): CognitiveAppVersion {
-    let definition: CognitiveAppDefinition;
+    let definition: CognitiveAppDefinition | CognitiveAppManifestV1;
     let canonical: string;
     try {
-      definition = parseCognitiveAppDefinition(JSON.parse(row.definition_json));
+      definition = parseAnyCognitiveAppDefinition(JSON.parse(row.definition_json));
       canonical = new TextDecoder().decode(canonicalJsonBytes(definition));
     } catch {
       return fail("conflict", "已安装的应用定义不符合固定协议。");
@@ -422,7 +441,7 @@ export function createCognitiveAppRegistry(ctx: CognitiveAppRegistryContext) {
       version: row.version,
       installationId: row.installation_id,
       definitionHash: row.definition_hash,
-      definition,
+      definition: definition as CognitiveAppDefinition,
       installedByPrincipalId: row.installed_by_principal_id,
       installedAt: row.installed_at,
     };
@@ -495,10 +514,10 @@ export function createCognitiveAppRegistry(ctx: CognitiveAppRegistryContext) {
     verifiedUi?: unknown,
   ): Promise<CognitiveAppVersion> {
     time(now);
-    let definition: CognitiveAppDefinition;
+    let definition: CognitiveAppDefinition | CognitiveAppManifestV1;
     let canonical: string;
     try {
-      definition = parseCognitiveAppDefinition(input);
+      definition = parseAnyCognitiveAppDefinition(input);
       canonical = new TextDecoder().decode(canonicalJsonBytes(definition));
     } catch {
       return fail("invalid", "应用定义不符合有界声明协议。");
