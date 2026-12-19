@@ -4760,7 +4760,7 @@ function WorkspaceApp({
           : executionComposer.currentBrowserTargetId),
       permissionMode:
         (canChooseRequestApproval &&
-          (requestSettings?.canUpdate || selectedDraft || requestSettings?.readOnlyReason === "not_started"))
+          !(requestSettings && !requestSettings.canUpdate && requestSettings.readOnlyReason !== "not_started"))
           ? composerPreferences.values.approval ??
             (requestSettings?.permissionMode === "custom" ? undefined : requestSettings?.permissionMode) ??
             (selectedDraft ? "request_approval" : undefined)

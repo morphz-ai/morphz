@@ -6,7 +6,10 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Modifier {
+    Primary,
     Command,
+    Meta,
+    Alt,
     Option,
     Control,
     Shift,

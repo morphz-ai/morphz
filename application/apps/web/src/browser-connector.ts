@@ -120,19 +120,12 @@ function connect() {
   }
   function reconnect() {
     if (stopped) return;
-    if (++retries > 4) {
-      stopped = true;
-      status(
-        t("common_a.browserConnector.pausedTitle"),
-        t("common_a.browserConnector.pausedDesc"),
-      );
-      return;
-    }
+    retries = Math.min(retries + 1, 6);
     status(
       t("common_a.browserConnector.reconnectingTitle"),
       t("common_a.browserConnector.reconnectingDesc"),
     );
-    setTimeout(connect, 500 * 2 ** retries);
+    setTimeout(connect, Math.min(30_000, 500 * 2 ** retries));
   }
   port.onDisconnect.addListener(() => {
     stop();

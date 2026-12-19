@@ -145,6 +145,10 @@ async fn main() -> Result<(), AppError> {
     if morphz::execution_target::run_windows_ssh_askpass_if_requested()? {
         return Ok(());
     }
+    #[cfg(target_os = "macos")]
+    if std::env::args().nth(1).as_deref() == Some(morphz::browser_use::native::ORIGIN) {
+        return morphz::browser_use::native::host().await;
+    }
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
     // Language is needed before Clap can render help or parse errors. Load the
     // host-owned environment and the non-secret configuration layers without

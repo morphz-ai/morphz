@@ -4,9 +4,17 @@
 export function nativeLink(profile, serve, disconnected) {
   const local = chrome.storage.local;
   const secret = "morphz:mac-proof";
-  let current, connecting;
+  let current, connecting, retryTimer, retries = 0, unlinking = false;
   const secure = local.setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" });
-  const unavailable = "无法连接这台 Mac。请检查 morphz-edge 安装及配对码。";
+  const unavailable = "无法连接本机执行节点。请检查 morphz-edge 安装及配对码。";
+  function scheduleReconnect() {
+    if (unlinking || retryTimer || current) return;
+    const delay = Math.min(30000, 1000 * 2 ** Math.min(retries++, 5));
+    retryTimer = setTimeout(() => {
+      retryTimer = undefined;
+      void connect().catch(() => {});
+    }, delay);
+  }
   async function start(code) {
     await secure;
     const proof = (await local.get(secret))[secret];
@@ -23,6 +31,7 @@ export function nativeLink(profile, serve, disconnected) {
         if (current?.port === port) {
           current = null;
           for (const target of targets) disconnected(target);
+          scheduleReconnect();
         }
         fail(new Error(unavailable));
       };
@@ -44,6 +53,9 @@ export function nativeLink(profile, serve, disconnected) {
         }
         port.onMessage.removeListener(onHello);
         clearTimeout(timer);
+        clearTimeout(retryTimer);
+        retryTimer = undefined;
+        retries = 0;
         current = { port, targets };
         serve(port, null, {
           active: () => current?.port === port,
@@ -77,6 +89,9 @@ export function nativeLink(profile, serve, disconnected) {
     }
   }
   async function unlink() {
+    unlinking = true;
+    clearTimeout(retryTimer);
+    retryTimer = undefined;
     const port = current?.port;
     if (port) {
       const stopped = new Promise((resolve) => {
@@ -89,6 +104,7 @@ export function nativeLink(profile, serve, disconnected) {
       await stopped;
     }
     await local.remove(secret);
+    unlinking = false;
   }
   void connect().catch(() => {});
   return {
@@ -99,8 +115,8 @@ export function nativeLink(profile, serve, disconnected) {
       return {
         paired: !!(await local.get(secret))[secret],
         connected: !!current,
-        target:
-          current?.targets.size === 1 ? [...current.targets][0] : undefined,
+        target: current?.targets.size ? [...current.targets][0] : undefined,
+        targets: current ? [...current.targets] : [],
       };
     },
   };

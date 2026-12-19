@@ -52,6 +52,8 @@ async fn computer_use_explicit_control_has_an_app_label_and_respects_request_pol
                 json!({"action":"windows"}),
                 json!({"action":"focus","window":WINDOW,"frame":"a".repeat(32)}),
                 json!({"action":"click","window":WINDOW,"frame":"b".repeat(32),"x":0.3,"y":0.3}),
+                json!({"action":"type","window":WINDOW,"frame":"c".repeat(32),"text":"hello world"}),
+                json!({"action":"shortcut","window":WINDOW,"frame":"d".repeat(32),"key":"c","modifiers":["command"]}),
             ] {
                 assert!(computer
                     .approval_requirement(&args.to_string())

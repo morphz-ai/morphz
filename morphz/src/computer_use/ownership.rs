@@ -37,23 +37,38 @@ fn claim(dir: &std::path::Path, name: &str) -> Result<Claim> {
     Ok(Claim { _file: file, path })
 }
 
+#[cfg(unix)]
+fn claim_dir() -> Result<std::path::PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        let home = std::env::var_os("HOME").ok_or("computer session has no home")?;
+        Ok(std::path::PathBuf::from(home).join("Library/Caches/ai.morphz.computer-use/claims"))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        if let Some(xdg) = std::env::var_os("XDG_CACHE_HOME").filter(|v| !v.is_empty()) {
+            return Ok(std::path::PathBuf::from(xdg).join("morphz/computer-use/claims"));
+        }
+        let home = std::env::var_os("HOME").ok_or("computer session has no home")?;
+        Ok(std::path::PathBuf::from(home).join(".cache/morphz/computer-use/claims"))
+    }
+}
+
 pub(super) fn acquire(name: &str) -> Result<Option<Claim>> {
-    #[cfg(all(target_os = "macos", not(test)))]
+    #[cfg(all(unix, not(test)))]
     {
         use std::os::unix::fs::DirBuilderExt;
         if name != "foreground" && !super::window_key(name) {
             return Err("invalid window lock".into());
         }
-        let home = std::env::var_os("HOME").ok_or("computer session has no home")?;
-        let dir =
-            std::path::PathBuf::from(home).join("Library/Caches/ai.morphz.computer-use/claims");
+        let dir = claim_dir()?;
         std::fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
             .create(&dir)?;
         claim(&dir, name).map(Some)
     }
-    #[cfg(any(not(target_os = "macos"), test))]
+    #[cfg(any(not(unix), test))]
     {
         let _ = name;
         Ok(None)

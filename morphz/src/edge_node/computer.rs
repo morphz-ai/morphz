@@ -99,8 +99,12 @@ impl EdgeGatewayClient {
                 if packet.work.owner.target != target {
                     return Err("incorrect computer target".into());
                 }
-                let offer = matches!(&packet.command, crate::computer_use::Control::Offer { .. });
-                if offer && offers.len() >= 8 {
+                let concurrent = matches!(
+                    &packet.command,
+                    crate::computer_use::Control::Offer { .. }
+                        | crate::computer_use::Control::View { .. }
+                );
+                if concurrent && offers.len() >= 12 {
                     self.reply_computer(
                         &url,
                         credentials,
@@ -125,7 +129,7 @@ impl EdgeGatewayClient {
                     };
                     self.reply_computer(url, credentials, reply).await
                 };
-                if offer {
+                if concurrent {
                     offers.push(respond);
                 } else {
                     respond.await?;
@@ -143,13 +147,22 @@ impl EdgeGatewayClient {
     ) -> Result<(), EdgeNodeError> {
         // The control may already have been delivered. Never re-send
         // the request or substitute a fresh claim for this receipt.
-        self.authorized(self.http.post(url), credentials)
+        let response = self
+            .authorized(self.http.post(url), credentials)
             .await?
             .json(&reply)
             .timeout(Duration::from_secs(5))
             .send()
-            .await?
-            .error_for_status()?;
+            .await?;
+        // A cancelled/timed-out single-window viewer request returns 409/404.
+        // Drop that stale reply without tearing down the entire node SSE channel.
+        if matches!(
+            response.status(),
+            reqwest::StatusCode::CONFLICT | reqwest::StatusCode::NOT_FOUND
+        ) {
+            return Ok(());
+        }
+        response.error_for_status()?;
         Ok(())
     }
 }

@@ -111,6 +111,7 @@ class TaskPage {
       }
     });
     web.on("did-navigate", (_e, url) => {
+      this.dirty = false;
       if (!accept(url)) this.pause("outside_site");
     });
     web.on("render-process-gone", () => this.pause("renderer_lost"));
@@ -446,7 +447,19 @@ class TaskPage {
       if (["fill", "upload", "drag", "key"].includes(type)) this.dirty = true;
       if (result?.unknown) this.needsCheck = true;
       return result;
-    } catch {
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : "";
+      if (
+        msg &&
+        (msg.includes("快照已过期") ||
+          msg.includes("不能由 Agent 填写") ||
+          msg.includes("不能接受此值") ||
+          msg.includes("不是输入框") ||
+          msg.includes("不能更换筛选条件") ||
+          msg.includes("需要文件输入框"))
+      ) {
+        return { rejected: true, reason: msg };
+      }
       this.needsCheck = true;
       return { unknown: true, reason: "observe_before_continuing" };
     } finally {

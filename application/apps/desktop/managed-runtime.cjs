@@ -199,6 +199,7 @@ function safeEnv(baseEnv, extra) {
     "no_proxy",
     "SystemRoot",
     "USERPROFILE",
+    "MORPHZ_COMPUTER_ICE_SERVERS",
   ]) {
     if (baseEnv[key] !== undefined) clean[key] = baseEnv[key];
   }

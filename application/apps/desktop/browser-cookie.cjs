@@ -11,10 +11,12 @@ function createAccountCookieTracker(onChange) {
     if (changed) onChange(pending.domain, true);
     pending.resolve();
   }
+  const noiseCookie = /^(__cf_bm|cf_clearance|__cflb|_csrf|csrf_?token|xsrf(-token)?|awsalb|awsalbcors)$/i;
   function observe({ cookie, cause, removed }) {
     const domain = cookie.domain?.replace(/^\./, "");
     if (
       !domain ||
+      noiseCookie.test(cookie.name || "") ||
       (!cookie.httpOnly &&
         !/session|account|auth|login|user.?id|token/i.test(cookie.name))
     )

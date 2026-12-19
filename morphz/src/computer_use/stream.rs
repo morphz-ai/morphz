@@ -121,6 +121,29 @@ impl Peers {
     }
 }
 
+fn is_recoverable_stream_error(error: &str) -> bool {
+    matches!(
+        error,
+        "window_stream_timeout"
+            | "window_stream_busy"
+            | "point_unavailable"
+            | "invalid_point"
+            | "invalid_drag"
+            | "invalid_delta"
+            | "invalid_text"
+            | "unknown_key"
+            | "unknown_modifier"
+            | "modifiers_required"
+            | "foreground_required"
+            | "gesture_interrupted_check_result"
+            | "menu_unavailable"
+            | "menu_item_unavailable"
+            | "stale_frame"
+            | "stale_menu"
+            | "text_unavailable"
+    )
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Packet {
@@ -177,13 +200,27 @@ impl Peer {
             _ => return Err("invalid stream command".into()),
         }
         let host = self.host.upgrade().ok_or("window service ended")?;
-        let reply = host
+        let reply = match host
             .control_bound(&self.work, &self.window, packet.command, Some(&self.epoch))
-            .await?;
-        if !self.active() {
-            return Err("control ended".into());
-        }
-        Ok(json!({"id":packet.id,"receipt":reply}))
+            .await
+        {
+            Ok(reply) => {
+                if !self.active() {
+                    return Err("control ended".into());
+                }
+                json!({"id": packet.id, "receipt": reply})
+            }
+            Err(error) => {
+                let message = error.to_string();
+                if !self.active() || !is_recoverable_stream_error(&message) {
+                    return Err(error);
+                }
+                // Ordinary transient/delivery errors must not tear down the peer.
+                // Ownership, epoch, driver and unknown errors stay fail-closed.
+                json!({"id": packet.id, "error": message})
+            }
+        };
+        Ok(reply)
     }
 
     async fn channel(&self, dc: Arc<dyn DataChannel>, kind: String) -> Result<()> {

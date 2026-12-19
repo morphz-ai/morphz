@@ -280,7 +280,6 @@ struct SeenApp {
 
 pub(crate) struct Computer {
     pub(crate) relay: super::relay::Relay,
-    #[cfg(target_os = "macos")]
     peers: super::stream::Peers,
     // This lock only protects the bounded set of live windows. No OS or
     // network call holds it. Independent windows run on independent lanes.
@@ -296,7 +295,6 @@ impl Default for Computer {
     fn default() -> Self {
         Self {
             relay: Default::default(),
-            #[cfg(target_os = "macos")]
             peers: Default::default(),
             live: Mutex::default(),
             seen: Mutex::default(),
@@ -358,19 +356,23 @@ impl Computer {
         if let Ok(mut seen) = self.seen.lock() {
             seen.clear();
         }
-        #[cfg(target_os = "macos")]
         self.peers.disconnect();
         let lanes = self
             .live
             .lock()
-            .map(|all| all.values().cloned().collect::<Vec<_>>())
+            .map(|all| {
+                all.iter()
+                    .map(|(w, lane)| (w.clone(), lane.clone()))
+                    .collect::<Vec<_>>()
+            })
             .unwrap_or_default();
-        for lane in lanes {
+        for (window, lane) in lanes {
             let mut state = lane.lock().await;
             state.agent_frame = None;
             state.pointer = None;
             if matches!(state.driver, Driver::Human { .. }) {
                 let _ = state.switch(Driver::Paused);
+                let _ = self.indicate("paused", &window).await;
             }
         }
     }
@@ -397,6 +399,8 @@ impl Computer {
         // Drop the physical claim after inactivity even if no other request
         // ever enters this process again. Sleeping tasks own no window lock.
         let weak = Arc::downgrade(&lane);
+        let expired_window = window.to_string();
+        let perform = self.perform;
         let expiry = tokio::spawn(async move {
             let mut delay = SESSION;
             loop {
@@ -410,6 +414,12 @@ impl Computer {
                     state.agent_frame = None;
                     state.human_frames.clear();
                     state.transition.send_replace(());
+                    let stop_req = json!({
+                        "action":"control_status",
+                        "window":expired_window,
+                        "controller":"stopped"
+                    });
+                    let _ = tokio::task::spawn_blocking(move || perform(stop_req)).await;
                     return;
                 }
             }
@@ -441,19 +451,9 @@ impl Computer {
         agent: bool,
     ) -> Result<Value> {
         request["operator"] = json!(!agent);
-        let foreground = !matches!(
+        let foreground = matches!(
             request["action"].as_str(),
-            Some(
-                "press"
-                    | "set_value"
-                    | "read_text"
-                    | "replace_text"
-                    | "set_scroll"
-                    | "move_window"
-                    | "resize_window"
-                    | "zoom"
-                    | "minimize"
-            )
+            Some("focus" | "clipboard_read" | "clipboard_write")
         );
         let front = if foreground {
             Some(
@@ -660,7 +660,6 @@ impl Computer {
             }
             return crate::browser_use::native::control(work, page, command).await;
         }
-        #[cfg(target_os = "macos")]
         match command {
             Control::Offer { epoch, key, offer } => {
                 let mut state = self.lane(window, None)?.lock_owned().await;
@@ -691,7 +690,7 @@ impl Computer {
         }
         let view = matches!(&command, Control::View { .. });
         let mut receipt = self.control(work, window, command).await?;
-        if cfg!(target_os = "macos") && view && receipt["jpeg"].is_string() {
+        if native::capabilities().rtc_stream && view && receipt["jpeg"].is_string() {
             receipt["rtc_available"] = json!(true);
         }
         Ok(receipt)

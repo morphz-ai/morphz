@@ -156,11 +156,15 @@ async function restorePreferences(window, seed) {
 // Read the exact preference the owner confirmed in this Desktop profile.
 // Never evaluate an IM payload, inspect a browser guest, or cache a revoked choice.
 async function readOwnerApproval({ BrowserWindow, appSession, window, centerId, principalId }) {
-  const { trustedMainURL } = require("./security.cjs");
+  const { trustedMainURL, applicationOrigin } = require("./security.cjs");
   const origin = "morphz://app";
   const key = JSON.stringify(`${centerId}:${principalId}:composer-preferences`);
   const code = `(() => {
-    if (location.protocol !== "morphz:" || location.host !== "app") return;
+    const trusted =
+      (location.protocol === "morphz:" && location.host === "app") ||
+      (location.protocol === "http:" &&
+        (location.hostname === "127.0.0.1" || location.hostname === "localhost"));
+    if (!trusted) return;
     const raw = localStorage.getItem("morphz:" + ${key})
       ?? localStorage.getItem("morphzwork:" + ${key});
     if (raw) return JSON.parse(raw)?.approval;
@@ -170,8 +174,20 @@ async function readOwnerApproval({ BrowserWindow, appSession, window, centerId, 
   try {
     const read = async () => {
       let contents = window && !window.isDestroyed() && window.webContents;
-      if (!contents || contents.session !== appSession ||
-          !trustedMainURL(contents.getURL(), origin)) {
+      let isTrustedWindow = false;
+      if (contents && contents.session === appSession) {
+        try {
+          const currentUrl = contents.getURL();
+          const currentOrigin = applicationOrigin(new URL(currentUrl));
+          isTrustedWindow =
+            trustedMainURL(currentUrl, origin) ||
+            (["http://127.0.0.1:65419", "http://127.0.0.1:65420"].includes(currentOrigin) &&
+              trustedMainURL(currentUrl, currentOrigin));
+        } catch {
+          isTrustedWindow = false;
+        }
+      }
+      if (!isTrustedWindow) {
         // macOS keeps the Host alive when the last window closes. The
         // existing empty, script-free restore document shares its partition.
         reader = new BrowserWindow({

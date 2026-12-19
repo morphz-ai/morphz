@@ -278,7 +278,7 @@ export default defineConfig({
     strictPort: true,
     // Pin the local HMR endpoint; desktop development shares this Vite server.
     hmr: { host: "127.0.0.1", clientPort: 65419 },
-    proxy: { "/api": { target: "http://127.0.0.1:65420" } },
+    proxy: { "/api": { target: "http://127.0.0.1:65420", ws: true } },
     headers: {
       "Content-Security-Policy": `default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; worker-src 'self'; font-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self' ws://127.0.0.1:65419; ${browserPreviewFrameSources}; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'`,
     },

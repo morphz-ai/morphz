@@ -110,7 +110,10 @@ pub(super) fn connected() -> bool {
             matches!(f.try_lock_shared(), Err(fs::TryLockError::WouldBlock)))
 }
 fn install() -> Result<()> {
-    let exe = env::current_exe()?.canonicalize()?;
+    let exe = env::current_exe()?;
+    if !exe.is_absolute() || !exe.is_file() {
+        return Err("browser host executable path must be an absolute file".into());
+    }
     for product in ["Google/Chrome", "Microsoft Edge"] {
         let folder = base()?.join(product).join("NativeMessagingHosts");
         fs::create_dir_all(&folder)?;
@@ -251,7 +254,7 @@ async fn client(
         return Err("browser profile or grant changed".into());
     }
     let call = random()?;
-    let (out, mut replies) = mpsc::channel(2);
+    let (out, mut replies) = mpsc::channel(32);
     let msg =
         json!({"id":call,"request":request["request"].take(),"input":request["input"].take()});
     tx.send(Event::Start(call.clone(), msg, out)).await?;
@@ -323,7 +326,11 @@ pub(crate) async fn host() -> Result<()> {
          input=rx.recv()=>{
           let Some(v)=input else{break};
           if v["unpair"]==true{
-            fs::remove_file(grant(&base,&profile))?;
+            match fs::remove_file(grant(&base,&profile)) {
+              Ok(()) => {}
+              Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+              Err(err) => return Err(err.into()),
+            }
             if selected(&base).as_deref().ok()==Some(&profile){let _=fs::remove_file(base.join("selected"));}
             send(&json!({"unpaired":true}))?;
             break;

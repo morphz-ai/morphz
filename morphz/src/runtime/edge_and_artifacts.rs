@@ -1388,6 +1388,22 @@ impl MorphzRuntime {
             let execution_activation_id = job.activation_id.clone();
             let execution_context_id = job.context_id.clone();
             let execution_session_id = job.session_id.clone();
+            let request_permission_mode = match self
+                .inner
+                .store
+                .get_thread_activation(&job.activation_id)
+                .await?
+            {
+                Some(activation) => {
+                    let root_event = self
+                        .inner
+                        .context_engine
+                        .find_event(&job.context_id, &activation.root_turn_id)
+                        .await?;
+                    crate::permission::request_permission_mode(root_event)?
+                }
+                None => None,
+            };
             let dispatcher = Arc::clone(&self.inner.execution_targets);
             // Physical work can hold a Store mutex while awaiting authority.
             // Polling it inline in the control select would suspend that work
@@ -1398,28 +1414,31 @@ impl MorphzRuntime {
             let mut execution = tokio::task::JoinSet::new();
             execution.spawn(async move {
                 let execute = dispatcher.execute(&execution_job, tool, &arguments);
-                crate::artifact::CURRENT_ARTIFACT_TRANSFER_SIDE_EFFECT
+                crate::permission::CURRENT_REQUEST_PERMISSION_MODE
                     .scope(
-                        side_effect_tx,
-                        CURRENT_ARTIFACT_TRANSFER_PROGRESS.scope(
-                            progress_tx,
-                            crate::tool::CURRENT_EXECUTION_JOB.scope(Some(tool_context), async {
-                                crate::tool::CURRENT_PRINCIPAL_ID
-                                    .scope(execution_principal_id, async {
-                                        crate::tool::CURRENT_ATTEMPT_ID
-                                            .scope(execution_activation_id, async {
-                                                crate::tool::CURRENT_CONTEXT_ID
-                                                    .scope(execution_context_id, async {
-                                                        crate::tool::CURRENT_SESSION_ID
-                                                            .scope(execution_session_id, execute)
-                                                            .await
-                                                    })
-                                                    .await
-                                            })
-                                            .await
-                                    })
-                                    .await
-                            }),
+                        (execution_session_id.clone(), request_permission_mode),
+                        crate::artifact::CURRENT_ARTIFACT_TRANSFER_SIDE_EFFECT.scope(
+                            side_effect_tx,
+                            CURRENT_ARTIFACT_TRANSFER_PROGRESS.scope(
+                                progress_tx,
+                                crate::tool::CURRENT_EXECUTION_JOB.scope(Some(tool_context), async {
+                                    crate::tool::CURRENT_PRINCIPAL_ID
+                                        .scope(execution_principal_id, async {
+                                            crate::tool::CURRENT_ATTEMPT_ID
+                                                .scope(execution_activation_id, async {
+                                                    crate::tool::CURRENT_CONTEXT_ID
+                                                        .scope(execution_context_id, async {
+                                                            crate::tool::CURRENT_SESSION_ID
+                                                                .scope(execution_session_id, execute)
+                                                                .await
+                                                        })
+                                                        .await
+                                                })
+                                                .await
+                                        })
+                                        .await
+                                }),
+                            ),
                         ),
                     )
                     .await

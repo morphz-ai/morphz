@@ -33,11 +33,22 @@ pub(super) fn page_id(v: &str) -> bool {
         })
 }
 
+pub(crate) fn is_host_absolute_path(value: &str) -> bool {
+    if value.starts_with('/') {
+        return true;
+    }
+    let bytes = value.as_bytes();
+    bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/')
+}
+
 impl BrowserTool {
     fn source(&self, task: &Value) -> Result<(Option<std::path::PathBuf>, CapabilityDelta)> {
         let file = task["command"]["file"]
             .as_str()
-            .filter(|v| v.starts_with('/'));
+            .filter(|v| is_host_absolute_path(v));
         if let ("upload", Some(file)) = (task["mode"].as_str().unwrap_or_default(), file) {
             let (_, resolved, read) = self.0.approval_requirement_for_opened_read(file)?;
             return Ok((

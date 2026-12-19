@@ -108,6 +108,7 @@ tempfile = "3.8"
 tree-sitter = "0.25.10"
 tree-sitter-bash = "0.25.1"
 typed-path = "0.12.3"
+webrtc = "=0.21.3"
 yao-lang = { path = "../yao" }
 morphz-cognitive-coordination = { path = "../experiments/morphz-cognitive-coordination", optional = true, default-features = false }
 
@@ -118,11 +119,6 @@ quote = "1"
 
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.31.3", features = ["signal", "process", "poll", "fs", "dir"] }
-
-[target.'cfg(target_os = "macos")'.dependencies]
-# Window peers live on the Mac execution node. A remote Runtime only relays
-# authenticated signalling and needs no media stack.
-webrtc = "=0.21.3"
 
 [target.'cfg(windows)'.dependencies]
 # Pinned to one audited upstream revision. Only the Windows target resolves

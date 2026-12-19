@@ -98,15 +98,40 @@ static NSArray *elementBounds(id el) {
     return rect((CGRect){origin, size});
 }
 
+static void enableAppAccessibility(id app) {
+    if (!app) return;
+    // Tell Chromium / Electron / VS Code / Slack apps to expose their full AX tree
+    // even when running in the background without VoiceOver active.
+    AXUIElementSetAttributeValue((__bridge AXUIElementRef)app,
+        CFSTR("AXManualAccessibility"), kCFBooleanTrue);
+}
+
+static BOOL boundsClose(NSArray *a, NSArray *b, double tolerance) {
+    if (!a || !b || a.count != 4 || b.count != 4) return NO;
+    for (NSUInteger i = 0; i < 4; i++) {
+        if (fabs([a[i] doubleValue] - [b[i] doubleValue]) > tolerance) return NO;
+    }
+    return YES;
+}
+
 static id windowElement(id app, NSDictionary *win) {
     id found = nil;
     NSArray *items = children(app,@"AXWindows",0,65);
     if (items.count > 64) return nil;
     for (id el in items) {
-        if (![elementBounds(el) isEqual:win[@"bounds"]]) continue;
+        if (!boundsClose(elementBounds(el), win[@"bounds"], 2.0)) continue;
         if ([win[@"title"] length] && ![shortText(attribute(el,@"AXTitle")) isEqual:win[@"title"]]) continue;
         if (found) return nil; // no guess between overlapping windows
         found = el;
+    }
+    if (!found && [win[@"title"] length]) {
+        id titleMatch = nil;
+        for (id el in items) {
+            if (![shortText(attribute(el,@"AXTitle")) isEqual:win[@"title"]]) continue;
+            if (titleMatch) { titleMatch = nil; break; }
+            titleMatch = el;
+        }
+        found = titleMatch;
     }
     return found;
 }
@@ -134,11 +159,17 @@ static BOOL supportsRangeEdit(id);
 static NSDictionary *describeElement(id el, NSString *path) {
     id enabled = attribute(el,@"AXEnabled");
     NSString *role=shortText(attribute(el,@"AXRole"));
+    NSString *subrole=shortText(attribute(el,@"AXSubrole"));
     NSMutableDictionary *record=[@{@"element":path, @"role":role,
         @"label":shortText(attribute(el,@"AXTitle") ?: attribute(el,@"AXDescription")),
         @"identifier":shortText(attribute(el,@"AXIdentifier")),
         @"bounds":elementBounds(el) ?: @[], @"enabled":enabled ?: NSNull.null,
         @"writable":@(canWrite(el))} mutableCopy];
+    if (subrole.length) record[@"subrole"] = subrole;
+    id selected = attribute(el,@"AXSelected");
+    if ([selected isKindOfClass:NSNumber.class]) record[@"selected"] = selected;
+    id focused = attribute(el,@"AXFocused");
+    if ([focused isKindOfClass:NSNumber.class]) record[@"focused"] = focused;
     if (textRole(role)) {
         NSNumber *length=textLength(el);
         if (length) {
@@ -149,6 +180,10 @@ static NSDictionary *describeElement(id el, NSString *path) {
         record[@"orientation"]=shortText(attribute(el,@"AXOrientation"));
         id position=attribute(el,@"AXValue");
         if ([position isKindOfClass:NSNumber.class]) record[@"position"]=position;
+    } else if ([role isEqual:@"AXCheckBox"] || [role isEqual:@"AXRadioButton"]
+               || [role isEqual:@"AXSlider"] || [subrole isEqual:@"AXSwitch"]) {
+        id value=attribute(el,@"AXValue");
+        if ([value isKindOfClass:NSNumber.class]) record[@"value"]=value;
     }
     return record;
 }
@@ -178,7 +213,7 @@ static NSDictionary *controls(id root, NSString *cursor) {
         [indices addObject:@(part.integerValue)];
     }
     BOOL limited = NO;
-    for (int i=0; stack.count && i<96; i++) {
+    for (int i=0; stack.count && i<256; i++) {
         NSUInteger index = indices.lastObject.integerValue;
         id el = children(stack.lastObject,@"AXChildren",index,1).firstObject;
         if (!el) {
@@ -235,20 +270,26 @@ static NSDictionary *snapshot(NSDictionary *win, NSUInteger maxSide) API_AVAILAB
     }];
     if (dispatch_semaphore_wait(ready,dispatch_time(DISPATCH_TIME_NOW,3*NSEC_PER_SEC)))
         return failure(@"capture_timeout");
+    hadCapture = YES;
     return answer ?: failure(@"capture_failed");
 }
 
-static BOOL front(id app, id root, pid_t pid) {
+static BOOL isFrontmostWindow(id app, id root, pid_t pid) {
     return [NSWorkspace sharedWorkspace].frontmostApplication.processIdentifier == pid
-        && [attribute(app,@"AXFocusedWindow") isEqual:root]
-        && !secure(attribute(app,@"AXFocusedUIElement"));
+        && [attribute(app,@"AXFocusedWindow") isEqual:root];
 }
 
-// Count physical activity only while this exact window is frontmost.
-// A user working in another app must not interrupt background document work.
-static NSDictionary *localActivity(NSDictionary *win, id app, id root) {
-    if (!root || NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier !=
-        [win[@"pid"] intValue] || ![attribute(app,@"AXFocusedWindow") isEqual:root]) return @{};
+static BOOL isFocusedSecure(id app) {
+    return secure(attribute(app, @"AXFocusedUIElement"));
+}
+
+// Count physical activity only while this exact window is frontmost and the
+// Agent (not a remote/local PiP operator) is driving it. Clicking or typing
+// inside Desktop's non-activating panel PiP window increments HID counters
+// without stealing focus from the target app, so operator requests must not
+// self-trip local_user_control.
+static NSDictionary *localActivity(NSDictionary *win, id app, id root, BOOL isOperator) {
+    if (isOperator || !root || !isFrontmostWindow(app, root, [win[@"pid"] intValue])) return @{};
     return MZHardwareCounters();
 }
 
@@ -257,9 +298,64 @@ static NSDictionary *localActivity(NSDictionary *win, id app, id root) {
 #import "mac_text.h"
 #import "mac_indicator.h"
 
+static BOOL hasAxAction(id el, CFStringRef actionName) {
+    if (!el) return NO;
+    CFArrayRef actions = NULL;
+    if (AXUIElementCopyActionNames((__bridge AXUIElementRef)el, &actions) != kAXErrorSuccess || !actions)
+        return NO;
+    NSArray *list = CFBridgingRelease(actions);
+    return [list containsObject:(__bridge NSString *)actionName];
+}
+
+static BOOL pointInElement(id el, CGPoint pt) {
+    NSArray *b = elementBounds(el);
+    if (b.count != 4) return NO;
+    CGRect r = CGRectMake([b[0] doubleValue], [b[1] doubleValue], [b[2] doubleValue], [b[3] doubleValue]);
+    return CGRectContainsPoint(r, pt);
+}
+
+static id pressableAncestor(id hit, id root, CGPoint pt) {
+    static NSSet<NSString *> *roles;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        roles = [NSSet setWithArray:@[
+            @"AXButton", @"AXLink", @"AXCheckBox", @"AXRadioButton",
+            @"AXPopUpButton", @"AXDisclosureTriangle", @"AXTab", @"AXMenuItem"
+        ]];
+    });
+    id current = hit;
+    for (int depth = 0; current && depth < 4; depth++) {
+        if (!belongs(current, root) || secure(current)) return nil;
+        NSString *role = attribute(current, @"AXRole");
+        if ([roles containsObject:role]
+            && ![attribute(current, @"AXEnabled") isEqual:@NO]
+            && pointInElement(current, pt)
+            && hasAxAction(current, kAXPressAction)) {
+            return current;
+        }
+        current = attribute(current, @"AXParent");
+    }
+    return nil;
+}
+
+static BOOL isEditableTextElement(id el) {
+    if (!el || secure(el)) return NO;
+    NSString *role = attribute(el, @"AXRole");
+    return [role isEqual:@"AXTextField"] || [role isEqual:@"AXTextArea"]
+        || [role isEqual:@"AXSearchField"] || [role isEqual:@"AXComboBox"];
+}
+
+static BOOL pointInsideBounds(NSArray *bounds, CGPoint pt) {
+    if (bounds.count != 4) return NO;
+    CGRect r = CGRectMake([bounds[0] doubleValue], [bounds[1] doubleValue],
+                          [bounds[2] doubleValue], [bounds[3] doubleValue]);
+    return CGRectContainsPoint(r, pt);
+}
+
 static NSDictionary *physicalInput(NSDictionary *request, NSDictionary *win, id app, id root) {
     pid_t pid=[win[@"pid"] intValue];
-    if (!front(app,root,pid)) return failure(@"foreground_required");
+    BOOL isFront = isFrontmostWindow(app, root, pid);
+    BOOL isOperator = [request[@"operator"] boolValue];
     NSString *action=request[@"action"];
     if ([action isEqual:@"menu_pick"] || [action isEqual:@"menu_item"])
         return menuAction(request,app,root,pid);
@@ -267,27 +363,55 @@ static NSDictionary *physicalInput(NSDictionary *request, NSDictionary *win, id 
         return clipboard(request,NSPasteboard.generalPasteboard);
     NSString *error=nil;
     if (request[@"x"]) {
-        id system=CFBridgingRelease(AXUIElementCreateSystemWide());
-        AXUIElementSetMessagingTimeout((__bridge AXUIElementRef)system,0.15);
+        // Hit-test directly against the target application so background/occluded
+        // windows can be clicked and verified without raising them to the front.
+        CGPoint targetPt = windowPoint(win[@"bounds"], request[@"x"], request[@"y"]);
+        if (!isFront && [action isEqual:@"click"]) {
+            AXUIElementRef rawHit = NULL;
+            AXError hitErr = AXUIElementCopyElementAtPosition((__bridge AXUIElementRef)app, targetPt.x, targetPt.y, &rawHit);
+            if (hitErr == kAXErrorSuccess && rawHit) {
+                id hit = CFBridgingRelease(rawHit);
+                if (secure(hit)) return failure(@"point_unavailable");
+                id pressable = pressableAncestor(hit, root, targetPt);
+                if (pressable) {
+                    if (!unlocked() || ![lookup(win[@"window"]) isEqual:win])
+                        return failure(@"input_precondition_changed");
+                    AXError err = AXUIElementPerformAction((__bridge AXUIElementRef)pressable, kAXPressAction);
+                    if (err == kAXErrorSuccess) {
+                        if (!isOperator) MZShowPoint(win, request[@"local_revision"], targetPt);
+                        return @{@"delivered":@YES, @"delivery":@"background_ax"};
+                    }
+                } else if (belongs(hit, root) && isEditableTextElement(hit)) {
+                    AXUIElementSetAttributeValue((__bridge AXUIElementRef)hit, kAXFocusedAttribute, kCFBooleanTrue);
+                }
+            }
+        }
         MZCheck check=^BOOL(CGPoint point) {
             if (!unlocked() || !AXIsProcessTrusted() || !CGPreflightScreenCaptureAccess() ||
-                !front(app,root,pid) || ![lookup(win[@"window"]) isEqual:win]) return NO;
+                ![lookup(win[@"window"]) isEqual:win]) return NO;
+            if (!pointInsideBounds(win[@"bounds"], point)) return NO;
             if (request[@"local_revision"] && ![MZLedger() check:win
-                    mode:[request[@"operator"] boolValue]?@"human":@"agent"
-                    epoch:nil counters:MZHardwareCounters() expected:request[@"local_revision"]])
+                    mode:isOperator?@"human":@"agent"
+                    epoch:nil counters:localActivity(win, app, root, isOperator) expected:request[@"local_revision"]])
                 return NO;
             AXUIElementRef element=NULL;
-            if (AXUIElementCopyElementAtPosition((__bridge AXUIElementRef)system,point.x,point.y,&element)
-                    != kAXErrorSuccess) return NO;
-            id hit=CFBridgingRelease(element);
-            return belongs(hit,root) && !secure(hit);
+            AXError hitErr = AXUIElementCopyElementAtPosition((__bridge AXUIElementRef)app,point.x,point.y,&element);
+            if (hitErr == kAXErrorSuccess && element) {
+                id hit=CFBridgingRelease(element);
+                return belongs(hit,root) && !secure(hit);
+            }
+            // Non-AX canvas/custom windows may not implement element-at-position; allow
+            // PID-targeted dispatch inside verified window bounds while keeping lock/ownership checks.
+            if (hitErr == kAXErrorCannotComplete || hitErr == kAXErrorAttributeUnsupported || hitErr == kAXErrorNoValue)
+                return !isFocusedSecure(app);
+            return NO;
         };
         __block BOOL failed=NO;
         MZPost post=^(CGEventRef raw) {
             CGEventRef event=pointerForWindow(raw,win);
             if (!event) {failed=YES;return;}
             CGEventPostToPid(pid,event);
-            if (![request[@"operator"] boolValue])
+            if (!isOperator)
                 MZShowPoint(win,request[@"local_revision"],CGEventGetLocation(raw));
             CFRelease(event);
         };
@@ -296,11 +420,32 @@ static NSDictionary *physicalInput(NSDictionary *request, NSDictionary *win, id 
         });
         if (failed) return failure(@"window_event_unavailable_check_result");
     } else {
-        if (![lookup(win[@"window"]) isEqual:win] || !front(app,root,pid))
+        if (![lookup(win[@"window"]) isEqual:win] || !unlocked())
             return failure(@"input_precondition_changed");
+        id focused = attribute(app, @"AXFocusedUIElement");
+        if (secure(focused)) return failure(@"secure_input_protected");
+        // For background text entry into an AX text control, write straight through
+        // AXSelectedTextAttribute so long/IME text arrives reliably without focus stealing.
+        if (!isFront && [action isEqual:@"type"] && belongs(focused, root) && supportsRangeEdit(focused)) {
+            NSString *text = request[@"text"];
+            if ([text isKindOfClass:NSString.class] && text.length && text.length <= 256) {
+                AXError err = AXUIElementSetAttributeValue((__bridge AXUIElementRef)focused,
+                    kAXSelectedTextAttribute, (__bridge CFStringRef)text);
+                if (err == kAXErrorSuccess) {
+                    return @{@"delivered":@YES, @"delivery":@"background_ax"};
+                }
+            }
+        }
+        if (!isFront && [action isEqual:@"key"] && [request[@"key"] isEqual:@"enter"]
+            && belongs(focused, root) && hasAxAction(focused, kAXConfirmAction)) {
+            if (AXUIElementPerformAction((__bridge AXUIElementRef)focused, kAXConfirmAction) == kAXErrorSuccess) {
+                return @{@"delivered":@YES, @"delivery":@"background_ax"};
+            }
+        }
         error=sendKeys(request,^(CGEventRef event) { CGEventPostToPid(pid,event); });
     }
-    return error ? failure(error) : delivered();
+    if (error) return failure(error);
+    return @{@"delivered":@YES, @"delivery": isFront ? @"foreground_pid" : @"background_pid"};
 }
 
 static NSDictionary *run(NSDictionary *request) {
@@ -316,7 +461,18 @@ static NSDictionary *run(NSDictionary *request) {
         }
         if ([mode isEqual:@"paused"] || [mode isEqual:@"stopped"])
             morphz_stop_window_feeds(request[@"window"]);
-        if (![MZLedger() mode:mode window:request[@"window"]]) return failure(@"local_user_control");
+        BOOL hadWindow = [MZLedger() mode:mode window:request[@"window"]];
+        if (!hadWindow && ![mode isEqual:@"stopped"]) return failure(@"local_user_control");
+        if ([mode isEqual:@"stopped"]) {
+            BOOL noWindows = (morphz_control_summary().count == 0);
+            BOOL noFeeds = NO;
+            @synchronized(windowFeeds()) { noFeeds = (windowFeeds().count == 0); }
+            if (noWindows && noFeeds && hadCapture) {
+                dispatch_group_wait(captureLifetimes(), dispatch_time(DISPATCH_TIME_NOW, 1500*NSEC_PER_MSEC));
+                hadCapture = NO;
+                return @{@"idle_exit":@YES};
+            }
+        }
         return @{};
     }
     BOOL available = NO;
@@ -360,16 +516,18 @@ static NSDictionary *run(NSDictionary *request) {
             if ((observe || [request[@"operator"] boolValue]) && AXIsProcessTrusted()) {
                 id app = CFBridgingRelease(AXUIElementCreateApplication([win[@"pid"] intValue]));
                 AXUIElementSetMessagingTimeout((__bridge AXUIElementRef)app,0.25);
+                enableAppAccessibility(app);
                 id root = windowElement(app,win);
                 if (root) {
                     observedWindow=root;
-                    activity=localActivity(win,app,root);
+                    BOOL isOp = [request[@"operator"] boolValue];
+                    activity=localActivity(win,app,root,isOp);
                     if (observe) [out addEntriesFromDictionary:controls(root,request[@"cursor"])];
-                    BOOL foreground=front(app,root,[win[@"pid"] intValue]);
+                    BOOL foreground=isFrontmostWindow(app,root,[win[@"pid"] intValue]);
                     out[@"foreground"]=@(foreground);
-                    id focused=foreground ? attribute(app,@"AXFocusedUIElement") : nil;
-                    id menu=foreground ? shownMenu(app,root,focused) : nil;
-                    if (preview && [request[@"operator"] boolValue])
+                    id focused=attribute(app,@"AXFocusedUIElement");
+                    id menu=shownMenu(app,root,focused);
+                    if (preview && isOp)
                         out[@"text_input"]=@(!menu && textInputFocused(focused,root));
                     if (menu) menuPage(out,menu,[request[@"menu_offset"] unsignedIntegerValue]);
                 } else out[@"accessibility"] = @"window_not_identified";
@@ -389,12 +547,13 @@ static NSDictionary *run(NSDictionary *request) {
     if (!request[@"expected"]) return failure(@"observe_first");
     id app = CFBridgingRelease(AXUIElementCreateApplication([win[@"pid"] intValue]));
     AXUIElementSetMessagingTimeout((__bridge AXUIElementRef)app,0.35);
+    enableAppAccessibility(app);
     id root = windowElement(app,win);
     if (!root) return failure(@"window_not_identified");
     if (![lookup(win[@"window"]) isEqual:win] || !unlocked() || !AXIsProcessTrusted()
         || !CGPreflightScreenCaptureAccess()) return failure(@"input_precondition_changed");
     if (![request[@"local_revision"] length] || ![MZLedger() check:win mode:controller epoch:nil
-            counters:localActivity(win,app,root) expected:request[@"local_revision"]])
+            counters:localActivity(win,app,root,[request[@"operator"] boolValue]) expected:request[@"local_revision"]])
         return failure(@"local_user_control_observe_again");
     if ([@[@"focus",@"move_window",@"resize_window",@"minimize",@"zoom"] containsObject:action])
         return manageWindow(request,root,[win[@"pid"] intValue]);

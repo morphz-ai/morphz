@@ -491,7 +491,8 @@ async function precise(p, frame, cmd, point, signal) {
   const tabId = p.tabId,
     target = { tabId },
     epoch = p.epoch;
-  if (!attached.has(tabId)) {
+  const ownedDebugger = !attached.has(tabId);
+  if (ownedDebugger) {
     await chrome.debugger.attach(target, "1.3");
     try {
       assertAgent(p, epoch, signal);
@@ -501,51 +502,60 @@ async function precise(p, frame, cmd, point, signal) {
     }
     attached.add(tabId);
   }
-  assertAgent(p, epoch, signal);
-  const send = (method, params) => {
+  try {
     assertAgent(p, epoch, signal);
-    return chrome.debugger.sendCommand(target, method, params);
-  };
-  const key = cmd.key === "Space" ? " " : cmd.key;
-  if (
-    !(await inject(
-      p,
-      frame,
-      expectInput,
-      epoch,
-      cmd.type === "click" ? point : { key },
-    ))
-  )
-    throw new Error();
-  if (cmd.type === "click") {
-    for (const type of ["mousePressed", "mouseReleased"])
-      await send("Input.dispatchMouseEvent", {
-        type,
-        x: point.x,
-        y: point.y,
-        button: "left",
-        clickCount: 1,
-      });
-  } else {
-    const virtual = {
-      Space: 32,
-      Tab: 9,
-      Enter: 13,
-      Escape: 27,
-      ArrowUp: 38,
-      ArrowDown: 40,
-      ArrowLeft: 37,
-      ArrowRight: 39,
+    const send = (method, params) => {
+      assertAgent(p, epoch, signal);
+      return chrome.debugger.sendCommand(target, method, params);
     };
-    for (const type of ["keyDown", "keyUp"])
-      await send("Input.dispatchKeyEvent", {
-        type,
-        key,
-        code: cmd.key,
-        windowsVirtualKeyCode: virtual[cmd.key],
-      });
+    const key = cmd.key === "Space" ? " " : cmd.key;
+    if (
+      !(await inject(
+        p,
+        frame,
+        expectInput,
+        epoch,
+        cmd.type === "click" ? point : { key },
+      ))
+    )
+      throw new Error();
+    if (cmd.type === "click") {
+      for (const type of ["mousePressed", "mouseReleased"])
+        await send("Input.dispatchMouseEvent", {
+          type,
+          x: point.x,
+          y: point.y,
+          button: "left",
+          clickCount: 1,
+        });
+    } else {
+      const virtual = {
+        Space: 32,
+        Tab: 9,
+        Enter: 13,
+        Escape: 27,
+        ArrowUp: 38,
+        ArrowDown: 40,
+        ArrowLeft: 37,
+        ArrowRight: 39,
+      };
+      const text = cmd.key === "Enter" ? "\r" : cmd.key === "Space" ? " " : undefined;
+      for (const type of ["keyDown", "keyUp"])
+        await send("Input.dispatchKeyEvent", {
+          type,
+          key,
+          code: cmd.key,
+          ...(type === "keyDown" && text ? { text } : {}),
+          windowsVirtualKeyCode: virtual[cmd.key],
+        });
+    }
+    return { dispatched: true, native: true };
+  } finally {
+    if (ownedDebugger && attached.has(tabId)) {
+      attached.delete(tabId);
+      await chrome.debugger.detach(target).catch(() => {});
+    }
   }
-  return { dispatched: true, native: true };
 }
 async function act(w, signal, stream) {
   const {
@@ -575,6 +585,18 @@ async function act(w, signal, stream) {
     if (!f || f.documentId !== p.documentId || origin(f.url) !== site)
       return rejected("navigation_pending");
     if (c.type === "frames") {
+      if (chrome.webNavigation?.getAllFrames) {
+        const all = (await chrome.webNavigation.getAllFrames({ tabId: p.tabId })) ?? [];
+        const liveFrames = [];
+        for (const item of all) {
+          if (item.frameId !== 0 && item.documentId && origin(item.url) === site) {
+            if (!liveFrames.includes(item.documentId)) liveFrames.push(item.documentId);
+          }
+        }
+        p.frames = liveFrames.slice(0, 128);
+        p.frameOverflow = liveFrames.length > 128;
+        void keep(p);
+      }
       const start = c.cursor ? p.frames.indexOf(c.cursor) : 0;
       if (start < 0) return rejected("cursor_expired");
       return {
@@ -704,7 +726,19 @@ async function act(w, signal, stream) {
     if (["fill", "key", "upload", "drag"].includes(c.type)) p.dirty = true;
     if (result?.unknown) p.needsCheck = true;
     return { ...result, page: await state(p) };
-  } catch {
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : "";
+    if (
+      msg &&
+      (msg.includes("快照已过期") ||
+        msg.includes("不能由 Agent 填写") ||
+        msg.includes("不能接受此值") ||
+        msg.includes("不是输入框") ||
+        msg.includes("不能更换筛选条件") ||
+        msg.includes("需要文件输入框"))
+    ) {
+      return rejected(msg);
+    }
     p.needsCheck = true;
     return { unknown: true, reason: "observe_before_continuing", pageId: id };
   } finally {
@@ -833,6 +867,7 @@ function navigated(evt) {
   p.epoch = uuid();
   p.documentId = evt.documentId;
   p.needsCheck = true;
+  p.dirty = false;
   p.frames = [];
   p.frameOverflow = false;
   if (origin(evt.url) !== p.site) void surrender(p, "outside_site");

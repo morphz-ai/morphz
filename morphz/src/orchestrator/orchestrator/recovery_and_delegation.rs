@@ -1891,9 +1891,15 @@ impl Orchestrator {
         );
         // A delegated Sub Agent is a new cognitive Session, but it executes
         // inside the parent's physical permission boundary. Persist and
-        // project the exact parent override before the child's first
-        // Activation so a Session-level switch cannot silently fall back to
+        // project the exact parent override (including an explicit per-request
+        // permission preset) before the child's first Activation so a
+        // Session-level or request-level switch cannot silently fall back to
         // the Runtime default during coordination.
+        let inherited_permission_mode = crate::permission::CURRENT_REQUEST_PERMISSION_MODE
+            .try_with(|(scope, mode)| mode.filter(|_| scope == &parent_session_id))
+            .ok()
+            .flatten()
+            .or(parent.permission_mode);
         let child = session_store
             .update_session(
                 &child_session_id,
@@ -1902,8 +1908,14 @@ impl Orchestrator {
                     status: None,
                     model_alias: Some(model_selection.model.clone()),
                     reasoning_effort: Some(model_selection.reasoning_effort.clone()),
-                    permission_mode: Some(parent.permission_mode),
-                    sandbox_mode: Some(parent.sandbox_mode),
+                    permission_mode: Some(inherited_permission_mode),
+                    sandbox_mode: if inherited_permission_mode.is_some()
+                        && inherited_permission_mode != parent.permission_mode
+                    {
+                        Some(None)
+                    } else {
+                        Some(parent.sandbox_mode)
+                    },
                     default_target_id: Some(parent.default_target_id),
                     ..Default::default()
                 },

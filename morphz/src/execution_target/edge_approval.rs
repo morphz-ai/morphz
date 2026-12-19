@@ -377,7 +377,10 @@ impl EdgeApprovalCoordinator {
             return Ok(EdgeEscalationResolution::Cancelled(reason));
         }
 
-        let live_profile = self.services.broker.profile();
+        let live_profile = self
+            .services
+            .broker
+            .profile_for_session(&context.job.session_id);
         if live_profile.full_access() {
             if latest_job.status == ExecutionJobStatus::WaitingApproval {
                 self.cancel_pending_approvals_for_job(
@@ -729,7 +732,12 @@ impl EdgeApprovalCoordinator {
                                     break;
                                 }
                             }
-                            if self.services.broker.profile().full_access() {
+                            if self
+                                .services
+                                .broker
+                                .profile_for_session(&context.job.session_id)
+                                .full_access()
+                            {
                                 let commit = self
                                     .services
                                     .approvals

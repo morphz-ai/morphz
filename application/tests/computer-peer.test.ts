@@ -104,14 +104,24 @@ test("direct window traffic keeps controls on the authenticated path and fails c
   images.receive('.A"}}');
   assert.equal((await image).jpeg, "AAAA");
   assert.ok(!JSON.stringify(signals).includes(input.input.text));
-  const ambiguous = channel.send({ ...input, sequence: 2 });
+  const recoverable = channel.send({ ...input, sequence: 2 });
+  await flush();
+  controls.receive('.{"id":2,"error":"point_unavailable"}');
+  await assert.rejects(recoverable, /point_unavailable/);
+  assert.ok(channel.connected);
+  assert.deepEqual(losses, []);
+  const recovered = channel.send({ ...input, sequence: 3 });
+  await flush();
+  controls.receive('.{"id":3,"receipt":{"delivered":true}}');
+  assert.ok((await recovered).delivered);
+  const ambiguous = channel.send({ ...input, sequence: 4 });
   await flush();
   controls.receive('.{"id":1,"receipt":{"delivered":true}}');
   await assert.rejects(ambiguous, /断开/);
-  assert.equal(controls.sent.length, 2);
+  assert.equal(controls.sent.length, 4);
   assert.deepEqual(
     signals.map((m) => m.action),
-    ["offer", "renew", "renew", "hangup"],
+    ["offer", "renew", "renew", "renew", "renew", "hangup"],
   );
   assert.deepEqual(losses, [true]);
   assert.ok(!channel.connected);

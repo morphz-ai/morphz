@@ -41,6 +41,12 @@ class Lane {
       try {
         const message = JSON.parse(p.parts);
         if (message.id !== p.id) throw lost();
+        if (typeof message.error === "string") {
+          this.pending = undefined;
+          clearTimeout(p.timer);
+          p.reject(new Error(message.error));
+          return;
+        }
         const receipt = computerReceipt.parse(message.receipt);
         this.pending = undefined;
         clearTimeout(p.timer);

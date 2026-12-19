@@ -152,10 +152,14 @@ function pageAction(action, snapshotId) {
     }
     while (node && node !== document.body) {
       if (node.nextSibling) return node.nextSibling;
-      node =
-        node.parentNode instanceof ShadowRoot
-          ? node.parentNode.host
-          : node.parentNode;
+      if (node.parentNode instanceof ShadowRoot) {
+        const host = node.parentNode.host;
+        // Traverse slotted light-DOM children after finishing the shadow tree.
+        if (host?.firstChild) return host.firstChild;
+        node = host;
+      } else {
+        node = node.parentNode;
+      }
     }
     return null;
   }
@@ -165,22 +169,65 @@ function pageAction(action, snapshotId) {
     return new Promise((resolve) => {
       let scheduled = false,
         closed = false;
+      const observedRoots = new WeakSet();
       const stop = (value) => {
         closed = true;
         observer.disconnect();
         clearTimeout(timer);
         resolve(value);
       };
+      const observeTree = (root) => {
+        if (!root || observedRoots.has(root)) return;
+        observedRoots.add(root);
+        observer.observe(root, {
+          subtree: true,
+          childList: true,
+          attributes: true,
+          characterData: true,
+        });
+      };
+      const scanShadowRoots = (root, budget = 64) => {
+        let count = 0;
+        const walker = root.createTreeWalker
+          ? root.createTreeWalker(root, NodeFilter.SHOW_ELEMENT)
+          : null;
+        if (!walker) return;
+        let current = walker.nextNode();
+        while (current && count++ < budget) {
+          if (current.shadowRoot) {
+            observeTree(current.shadowRoot);
+            scanShadowRoots(current.shadowRoot, Math.max(8, budget - count));
+          }
+          current = walker.nextNode();
+        }
+      };
       const check = () => {
         scheduled = false;
         if (closed) return;
         try {
-          const page = pageAction(
-            { ...action, type: "snapshot", limit: 1, content: "controls" },
-            snapshotId,
-          );
-          if (page.rejected || page.elements?.length || !page.complete)
-            stop({ ...page, matched: !!page.elements?.length });
+          scanShadowRoots(document);
+          let cursor;
+          let last;
+          for (let i = 0; i < 16; i++) {
+            const page = pageAction(
+              {
+                ...action,
+                type: "snapshot",
+                limit: 1,
+                content: "controls",
+                ...(cursor ? { cursor } : {}),
+              },
+              snapshotId,
+            );
+            last = page;
+            if (page.rejected || page.elements?.length) {
+              stop({ ...page, matched: !!page.elements?.length });
+              return;
+            }
+            if (page.complete || !page.nextCursor) break;
+            cursor = page.nextCursor;
+          }
+          if (last?.rejected) stop({ ...last, matched: false });
         } catch {
           stop({ rejected: true, reason: "document_changed" });
         }
@@ -191,12 +238,7 @@ function pageAction(action, snapshotId) {
           setTimeout(check, 32);
         }
       });
-      observer.observe(document, {
-        subtree: true,
-        childList: true,
-        attributes: true,
-        characterData: true,
-      });
+      observeTree(document);
       const timer = setTimeout(
         () => stop({ matched: false, reason: "timed_out" }),
         action.timeoutMs ?? 5000,
@@ -308,7 +350,7 @@ function pageAction(action, snapshotId) {
         descend &&
         filter.content !== "text" &&
         node.matches(
-          'button,a[href],input,textarea,select,[contenteditable="true"],[role=button],[role=link],[role=tab],[role=menuitem],[role=checkbox],[role=radio],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[role=slider],iframe',
+          'button,a[href],input,textarea,select,[contenteditable="true"],[contenteditable=""],[contenteditable="plaintext-only"],[role=button],[role=link],[role=tab],[role=menuitem],[role=checkbox],[role=radio],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[role=slider],iframe',
         ) &&
         (!filter.role || filter.role === role(node)) &&
         allowed(node) &&
@@ -551,7 +593,6 @@ function pageAction(action, snapshotId) {
   if (action.type === "prepareUpload" && action.control) {
     if (
       !el.matches("input[type=file]") ||
-      el.files.length ||
       (el.form && new URL(el.form.action).origin !== action.site)
     )
       return { rejected: true, reason: "file_input_changed" };
@@ -593,7 +634,17 @@ function pageAction(action, snapshotId) {
         el,
         action.value,
       );
-      if (el.value !== action.value.replace(/\r\n?/g, "\n")) {
+      const expected = action.value.replace(/\r\n?/g, "\n");
+      const matches =
+        el.value === expected ||
+        (el instanceof HTMLInputElement &&
+          el.type === "number" &&
+          el.value !== "" &&
+          Number(el.value) === Number(expected)) ||
+        (el instanceof HTMLInputElement &&
+          el.type === "email" &&
+          el.value === expected.trim());
+      if (!matches) {
         el.value = old;
         throw new Error("字段不能接受此值。");
       }
@@ -623,7 +674,18 @@ function pageAction(action, snapshotId) {
       if (!matches.length || matches[0].data.disabled)
         return { rejected: true, reason: "unavailable_option" };
       el.selectedIndex = matches[0].index;
-    } else if (el.isContentEditable) el.textContent = action.value;
+    } else if (el.isContentEditable) {
+      el.focus?.({ preventScroll: true });
+      el.dispatchEvent?.(
+        new InputEvent("beforeinput", {
+          bubbles: true,
+          cancelable: true,
+          inputType: "insertText",
+          data: action.value,
+        }),
+      );
+      el.textContent = action.value;
+    }
     else throw new Error("这个对象不是输入框。");
     el.dispatchEvent(new Event("input", { bubbles: true }));
     el.dispatchEvent(new Event("change", { bubbles: true }));

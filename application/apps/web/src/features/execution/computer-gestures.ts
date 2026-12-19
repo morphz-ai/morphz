@@ -48,11 +48,26 @@ const punctuation: Record<string, string> = {
   Backquote: "`",
 };
 
+const repeatableNav = new Set([
+  "backspace",
+  "delete",
+  "left",
+  "right",
+  "up",
+  "down",
+  "page_up",
+  "page_down",
+]);
+
 export function remoteKey(e: KeyboardEvent): ComputerInput | undefined {
-  if (e.isComposing || e.repeat || e.getModifierState("AltGraph")) return;
-  // Keep Tab for focus navigation in the picture window.
-  if (e.key === "Tab" && !e.ctrlKey && !e.altKey && !e.metaKey) return;
+  if (e.isComposing) return;
   const nav = navigation[e.code];
+  if (e.repeat && (!nav || !repeatableNav.has(nav))) return;
+  // Allow AltGraph characters on European keyboards (e.g. @, €, {, }, [, ]).
+  if (e.getModifierState("AltGraph")) {
+    if (Array.from(e.key).length === 1) return { action: "type", text: e.key };
+    return;
+  }
   const modifiers: Extract<ComputerInput, { action: "shortcut" }>["modifiers"] =
     [];
   if (e.metaKey) modifiers.push("command");
@@ -219,7 +234,7 @@ export function listenComputerGestures(
       send({ action: "double_click", x, y }, frame);
     } else {
       tap = start;
-      single = host.setTimeout(click, 280);
+      single = host.setTimeout(click, 180);
     }
   };
   const context = (e: MouseEvent) => {

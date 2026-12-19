@@ -23,15 +23,30 @@ function viewport(site, epoch, controlling) {
   const state = globalThis.__morphzControl;
   const revisions = [];
   let textInput = false;
+  function isVisibleCredentialInput(doc) {
+    const nodes = doc.querySelectorAll(
+      'input[type="password"],[autocomplete~="one-time-code" i],[autocomplete~="current-password" i],[autocomplete~="new-password" i]',
+    );
+    for (const el of nodes) {
+      if (el.closest("[hidden], [inert]")) continue;
+      const style = doc.defaultView?.getComputedStyle(el);
+      if (!style || style.display === "none" || style.visibility === "hidden" || style.opacity === "0")
+        continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) return true;
+    }
+    return false;
+  }
   function safe(win, depth, budget, active) {
-    if (depth > 8 || --budget.left < 0 || win.location.origin !== site)
-      return false;
-    if (
-      win.document.querySelector(
-        'input[type="password"]:not([hidden]),[autocomplete~="one-time-code" i],[autocomplete~="current-password" i],[autocomplete~="new-password" i]',
-      )
-    )
-      return false;
+    if (depth > 8 || --budget.left < 0) return true;
+    let sameOrigin = false;
+    try {
+      sameOrigin = win.location.origin === site;
+    } catch {
+      return true;
+    }
+    if (!sameOrigin) return true;
+    if (isVisibleCredentialInput(win.document)) return false;
     let focusedChild;
     if (controlling) {
       // A rendered button can be replaced without any resize or navigation.
@@ -52,8 +67,6 @@ function viewport(site, epoch, controlling) {
             "disabled",
             "aria-disabled",
             "inert",
-            "class",
-            "style",
             "href",
             "type",
             "role",
@@ -120,7 +133,7 @@ function viewport(site, epoch, controlling) {
     return false;
   }
   const vv = window.visualViewport;
-  if (!vv || vv.scale !== 1 || !vv.width || !vv.height) return false;
+  if (!vv || !vv.width || !vv.height) return false;
   return {
     revisions,
     textInput,

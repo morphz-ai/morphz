@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 enum Connection {
     Idle,
     Connected(BufReader<UnixStream>),
-    Closed,
+    Revoked,
 }
 
 static PEER: Mutex<Connection> = Mutex::new(Connection::Idle);
@@ -182,19 +182,36 @@ pub(super) fn perform(path: &Path, request: &Value) -> Result<Value> {
         *state = Connection::Connected(connect(path)?);
     }
     let Connection::Connected(stream) = &mut *state else {
-        return Err("computer control stopped locally; reconnect the execution node".into());
+        return Err("computer control was revoked on this Mac; restore it in Morphz Computer Use".into());
     };
     if !matches!(
         request["action"].as_str(),
-        Some("preview" | "observe" | "status" | "windows" | "displays")
+        Some("preview" | "observe" | "status" | "windows" | "displays" | "control_status" | "launch")
     ) && started.elapsed() > Duration::from_millis(500)
     {
         return Err("input expired waiting for helper".into());
     }
     match exchange(stream, request) {
-        Ok(data) => Ok(data),
+        Ok(mut data) => {
+            if data["error"] == "peer_revoked" {
+                *state = Connection::Revoked;
+            } else if data
+                .as_object_mut()
+                .and_then(|o| o.remove("idle_exit"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+            {
+                // All windows are stopped and ScreenCaptureKit streams have drained.
+                // Dropping the socket lets the helper exit cleanly so macOS removes
+                // the menu bar screen-sharing indicator immediately.
+                *state = Connection::Idle;
+            }
+            Ok(data)
+        }
         Err(_) => {
-            *state = Connection::Closed;
+            // Do not replay this in-flight request, but allow subsequent
+            // user/agent operations to establish a fresh helper connection.
+            *state = Connection::Idle;
             Err("computer control disconnected; outcome unknown, do not retry".into())
         }
     }

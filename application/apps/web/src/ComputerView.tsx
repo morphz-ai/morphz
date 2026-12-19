@@ -370,6 +370,7 @@ function ComputerTile({
   useLocale();
   const [state, setState] = useState<ViewerState>({ mine: false, busy: false });
   const [text, setText] = useState("");
+  const [textBarOpen, setTextBarOpen] = useState(false);
   const connection = useRef<ComputerViewer | null>(null);
   const pixels = useRef<HTMLDivElement>(null);
   const layer = useRef<HTMLSpanElement>(null);
@@ -540,7 +541,7 @@ function ComputerTile({
     token?: string,
   ) => connection.current?.control(input, token);
   const foreground = frame?.foreground !== false;
-  const interactive = mine && !hidden && foreground && !!url;
+  const interactive = mine && !hidden && !!url;
   const hasMenu = !!(
     frame?.menu?.length ||
     frame?.menu_offset ||
@@ -617,7 +618,10 @@ function ComputerTile({
               ? t("execution.computer.stateAgent")
               : t("execution.computer.stateConnecting");
   const typing =
-    interactive && !hasMenu && !!frame?.frame && frame.text_input === true;
+    interactive &&
+    !hasMenu &&
+    !!frame?.frame &&
+    (frame.text_input === true || textBarOpen);
   const stateLabel = (
     <span
       className="computer-state"
@@ -875,8 +879,22 @@ function ComputerTile({
       )}
       <footer>
         {!typing && stateLabel}
-        {mine && foreground && !hasMenu && (
+        {mine && !hasMenu && (
           <>
+            {frame?.text_input !== true && (
+              <Button
+                variant="ghost"
+                size="sm"
+                type="button"
+                aria-pressed={textBarOpen}
+                onClick={() => setTextBarOpen((open) => !open)}
+                disabled={!available}
+              >
+                {textBarOpen
+                  ? t("execution.computer.hideTextInput")
+                  : t("execution.computer.sendText")}
+              </Button>
+            )}
             <Button
               variant="ghost"
               size="sm"

@@ -321,7 +321,7 @@ export function computerApprovalSubject(
     request.action.tool === "computer_use" &&
     /^[a-z_]+:\d+(?:-\d+){3}(?::|$)/.test(operation);
   const [header, ...reason] = request.justification.split(" — ");
-  const match = window && /^[\p{Script=Han}]+ · (.+)$/u.exec(header!);
+  const match = window && /^[^·—]+ · (.+)$/u.exec(header!);
   const name = match ? match[1]!.trim() : "";
   const application =
     name &&

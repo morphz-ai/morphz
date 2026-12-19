@@ -2,7 +2,8 @@
 // a document and never fall back to the global clipboard, keystrokes or focus.
 static BOOL textRole(NSString *role) {
     return [role isEqual:@"AXTextArea"] || [role isEqual:@"AXTextField"]
-        || [role isEqual:@"AXStaticText"] || [role isEqual:@"AXComboBox"];
+        || [role isEqual:@"AXSearchField"] || [role isEqual:@"AXStaticText"]
+        || [role isEqual:@"AXComboBox"];
 }
 
 static NSNumber *textLength(id element) {

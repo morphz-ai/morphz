@@ -143,14 +143,15 @@ pub(crate) fn access(t: &Value, driver: Option<&Value>) -> Result<Access, Error>
                 grant["snapshotId"] = json!(max_string(&cmd["snapshotId"], 128)?);
                 grant["ref"] = json!(max_string(&cmd["ref"], 64)?);
                 grant["pageId"] = json!(max_string(&t["pageId"], 128)?);
-            } else if driver.is_some() && file.starts_with('/') {
+            } else if driver.is_some() && crate::browser_use::is_host_absolute_path(file) {
                 scope = ApprovalScope::Once;
                 if let Some(value) = cmd.get("version") {
-                    let sha = max_string(value, 64)?;
+                    let version = max_string(value, 71)?;
+                    let sha = version.strip_prefix("sha256:").unwrap_or(version);
                     if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
                         return Err("expected SHA-256 file version".into());
                     }
-                    grant["version"] = json!(sha);
+                    grant["version"] = json!(sha.to_ascii_lowercase());
                 }
             }
             "send this specific file to the site"

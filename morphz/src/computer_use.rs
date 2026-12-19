@@ -17,7 +17,6 @@ use input::Input;
 mod native;
 mod ownership;
 pub(crate) mod relay;
-#[cfg(target_os = "macos")]
 mod stream;
 pub(crate) use control::{Computer, Control};
 pub(crate) use native::installed;
@@ -240,6 +239,8 @@ struct Args {
     after: Option<String>,
     #[serde(default)]
     bundle_id: Option<String>,
+    #[serde(default)]
+    app_id: Option<String>,
     #[serde(flatten)]
     fields: serde_json::Map<String, Value>,
     #[serde(default)]
@@ -286,7 +287,7 @@ impl Args {
             a.action != "observe" || a.cursor.is_some() || access != "control"
         }) || (a.action != "windows" && a.after.is_some())
             || (a.action != "observe" && a.cursor.is_some())
-            || (a.action != "launch" && a.bundle_id.is_some())
+            || (a.action != "launch" && (a.bundle_id.is_some() || a.app_id.is_some()))
             || (matches!(
                 a.action.as_str(),
                 "status" | "windows" | "observe" | "release" | "launch" | "displays"
@@ -298,15 +299,22 @@ impl Args {
             "status" if a.window.is_none() => Action::Status,
             "displays" if a.window.is_none() => Action::Displays,
             "launch" if a.window.is_none() => {
-                let id = a.bundle_id.as_deref().ok_or("bundle_id required")?;
-                if id.len() > 255
-                    || !id.contains('.')
-                    || !id.split('.').all(|part| {
-                        !part.is_empty()
-                            && part.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+                let id = a
+                    .app_id
+                    .as_deref()
+                    .or(a.bundle_id.as_deref())
+                    .ok_or("app_id or bundle_id required")?;
+                if id.is_empty()
+                    || id.len() > 255
+                    || id.contains("..")
+                    || id.contains('/')
+                    || id.contains('\\')
+                    || id.chars().any(char::is_control)
+                    || !id.bytes().all(|c| {
+                        c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'_' | b'!')
                     })
                 {
-                    return Err("expected an installed macOS bundle identifier".into());
+                    return Err("expected a valid application identifier (bundle_id or app_id)".into());
                 }
                 Action::Launch(id.to_owned())
             }
@@ -417,14 +425,14 @@ impl Tool for ComputerTool {
         ToolDefinition {
             name:TOOL.into(),
             description:concat!(
-                "Mac: status permissions, displays bounds, windows(after?) visible, launch(bundle_id) without focus. ",
+                "Mac: status permissions, displays bounds, windows(after?) visible, launch(app_id/bundle_id) without focus. ",
                 "observe(window,cursor?) for image/controls. Each input needs window+fresh frame. Verify by observing. Never retry uncertain input, bypass denial or act during takeover. ",
-                "Prefer background element press, show_menu, set_scroll(position), set_value(whole field). ",
+                "Actions target the window in the background by default without stealing focus. Prefer element press, show_menu, set_scroll(position), set_value(whole field); coordinate click/drag/scroll/type/key/shortcut also run in the background via PID-targeted delivery. ",
                 "UTF-16: read_text(element,offset=0,limit=2048) minimally, next on same frame. replace_text(element,offset,old_text,text) exact nonempty match. Verify changes. type max 256. ",
-                "Focus only if needed. On foreground_required observe, check handback/authority, focus, reobserve and decide afresh. Never replay stale input. ",
-                "Global points for move_window(left,top), resize_window(width,height). Foreground x,y and drag end_x,end_y in [0,1) of window, scroll delta pixels. ",
+                "Focus only if the target app ignores background input (observe confirms no effect or returns foreground_required). ",
+                "Global points for move_window(left,top), resize_window(width,height). Pointer x,y and drag end_x,end_y in [0,1) of window. Scroll delta pixels: positive scrolls up/left, negative scrolls down/right. ",
                 "After right_click observe then menu_item(index) (menu_next via observe cursor menu.N). menu_pick uses exact menu_path titles. ",
-                "shortcut: physical lowercase US key, f1-f12 or navigation plus modifiers. Minimize node clipboard use (cut/copy/paste, clipboard_read text via next offset+revision, clipboard_write replaces). ",
+                "shortcut: physical lowercase US key, f1-f12 or navigation plus modifiers (primary/command, alt/option, control, shift). Minimize node clipboard use (cut/copy/paste, clipboard_read text via next offset+revision, clipboard_write replaces). ",
                 "Finish with release(window) on original ID without frame or element."
             ).into(),
             parameters:json!({"type":"object","additionalProperties":false,"required":["action"],"properties":{
@@ -433,8 +441,9 @@ impl Tool for ComputerTool {
                 "window":{"type":"string","description":"Required for observe, release and all window inputs. Keep the same window ID across handback."},"frame":{"type":"string"},"element":{"type":"string"},
                 "after":{"type":"string"},"cursor":{"type":"string"},"text":{"type":"string"},
                 "bundle_id":{"type":"string"},
+                "app_id":{"type":"string"},
                 "key":{"type":"string","description":format!("For key: {}. For shortcut use a single physical key.",input::KEYS.join(", "))},
-                "modifiers":{"type":"array","items":{"type":"string","enum":["command","option","control","shift"]}},
+                "modifiers":{"type":"array","items":{"type":"string","enum":["primary","command","meta","alt","option","control","shift"]}},
                 "x":{"type":"number"},"y":{"type":"number"},"delta":{"type":"integer"},
                 "end_x":{"type":"number"},"end_y":{"type":"number"},
                 "left":{"type":"integer"},"top":{"type":"integer"},"width":{"type":"integer"},"height":{"type":"integer"},

@@ -51,7 +51,17 @@ static NSDictionary *manageWindow(NSDictionary *request,id root,pid_t pid) {
     AXUIElementRef window=(__bridge AXUIElementRef)root;
     if ([action isEqual:@"focus"]) {
         NSRunningApplication *app=[NSRunningApplication runningApplicationWithProcessIdentifier:pid];
-        if (!app || (!app.active && ![app activateWithOptions:0])) return failure(@"activation_failed");
+        if (!app) return failure(@"activation_failed");
+        if (!app.active) {
+            BOOL activated = [app activateWithOptions:NSApplicationActivateAllWindows];
+            if (!activated) {
+                id axApp = CFBridgingRelease(AXUIElementCreateApplication(pid));
+                if (axApp) {
+                    AXUIElementSetAttributeValue((__bridge AXUIElementRef)axApp,
+                        kAXFrontmostAttribute, kCFBooleanTrue);
+                }
+            }
+        }
         return axResponse(AXUIElementPerformAction(window,kAXRaiseAction));
     }
     if ([action isEqual:@"minimize"])
@@ -182,7 +192,7 @@ static NSDictionary *menuAction(NSDictionary *request,id app,id root,pid_t pid) 
         }
     }
     if (!item || [attribute(item,@"AXEnabled") isEqual:@NO]) return failure(@"menu_item_disabled");
-    if (!unlocked() || !front(app,root,pid) ||
-        ![lookup(request[@"window"]) isEqual:request[@"expected"]]) return failure(@"window_changed");
+    if (!unlocked() || ![lookup(request[@"window"]) isEqual:request[@"expected"]])
+        return failure(@"window_changed");
     return axResponse(AXUIElementPerformAction((__bridge AXUIElementRef)item,kAXPressAction));
 }

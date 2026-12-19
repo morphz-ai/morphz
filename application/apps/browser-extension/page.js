@@ -43,7 +43,7 @@ export function protect(epoch, site, handback) {
 export function expectInput(epoch, description) {
   const state = globalThis.__morphzControl;
   if (!state || state.epoch !== epoch || state.paused) return false;
-  state.expected = { ...description, until: performance.now() + 250 };
+  state.expected = { ...description, until: performance.now() + 1000 };
   return true;
 }
 
@@ -98,6 +98,31 @@ export async function streamLink(epoch, site, address, operation) {
   }
 }
 
+function guessMimeType(name) {
+  const ext = String(name || "").split(".").pop()?.toLowerCase();
+  const table = {
+    csv: "text/csv",
+    txt: "text/plain",
+    json: "application/json",
+    pdf: "application/pdf",
+    png: "image/png",
+    jpg: "image/jpeg",
+    jpeg: "image/jpeg",
+    webp: "image/webp",
+    gif: "image/gif",
+    svg: "image/svg+xml",
+    xml: "application/xml",
+    html: "text/html",
+    md: "text/markdown",
+    zip: "application/zip",
+    doc: "application/msword",
+    docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    xls: "application/vnd.ms-excel",
+    xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  };
+  return table[ext] || "";
+}
+
 export function deliverFile(epoch, op, chunk) {
   const guard = globalThis.__morphzControl;
   if (!guard || guard.paused || guard.epoch !== epoch) return false;
@@ -111,12 +136,14 @@ export function deliverFile(epoch, op, chunk) {
   if (
     entry.el.disabled ||
     entry.el.type !== "file" ||
-    entry.el.files.length ||
     entry.el.form?.action !== entry.action
   )
     return false;
   const data = new DataTransfer();
-  data.items.add(new File(entry.parts, entry.name));
+  const mime = guessMimeType(entry.name);
+  data.items.add(
+    new File(entry.parts, entry.name, mime ? { type: mime } : undefined),
+  );
   entry.el.files = data.files;
   entry.el.dispatchEvent(new Event("input", { bubbles: true }));
   entry.el.dispatchEvent(new Event("change", { bubbles: true }));

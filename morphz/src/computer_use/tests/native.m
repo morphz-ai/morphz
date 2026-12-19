@@ -23,9 +23,14 @@ static CGEventRef at(NSArray *events,NSUInteger index) {
 @property(copy) void (^started)(NSError *);
 @property(copy) void (^stopped)(NSError *);
 @property NSUInteger stops;
+@property NSUInteger removed;
 @end
 @implementation FakeCapture
 -(void)startCaptureWithCompletionHandler:(void (^)(NSError *))handler { self.started=handler; }
+-(BOOL)removeStreamOutput:(id)output type:(SCStreamOutputType)type error:(NSError **)error {
+    self.removed++;
+    return YES;
+}
 -(void)stopCaptureWithCompletionHandler:(void (^)(NSError *))handler {
     assert(handler && !self.stops);
     self.stops++;
@@ -60,11 +65,35 @@ static void stopTests(void) {
     morphz_stop_window_feeds(nil);
     morphz_stop_window_feeds(nil);
     assert(!windowFeeds().count && other.stops==1);
+    assert(first.removed==1 && starting.removed==1 && other.removed==1);
     assert([liveWindow(@{@"window":@"late"},@{})[@"error"] isEqual:@"window_stream_closed"]);
     assert(dispatch_group_wait(captureLifetimes(), DISPATCH_TIME_NOW)!=0);
     other.stopped(nil);
     assert(dispatch_group_wait(captureLifetimes(), DISPATCH_TIME_NOW)==0);
-    puts("macOS: release, late start, startup failure and capture shutdown passed");
+    NSString *userStopRev=[MZLedger() check:@{@"window":@"user-stop",@"app":@"Fixture",@"title":@"Demo",@"number":@1}
+                                       mode:@"agent" epoch:nil counters:nil expected:nil];
+    assert(userStopRev);
+    BOOL foundUserStop=NO;
+    for (NSDictionary *entry in morphz_control_summary()) {
+        if ([entry[@"window"] isEqual:@"user-stop"]) foundUserStop=YES;
+    }
+    assert(foundUserStop);
+    FakeCapture *stoppedByUser=attachFeed(@"user-stop",@"user-stop/480");
+    MZWindowFeed *userStoppedFeed=windowFeeds()[@"user-stop/480"];
+    stoppedByUser.started(nil);stoppedByUser.started=nil;
+    [userStoppedFeed stream:(SCStream *)stoppedByUser
+        didStopWithError:[NSError errorWithDomain:SCStreamErrorDomain
+                                             code:SCStreamErrorUserStopped
+                                         userInfo:nil]];
+    assert(!windowFeeds()[@"user-stop/480"] && stoppedByUser.stops==1 && stoppedByUser.removed==1);
+    foundUserStop=NO;
+    for (NSDictionary *entry in morphz_control_summary()) {
+        if ([entry[@"window"] isEqual:@"user-stop"]) foundUserStop=YES;
+    }
+    assert(!foundUserStop);
+    stoppedByUser.stopped(nil);
+    assert(dispatch_group_wait(captureLifetimes(), DISPATCH_TIME_NOW)==0);
+    puts("macOS: release, late start, startup failure, user stop and capture shutdown passed");
 }
 
 int main(void) {
@@ -92,6 +121,10 @@ int main(void) {
             && CGEventGetType(at(events,1))==kCGEventRightMouseUp);
         events=record(@{@"action":@"hover",@"x":@0,@"y":@0.5},all,YES);
         assert(events.count==1 && CGEventGetType(at(events,0))==kCGEventMouseMoved);
+        CGEventRef boundHover=pointerForWindow(at(events,0),@{@"number":@42,@"bounds":@[@(-200),@30,@800,@400]});
+        assert(boundHover && CGEventGetType(boundHover)==kCGEventMouseMoved);
+        assert([NSEvent eventWithCGEvent:boundHover].pressure==0.0f);
+        CFRelease(boundHover);
         events=record(@{@"action":@"long_press",@"x":@0,@"y":@0},all,YES);
         assert(events.count==2 && CGEventGetType(at(events,1))==kCGEventLeftMouseUp);
         events=record(@{@"action":@"horizontal_scroll",@"delta":@(-30),@"x":@0,@"y":@0.5},all,YES);
@@ -118,10 +151,30 @@ int main(void) {
             events=record(@{@"action":@"key",@"key":key},all,YES);
             assert(events.count==2 && CGEventGetFlags(at(events,0))==kCGEventFlagMaskCommand);
         }
+        events=record(@{@"action":@"shortcut",@"modifiers":@[@"primary",@"alt"],@"key":@"z"},all,YES);
+        assert(events.count==2 && CGEventGetFlags(at(events,0))==(kCGEventFlagMaskCommand|kCGEventFlagMaskAlternate));
+        events=record(@{@"action":@"shortcut",@"modifiers":@[@"meta"],@"key":@"z"},all,YES);
+        assert(events.count==2 && CGEventGetFlags(at(events,0))==kCGEventFlagMaskCommand);
         events=record(@{@"action":@"shortcut",@"modifiers":@[@"bad"],@"key":@"z"},all,NO);
         assert(!events.count);
         events=record(@{@"action":@"type",@"text":@"中文ABC"},all,YES);
         assert(events.count==2);
+        events=record(@{@"action":@"type",@"text":@"0123456789abcde🦋xyz\n第二行测试文本超过二十个字符的完整输入"},all,YES);
+        assert(events.count>=8);
+        BOOL sawReturn=NO;
+        for (NSUInteger i=0;i<events.count;i++) {
+            CGEventRef e=at(events,i);
+            if (CGEventGetIntegerValueField(e,kCGKeyboardEventKeycode)==36) {
+                sawReturn=YES;
+            } else {
+                UniChar buf[32];
+                UniCharCount len=0;
+                CGEventKeyboardGetUnicodeString(e,32,&len,buf);
+                assert(len<=16);
+                if (len>0) assert(!CFStringIsSurrogateHighCharacter(buf[len-1]));
+            }
+        }
+        assert(sawReturn);
         NSPasteboard *board=[NSPasteboard pasteboardWithUniqueName];
         NSString *s=[[@"文" stringByPaddingToLength:2047 withString:@"文" startingAtIndex:0] stringByAppendingString:@"🦋文"];
         NSDictionary *write=clipboard(@{@"action":@"clipboard_write",@"text":s},board);

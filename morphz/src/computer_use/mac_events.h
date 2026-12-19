@@ -38,7 +38,8 @@ static CGEventRef pointerForWindow(CGEventRef raw, NSDictionary *window) CF_RETU
     NSInteger count=wheel?0:CGEventGetIntegerValueField(raw,kCGMouseEventClickState);
     NSEvent *event=[NSEvent mouseEventWithType:mouse location:location modifierFlags:0
         timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:number context:nil
-        eventNumber:0 clickCount:count pressure:mouse==NSEventTypeLeftMouseUp||mouse==NSEventTypeRightMouseUp?0:1];
+        eventNumber:0 clickCount:count
+        pressure:(mouse==NSEventTypeLeftMouseUp||mouse==NSEventTypeRightMouseUp||mouse==NSEventTypeMouseMoved)?0:1];
     if (!event.CGEvent || event.windowNumber!=number) return NULL;
     CGEventRef result=CGEventCreateCopy(event.CGEvent);
     if (!result) return NULL;
@@ -167,16 +168,84 @@ static NSDictionary<NSString *, NSNumber *> *keyTable(void) {
     return table;
 }
 
+static BOOL sendUnicodeChunk(NSString *chunk, MZPost post) {
+    if (!chunk.length) return YES;
+    CGEventRef down = CGEventCreateKeyboardEvent(NULL, 0, true);
+    CGEventRef up = CGEventCreateKeyboardEvent(NULL, 0, false);
+    BOOL ok = down && up;
+    if (ok) {
+        UniChar chars[20];
+        NSUInteger len = MIN(chunk.length, (NSUInteger)20);
+        [chunk getCharacters:chars range:NSMakeRange(0, len)];
+        CGEventSetFlags(down, 0);
+        CGEventSetFlags(up, 0);
+        CGEventKeyboardSetUnicodeString(down, len, chars);
+        CGEventKeyboardSetUnicodeString(up, len, chars);
+        post(down);
+        post(up);
+    }
+    if (down) CFRelease(down);
+    if (up) CFRelease(up);
+    return ok;
+}
+
+static BOOL sendReturnKey(MZPost post) {
+    CGEventRef down = CGEventCreateKeyboardEvent(NULL, 36, true);
+    CGEventRef up = CGEventCreateKeyboardEvent(NULL, 36, false);
+    BOOL ok = down && up;
+    if (ok) {
+        CGEventSetFlags(down, 0);
+        CGEventSetFlags(up, 0);
+        post(down);
+        post(up);
+    }
+    if (down) CFRelease(down);
+    if (up) CFRelease(up);
+    return ok;
+}
+
 static NSString *sendKeys(NSDictionary *request, MZPost post) {
     NSString *action=request[@"action"];
     NSString *name=request[@"key"] ?: @"";
     BOOL text=[action isEqual:@"type"];
+    if (text) {
+        NSString *s=request[@"text"];
+        if (![s isKindOfClass:NSString.class] || !s.length || s.length>256) return @"invalid_text";
+        // macOS Quartz silently truncates a single CGEvent Unicode payload past ~20 UniChars.
+        // Chunk safely at 16 UTF-16 code units without splitting surrogate pairs, and emit
+        // Return (keyCode 36) for embedded newlines.
+        NSUInteger idx = 0;
+        while (idx < s.length) {
+            unichar ch = [s characterAtIndex:idx];
+            if (ch == '\r' || ch == '\n') {
+                if (!sendReturnKey(post)) return @"event_creation_failed";
+                if (ch == '\r' && idx + 1 < s.length && [s characterAtIndex:idx + 1] == '\n') idx++;
+                idx++;
+                continue;
+            }
+            NSUInteger end = idx;
+            while (end < s.length && end - idx < 16) {
+                unichar next = [s characterAtIndex:end];
+                if (next == '\r' || next == '\n') break;
+                if (CFStringIsSurrogateHighCharacter(next) && end + 1 < s.length) {
+                    if (end - idx + 2 > 16 && end > idx) break;
+                    end += 2;
+                } else {
+                    end += 1;
+                }
+            }
+            if (!sendUnicodeChunk([s substringWithRange:NSMakeRange(idx, end - idx)], post))
+                return @"event_creation_failed";
+            idx = end;
+        }
+        return nil;
+    }
     CGEventFlags flags=0;
     if ([action isEqual:@"shortcut"]) {
         for (NSString *mod in request[@"modifiers"]) {
-            CGEventFlags flag = [mod isEqual:@"command"] ? kCGEventFlagMaskCommand :
+            CGEventFlags flag = ([mod isEqual:@"command"] || [mod isEqual:@"primary"] || [mod isEqual:@"meta"]) ? kCGEventFlagMaskCommand :
                 [mod isEqual:@"control"] ? kCGEventFlagMaskControl :
-                [mod isEqual:@"option"] ? kCGEventFlagMaskAlternate :
+                ([mod isEqual:@"option"] || [mod isEqual:@"alt"]) ? kCGEventFlagMaskAlternate :
                 [mod isEqual:@"shift"] ? kCGEventFlagMaskShift : 0;
             if (!flag || (flags & flag)) return @"unknown_modifier";
             flags |= flag;
@@ -190,22 +259,14 @@ static NSString *sendKeys(NSDictionary *request, MZPost post) {
             if ([name isEqual:@"redo"]) flags |= kCGEventFlagMaskShift;
             name = alias;
         }
-    } else if (!text) return @"unknown_action";
-    NSNumber *code = text ? @0 : keyTable()[name];
+    } else return @"unknown_action";
+    NSNumber *code = keyTable()[name];
     if (!code) return @"unknown_key";
-    NSString *s=request[@"text"];
-    if (text && (!s.length || s.length>256)) return @"invalid_text";
     CGEventRef down = CGEventCreateKeyboardEvent(NULL,code.unsignedShortValue,true);
     CGEventRef up = CGEventCreateKeyboardEvent(NULL,code.unsignedShortValue,false);
     if (down && up) {
         CGEventSetFlags(down,flags);
         CGEventSetFlags(up,flags);
-        if (text) {
-            UniChar chars[256];
-            [s getCharacters:chars range:NSMakeRange(0,s.length)];
-            CGEventKeyboardSetUnicodeString(down,s.length,chars);
-            CGEventKeyboardSetUnicodeString(up,s.length,chars);
-        }
         post(down);
         post(up);
     }
