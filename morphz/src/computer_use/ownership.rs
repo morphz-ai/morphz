@@ -11,6 +11,9 @@ impl Drop for Claim {
     fn drop(&mut self) {
         // Still holding the kernel lock. Contenders verify the inode after
         // acquiring it, so a descriptor opened before unlink cannot win.
+        // On Windows, FILE_FLAG_DELETE_ON_CLOSE removes the lock file
+        // atomically when the handle closes (including on process crash).
+        #[cfg(unix)]
         let _ = std::fs::remove_file(&self.path);
     }
 }
@@ -39,15 +42,30 @@ fn claim(dir: &std::path::Path, name: &str) -> Result<Claim> {
 
 #[cfg(windows)]
 fn claim(dir: &std::path::Path, name: &str) -> Result<Claim> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION};
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_DELETE_ON_CLOSE;
     let path = dir.join(name);
     let file = File::options()
         .create(true)
         .truncate(false)
         .read(true)
         .write(true)
-        .open(&path)?;
-    file.try_lock()
-        .map_err(|_| "another execution node owns this window or foreground input")?;
+        .share_mode(0)
+        .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
+        .open(&path)
+        .map_err(|err| {
+            if err.kind() == std::io::ErrorKind::PermissionDenied
+                || matches!(
+                    err.raw_os_error().map(|c| c as u32),
+                    Some(ERROR_SHARING_VIOLATION | ERROR_ACCESS_DENIED)
+                )
+            {
+                "another execution node owns this window or foreground input".to_string()
+            } else {
+                err.to_string()
+            }
+        })?;
     Ok(Claim { _file: file, path })
 }
 
@@ -99,7 +117,13 @@ pub(super) fn acquire(name: &str) -> Result<Option<Claim>> {
         }
         #[cfg(windows)]
         {
+            use std::os::windows::fs::MetadataExt;
+            use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
             std::fs::create_dir_all(&dir)?;
+            let meta = std::fs::symlink_metadata(&dir)?;
+            if !meta.is_dir() || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0) {
+                return Err("computer claim directory must not be a reparse point".into());
+            }
         }
         claim(&dir, name).map(Some)
     }
@@ -118,5 +142,9 @@ fn separate_process_descriptors_share_one_lock_per_resource() {
     assert!(claim(temp.path(), "window-1").is_err());
     let _two = claim(temp.path(), "window-2").unwrap();
     drop(one);
+    #[cfg(unix)]
+    assert!(!temp.path().join("window-1").exists());
+    #[cfg(windows)]
+    assert!(!temp.path().join("window-1").exists());
     assert!(claim(temp.path(), "window-1").is_ok());
 }

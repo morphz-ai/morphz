@@ -25,12 +25,16 @@ use windows::Win32::UI::Accessibility::{
     UIA_TextControlTypeId, UIA_TextPatternId, UIA_TogglePatternId, UIA_TreeItemControlTypeId,
     UIA_ValuePatternId, UIA_WindowControlTypeId,
 };
-use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, PostMessageW, GA_ROOT, WM_CONTEXTMENU};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetAncestor, GetWindow, PostMessageW, GA_ROOT, GW_OWNER, WM_CONTEXTMENU,
+};
 
 const MAX_CONTROLS_PAGE: usize = 24;
 const MAX_TREE_DEPTH: usize = 24;
 const MAX_WALK_STEPS: usize = 256;
 const MAX_MENU_PAGE: usize = 24;
+const MAX_UIA_TEXT_CHARS: i32 = 65_536;
+const MAX_HIT_DEPTH: usize = 16;
 
 pub(super) struct UiaSession {
     automation: IUIAutomation,
@@ -151,18 +155,33 @@ impl UiaSession {
         Some(current)
     }
 
-    fn read_full_text(el: &IUIAutomationElement) -> Option<String> {
+    fn truncate_utf16(text: String, max_units: usize) -> (String, bool) {
+        let mut units = 0usize;
+        let mut byte_end = 0usize;
+        for ch in text.chars() {
+            let need = ch.len_utf16();
+            if units + need > max_units {
+                return (text[..byte_end].to_owned(), true);
+            }
+            units += need;
+            byte_end += ch.len_utf8();
+        }
+        (text, false)
+    }
+
+    fn read_bounded_text(el: &IUIAutomationElement, max_chars: i32) -> Option<(String, bool)> {
+        let max_units = max_chars.max(1) as usize;
         unsafe {
             if let Ok(pattern) = el.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId) {
                 if let Ok(range) = pattern.DocumentRange() {
-                    if let Ok(text) = range.GetText(-1) {
-                        return Some(text.to_string());
+                    if let Ok(text) = range.GetText(max_chars.saturating_add(1)) {
+                        return Some(Self::truncate_utf16(text.to_string(), max_units));
                     }
                 }
             }
             if let Ok(pattern) = el.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) {
                 if let Ok(text) = pattern.CurrentValue() {
-                    return Some(text.to_string());
+                    return Some(Self::truncate_utf16(text.to_string(), max_units));
                 }
             }
             None
@@ -222,17 +241,23 @@ impl UiaSession {
                 }
             }
             if matches!(ct, UIA_EditControlTypeId | UIA_DocumentControlTypeId | UIA_ComboBoxControlTypeId) {
-                if let Some(text) = Self::read_full_text(el) {
+                if let Some((text, truncated)) = Self::read_bounded_text(el, MAX_UIA_TEXT_CHARS) {
                     record["text_length"] = json!(text.encode_utf16().count());
-                    record["range_editable"] = json!(writable);
+                    record["range_editable"] = json!(writable && !truncated);
+                    if truncated {
+                        record["text_truncated"] = json!(true);
+                    }
                 }
             } else if ct == UIA_ScrollBarControlTypeId {
                 if let Ok(scroll) = el.GetCurrentPatternAs::<IUIAutomationScrollPattern>(UIA_ScrollPatternId) {
-                    if let Ok(v) = scroll.CurrentVerticalScrollPercent() {
-                        if (0.0..=100.0).contains(&v) {
-                            record["orientation"] = json!("vertical");
-                            record["position"] = json!(v / 100.0);
-                        }
+                    let v = scroll.CurrentVerticalScrollPercent().ok();
+                    let h = scroll.CurrentHorizontalScrollPercent().ok();
+                    if let Some(val) = v.filter(|p| (0.0..=100.0).contains(p)) {
+                        record["orientation"] = json!("vertical");
+                        record["position"] = json!(val / 100.0);
+                    } else if let Some(val) = h.filter(|p| (0.0..=100.0).contains(p)) {
+                        record["orientation"] = json!("horizontal");
+                        record["position"] = json!(val / 100.0);
                     }
                 }
             }
@@ -329,21 +354,72 @@ impl UiaSession {
         }
     }
 
-    pub(super) fn try_background_click(&self, hwnd: HWND, screen_pt: (i32, i32)) -> Result<bool, &'static str> {
-        let pt = POINT {
-            x: screen_pt.0,
-            y: screen_pt.1,
-        };
-        let Ok(hit) = (unsafe { self.automation.ElementFromPoint(pt) }) else {
-            return Ok(false);
-        };
-        if Self::is_password(&hit) {
-            return Err("point_unavailable");
+    fn point_in_element(el: &IUIAutomationElement, screen_pt: (i32, i32)) -> bool {
+        unsafe {
+            el.CurrentBoundingRectangle().is_ok_and(|r| {
+                r.right > r.left
+                    && r.bottom > r.top
+                    && screen_pt.0 >= r.left
+                    && screen_pt.0 < r.right
+                    && screen_pt.1 >= r.top
+                    && screen_pt.1 < r.bottom
+            })
         }
-        if !self.element_belongs_to_window(&hit, hwnd) {
-            return Ok(false);
+    }
+
+    fn find_deepest_element_at_point(
+        &self,
+        hwnd: HWND,
+        screen_pt: (i32, i32),
+    ) -> Result<Option<IUIAutomationElement>, &'static str> {
+        let Some(root) = self.root(hwnd) else {
+            return Ok(None);
+        };
+        let mut stack: Vec<(IUIAutomationElement, usize)> = vec![(root, 0)];
+        let mut best: Option<(usize, IUIAutomationElement)> = None;
+        let mut steps = 0usize;
+        while let Some((el, depth)) = stack.pop() {
+            steps += 1;
+            if steps > MAX_WALK_STEPS {
+                break;
+            }
+            if !Self::point_in_element(&el, screen_pt) {
+                continue;
+            }
+            if Self::is_password(&el) {
+                return Err("point_unavailable");
+            }
+            let enabled = unsafe { el.CurrentIsEnabled().is_ok_and(|b| b.as_bool()) };
+            if depth > 0 && enabled {
+                match &best {
+                    Some((best_depth, _)) if depth < *best_depth => {}
+                    _ => best = Some((depth, el.clone())),
+                }
+            }
+            if depth >= MAX_HIT_DEPTH {
+                continue;
+            }
+            unsafe {
+                if let Ok(mut child) = self.walker.GetFirstChildElement(&el) {
+                    let mut children = Vec::new();
+                    for _ in 0..64 {
+                        children.push(child.clone());
+                        match self.walker.GetNextSiblingElement(&child) {
+                            Ok(next) => child = next,
+                            Err(_) => break,
+                        }
+                    }
+                    for c in children.into_iter().rev() {
+                        stack.push((c, depth + 1));
+                    }
+                }
+            }
         }
-        let mut current = hit;
+        Ok(best.map(|(_, el)| el))
+    }
+
+    fn trigger_with_ancestors(&self, hwnd: HWND, start: IUIAutomationElement) -> Result<bool, &'static str> {
+        let mut current = start;
         for _ in 0..4 {
             if Self::is_password(&current) {
                 return Err("point_unavailable");
@@ -363,6 +439,23 @@ impl UiaSession {
         Ok(false)
     }
 
+    pub(super) fn try_background_click(&self, hwnd: HWND, screen_pt: (i32, i32)) -> Result<bool, &'static str> {
+        let pt = POINT {
+            x: screen_pt.0,
+            y: screen_pt.1,
+        };
+        if let Ok(hit) = unsafe { self.automation.ElementFromPoint(pt) } {
+            if self.element_belongs_to_window(&hit, hwnd) {
+                return self.trigger_with_ancestors(hwnd, hit);
+            }
+        }
+        // Fallback for occluded windows where ElementFromPoint returns the covering window.
+        let Some(hit) = self.find_deepest_element_at_point(hwnd, screen_pt)? else {
+            return Ok(false);
+        };
+        self.trigger_with_ancestors(hwnd, hit)
+    }
+
     pub(super) fn try_background_scroll(
         &self,
         hwnd: HWND,
@@ -374,7 +467,16 @@ impl UiaSession {
             x: screen_pt.0,
             y: screen_pt.1,
         };
-        let Ok(mut current) = (unsafe { self.automation.ElementFromPoint(pt) }) else {
+        let mut start = unsafe { self.automation.ElementFromPoint(pt) }
+            .ok()
+            .filter(|hit| self.element_belongs_to_window(hit, hwnd));
+        if start.is_none() {
+            start = self
+                .find_deepest_element_at_point(hwnd, screen_pt)
+                .ok()
+                .flatten();
+        }
+        let Some(mut current) = start else {
             return false;
         };
         let amount = if delta.abs() >= 240 {
@@ -450,20 +552,33 @@ impl UiaSession {
         let enabled = unsafe { el.CurrentIsEnabled().is_ok_and(|b| b.as_bool()) };
         match action {
             "read_text" => {
-                let Some(text) = Self::read_full_text(&el) else {
+                let Some((text, truncated)) = Self::read_bounded_text(&el, MAX_UIA_TEXT_CHARS) else {
                     return json!({"error": "text_range_unavailable"});
                 };
                 let offset = request["offset"].as_u64().unwrap_or(0) as usize;
                 let limit = request["limit"].as_u64().unwrap_or(2048) as usize;
-                utf16_page(&text, offset, limit).unwrap_or_else(|e| json!({"error": e.to_string()}))
+                if truncated && offset.saturating_add(limit) >= text.encode_utf16().count() {
+                    return json!({"error": "text_range_unavailable"});
+                }
+                let mut page = match utf16_page(&text, offset, limit) {
+                    Ok(v) => v,
+                    Err(e) => return json!({"error": e.to_string()}),
+                };
+                if truncated {
+                    page["truncated"] = json!(true);
+                }
+                page
             }
             "replace_text" => {
                 if !enabled {
                     return json!({"error": "element_disabled"});
                 }
-                let Some(text) = Self::read_full_text(&el) else {
+                let Some((text, truncated)) = Self::read_bounded_text(&el, MAX_UIA_TEXT_CHARS) else {
                     return json!({"error": "text_range_unavailable"});
                 };
+                if truncated {
+                    return json!({"error": "text_too_large_use_focus_edit"});
+                }
                 let offset = request["offset"].as_u64().unwrap_or(0) as usize;
                 let old = request["old_text"].as_str().unwrap_or_default();
                 let replacement = request["text"].as_str().unwrap_or_default();
@@ -543,11 +658,17 @@ impl UiaSession {
                 let Some(pos) = request["position"].as_f64().filter(|p| (0.0..=1.0).contains(p)) else {
                     return json!({"error": "invalid_scroll_position"});
                 };
+                let horizontal = request["expected_element"]["orientation"].as_str() == Some("horizontal");
+                let (h, v) = if horizontal {
+                    (pos * 100.0, -1.0)
+                } else {
+                    (-1.0, pos * 100.0)
+                };
                 unsafe {
                     let Ok(scroll) = el.GetCurrentPatternAs::<IUIAutomationScrollPattern>(UIA_ScrollPatternId) else {
                         return json!({"error": "accessibility_action_unavailable"});
                     };
-                    if scroll.SetScrollPercent(-1.0, pos * 100.0).is_ok() {
+                    if scroll.SetScrollPercent(h, v).is_ok() {
                         json!({"delivered": true, "delivery": "background_uia"})
                     } else {
                         json!({"error": "accessibility_action_unavailable"})
@@ -613,8 +734,15 @@ impl UiaSession {
         } else {
             return None;
         };
-        let _ = hwnd;
         if unsafe { menu.CurrentControlType().ok() } == Some(UIA_MenuControlTypeId) {
+            if let Ok(menu_hwnd) = unsafe { menu.CurrentNativeWindowHandle() } {
+                if !menu_hwnd.is_invalid() && !menu_hwnd.0.is_null() {
+                    let owner = unsafe { GetWindow(menu_hwnd, GW_OWNER).unwrap_or_default() };
+                    if !owner.is_invalid() && !owner.0.is_null() && owner != hwnd {
+                        return None;
+                    }
+                }
+            }
             Some(menu)
         } else {
             None

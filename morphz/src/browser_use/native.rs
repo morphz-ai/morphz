@@ -138,7 +138,7 @@ fn authenticate(base: &Path, profile: &str, hello: &Value) -> Result<String> {
     if let Some(code) = hello["code"].as_str() {
         let _lock = platform::open_host_lock(&base.join("invite.lock"))?;
         let invite = base.join("invite");
-        let f = fs::File::open(&invite)?;
+        let f = fs::OpenOptions::new().read(true).write(true).open(&invite)?;
         f.try_lock()?;
         let identity_ok = platform::file_identity_matches(&invite, &f)?;
         let token: Value = serde_json::from_reader(&f)?;

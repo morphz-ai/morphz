@@ -37,14 +37,14 @@ fn backend() -> Result<&'static BackendHandle> {
                 };
                 let mut ledger = WinControlLedger::new();
                 let mut frames = capture::FrameCache::default();
-                let overlay = overlay::OverlayController::new();
+                let mut overlay = overlay::OverlayController::new();
                 let _ = ready_tx.send(Ok(()));
                 while let Ok(req) = rx.recv() {
                     let response = handle_request(
                         &uia,
                         &mut ledger,
                         &mut frames,
-                        &overlay,
+                        &mut overlay,
                         &req.payload,
                     );
                     let _ = req.reply.send(response);
@@ -63,7 +63,7 @@ fn backend() -> Result<&'static BackendHandle> {
 }
 
 pub(crate) fn installed() -> bool {
-    backend().is_ok()
+    win32::has_interactive_window_station()
 }
 
 pub(crate) fn perform(request: Value) -> Result<Value> {
@@ -102,7 +102,7 @@ fn handle_request(
     uia: &uia::UiaSession,
     ledger: &mut WinControlLedger,
     frames: &mut capture::FrameCache,
-    overlay: &overlay::OverlayController,
+    overlay: &mut overlay::OverlayController,
     request: &Value,
 ) -> Value {
     let now = Instant::now();
@@ -120,7 +120,7 @@ fn handle_request(
         }
         if matches!(mode, "paused" | "stopped") {
             frames.remove_window(window);
-            overlay.hide();
+            overlay.hide(window);
         }
         let had = ledger.mode(mode, window, now);
         if !had && mode != "stopped" {
@@ -128,7 +128,7 @@ fn handle_request(
         }
         if mode == "stopped" && ledger.summary(now).is_empty() {
             frames.clear();
-            overlay.hide();
+            overlay.hide_all();
         }
         return json!({});
     }
@@ -236,7 +236,7 @@ fn handle_request(
         else {
             return json!({"error": "local_user_control"});
         };
-        overlay.show(bounds, is_operator);
+        overlay.show(window_key, bounds, is_operator);
         out["local_revision"] = json!(next_rev);
         return out;
     }

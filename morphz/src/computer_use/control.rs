@@ -451,10 +451,30 @@ impl Computer {
         agent: bool,
     ) -> Result<Value> {
         request["operator"] = json!(!agent);
-        let foreground = matches!(
-            request["action"].as_str(),
-            Some("focus" | "clipboard_read" | "clipboard_write")
-        );
+        let foreground = if native::capabilities().background_physical_input {
+            matches!(
+                request["action"].as_str(),
+                Some("focus" | "clipboard_read" | "clipboard_write")
+            )
+        } else {
+            !matches!(
+                request["action"].as_str(),
+                Some(
+                    "press"
+                        | "show_menu"
+                        | "set_value"
+                        | "read_text"
+                        | "replace_text"
+                        | "set_scroll"
+                        | "move_window"
+                        | "resize_window"
+                        | "zoom"
+                        | "minimize"
+                        | "menu_pick"
+                        | "menu_item"
+                )
+            )
+        };
         let front = if foreground {
             Some(
                 self.front
@@ -542,10 +562,10 @@ impl Computer {
         let (window, create) = match &action {
             Action::Status => return self.call(json!({"action":"status"})).await,
             Action::Displays => return self.call(json!({"action":"displays"})).await,
-            Action::Launch(bundle_id) => {
+            Action::Launch(id) => {
                 crate::tool::mark_physical_side_effect().await?;
                 return self
-                    .call(json!({"action":"launch","bundle_id":bundle_id}))
+                    .call(json!({"action":"launch","bundle_id":id,"app_id":id}))
                     .await;
             }
             Action::Windows(after) => {

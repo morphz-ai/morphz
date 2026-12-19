@@ -6,6 +6,7 @@ pub(crate) struct BackendCapabilities {
     pub(crate) platform: &'static str,
     pub(crate) installed: bool,
     pub(crate) background_input: bool,
+    pub(crate) background_physical_input: bool,
     pub(crate) menu_bar: bool,
     pub(crate) rtc_stream: bool,
 }
@@ -23,6 +24,7 @@ pub(crate) fn capabilities() -> BackendCapabilities {
             platform: "macos",
             installed: installed(),
             background_input: true,
+            background_physical_input: true,
             menu_bar: true,
             rtc_stream: true,
         }
@@ -33,6 +35,7 @@ pub(crate) fn capabilities() -> BackendCapabilities {
             platform: "windows",
             installed: installed(),
             background_input: true,
+            background_physical_input: false,
             menu_bar: true,
             rtc_stream: true,
         }
@@ -43,6 +46,7 @@ pub(crate) fn capabilities() -> BackendCapabilities {
             platform: "linux",
             installed: false,
             background_input: false,
+            background_physical_input: false,
             menu_bar: false,
             rtc_stream: false,
         }

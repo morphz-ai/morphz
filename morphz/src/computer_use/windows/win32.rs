@@ -8,10 +8,11 @@ use serde_json::{json, Value};
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::ptr::{null, null_mut};
 use std::sync::Once;
 use windows::core::{PCWSTR, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, BOOL, COLORREF, FILETIME, HANDLE, HGLOBAL, HWND, LPARAM, RECT};
+use windows::Win32::Foundation::{
+    CloseHandle, GlobalFree, BOOL, FILETIME, HANDLE, HGLOBAL, HWND, LPARAM, RECT,
+};
 use windows::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
 };
@@ -27,20 +28,23 @@ use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber, OpenClipboard,
     SetClipboardData,
 };
-use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GHND, GLOBAL_ALLOC_FLAGS};
+use windows::Win32::System::Memory::{
+    GlobalAlloc, GlobalLock, GlobalUnlock, GHND, GLOBAL_ALLOC_FLAGS,
+};
 use windows::Win32::System::Ole::CF_UNICODETEXT;
 use windows::Win32::System::Registry::{
     RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE,
     KEY_READ, REG_EXPAND_SZ, REG_SZ, REG_VALUE_TYPE,
 };
 use windows::Win32::System::StationsAndDesktops::{
-    CloseDesktop, GetUserObjectInformationW, OpenInputDesktop, DESKTOP_CONTROL_FLAGS,
-    DESKTOP_READOBJECTS, UOI_NAME,
+    CloseDesktop, GetProcessWindowStation, GetUserObjectInformationW, OpenInputDesktop,
+    DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS, UOI_FLAGS, UOI_NAME, USEROBJECTFLAGS,
 };
 use windows::Win32::System::Threading::{
-    CreateProcessW, GetCurrentProcess, GetCurrentProcessId, GetProcessTimes, OpenProcess,
-    OpenProcessToken, QueryFullProcessImageNameW, PROCESS_INFORMATION, PROCESS_NAME_FORMAT,
-    PROCESS_QUERY_LIMITED_INFORMATION, STARTF_USESHOWWINDOW, STARTUPINFOW,
+    AttachThreadInput, CreateProcessW, GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId,
+    GetProcessTimes, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW,
+    PROCESS_INFORMATION, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION,
+    STARTF_USESHOWWINDOW, STARTUPINFOW,
 };
 use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
@@ -48,11 +52,11 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetForegroundWindow, GetWindowLongW, GetWindowRect, GetWindowTextLengthW,
-    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
-    SetForegroundWindow, SetWindowPos, ShowWindow, GWL_EXSTYLE, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SWP_NOZORDER, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOWNOACTIVATE,
-    WS_EX_TOOLWINDOW,
+    BringWindowToTop, EnumWindows, GetForegroundWindow, GetWindowLongW, GetWindowRect,
+    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
+    IsWindowVisible, IsZoomed, SetForegroundWindow, SetWindowPos, ShowWindow, GWL_EXSTYLE,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE,
+    SW_SHOWNOACTIVATE, WS_EX_TOOLWINDOW,
 };
 
 const MAX_WINDOWS_PAGE: usize = 16;
@@ -80,6 +84,25 @@ pub(super) fn ensure_dpi_aware() {
     INIT.call_once(|| unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     });
+}
+
+pub(super) fn has_interactive_window_station() -> bool {
+    const WSF_VISIBLE: u32 = 0x0001;
+    unsafe {
+        let Ok(hwinsta) = GetProcessWindowStation() else {
+            return false;
+        };
+        let mut flags = USEROBJECTFLAGS::default();
+        let mut needed: u32 = 0;
+        let ok = GetUserObjectInformationW(
+            HANDLE(hwinsta.0),
+            UOI_FLAGS,
+            Some((&mut flags as *mut USEROBJECTFLAGS).cast()),
+            std::mem::size_of::<USEROBJECTFLAGS>() as u32,
+            Some(&mut needed),
+        );
+        ok.is_ok() && (flags.dwFlags & WSF_VISIBLE) != 0
+    }
 }
 
 pub(super) fn is_desktop_unlocked() -> bool {
@@ -424,7 +447,25 @@ pub(super) fn manage_window(request: &Value, hwnd: HWND, _pid: u32) -> Value {
                 if IsIconic(hwnd).as_bool() {
                     let _ = ShowWindow(hwnd, SW_RESTORE);
                 }
-                if SetForegroundWindow(hwnd).as_bool() {
+                let _ = SetForegroundWindow(hwnd);
+                if GetForegroundWindow() != hwnd {
+                    let fg = GetForegroundWindow();
+                    let fg_tid = if fg.is_invalid() {
+                        0
+                    } else {
+                        GetWindowThreadProcessId(fg, None)
+                    };
+                    let cur_tid = GetCurrentThreadId();
+                    let attached = fg_tid != 0
+                        && fg_tid != cur_tid
+                        && AttachThreadInput(cur_tid, fg_tid, true).as_bool();
+                    let _ = BringWindowToTop(hwnd);
+                    let _ = SetForegroundWindow(hwnd);
+                    if attached {
+                        let _ = AttachThreadInput(cur_tid, fg_tid, false);
+                    }
+                }
+                if GetForegroundWindow() == hwnd {
                     json!({"delivered": true})
                 } else {
                     json!({"error": "activation_failed"})
@@ -435,7 +476,12 @@ pub(super) fn manage_window(request: &Value, hwnd: HWND, _pid: u32) -> Value {
                 json!({"delivered": true})
             }
             "zoom" => {
-                let _ = ShowWindow(hwnd, SW_MAXIMIZE);
+                let cmd = if IsZoomed(hwnd).as_bool() {
+                    SW_RESTORE
+                } else {
+                    SW_MAXIMIZE
+                };
+                let _ = ShowWindow(hwnd, cmd);
                 json!({"delivered": true})
             }
             "move_window" => {
@@ -448,6 +494,9 @@ pub(super) fn manage_window(request: &Value, hwnd: HWND, _pid: u32) -> Value {
                 let Some(bounds) = window_bounds(hwnd) else {
                     return json!({"error": "window_bounds_unavailable"});
                 };
+                let (margin_left, margin_top) = window_raw_rect(hwnd)
+                    .map(|raw| (bounds[0] - raw[0], bounds[1] - raw[1]))
+                    .unwrap_or((0, 0));
                 let title_rect = RECT {
                     left,
                     top,
@@ -460,8 +509,8 @@ pub(super) fn manage_window(request: &Value, hwnd: HWND, _pid: u32) -> Value {
                 match SetWindowPos(
                     hwnd,
                     HWND::default(),
-                    left,
-                    top,
+                    left - margin_left,
+                    top - margin_top,
                     0,
                     0,
                     SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
@@ -479,13 +528,17 @@ pub(super) fn manage_window(request: &Value, hwnd: HWND, _pid: u32) -> Value {
                 else {
                     return json!({"error": "window_geometry_invalid"});
                 };
+                let (margin_w, margin_h) = match (window_raw_rect(hwnd), window_bounds(hwnd)) {
+                    (Some(raw), Some(bounds)) => (raw[2] - bounds[2], raw[3] - bounds[3]),
+                    _ => (0, 0),
+                };
                 match SetWindowPos(
                     hwnd,
                     HWND::default(),
                     0,
                     0,
-                    width,
-                    height,
+                    width + margin_w,
+                    height + margin_h,
                     SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
                 ) {
                     Ok(()) => json!({"delivered": true}),
@@ -558,7 +611,11 @@ fn resolve_windows_executable(app_id: &str) -> Option<PathBuf> {
 }
 
 pub(super) fn launch_app(app_id: &str) -> Value {
-    if app_id.is_empty() || app_id.len() > 255 || app_id.contains(['/', '\\', '\0']) {
+    if app_id.is_empty()
+        || app_id.len() > 255
+        || app_id.contains("..")
+        || app_id.contains(['/', '\\', '\0'])
+    {
         return json!({"error": "invalid_app_id"});
     }
     if is_blocked_windows_shell_app(app_id) {
@@ -588,7 +645,7 @@ pub(super) fn launch_app(app_id: &str) -> Value {
     };
     let mut cmdline = to_wide_null(&format!("\"{}\"", exe.to_string_lossy()));
     let app_wide = to_wide_null(&exe.to_string_lossy());
-    let mut si = STARTUPINFOW {
+    let si = STARTUPINFOW {
         cb: std::mem::size_of::<STARTUPINFOW>() as u32,
         dwFlags: STARTF_USESHOWWINDOW,
         wShowWindow: SW_SHOWNOACTIVATE.0 as u16,
@@ -617,7 +674,6 @@ pub(super) fn launch_app(app_id: &str) -> Value {
         let _ = CloseHandle(pi.hThread);
         let _ = CloseHandle(pi.hProcess);
     }
-    let _ = &mut si;
     json!({"delivered": true, "pid": pid})
 }
 
@@ -641,6 +697,7 @@ pub(super) fn clipboard_action(request: &Value) -> Value {
                         Ok(mem) => {
                             let ptr = GlobalLock(mem);
                             if ptr.is_null() {
+                                let _ = GlobalFree(mem);
                                 json!({"error": "clipboard_write_unknown"})
                             } else {
                                 std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr.cast::<u16>(), wide.len());
@@ -648,6 +705,7 @@ pub(super) fn clipboard_action(request: &Value) -> Value {
                                 if SetClipboardData(CF_UNICODETEXT.0 as u32, HANDLE(mem.0)).is_ok() {
                                     json!({"delivered": true})
                                 } else {
+                                    let _ = GlobalFree(mem);
                                     json!({"error": "clipboard_write_unknown"})
                                 }
                             }
@@ -691,9 +749,6 @@ pub(super) fn clipboard_action(request: &Value) -> Value {
             }
         };
         let _ = CloseClipboard();
-        let _ = COLORREF(0);
-        let _ = null::<u8>();
-        let _ = null_mut::<u8>();
         result
     }
 }

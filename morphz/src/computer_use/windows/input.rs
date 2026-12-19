@@ -330,7 +330,9 @@ pub(super) fn dispatch_physical_input(
 
     match action {
         "type" => {
-            let Some(text) = request["text"].as_str().filter(|s| !s.is_empty() && s.len() <= 256)
+            let Some(text) = request["text"]
+                .as_str()
+                .filter(|s| !s.is_empty() && s.encode_utf16().count() <= 256)
             else {
                 return json!({"error": "invalid_text"});
             };
