@@ -93,7 +93,17 @@ export const computerInput = z.discriminatedUnion("action", [
       action: z.literal("shortcut"),
       key: shortcutKey,
       modifiers: z
-        .array(z.enum(["command", "shift", "option", "control"]))
+        .array(
+          z.enum([
+            "primary",
+            "command",
+            "meta",
+            "alt",
+            "option",
+            "control",
+            "shift",
+          ]),
+        )
         .min(1)
         .max(4)
         .refine((mods) => new Set(mods).size === mods.length),

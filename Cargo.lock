@@ -4241,6 +4241,7 @@ dependencies = [
  "vt100",
  "walkdir",
  "webrtc",
+ "windows",
  "windows-sys 0.52.0",
  "yao-lang",
  "zeroize",

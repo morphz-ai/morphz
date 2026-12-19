@@ -37,7 +37,21 @@ fn claim(dir: &std::path::Path, name: &str) -> Result<Claim> {
     Ok(Claim { _file: file, path })
 }
 
-#[cfg(unix)]
+#[cfg(windows)]
+fn claim(dir: &std::path::Path, name: &str) -> Result<Claim> {
+    let path = dir.join(name);
+    let file = File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&path)?;
+    file.try_lock()
+        .map_err(|_| "another execution node owns this window or foreground input")?;
+    Ok(Claim { _file: file, path })
+}
+
+#[cfg(all(unix, not(test)))]
 fn claim_dir() -> Result<std::path::PathBuf> {
     #[cfg(target_os = "macos")]
     {
@@ -54,28 +68,49 @@ fn claim_dir() -> Result<std::path::PathBuf> {
     }
 }
 
+#[cfg(all(windows, not(test)))]
+fn claim_dir() -> Result<std::path::PathBuf> {
+    let base = std::env::var_os("LOCALAPPDATA")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("USERPROFILE")
+                .filter(|v| !v.is_empty())
+                .map(|home| std::path::PathBuf::from(home).join("AppData").join("Local"))
+        })
+        .ok_or("computer session has no LOCALAPPDATA")?;
+    Ok(base.join("Morphz").join("ComputerUse").join("claims"))
+}
+
 pub(super) fn acquire(name: &str) -> Result<Option<Claim>> {
-    #[cfg(all(unix, not(test)))]
+    #[cfg(all(any(unix, windows), not(test)))]
     {
-        use std::os::unix::fs::DirBuilderExt;
         if name != "foreground" && !super::window_key(name) {
             return Err("invalid window lock".into());
         }
         let dir = claim_dir()?;
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&dir)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&dir)?;
+        }
+        #[cfg(windows)]
+        {
+            std::fs::create_dir_all(&dir)?;
+        }
         claim(&dir, name).map(Some)
     }
-    #[cfg(any(not(unix), test))]
+    #[cfg(any(not(any(unix, windows)), test))]
     {
         let _ = name;
         Ok(None)
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, any(unix, windows)))]
 #[test]
 fn separate_process_descriptors_share_one_lock_per_resource() {
     let temp = tempfile::tempdir().unwrap();

@@ -31,10 +31,10 @@ pub(crate) fn capabilities() -> BackendCapabilities {
     {
         BackendCapabilities {
             platform: "windows",
-            installed: false,
-            background_input: false,
-            menu_bar: false,
-            rtc_stream: false,
+            installed: installed(),
+            background_input: true,
+            menu_bar: true,
+            rtc_stream: true,
         }
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -54,7 +54,11 @@ pub(crate) fn installed() -> bool {
     {
         super::helper::app().is_some_and(|app| super::helper::compatible(&app))
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        super::windows::installed()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         false
     }
@@ -69,7 +73,11 @@ pub(super) fn perform(request: Value) -> Result<Value> {
     }
     Ok(response)
 }
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "windows")]
+pub(super) fn perform(request: Value) -> Result<Value> {
+    super::windows::perform(request)
+}
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub(super) fn perform(_: Value) -> Result<Value> {
     Err("computer_use native backend is not yet available on this platform".into())
 }
