@@ -1352,13 +1352,14 @@ export function CollaboratorConversationView({
                     ? UserRound
                     : Bot;
                 return (
-                  <button
+                  <Button
                     key={`${candidate.kind}:${candidate.id}`}
                     id={`collab-mention-opt-${candidate.id}`}
                     type="button"
+                    variant="ghost"
                     role="option"
                     aria-selected={isSelected}
-                    className="collab-mention-item"
+                    className="collab-mention-item h-auto w-full justify-start"
                     onMouseDown={(e) => {
                       e.preventDefault();
                       handleSelectMention(candidate);
@@ -1380,7 +1381,7 @@ export function CollaboratorConversationView({
                         {candidate.subtitle}
                       </span>
                     </span>
-                  </button>
+                  </Button>
                 );
               })}
             </PopoverSurface>

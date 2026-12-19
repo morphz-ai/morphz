@@ -29,6 +29,7 @@ import {
 import {
   Badge,
   Button,
+  Checkbox,
   Dialog,
   DialogClose,
   DialogHeader,
@@ -1743,15 +1744,14 @@ export function CognitiveAppManager({
                           </p>
                           {sensitiveCaps.length > 0 && (
                             <label className="mt-2 flex items-start gap-2 rounded-control border border-border bg-surface-subtle p-2.5 text-xs text-foreground">
-                              <input
-                                type="checkbox"
+                              <Checkbox
                                 checked={sensitiveCapConfirmed}
                                 onChange={(event) =>
                                   setSensitiveCapConfirmed(event.target.checked)
                                 }
                               />
                               <span>
-                                此应用需要管理共享成员或消息通道绑定。授权后仅允许你本人在前台操作，不会自动向后台任务或智能体开放。
+                                {t("applications.manager.sensitiveCapConfirm")}
                               </span>
                             </label>
                           )}

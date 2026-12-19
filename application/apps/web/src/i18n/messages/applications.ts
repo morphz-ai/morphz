@@ -371,6 +371,8 @@ export const applicationsMessages = defineMessages({
     "applications.manager.selectPackage": "选择应用包…",
     "applications.manager.noFileSelected": "未选择文件",
     "applications.manager.packageSummary": "包含 {count} 个资源 · 约 {sizeKb} KB",
+    "applications.manager.sensitiveCapConfirm":
+      "此应用需要管理共享成员或消息通道绑定。授权后仅允许你本人在前台操作，不会自动向后台任务或智能体开放。",
     "applications.manager.definitionJsonLabel": "应用定义 JSON",
     "applications.manager.reselectFile": "重新选择文件…",
     "applications.manager.selectJsonFile": "选择 JSON 文件…",
@@ -790,6 +792,8 @@ export const applicationsMessages = defineMessages({
     "applications.manager.selectPackage": "Choose app package…",
     "applications.manager.noFileSelected": "No file selected",
     "applications.manager.packageSummary": "{count} assets · ~{sizeKb} KB",
+    "applications.manager.sensitiveCapConfirm":
+      "This app can manage shared members or channel bindings. Once granted, only your foreground actions are permitted—background tasks and agents are not automatically authorized.",
     "applications.manager.definitionJsonLabel": "App definition JSON",
     "applications.manager.reselectFile": "Choose another file…",
     "applications.manager.selectJsonFile": "Choose JSON file…",

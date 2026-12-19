@@ -197,9 +197,15 @@ test("collaborator UI copy avoids parenthetical explanations and internal develo
     resolve("apps/web/src/features/collaborators/CollaboratorsWorkspace.tsx"),
     "utf8",
   );
+  const messagesSource = readFileSync(
+    resolve("apps/web/src/i18n/messages/collaborators.ts"),
+    "utf8",
+  );
   assert.doesNotMatch(workspaceSource, /<span>人类<\/span>/);
-  assert.match(workspaceSource, /发给智能体的提示词/);
-  assert.match(workspaceSource, /高级选项/);
+  assert.match(workspaceSource, /t\("collaborators\.secret\.promptHeading"\)/);
+  assert.match(workspaceSource, /t\("collaborators\.secret\.advancedOptions"\)/);
+  assert.match(messagesSource, /发给智能体的提示词/);
+  assert.match(messagesSource, /高级选项/);
 });
 
 test("buildAgentOnboardingPrompt generates copyable desktop and remote onboarding instructions", () => {
@@ -290,10 +296,15 @@ test("selectPartnerLocalTools scopes settings local tools to the selected partne
     resolve("apps/web/src/features/collaborators/CollaboratorsWorkspace.tsx"),
     "utf8",
   );
+  const messagesSource = readFileSync(
+    resolve("apps/web/src/i18n/messages/collaborators.ts"),
+    "utf8",
+  );
   const toolsBlockMatch = workspaceSource.match(
-    /<section className="collab-block" aria-label="本机工具">[\s\S]*?<\/section>/,
+    /<section\s+className="collab-block"\s+aria-label=\{t\("collaborators\.settings\.localTools"\)\}\s*>[\s\S]*?<\/section>/,
   );
   assert.ok(toolsBlockMatch, "Expected 本机工具 section in CollaboratorsWorkspace");
+  assert.match(messagesSource, /"collaborators\.settings\.localTools":\s*"本机工具"/);
   assert.match(toolsBlockMatch![0], /selectedMatchingLocalTools\.map/);
   assert.doesNotMatch(toolsBlockMatch![0], /installedLocalTools\.map/);
 });

@@ -10569,7 +10569,8 @@ summary:focus-visible {
 .personality-profile.is-settings-card > .personality-details,
 .personality-profile.is-settings-card > .personality-preferences,
 .personality-profile.is-settings-card > .personality-read-error,
-.personality-profile.is-settings-card > .personality-status {
+.personality-profile.is-settings-card > .personality-status,
+.personality-profile.is-settings-card > .personality-save-state {
   padding-inline: 14px;
   padding-block: 10px;
   border-top: 1px solid var(--studio-hairline);

@@ -35,7 +35,11 @@ async function assertContained(dialog: Locator) {
         const outside = [
           ...element.querySelectorAll("button,input,textarea,img"),
         ]
-          .filter((child) => child.getClientRects().length)
+          .filter(
+            (child) =>
+              child.getClientRects().length &&
+              !(child.closest("details:not([open])") && !child.closest("summary")),
+          )
           .filter((child) => {
             const rect = child.getBoundingClientRect();
             return (
@@ -257,7 +261,7 @@ test("公共弹窗按用途定宽，短确认与连接不堆空白操作行，�
   const create = page.getByRole("dialog", { name: "新建项目", exact: true });
   await expect(create).toBeVisible();
   expect((await create.boundingBox())!.width).toBeLessThanOrEqual(480);
-  await expect(create.locator("label.field")).toHaveCount(1);
+  await expect(create.locator("label.field").filter({ visible: true })).toHaveCount(1);
   await expect(create.getByLabel("项目名称", { exact: true })).toBeVisible();
   const footer = create.locator("footer");
   await expect(footer.getByRole("button", { name: "取消", exact: true })).toBeVisible();
@@ -272,7 +276,7 @@ test("公共弹窗按用途定宽，短确认与连接不堆空白操作行，�
     exact: true,
   });
   await expect(
-    connection.locator("header").getByRole("button", { name: "检查连接" }),
+    connection.getByRole("button", { name: "检查连接", exact: true }),
   ).toBeVisible();
   await assertContained(connection);
   await page.keyboard.press("Escape");

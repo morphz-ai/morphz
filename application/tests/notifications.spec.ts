@@ -142,7 +142,7 @@ test("通知可打开事项，已读与提醒范围刷新后保留", async ({ pa
   await dialog.getByRole("button", { name: new RegExp(title) }).click();
   await expect(dialog).toHaveCount(0);
   await expect(
-    page.getByRole("heading", { name: title, exact: true }),
+    page.getByRole("heading", { level: 2, name: title, exact: true }),
   ).toBeVisible();
   await page.reload();
   await page.getByRole("button", { name: "通知", exact: true }).click();

@@ -285,6 +285,7 @@ async function expectInplaceGeometry(
   scale: number,
 ) {
   const display = profileTextDisplay(editor, field);
+  await display.scrollIntoViewIfNeeded();
   const before = await display.evaluate((element, field) => {
     const rect = (target: Element) => {
       const box = target.getBoundingClientRect();
@@ -375,6 +376,7 @@ async function expectInplaceGeometry(
     for (const coordinate of ["left", "top", "width", "height"] as const)
       expect(
         Math.abs(after[part][coordinate] - before[part][coordinate]) / scale,
+        `${field} ${part}.${coordinate} before=${before[part][coordinate]} after=${after[part][coordinate]} scale=${scale}`,
       ).toBeLessThanOrEqual(1);
   if (field === "preferredAddress") {
     expect(before.caption).not.toBeNull();
@@ -757,15 +759,21 @@ async function expectCompactIdentity(editor: Locator, scale = 1) {
     };
     const bounds = element.getBoundingClientRect();
     const agent = element.getAttribute("aria-label") === "智能体资料";
+    const isSettingsCard = element.classList.contains("is-settings-card");
     return {
       agent,
+      isSettingsCard,
       identity: rect(".personality-identity"),
       portrait: rect(".personality-portrait"),
       avatar: rect(".personality-portrait > .profile-avatar"),
       camera: rect(".personality-camera"),
       name: rect(".personality-name"),
-      heading: agent ? null : rect(".personality-heading"),
-      title: agent ? null : rect(".personality-heading > :is(h2,h3)"),
+      heading: agent || isSettingsCard ? null : rect(".personality-heading"),
+      title:
+        agent || isSettingsCard
+          ? null
+          : rect(".personality-heading > :is(h2,h3)"),
+      usageRow: isSettingsCard ? rect(".personality-usage-row") : null,
       master: rect(".personality-master"),
       masterSwitch: rect(".personality-master > input"),
       headingChildren: [
@@ -841,6 +849,13 @@ async function expectCompactIdentity(editor: Locator, scale = 1) {
           (geometry.masterSwitch.top + geometry.masterSwitch.bottom) / 2,
       ) / scale,
     ).toBeLessThanOrEqual(1);
+  } else if (geometry.isSettingsCard) {
+    expect(geometry.firstClasses[0]).toBe("personality-identity");
+    expect(geometry.firstClasses[1]).toContain("personality-usage-row");
+    expect(geometry.master.right).toBeLessThanOrEqual(geometry.usageRow!.right);
+    expect(geometry.usageRow!.top).toBeGreaterThanOrEqual(
+      geometry.identity.bottom - 1,
+    );
   } else {
     expect(geometry.firstClasses).toEqual([
       "personality-heading",
@@ -878,7 +893,7 @@ async function expectCompactIdentity(editor: Locator, scale = 1) {
   expect(geometry.identity.height / scale).toBeLessThanOrEqual(
     geometry.hasRemoveAvatar ? 136 : 120,
   );
-  if (!geometry.agent)
+  if (!geometry.agent && !geometry.isSettingsCard)
     expect(geometry.identity.top).toBeGreaterThanOrEqual(
       geometry.heading!.bottom + 8 * scale,
     );
