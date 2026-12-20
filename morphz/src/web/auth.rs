@@ -704,6 +704,19 @@ pub(super) fn is_operator_authorized(state: &AppState, headers: &HeaderMap) -> b
     }
 }
 
+fn constant_time_token_eq(left: &str, right: &str) -> bool {
+    let left = left.as_bytes();
+    let right = right.as_bytes();
+    let mut diff = left.len() ^ right.len();
+    let len = left.len().max(right.len());
+    for index in 0..len {
+        let a = left.get(index).copied().unwrap_or(0);
+        let b = right.get(index).copied().unwrap_or(0);
+        diff |= usize::from(a ^ b);
+    }
+    diff == 0
+}
+
 /// Allows an already-authorized trusted-gateway caller to supply the
 /// operator token in `X-Morphz-Operator-Token` for operator-gated per-request
 /// options without overriding `request_principal` to `default_principal()`.
@@ -720,7 +733,7 @@ pub(super) fn is_delegated_operator_authorized(state: &AppState, headers: &Heade
     headers
         .get("x-morphz-operator-token")
         .and_then(|value| value.to_str().ok())
-        == Some(expected)
+        .is_some_and(|candidate| constant_time_token_eq(candidate, expected))
 }
 
 pub(super) fn token_is_authorized(expected: Option<&str>, headers: &HeaderMap) -> bool {
@@ -734,5 +747,5 @@ pub(super) fn token_is_authorized(expected: Option<&str>, headers: &HeaderMap) -
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "));
-    bearer == Some(expected)
+    bearer.is_some_and(|candidate| constant_time_token_eq(candidate, expected))
 }

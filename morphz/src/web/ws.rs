@@ -103,6 +103,17 @@ pub(super) async fn handle_ws_upgrade(
             None => return unauthorized_response(),
         }
     } else {
+        if state.auth_token.is_none()
+            && state.gateway_token.is_none()
+            && headers
+                .get(header::ORIGIN)
+                .is_some_and(|origin| !super::is_loopback_web_origin(origin))
+        {
+            return error_response(
+                StatusCode::FORBIDDEN,
+                "cross-origin WebSocket upgrade is rejected in unauthenticated local mode",
+            );
+        }
         if !is_authorized(&state, &headers) {
             return unauthorized_response();
         }
@@ -112,6 +123,12 @@ pub(super) async fn handle_ws_upgrade(
         .as_ref()
         .map(|issued| issued.is_operator)
         .unwrap_or_else(|| is_operator_authorized(&state, &headers));
+    if query.observe_model_requests && !ws_is_operator {
+        return error_response(
+            StatusCode::FORBIDDEN,
+            "observe_model_requests requires operator authorization",
+        );
+    }
     let mut ticket_principal: Option<PrincipalAssertion> =
         ticket_auth.and_then(|issued| issued.principal);
     if let Some(session_id) = query.session_id.as_deref() {
@@ -146,8 +163,8 @@ pub(super) async fn handle_ws_upgrade(
             "A lane transport requires its Session",
         );
     }
-    let principal = if lane.is_some() {
-        if ws_is_operator {
+    let principal = if ws_is_operator {
+        if lane.is_some() {
             query
                 .principal_id
                 .as_deref()
@@ -155,10 +172,10 @@ pub(super) async fn handle_ws_upgrade(
                 .filter(|v| !v.is_empty())
                 .map(ToOwned::to_owned)
         } else {
-            ticket_principal.as_ref().map(|p| p.principal_id.clone())
+            None
         }
     } else {
-        None
+        ticket_principal.as_ref().map(|p| p.principal_id.clone())
     };
     let read_scope = match session_lanes_http::ReadScope::new(
         query.session_id.as_deref().unwrap_or_default(),

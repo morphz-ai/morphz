@@ -26,8 +26,8 @@ impl ReadScope {
         })
     }
     pub async fn authorized(&self, state: &AppState) -> Result<(), crate::runtime::RuntimeError> {
-        if self.selected.is_some() {
-            if let Some(principal) = &self.principal {
+        if let Some(principal) = &self.principal {
+            if !self.session.is_empty() {
                 state
                     .sdk
                     .authorize_session(principal, &self.session)
