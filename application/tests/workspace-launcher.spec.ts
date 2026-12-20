@@ -517,7 +517,7 @@ test("写作目录按标题跨页查找，保留项目边界和当前文稿", as
     .getByRole("button", { name: "设置", exact: true })
     .click();
   const labSettings = page.getByRole("dialog", { name: "设置", exact: true });
-  await labSettings.getByRole("button", { name: "系统与高级", exact: true }).click();
+  await labSettings.getByRole("button", { name: "高级", exact: true }).click();
   await labSettings.getByRole("switch", { name: "显示实验性应用" }).click();
   await labSettings.getByRole("button", { name: "关闭设置" }).click();
   await home(page);

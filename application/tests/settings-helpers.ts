@@ -1,15 +1,21 @@
 import { expect, type Page } from "@playwright/test";
 
 const LEGACY_SECTION_ALIASES: Record<string, string> = {
-  个人资料: "资料与智能体",
-  输入: "输入与快捷键",
+  个人资料: "身份",
+  资料与智能体: "身份",
+  模型与账号: "模型",
+  输入与快捷键: "输入",
   通知: "通用",
-  浏览器: "能力与工具",
-  网页搜索: "能力与工具",
-  智能体连接: "系统与高级",
-  实验室: "系统与高级",
-  云端账号: "云端与 Agent",
-  云端工作空间: "云端与 Agent",
+  浏览器: "工具",
+  网页搜索: "工具",
+  能力与工具: "工具",
+  智能体连接: "高级",
+  实验室: "高级",
+  系统与高级: "高级",
+  存储与清理: "存储",
+  云端账号: "云端",
+  云端工作空间: "云端",
+  "云端与 Agent": "云端",
 };
 
 export async function openSettings(page: Page, section?: string) {

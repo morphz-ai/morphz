@@ -280,11 +280,11 @@ test("设定 tab 使用静态 Agent 头像且左品牌保持，不再提供项�
     .filter({ hasText: "已安装执行方式" });
   await expect(harnesses).toContainText("TEST-profile-harness");
   await expect(harnesses.locator("small")).toHaveText("1");
-  await panel.getByRole("button", { name: "模型与账号", exact: true }).click();
+  await panel.getByRole("button", { name: "模型", exact: true }).click();
   const modelDialog = page.getByRole("dialog", { name: "设置", exact: true });
   await expect(modelDialog).toBeVisible();
   await expect(
-    modelDialog.getByRole("heading", { name: "模型与账号", exact: true }),
+    modelDialog.getByRole("heading", { name: "模型", exact: true }),
   ).toBeVisible();
   await expect(
     modelDialog.getByRole("button", { name: "添加账号", exact: true }),

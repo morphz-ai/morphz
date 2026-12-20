@@ -17,9 +17,9 @@ test("Settings defaults to general with 4 grouped navigation sections", async ({
   );
   await expect(nav.locator(".settings-nav-group-label")).toHaveText([
     "偏好",
-    "身份与能力",
-    "连接与设备",
-    "数据与系统",
+    "智能体",
+    "连接",
+    "系统",
   ]);
   await expect(dialog.getByRole("heading", { name: "通用", exact: true })).toBeVisible();
   expect(
@@ -65,7 +65,7 @@ test("Profile page displays both human profile and agent settings cards without 
   page,
 }) => {
   await page.goto("/");
-  const dialog = await openSettings(page, "资料与智能体");
+  const dialog = await openSettings(page, "身份");
   await expect(dialog.locator("#settings-card-profile-human")).toBeVisible();
   await expect(dialog.locator("#settings-card-profile-agent")).toBeVisible();
   await expect(dialog.getByRole("region", { name: "个人资料", exact: true })).toBeVisible();
@@ -75,7 +75,7 @@ test("Profile page displays both human profile and agent settings cards without 
   expect(
     await dialog.evaluate((node) => node.scrollWidth - node.clientWidth),
   ).toBeLessThan(2);
-  await openSettings(page, "系统与高级");
+  await openSettings(page, "高级");
   expect(
     await dialog.evaluate((node) => node.scrollWidth - node.clientWidth),
   ).toBeLessThan(2);

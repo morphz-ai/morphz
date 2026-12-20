@@ -82,7 +82,7 @@ async function prepare(page: Page) {
 }
 async function open(page: Page) {
   await page.goto("/");
-  await openSettings(page, "模型与账号");
+  await openSettings(page, "模型");
   const dialog = page.getByRole("dialog", { name: "设置", exact: true });
   await expect(
     dialog.getByRole("button", { name: "添加账号", exact: true }),
@@ -466,7 +466,7 @@ test("响应注解开关持久显示、键盘操作、失败不假成功，保�
     animations: "disabled",
   });
   await page.reload();
-  await openSettings(page, "模型与账号");
+  await openSettings(page, "模型");
   await expect(toggle).not.toBeChecked();
   reject = true;
   await toggle.click();
@@ -665,7 +665,7 @@ test("共用连接明确确认影响范围；外部凭据只读且返回不保�
     connection.baseUrl,
   );
 });
-test("模型与账号可直接打开；没有多余返回层级，Esc 返回入口且保留草稿", async ({
+test("模型可直接打开；没有多余返回层级，Esc 返回入口且保留草稿", async ({
   page,
 }) => {
   await prepare(page);
@@ -680,7 +680,7 @@ test("模型与账号可直接打开；没有多余返回层级，Esc 返回入�
   const trigger = page
     .getByRole("button", { name: "用户菜单", exact: true })
     .filter({ visible: true });
-  await openSettings(page, "模型与账号");
+  await openSettings(page, "模型");
   const dialog = page.getByRole("dialog", { name: "设置", exact: true });
   await expect(
     dialog.getByRole("button", { name: "添加账号", exact: true }),
@@ -697,7 +697,7 @@ test("模型与账号可直接打开；没有多余返回层级，Esc 返回入�
   ).toBeVisible();
   await dialog.getByRole("button", { name: "返回模型设置" }).click();
   await expect(
-    dialog.getByRole("heading", { name: "模型与账号", exact: true }),
+    dialog.getByRole("heading", { name: "模型", exact: true }),
   ).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(trigger).toBeFocused();
@@ -706,7 +706,7 @@ test("模型与账号可直接打开；没有多余返回层级，Esc 返回入�
   // Closing restores an outside control. An old leave callback must not
   // commit later and hide the newer input focus when the user returns quickly.
   for (let attempt = 0; attempt < 4; attempt++) {
-    await openSettings(page, "模型与账号");
+    await openSettings(page, "模型");
     await expect(dialog).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(trigger).toBeFocused();
@@ -715,7 +715,7 @@ test("模型与账号可直接打开；没有多余返回层级，Esc 返回入�
     await expect(input).toHaveValue("TEST 直接模型设置保留输入");
   }
   await page.setViewportSize({ width: 380, height: 540 });
-  await openSettings(page, "模型与账号");
+  await openSettings(page, "模型");
   await expect(
     dialog.getByRole("button", { name: "添加账号", exact: true }),
   ).toBeVisible();
@@ -730,7 +730,7 @@ test("未提供本机管理能力时不展示不可用的模型入口", async ({
   await expect(page.getByRole("navigation", { name: "主导航" })).toBeVisible();
   await openSettings(page);
   await expect(
-    page.getByRole("button", { name: "模型与账号", exact: true }),
+    page.getByRole("button", { name: "模型", exact: true }),
   ).toHaveCount(0);
 });
 test("统一设置切换分类保留账号表单，保存期间禁止离开，关闭后不存密钥", async ({
@@ -759,13 +759,13 @@ test("统一设置切换分类保留账号表单，保存期间禁止离开，�
   await expect(navigation.getByRole("button")).toHaveText([
     "通用",
     "外观",
-    "输入与快捷键",
-    "资料与智能体",
-    "模型与账号",
-    "能力与工具",
+    "输入",
+    "身份",
+    "模型",
+    "工具",
     "消息通道",
-    "存储与清理",
-    "系统与高级",
+    "存储",
+    "高级",
   ]);
   await dialog.getByRole("button", { name: "添加账号", exact: true }).click();
   await dialog.getByRole("button", { name: "API Key", exact: true }).click();
@@ -777,7 +777,7 @@ test("统一设置切换分类保留账号表单，保存期间禁止离开，�
     .getByLabel("API Key", { exact: true })
     .fill("fixture-category-secret");
   await dialog.getByLabel("模型", { exact: true }).fill("test-model");
-  for (const name of ["外观", "通用", "消息通道", "能力与工具", "系统与高级"]) {
+  for (const name of ["外观", "通用", "消息通道", "工具", "高级"]) {
     await navigation.getByRole("button", { name, exact: true }).click();
     await expect(
       navigation.getByRole("button", { name, exact: true }),
@@ -792,7 +792,7 @@ test("统一设置切换分类保留账号表单，保存期间禁止离开，�
     ).toEqual(closePosition);
   }
   await navigation
-    .getByRole("button", { name: "模型与账号", exact: true })
+    .getByRole("button", { name: "模型", exact: true })
     .click();
   await expect(dialog.getByLabel("名称", { exact: true })).toHaveValue(
     "分类切换保留表单",
@@ -819,7 +819,7 @@ test("统一设置切换分类保留账号表单，保存期间禁止离开，�
   expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toContain(
     "fixture-category-secret",
   );
-  await openSettings(page, "模型与账号");
+  await openSettings(page, "模型");
   await dialog.getByRole("button", { name: "添加账号", exact: true }).click();
   await dialog.getByRole("button", { name: "API Key", exact: true }).click();
   await expect(dialog.getByLabel("API Key", { exact: true })).toBeEmpty();
@@ -879,7 +879,7 @@ test("API失败保留表单；成功清除密钥；取消、Esc 不残留秘密�
   await page.goto("/");
   const input = await openInput(page);
   await input.fill("TEST 设置模型时保留草稿");
-  await openSettings(page, "模型与账号");
+  await openSettings(page, "模型");
   const dialog = page.getByRole("dialog", { name: "设置", exact: true });
   await dialog.getByRole("button", { name: "添加账号", exact: true }).click();
   await dialog.getByRole("button", { name: "API Key", exact: true }).click();
@@ -1020,7 +1020,7 @@ test("读取失败可以原地重试，模型服务不可用不伪造登录入�
       : r.fulfill({ json: state }),
   );
   await page.goto("/");
-  await openSettings(page, "模型与账号");
+  await openSettings(page, "模型");
   const dialog = page.getByRole("dialog", { name: "设置", exact: true });
   await dialog.getByRole("button", { name: "重新加载" }).click();
   await dialog.getByRole("button", { name: "添加账号", exact: true }).click();
@@ -1044,7 +1044,7 @@ test("读取设置期间仍可关闭，迟到响应不重开窗口", async ({ pa
     await r.fulfill({ json: state }).catch(() => {});
   });
   await page.goto("/");
-  await openSettings(page, "模型与账号");
+  await openSettings(page, "模型");
   const dialog = page.getByRole("dialog", { name: "设置", exact: true });
   await expect(dialog).toContainText("正在读取模型设置");
   await dialog.getByRole("button", { name: "关闭设置" }).click();
@@ -1107,7 +1107,7 @@ test("添加账号有明确标题、连接按钮与单级返回，键盘操作�
     .getByRole("button", { name: "返回模型设置", exact: true })
     .click();
   await expect(
-    dialog.getByRole("heading", { name: "模型与账号", exact: true }),
+    dialog.getByRole("heading", { name: "模型", exact: true }),
   ).toBeVisible();
   await dialog.getByRole("button", { name: "添加账号", exact: true }).click();
   const connect = dialog.getByRole("button", {
@@ -1128,13 +1128,13 @@ test("添加账号有明确标题、连接按钮与单级返回，键盘操作�
   await expect(connect).toBeEnabled();
   await expect(connect).toHaveText(/登录并连接/);
   await dialog.getByRole("button", { name: "返回模型设置" }).click();
-  await dialog.getByRole("button", { name: "系统与高级", exact: true }).click();
+  await dialog.getByRole("button", { name: "高级", exact: true }).click();
   const details = dialog;
   await expect(
     details.getByRole("heading", { name: "运行服务连接", exact: true }),
   ).toBeVisible();
   await expect(
-    details.getByRole("button", { name: "系统与高级", exact: true }),
+    details.getByRole("button", { name: "高级", exact: true }),
   ).toBeFocused();
   expect(await page.evaluate(() => (window as any).__opened)).toEqual([]);
 });

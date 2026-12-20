@@ -896,7 +896,7 @@ export function SettingsDialog({
             <section
               className="settings-panel-fill"
               hidden={active !== "models"}
-              aria-label={t("settings.dialog.nav.models")}
+              aria-label={t("settings.dialog.panelAria.models")}
             >
               <ModelSettings
                 embedded

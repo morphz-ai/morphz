@@ -35,7 +35,7 @@ test("通知只提供全部与不提示，修改携带版本和稳定操作 ID",
   expect(commands).toHaveLength(1);
   expect(commands[0]?.expectedRevision).toBe(0);
   expect(commands[0]?.commandId).toMatch(/^[a-f0-9-]{36}$/);
-  await expect(dialog.getByRole("button", { name: "系统与高级", exact: true })).toBeEnabled();
+  await expect(dialog.getByRole("button", { name: "高级", exact: true })).toBeEnabled();
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
   await openSettings(page, "通知");
@@ -188,7 +188,7 @@ test("通知比例紧凑，提醒范围支持键盘且失败不显示为已保�
   const mute = dialog.getByRole("button", { name: "静音关闭", exact: true });
   // Closing is intentionally blocked until the native settings write settles.
   const systemNav = dialog.getByRole("button", {
-    name: "系统与高级",
+    name: "高级",
     exact: true,
   });
   await all.click();

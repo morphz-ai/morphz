@@ -762,16 +762,16 @@ test("M3.5-Batch2 关联对象最近列表、含已归档检索、详情归档�
   await expect(undoToast).toContainText("已归档「文档B-最近候选对象」");
   await undoToast.getByRole("button", { name: "关闭操作提示", exact: true }).click();
 
-  // 4. 设置 -> 存储与清理 筛选并彻底清理 文档B，回看 文档A 显示墓碑
-  await openSettings(page, "存储与清理");
-  const cleanupRegion = page.getByRole("region", { name: "存储与清理" });
+  // 4. 设置 -> 存储 筛选并彻底清理 文档B，回看 文档A 显示墓碑
+  await openSettings(page, "存储");
+  const cleanupRegion = page.getByRole("region", { name: "存储" });
   await expect(cleanupRegion).toBeVisible();
   await expect(page.locator(".settings-navigation")).toHaveCSS("overflow-y", "auto");
   await expect(page.locator(".settings-content")).toHaveCSS("overflow-y", "auto");
   const settingsDialogBox = (await page.locator(".settings-dialog").boundingBox())!;
   const storageNavBox = (await page
     .locator(".settings-navigation")
-    .getByRole("button", { name: "存储与清理", exact: true })
+    .getByRole("button", { name: "存储", exact: true })
     .boundingBox())!;
   expect(storageNavBox.y + storageNavBox.height).toBeLessThanOrEqual(
     settingsDialogBox.y + settingsDialogBox.height,

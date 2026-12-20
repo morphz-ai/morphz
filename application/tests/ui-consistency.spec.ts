@@ -179,7 +179,7 @@ test("侧栏个人入口和连接状态常驻，设置收入同一菜单且不�
     await expect(page.locator(".settings-dialog :focus")).toHaveCount(1);
     await page.keyboard.press("Escape");
     await expect(models).toBeFocused();
-    await openSettings(page, "模型与账号");
+    await openSettings(page, "模型");
     await expect(
       page.getByRole("dialog", { name: "设置", exact: true }),
     ).toBeVisible();
@@ -416,7 +416,7 @@ test("设置表单的长账号名和模型 ID 不挤压动作，窄窗操作可�
   await page.goto("/");
   for (const width of [1380, 760, 320]) {
     await page.setViewportSize({ width, height: 540 });
-    const dialog = await openSettings(page, "模型与账号");
+    const dialog = await openSettings(page, "模型");
     const choose = dialog.getByRole("button", {
       name: `选择模型：${longAccountName}`,
       exact: true,
