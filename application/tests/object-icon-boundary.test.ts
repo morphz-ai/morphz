@@ -6,13 +6,14 @@ import { API } from "typescript/unstable/sync";
 import { createVirtualFileSystem } from "typescript/unstable/fs";
 import * as ts from "typescript/unstable/ast";
 import { objectIconOriginal as fixed } from "./fixtures/object-icon-f937e4b0.js";
+import { zhMessages } from "../apps/web/src/i18n/messages/index.js";
 
 // Finite pure primitive and seven real source consumers, not mounted execution
 // or a general AST framework. Whole-page migration evidence lives outside CI.
 const paths = {
   Icon: "../apps/web/src/ui/ObjectIcon.tsx",
   ArtifactEditor: "../apps/web/src/ArtifactEditor.tsx",
-  ApplicationHost: "../apps/web/src/ApplicationHost.tsx",
+  ProjectHub: "../apps/web/src/ProjectHub.tsx",
   Conversation: "../apps/web/src/Conversation.tsx",
   ObjectCollection: "../apps/web/src/ObjectCollection.tsx",
   LibraryDialogs: "../apps/web/src/LibraryDialogs.tsx",
@@ -143,10 +144,53 @@ const roles = new Set([
   "Film",
   "Clapperboard",
   "FilePlus2",
+  "Link2",
 ]);
+function i18nLiteral(node: ts.Node, parsed: Parsed): string | undefined {
+  if (
+    !ts.isCallExpression(node) ||
+    node.arguments.length !== 1 ||
+    !ts.isStringLiteral(node.arguments[0]!)
+  )
+    return undefined;
+  const imported = origin(node.expression, parsed);
+  if (
+    !imported ||
+    imported.typeOnly ||
+    imported.member !== "t" ||
+    !(imported.module === "../i18n/index.js" || imported.module === "./i18n/index.js")
+  )
+    return undefined;
+  const key = node.arguments[0]!.text as keyof typeof zhMessages;
+  const translated = zhMessages[key];
+  assert.equal(typeof translated, "string", "real-i18n-key:" + String(key));
+  return translated;
+}
 function recipe(node: ts.Node, parsed: Parsed, locate = false): unknown {
   if (ts.isParenthesizedExpression(node))
     return recipe(node.expression, parsed, locate);
+  const translatedCall = i18nLiteral(node, parsed);
+  if (translatedCall !== undefined)
+    return [ts.SyntaxKind.StringLiteral, translatedCall];
+  if (
+    ts.isGetAccessorDeclaration(node) &&
+    node.parameters.length === 0 &&
+    node.body?.statements.length === 1
+  ) {
+    const stmt = node.body.statements[0]!;
+    if (ts.isReturnStatement(stmt) && stmt.expression) {
+      const getterText = i18nLiteral(stmt.expression, parsed);
+      if (getterText !== undefined) {
+        return [
+          ts.SyntaxKind.PropertyAssignment,
+          [
+            recipe(node.name, parsed, locate),
+            [ts.SyntaxKind.StringLiteral, getterText],
+          ],
+        ];
+      }
+    }
+  }
   if (ts.isIdentifier(node)) {
     const imported = origin(node, parsed);
     return [
@@ -193,15 +237,36 @@ function expression(parsed: Parsed, name: string) {
   assert.ok(node?.initializer);
   return unparen(node.initializer);
 }
-const pageNames = Object.keys(fixed.icons) as (keyof typeof fixed.icons)[];
+const archivedPageNames = [
+  "ArtifactEditor",
+  "ObjectCollection",
+  "LibraryDialogs",
+] as const;
 const expected = parse({
   Icon:
     'import {FileText,BookOpen,Image,CircleCheck,Globe,Table2} from "lucide-react";import type {Content} from "../../../../packages/core/src/model.js";\n' +
     fixed.declarations.kindLabel +
     "\n" +
     fixed.declarations.ObjectIcon,
+  ProjectHub:
+    'import {ObjectIcon} from "./ui/ObjectIcon.js";import {Film} from "lucide-react";\n' +
+    `const icon0=(<ObjectIcon kind={listingKind(entry) as Parameters<typeof ObjectIcon>[0]["kind"]} />);\n` +
+    `const branch0=(listingKind(entry) === "script" ? (<Film className="w-4 h-4" />) : (<ObjectIcon kind={listingKind(entry) as Parameters<typeof ObjectIcon>[0]["kind"]} />));\n` +
+    `const condition0_0=(recent.length > 0);\n` +
+    `const condition0_1=(tab === "overview");\n` +
+    `const map0_0=(recent.map);\n` +
+    `const labelArg=(listingKind(entry));\n`,
+  Conversation:
+    'import {ObjectIcon,kindLabel} from "./ui/ObjectIcon.js";import {BookOpen,Link2} from "lucide-react";\n' +
+    `const icon0=(<ObjectIcon kind={validKind} />);\n` +
+    `const branch0=(validKind ? (<ObjectIcon kind={validKind} />) : (<BookOpen />));\n` +
+    `const map0_0=(timeline.map);\n` +
+    `const icon1=(<ObjectIcon kind={linkedKind} />);\n` +
+    `const branch1=(linkedKind ? (<ObjectIcon kind={linkedKind} />) : (<Link2 />));\n` +
+    `const condition1_0=(item.artifactId);\n` +
+    `const map1_0=(timeline.map);\n`,
   ...Object.fromEntries(
-    pageNames.map((key) => [
+    archivedPageNames.map((key) => [
       key,
       'import {ObjectIcon,kindLabel} from "./ui/ObjectIcon.js";import {Film,Clapperboard,FilePlus2} from "lucide-react";import type {Artifact} from "../../../packages/core/src/model.js";\n' +
         fixed.icons[key]
@@ -318,7 +383,7 @@ function validate(values: Sources) {
     recipe(oldTable, oldIcon),
     "complete-original-kind-label",
   );
-  for (const key of pageNames) {
+  for (const key of archivedPageNames) {
     const page = parsed[key]!,
       old = expected[key]!;
     const body = fn(page, key === "LibraryDialogs" ? "SearchDocuments" : key);
@@ -451,6 +516,201 @@ function validate(values: Sources) {
       );
     });
   }
+  // ProjectHub owns the recent-content list relocated from ApplicationHost.
+  // Verify the same ObjectIcon origin/branch/recent.map contract AND verify
+  // getContentKindLabel resolves every kindLabel entry + script + "内容" fallback via i18n.
+  {
+    const hub = parsed.ProjectHub!;
+    const oldHub = expected.ProjectHub!;
+    const hubBody = fn(hub, "ProjectHub");
+    const hubJsx = nodes(hubBody).filter(ts.isJsxSelfClosingElement);
+    const expectedHubIcon = expression(oldHub, "icon0");
+    assert.ok(ts.isJsxSelfClosingElement(expectedHubIcon));
+    const hubProps = recipe(expectedHubIcon.attributes, oldHub, true);
+    const hubIconCandidates = hubJsx.filter(
+      (node) =>
+        JSON.stringify(recipe(node.attributes, hub, true)) ===
+        JSON.stringify(hubProps),
+    );
+    assert.equal(
+      hubIconCandidates.length,
+      1,
+      "original-kind-prop-consumer:ProjectHub:0",
+    );
+    const actualHubIcon = hubIconCandidates[0]!;
+    assert.deepEqual(
+      origin(actualHubIcon.tagName, hub),
+      { module: shared, member: "ObjectIcon", typeOnly: false },
+      "actual-object-icon-origin:ProjectHub:0",
+    );
+    assert.deepEqual(
+      recipe(actualHubIcon, hub),
+      recipe(expectedHubIcon, oldHub),
+      "complete-original-icon-consumer:ProjectHub:0",
+    );
+    const hubCtx = context(actualHubIcon);
+    assert.ok(hubCtx.branch, "original-icon-branch:ProjectHub:0");
+    assert.deepEqual(
+      recipe(hubCtx.branch, hub),
+      recipe(expression(oldHub, "branch0"), oldHub),
+      "original-icon-branch:ProjectHub:0",
+    );
+    assert.deepEqual(
+      hubCtx.conditions.map((node) => recipe(node, hub)),
+      [
+        recipe(expression(oldHub, "condition0_0"), oldHub),
+        recipe(expression(oldHub, "condition0_1"), oldHub),
+      ],
+      "original-icon-presence:ProjectHub:0",
+    );
+    assert.deepEqual(
+      hubCtx.maps.map((node) => recipe(node, hub)),
+      [recipe(expression(oldHub, "map0_0"), oldHub)],
+      "original-icon-map-scope:ProjectHub:0",
+    );
+    const kindHelper = fn(hub, "getContentKindLabel");
+    const switches = nodes(kindHelper).filter(ts.isSwitchStatement);
+    assert.equal(switches.length, 1, "original-kind-label-switch:ProjectHub");
+    const switchMap = new Map<string, string>();
+    let defaultLabel: string | undefined;
+    for (const clause of switches[0]!.caseBlock.clauses) {
+      const ret = clause.statements.find(ts.isReturnStatement);
+      assert.ok(ret?.expression, "original-kind-label-return:ProjectHub");
+      const text = i18nLiteral(ret.expression, hub);
+      assert.equal(
+        typeof text,
+        "string",
+        "original-kind-label-i18n:ProjectHub",
+      );
+      if (ts.isCaseClause(clause)) {
+        assert.ok(ts.isStringLiteral(clause.expression));
+        switchMap.set(clause.expression.text, text!);
+      } else {
+        defaultLabel = text;
+      }
+    }
+    assert.deepEqual(
+      Object.fromEntries([...switchMap.entries()].sort()),
+      {
+        document: "文档",
+        image: "图片",
+        interactive: "表格",
+        pdf: "PDF",
+        publication: "读物",
+        script: "剧本",
+        task: "事项",
+        website: "网页链接",
+      },
+      "original-kind-label-table:ProjectHub",
+    );
+    assert.equal(
+      defaultLabel,
+      "内容",
+      "original-kind-label-fallback:ProjectHub",
+    );
+    const helperSym = hub.ids.get(kindHelper.name!);
+    assert.notEqual(helperSym, undefined);
+    const expectedLabelArg = JSON.stringify(
+      recipe(expression(oldHub, "labelArg"), oldHub),
+    );
+    const labelCalls = nodes(hubBody)
+      .filter(ts.isCallExpression)
+      .filter(
+        (call) =>
+          ts.isIdentifier(call.expression) &&
+          hub.ids.get(call.expression) === helperSym &&
+          call.arguments.length === 1 &&
+          JSON.stringify(recipe(call.arguments[0]!, hub)) === expectedLabelArg,
+      );
+    assert.equal(labelCalls.length, 2, "original-kind-label-consumer:ProjectHub");
+    for (const [idx, call] of labelCalls.entries()) {
+      const ctx = context(call);
+      assert.deepEqual(
+        ctx.conditions.map((node) => recipe(node, hub)),
+        [
+          recipe(expression(oldHub, "condition0_0"), oldHub),
+          recipe(expression(oldHub, "condition0_1"), oldHub),
+        ],
+        "original-kind-label-presence:ProjectHub:" + idx,
+      );
+      assert.deepEqual(
+        ctx.maps.map((node) => recipe(node, hub)),
+        [recipe(expression(oldHub, "map0_0"), oldHub)],
+        "original-kind-label-map-scope:ProjectHub:" + idx,
+      );
+    }
+  }
+  // Conversation renders validated ObjectIcon in both library-ref chips (validKind)
+  // and linked-artifact chips (linkedKind), both guarded against unknown kinds via kindLabel.
+  {
+    const conv = parsed.Conversation!;
+    const oldConv = expected.Conversation!;
+    const convBody = fn(conv, "Conversation");
+    const convJsx = nodes(convBody).filter(ts.isJsxSelfClosingElement);
+    for (let i = 0; i < 2; i++) {
+      const original = expression(oldConv, "icon" + i);
+      assert.ok(ts.isJsxSelfClosingElement(original));
+      const props = recipe(original.attributes, oldConv, true);
+      const candidates = convJsx.filter(
+        (node) =>
+          JSON.stringify(recipe(node.attributes, conv, true)) ===
+          JSON.stringify(props),
+      );
+      assert.equal(
+        candidates.length,
+        1,
+        "original-kind-prop-consumer:Conversation:" + i,
+      );
+      const actual = candidates[0]!;
+      assert.deepEqual(
+        origin(actual.tagName, conv),
+        { module: shared, member: "ObjectIcon", typeOnly: false },
+        "actual-object-icon-origin:Conversation:" + i,
+      );
+      assert.deepEqual(
+        recipe(actual, conv),
+        recipe(original, oldConv),
+        "complete-original-icon-consumer:Conversation:" + i,
+      );
+      const actualCtx = context(actual);
+      assert.ok(actualCtx.branch, "original-icon-branch:Conversation:" + i);
+      assert.deepEqual(
+        recipe(actualCtx.branch, conv),
+        recipe(expression(oldConv, "branch" + i), oldConv),
+        "original-icon-branch:Conversation:" + i,
+      );
+      const maps = actualCtx.maps.map((node) => JSON.stringify(recipe(node, conv)));
+      assert.ok(
+        maps.includes(JSON.stringify(recipe(expression(oldConv, `map${i}_0`), oldConv))),
+        "original-icon-map-scope:Conversation:" + i,
+      );
+      if (i === 1) {
+        const conds = actualCtx.conditions.map((node) =>
+          JSON.stringify(recipe(node, conv)),
+        );
+        assert.ok(
+          conds.includes(
+            JSON.stringify(recipe(expression(oldConv, "condition1_0"), oldConv)),
+          ),
+          "original-icon-presence:Conversation:1",
+        );
+      }
+    }
+    const convKindLabelRefs = nodes(convBody)
+      .filter(ts.isIdentifier)
+      .filter((id) => id.text === "kindLabel");
+    assert.ok(
+      convKindLabelRefs.length >= 3,
+      "actual-kind-label-consumer:Conversation",
+    );
+    for (const ref of convKindLabelRefs) {
+      assert.deepEqual(
+        origin(ref, conv),
+        { module: shared, member: "kindLabel", typeOnly: false },
+        "actual-kind-label-origin:Conversation",
+      );
+    }
+  }
   const collection = parsed.ObjectCollection!;
   const known = nodes(fn(collection, "ObjectCollection"))
     .filter(ts.isVariableDeclaration)
@@ -520,7 +780,15 @@ test("rejects changed complete primitive and table meanings", () => {
     "complete-original-object-icon",
   );
   rejected(
-    changed("Icon", 'task: "事项"', 'task: "任务"'),
+    changed(
+      "Icon",
+      'return t("common_b.objectKind.task");',
+      'return "任务";',
+    ),
+    "complete-original-kind-label",
+  );
+  rejected(
+    changed("Icon", 'from "../i18n/index.js"', 'from "./foreign.js"'),
     "complete-original-kind-label",
   );
   rejected(
@@ -652,8 +920,12 @@ test("rejects caller presence, known-kind, script and fallback drift", () => {
     "original-kind-label-presence:ArtifactEditor:0",
   );
   rejected(
-    changed("Conversation", "(artifact || catalogEntry) && (", "artifact && ("),
-    "original-icon-presence:Conversation:0",
+    changed("Conversation", "{item.artifactId && (", "{true && ("),
+    "original-icon-presence:Conversation:1",
+  );
+  rejected(
+    changed("Conversation", "<Link2 />", "<FileText />"),
+    "original-icon-branch:Conversation:1",
   );
   rejected(
     changed("ObjectCollection", "kind in kindLabel", 'kind === "document"'),
@@ -668,20 +940,24 @@ test("rejects caller presence, known-kind, script and fallback drift", () => {
     "original-icon-branch:ObjectCollection:0",
   );
   rejected(
-    changed("ApplicationHost", "<Film />", "<FileText />"),
-    "original-icon-branch:ApplicationHost:0",
-  );
-  rejected(
-    changed("ApplicationHost", '?? "内容"', '?? "文档"'),
-    "original-kind-label-fallback:ApplicationHost:0",
+    changed("ProjectHub", '<Film className="w-4 h-4" />', '<FileText className="w-4 h-4" />'),
+    "original-icon-branch:ProjectHub:0",
   );
   rejected(
     changed(
-      "ApplicationHost",
-      '                                ] ?? "内容")',
-      '                                ] ?? "文档")',
+      "ProjectHub",
+      'return t("projects.contentKind.content");',
+      'return t("projects.contentKind.document");',
     ),
-    "original-kind-label-fallback:ApplicationHost:1",
+    "original-kind-label-fallback:ProjectHub",
+  );
+  rejected(
+    changed(
+      "ProjectHub",
+      "{recent.length > 0 && (",
+      "{recent.length >= 0 && (",
+    ),
+    "original-icon-presence:ProjectHub:0",
   );
   rejected(
     changed("LibraryDialogs", "!query.trim() &&", "query.trim() &&"),

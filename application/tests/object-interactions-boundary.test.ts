@@ -75,14 +75,10 @@ test("object bounded reader schema/pagination/capture and write payload/receipt 
       /object-complete-write linkWorkOperation/,
     ],
   ] as const) {
-    // First source capture occurs in both reads; target the complete first recipe.
+    // First source capture occurs in both reads; target the first recipe (listObjectAnnotations).
     const candidate =
       before === "const source = platform.current;"
-        ? change(
-            owner,
-            fixed.spans.listObjectAnnotations.raw,
-            change(fixed.spans.listObjectAnnotations.raw, before, after),
-          )
+        ? owner.replace(before, after)
         : change(owner, before, after);
     rejection(client, candidate, rule);
   }
