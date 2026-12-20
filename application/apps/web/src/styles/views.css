@@ -24743,13 +24743,18 @@ button.needs-input::before,
    ========================================================================= */
 .sidebar-collaborator-tag {
   margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 18px;
   flex-shrink: 0;
-  border-radius: 999px;
-  padding: 1px 6px;
-  font-size: 10px;
-  line-height: 15px;
-  color: var(--studio-accent-strong);
-  background: var(--studio-accent-soft);
+  border-radius: var(--radius-pill);
+  padding: 0 6px;
+  font-size: var(--text-xs);
+  font-weight: 500;
+  line-height: 1;
+  color: var(--studio-ink-secondary);
+  background: color-mix(in oklab, var(--studio-ink) 6%, transparent);
 }
 
 .task-detail-collaborator-note {
