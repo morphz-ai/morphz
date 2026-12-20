@@ -834,8 +834,8 @@ export class ObjectsStore {
     };
   }
 
-  /** Creation origin is immutable. A human edit updates an already-indexed
-   * Agent deliverable, but a human/imported original never enters the index.
+  /** Every searchable document/interactive/image/pdf enters the search
+   * projection on creation and stays synchronized on each revision.
    */
   private async updateSearchProjection(
     q: SqlQuery,
@@ -1266,6 +1266,14 @@ export class ObjectsStore {
         previewText = contentText(parsed);
         if (parsed.kind === "document") {
           byteLength = Buffer.byteLength(parsed.markdown, "utf8");
+        } else {
+          const refRow = (
+            await q.all<{ byte_length: number | string }>(
+              "SELECT byte_length FROM object_version_bytes WHERE tenant_id=? AND object_id=? AND object_revision=?",
+              [actor.tenantId, objectId, receipt.revision],
+            )
+          )[0];
+          if (refRow) byteLength = Number(refRow.byte_length);
         }
       }
     } catch {
@@ -1541,6 +1549,13 @@ export class ObjectsStore {
           byte_length: request.reference.byteLength,
           mime: request.reference.mime,
         });
+      const previewText = contentText(request.content);
+      const byteLength =
+        request.content.kind === "document"
+          ? Buffer.byteLength(request.content.markdown, "utf8")
+          : request.content.kind === "interactive"
+            ? Buffer.byteLength(JSON.stringify(request.content), "utf8")
+            : request.reference?.byteLength;
       return {
         tenantId: actor.tenantId,
         objectId,
@@ -1551,6 +1566,8 @@ export class ObjectsStore {
         eventId: commandId,
         contentId: null,
         expectedCatalogRevision: null,
+        previewText,
+        ...(byteLength !== undefined ? { byteLength } : {}),
       };
     });
   }
