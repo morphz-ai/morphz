@@ -290,6 +290,28 @@ async function exercise(store: ReaderStore, revoke: () => void) {
     },
   });
   assert.equal(changed.revision, 2);
+  // Concurrent identical mark-update retries must lock before reading reading_marks
+  // so replayed receipts never return pre-commit stale revision/note on PostgreSQL.
+  const retryResults = await Promise.all(
+    Array.from({ length: 8 }, () =>
+      store.command({
+        ...command,
+        commandId: "reader-update-concurrent-retry",
+        action: {
+          action: "mark-update",
+          markId: racedA.id,
+          expectedRevision: 1,
+          note: "并发更新后",
+          color: "blue",
+        },
+      }),
+    ),
+  );
+  for (const res of retryResults) {
+    assert.equal(res.revision, 2);
+    assert.equal(res.mark?.revision, 2);
+    assert.equal(res.mark?.note, "并发更新后");
+  }
   await assert.rejects(
     store.command({
       ...command,
