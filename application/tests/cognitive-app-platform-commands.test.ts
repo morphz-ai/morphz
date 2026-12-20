@@ -49,11 +49,11 @@ const definition = {
       scope: "objects",
     },
     {
-      id: "autonomous-write-note",
-      title: "Autonomous Write",
-      description: "Write explicitly allowed for background task-run",
+      id: "autonomous-project-write",
+      title: "Autonomous Project Write",
+      description: "Project write explicitly allowed for background task-run",
       effect: "write",
-      scope: "objects",
+      scope: "project",
       authority: "autonomous-allowed",
     },
     {
@@ -543,7 +543,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
         );
         const autonomousCommand = (id: string) => ({
           ...command(id),
-          operationId: "autonomous-write-note",
+          operationId: "autonomous-project-write",
         });
         const result = await h.store.admitCognitiveAppCommand(
           { credential: "scheduled" },
