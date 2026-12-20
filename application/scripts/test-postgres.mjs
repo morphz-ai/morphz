@@ -188,7 +188,10 @@ export async function prepareTestPostgres({ env = process.env, signal } = {}) {
           await execute(
             found.pg_ctl,
             ["-D", data, "-m", "fast", "-w", "-t", "15", "stop"],
-            { timeout: 20_000 },
+            {
+              env: { ...childEnv, LC_ALL: childEnv.LC_ALL?.trim() || "C" },
+              timeout: 20_000,
+            },
           );
         } catch {
           throw failure(
@@ -205,6 +208,10 @@ export async function prepareTestPostgres({ env = process.env, signal } = {}) {
     const password = randomBytes(32).toString("hex");
     const passwordFile = join(directory, "password");
     await writeFile(passwordFile, `${password}\n`, { flag: "wx", mode: 0o600 });
+    const pgEnv = {
+      ...childEnv,
+      LC_ALL: childEnv.LC_ALL?.trim() || "C",
+    };
     stage = "initdb";
     await execute(
       found.initdb,
@@ -218,7 +225,7 @@ export async function prepareTestPostgres({ env = process.env, signal } = {}) {
         "--locale=C",
         "--no-instructions",
       ],
-      { env: childEnv, signal, timeout: 20_000 },
+      { env: pgEnv, signal, timeout: 20_000 },
     );
     stage = "server-configuration";
     await appendFile(
@@ -229,7 +236,7 @@ export async function prepareTestPostgres({ env = process.env, signal } = {}) {
     await execute(
       found.pg_ctl,
       ["-D", data, "-l", log, "-w", "-t", "15", "start"],
-      { env: childEnv, signal, timeout: 20_000 },
+      { env: pgEnv, signal, timeout: 20_000 },
     );
     const base = `postgresql://morphz_test:${password}@127.0.0.1:${port}/`;
     stage = "ownership-query";
