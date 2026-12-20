@@ -542,7 +542,7 @@ test("ExecutionControls preserves additionalRoot follow-up approvals alongside r
       contextId: "c",
       principalId: "human",
       rootId: "primary-root",
-      additionalRoot: (rootId, threadId) =>
+      additionalRoot: async (rootId, threadId) =>
         rootId === "followup-root" && threadId === "followup-thread",
     }),
   );
