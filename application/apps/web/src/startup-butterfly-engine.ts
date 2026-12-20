@@ -293,7 +293,12 @@ function evalCompFlap(clock: number): number {
 function createCosmosStarfield(
   scene: THREE.Scene,
   pr: number,
+  options?: { directOutput?: boolean },
 ) {
+  const directOutput = Boolean(options?.directOutput);
+  const outputChunks = directOutput
+    ? "\n#include <tonemapping_fragment>\n#include <colorspace_fragment>"
+    : "";
   const rnd = mkRnd(7);
   const ptVS = `
     attribute vec4 aR; uniform float uTime, uFocus, uBright, uPr; uniform vec3 uSO, uSD; varying float vA; varying float vSharp;
@@ -315,7 +320,7 @@ function createCosmosStarfield(
     varying float vA; varying float vSharp;
     void main() { float r = length(gl_PointCoord - 0.5) * 2.0; if (r > 1.0) discard;
       float core = smoothstep(1.0, 0.2, r); float disc = smoothstep(1.0, 0.82, r) * (0.55 + 0.45 * smoothstep(0.35, 0.92, r));
-      float a = mix(disc, core, smoothstep(0.35, 0.9, vSharp)); gl_FragColor = vec4(vec3(0.72, 0.84, 1.0) * a * vA, 1.0); }`;
+      float a = mix(disc, core, smoothstep(0.35, 0.9, vSharp)); gl_FragColor = vec4(vec3(0.72, 0.84, 1.0) * a * vA, 1.0);${outputChunks} }`;
 
   // Compute the exact shaft axis constants once instead of mounting dead meshes.
   const shaftMatrix = new THREE.Matrix4().compose(
@@ -397,8 +402,8 @@ function createCosmosStarfield(
       void main() {
         float r = length(gl_PointCoord - 0.5) * 2.0;
         if (r > 1.0) discard;
-        float core = exp(-r * r * 7.5) + 0.32 * smoothstep(1.0, 0.12, r);
-        gl_FragColor = vec4(vC * core * vA, 1.0);
+        float core = ${directOutput ? "exp(-r * r * 6.0) + 0.42 * smoothstep(1.0, 0.08, r)" : "exp(-r * r * 7.5) + 0.32 * smoothstep(1.0, 0.12, r)"};
+        gl_FragColor = vec4(vC * core * vA, 1.0);${outputChunks}
       }`,
   });
   const starPts = new THREE.Points(starGeo, starMat);
@@ -497,6 +502,7 @@ export async function mountStartupButterflyEngine(
   if (!shouldStart()) return null;
   const isTour = mode === "tour";
   const isAmbient = mode === "ambient" || isSceneryOnly;
+  const directDarkSplash = mode === "splash";
 
   let backdropIntensity = clamp(
     Number.isFinite(options.backdropIntensity) ? options.backdropIntensity! : 1,
@@ -790,6 +796,7 @@ export async function mountStartupButterflyEngine(
       }
 
       if (!firstFrameNotified) {
+        lastNow = performance.now();
         firstFrameNotified = true;
         try {
           onFirstFrame?.();
@@ -1215,9 +1222,15 @@ export async function mountStartupButterflyEngine(
   let curAspect = 16 / 9;
 
   const ensureDarkSky = () => {
-    if (!darkSky) darkSky = createCosmosStarfield(scene, currentRatio);
+    if (!darkSky) {
+      darkSky = createCosmosStarfield(scene, currentRatio, {
+        directOutput: directDarkSplash,
+      });
+    }
     if (!nightSky) {
-      nightSky = createNightSky(scene, renderer);
+      nightSky = createNightSky(scene, renderer, {
+        directOutput: directDarkSplash,
+      });
       nightSky.setAspect(curAspect);
     }
     return { darkSky, nightSky };
@@ -1339,12 +1352,50 @@ export async function mountStartupButterflyEngine(
     fragmentShader: `uniform float uTour; uniform vec3 uTourColor; varying float vA;
       void main() { if (vA <= 0.005) discard; float r = length(gl_PointCoord - 0.5) * 2.0; if (r > 1.0) discard; float a = smoothstep(1.0, 0.0, r);
         if (uTour > 0.5) { gl_FragColor = vec4(uTourColor, clamp(a * vA * 0.92, 0.0, 0.92)); }
-        else { gl_FragColor = vec4(vec3(0.75, 0.95, 1.0) * a * vA * 0.9, 1.0); } }`,
+        else { gl_FragColor = vec4(vec3(0.75, 0.95, 1.0) * a * vA * 0.9, 1.0);${directDarkSplash ? "\n#include <tonemapping_fragment>\n#include <colorspace_fragment>" : ""} } }`,
   });
   const spPts = new THREE.Points(spGeo, spMat);
   spPts.frustumCulled = false;
   spPts.renderOrder = 5;
   scene.add(spPts);
+
+  // Single-quad soft halo behind the hero butterfly for direct-render dark splash
+  // (1 draw call, 0 FBOs) replacing the multi-pass HalfFloat UnrealBloomPass.
+  let bflyGlowGeo: THREE.PlaneGeometry | null = null;
+  let bflyGlowMat: THREE.ShaderMaterial | null = null;
+  let bflyGlowMesh: THREE.Mesh | null = null;
+  if (directDarkSplash) {
+    bflyGlowGeo = new THREE.PlaneGeometry(1.3, 1.3);
+    bflyGlowMat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      uniforms: {
+        uStrength: { value: 1 },
+      },
+      vertexShader: `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }`,
+      fragmentShader: `
+        uniform float uStrength;
+        varying vec2 vUv;
+        void main() {
+          float r = length(vUv - 0.5) * 2.0;
+          if (r >= 1.0) discard;
+          float falloff = exp(-r * r * 6.5) * (1.0 - smoothstep(0.55, 1.0, r));
+          vec3 col = mix(vec3(0.02, 0.07, 0.18), vec3(0.05, 0.18, 0.36), exp(-r * r * 10.0));
+          gl_FragColor = vec4(col * falloff * uStrength, 1.0);
+        }`,
+    });
+    bflyGlowMesh = new THREE.Mesh(bflyGlowGeo, bflyGlowMat);
+    bflyGlowMesh.frustumCulled = false;
+    bflyGlowMesh.renderOrder = 0;
+    bflyGlowMesh.visible = false;
+    scene.add(bflyGlowMesh);
+  }
 
   const wingTipL = new THREE.Object3D();
   const wingTipR = new THREE.Object3D();
@@ -2410,6 +2461,7 @@ export async function mountStartupButterflyEngine(
       renderer.toneMappingExposure = 1.0;
       renderer.render(scene, camera);
     } else if (isLightScene) {
+      if (bflyGlowMesh) bflyGlowMesh.visible = false;
       ensureFlowerMeadow().update(worldTime, camera, isAmbient, isAmbient ? backdropIntensity : 1);
       renderer.toneMappingExposure = isAmbient
         ? 0.88 + 0.14 * seg(fadeElapsed, 0.0, 0.65, p3io)
@@ -2431,13 +2483,28 @@ export async function mountStartupButterflyEngine(
           ? 0.78 * sstep(0.05, 0.8, worldTime)
           : 1.0 * (0.55 + 0.45 * sstep(0.0, 0.35, worldTime))) * mainStarBoost;
 
-      const darkComposer = ensureDarkComposer();
-      darkComposer.bloom.strength = isAmbient ? 0.36 : 0.55;
-      renderer.toneMappingExposure = isAmbient
-        ? 0.16 + 0.7 * seg(fadeElapsed, 0.0, 0.9, p3io)
-        : 0.78 + 0.22 * seg(worldTime, 0.0, 0.28, p3io);
-      sky.nightSky.update(worldTime, camera, isAmbient, isAmbient ? backdropIntensity : 1);
-      darkComposer.composer.render();
+      if (directDarkSplash) {
+        if (bflyGlowMesh && bflyGlowMat) {
+          bflyGlowMesh.visible = true;
+          tmpA.copy(bfly.position).sub(camera.position).normalize();
+          bflyGlowMesh.position.copy(bfly.position).addScaledVector(tmpA, 0.06);
+          bflyGlowMesh.quaternion.copy(camera.quaternion);
+          bflyGlowMesh.scale.setScalar(bfly.scale.x * 0.95);
+          bflyGlowMat.uniforms.uStrength!.value =
+            0.28 * (0.45 + 0.55 * sstep(0.0, 0.35, worldTime));
+        }
+        renderer.toneMappingExposure = 0.78 + 0.22 * seg(worldTime, 0.0, 0.28, p3io);
+        sky.nightSky.update(worldTime, camera, false, 1);
+        renderer.render(scene, camera);
+      } else {
+        const darkComposer = ensureDarkComposer();
+        darkComposer.bloom.strength = isAmbient ? 0.36 : 0.55;
+        renderer.toneMappingExposure = isAmbient
+          ? 0.16 + 0.7 * seg(fadeElapsed, 0.0, 0.9, p3io)
+          : 0.78 + 0.22 * seg(worldTime, 0.0, 0.28, p3io);
+        sky.nightSky.update(worldTime, camera, isAmbient, isAmbient ? backdropIntensity : 1);
+        darkComposer.composer.render();
+      }
     }
 
     if (!firstFrameNotified && document.hidden) {
@@ -2445,6 +2512,7 @@ export async function mountStartupButterflyEngine(
     }
 
     if (!firstFrameNotified) {
+      lastNow = performance.now();
       firstFrameNotified = true;
       try {
         onFirstFrame?.();
@@ -2646,6 +2714,9 @@ export async function mountStartupButterflyEngine(
       flowerMeadow?.dispose();
       spGeo.dispose();
       spMat.dispose();
+      bflyGlowMesh?.removeFromParent();
+      bflyGlowGeo?.dispose();
+      bflyGlowMat?.dispose();
       eyeMat.dispose();
       antMat.dispose();
       for (const m of wingMats) m.dispose();

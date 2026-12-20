@@ -1,6 +1,7 @@
 import {
   Fragment,
   memo,
+  startTransition,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -8,6 +9,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { useStartupSplashActive } from "./StartupButterflyStage.js";
 import { ObjectResults, useScheduleReferences } from "./ObjectResults.js";
 import { attachReferences, groupReferences } from "./reference-timeline.js";
 import { createPortal } from "react-dom";
@@ -765,6 +767,36 @@ export function Conversation({
   );
   const readVersion = JSON.stringify(receipts);
   const unread = hasUnreadReplies(seenReplies, receipts);
+  const splashActive = useStartupSplashActive();
+  const [tailHydrated, setTailHydrated] = useState(() => !splashActive);
+  useEffect(() => {
+    if (tailHydrated) return;
+    if (revealInputId || quoteReveal || messageReveal || awayFromLatest) {
+      setTailHydrated(true);
+      return;
+    }
+    if (splashActive) return;
+    if (typeof document !== "undefined" && document.hidden) {
+      startTransition(() => setTailHydrated(true));
+      return;
+    }
+    const raf = window.requestAnimationFrame(() => {
+      startTransition(() => setTailHydrated(true));
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [tailHydrated, splashActive, revealInputId, quoteReveal, messageReveal, awayFromLatest]);
+  const INITIAL_SPLASH_TAIL_COUNT = 10;
+  const sliceOffset =
+    !tailHydrated &&
+    !revealInputId &&
+    !quoteReveal &&
+    !messageReveal &&
+    !awayFromLatest &&
+    timeline.length > INITIAL_SPLASH_TAIL_COUNT
+      ? timeline.length - INITIAL_SPLASH_TAIL_COUNT
+      : 0;
+  const visibleTimeline =
+    sliceOffset > 0 ? timeline.slice(sliceOffset) : timeline;
   const contentVersion =
     timeline
       .map(
@@ -786,6 +818,8 @@ export function Conversation({
             : ""),
       )
       .join("|") +
+    ":" +
+    sliceOffset +
     JSON.stringify([[...waitingResponses], [...continuingResponses]]);
   const { loadEarlier, onScroll, returnLatest } = useConversationViewportCommit(
     viewport,
@@ -921,11 +955,12 @@ export function Conversation({
           aria-live="polite"
           aria-relevant="additions"
         >
-          {timeline.map(
+          {visibleTimeline.map(
             (
               entry,
-              index,
+              visibleIndex,
             ) => {
+              const index = sliceOffset + visibleIndex;
               const { input: item, reply, references, scriptOutput, id, createdAt } = entry;
               const extraItem = "extraItem" in entry ? entry.extraItem : null;
               const date = conversationDate(createdAt);

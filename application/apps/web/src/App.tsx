@@ -305,6 +305,7 @@ import {
   StartupSplashOverlay,
   StartupSplashPresence,
   useStartupSplashActive,
+  useStartupSplashDeferWorkspace,
   writeAppearanceHint,
   writeDesktopCloudModeHint,
 } from "./StartupButterflyStage.js";
@@ -1473,6 +1474,7 @@ function WorkspaceApp({
   const questionDialogs = useRef<UserInputDialogHandle>(null);
   const [questionComposerSlot, setQuestionComposerSlot] =
     useState<HTMLDivElement | null>(null);
+  const deferWorkspaceMount = useStartupSplashDeferWorkspace();
   const profile = useProfile(client);
   const state = client.boot?.workspace;
   const { readLocal, writeLocal } = host.storage;
@@ -2442,6 +2444,7 @@ function WorkspaceApp({
     onNotice: setNotice,
   });
   useLayoutEffect(() => {
+    if (deferWorkspaceMount) return;
     const element =
       main.current?.querySelector<HTMLElement>(
         ".object-surface > .library-collection .library-results, .application-pane:not([hidden]) .library-results, .application-pane:not([hidden]):not(:has(.library-results))",
@@ -2450,7 +2453,7 @@ function WorkspaceApp({
     return () => {
       if (element) positions.current.set(contextKey, element.scrollTop);
     };
-  }, [contextKey, activeId]);
+  }, [contextKey, activeId, deferWorkspaceMount]);
   useEffect(() => {
     document.title = `${cognitive.value?.original.title ?? cognitiveView.value?.manifest.title ?? artifact?.title ?? (prefs.view === "projects" && prefs.projectOpen ? project?.title : labels[prefs.view])} — Morphz`;
   }, [
@@ -6495,6 +6498,23 @@ function WorkspaceApp({
     onAssociateProject: (req) =>
       requestProjectAssociation({ appId: "morphz.script-studio", ...req }),
   });
+  if (deferWorkspaceMount) {
+    return (
+      <div
+        className="app"
+        data-accent={prefs.accent}
+        data-appearance={prefs.appearance}
+        data-ambient-backdrop={ambientBackdropMode}
+        data-ambient-theme={ambientBackdropTheme}
+        data-text-size={prefs.textSize}
+        data-desktop={
+          /Electron\//.test(navigator.userAgent) && mac ? "mac" : undefined
+        }
+        data-splash-deferred="true"
+        aria-hidden="true"
+      />
+    );
+  }
   return createElement(
     TextQuoteProvider,
     {

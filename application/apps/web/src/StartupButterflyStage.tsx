@@ -102,9 +102,10 @@ const splashPresenceMap = new Map<number, SplashPresenceEntry>();
 const splashListeners = new Set<() => void>();
 let cachedLatestPresence: SplashPresenceEntry | null = null;
 let splashOverlayActiveState = false;
-let splashPhaseState: "idle" | "visible" | "exiting" = "idle";
+let splashPhaseState: "idle" | "visible" | "preparing" | "exiting" = "idle";
 let foregroundButterflyClaimCount = 0;
 const splashOverlayActiveListeners = new Set<() => void>();
+const splashDeferListeners = new Set<() => void>();
 
 function isForegroundButterflyBusy(): boolean {
   return splashOverlayActiveState || foregroundButterflyClaimCount > 0;
@@ -120,8 +121,35 @@ function publishSplashOverlayActive(next: boolean) {
   }
 }
 
-function publishSplashPhase(next: "idle" | "visible" | "exiting") {
+/** Reports whether heavy workspace DOM mounting should stay deferred while the splash flies. */
+export function isWorkspaceDeferredBySplash(): boolean {
+  return splashPhaseState === "visible";
+}
+
+function subscribeWorkspaceDefer(listener: () => void) {
+  splashDeferListeners.add(listener);
+  return () => {
+    splashDeferListeners.delete(listener);
+  };
+}
+
+/** Subscribes to whether the workspace DOM should remain deferred behind the flying splash. */
+export function useStartupSplashDeferWorkspace(): boolean {
+  return useSyncExternalStore(
+    subscribeWorkspaceDefer,
+    isWorkspaceDeferredBySplash,
+    () => false,
+  );
+}
+
+function publishSplashPhase(next: "idle" | "visible" | "preparing" | "exiting") {
+  const prevDeferred = isWorkspaceDeferredBySplash();
   splashPhaseState = next;
+  if (prevDeferred !== isWorkspaceDeferredBySplash()) {
+    for (const listener of splashDeferListeners) {
+      listener();
+    }
+  }
   publishSplashOverlayActive(next !== "idle");
 }
 
@@ -258,7 +286,7 @@ export function StartupSplashOverlay({
     () => null,
   );
   const active = Boolean(presence);
-  const [phase, setPhase] = useState<"idle" | "visible" | "exiting">("idle");
+  const [phase, setPhase] = useState<"idle" | "visible" | "preparing" | "exiting">("idle");
   const [sessionId, setSessionId] = useState(0);
   const [admitted3D, setAdmitted3D] = useState<number | null>(null);
   const shownAtRef = useRef(0);
@@ -330,7 +358,7 @@ export function StartupSplashOverlay({
         }, effectiveDelayMs);
         return () => window.clearTimeout(timer);
       }
-      if (phase === "exiting") {
+      if (phase === "exiting" || phase === "preparing") {
         shownAtRef.current = performance.now();
         visualReadyAtRef.current = 0;
         setPhase("visible");
@@ -340,9 +368,13 @@ export function StartupSplashOverlay({
 
     if (phase === "idle" || !ready) return;
 
+    const beginExit = () => {
+      setPhase(splashDeferListeners.size > 0 ? "preparing" : "exiting");
+    };
+
     if (phase === "visible") {
       if (prefersReducedMotion()) {
-        setPhase("exiting");
+        beginExit();
         return;
       }
       const now = performance.now();
@@ -367,13 +399,45 @@ export function StartupSplashOverlay({
       const holdMs =
         meta.defer3D && !showingFlight ? 0 : Math.max(0, flightExitAt - now);
       if (holdMs <= 0) {
-        setPhase("exiting");
+        beginExit();
         return;
       }
       const holdTimer = window.setTimeout(() => {
-        setPhase("exiting");
+        beginExit();
       }, holdMs);
       return () => window.clearTimeout(holdTimer);
+    }
+
+    if (phase === "preparing") {
+      if (typeof document !== "undefined" && document.hidden) {
+        const timer = window.setTimeout(() => setPhase("exiting"), 0);
+        return () => window.clearTimeout(timer);
+      }
+      let raf1 = 0;
+      let raf2 = 0;
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        window.clearTimeout(fallbackTimer);
+        if (raf1) window.cancelAnimationFrame(raf1);
+        if (raf2) window.cancelAnimationFrame(raf2);
+        setPhase("exiting");
+      };
+      const fallbackTimer = window.setTimeout(finish, 450);
+      raf1 = window.requestAnimationFrame(() => {
+        raf1 = 0;
+        raf2 = window.requestAnimationFrame(() => {
+          raf2 = 0;
+          finish();
+        });
+      });
+      return () => {
+        done = true;
+        window.clearTimeout(fallbackTimer);
+        if (raf1) window.cancelAnimationFrame(raf1);
+        if (raf2) window.cancelAnimationFrame(raf2);
+      };
     }
 
     const effectiveExitMs = prefersReducedMotion()
@@ -404,7 +468,8 @@ export function StartupSplashOverlay({
   return (
     <div
       className="startup-splash-overlay"
-      data-phase={phase}
+      data-phase={phase === "preparing" ? "visible" : phase}
+      data-preparing={phase === "preparing" ? "true" : undefined}
       data-theme={resolvedTheme}
       data-immediate={displayMeta.immediate ? "true" : "false"}
       data-desktop={displayMeta.isMacDesktop ? "mac" : undefined}

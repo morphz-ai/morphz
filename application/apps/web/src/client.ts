@@ -1854,16 +1854,24 @@ export function useWorkspace() {
           value: catalog,
         };
         pendingInitialHistoryScope.current = null;
+        const wasBooted = Boolean(bootedIdentityRef.current);
         hydrateStartupCaches(source, source.boot);
-        setContentCatalog(catalog.contents);
-        setContentCounts(catalog.contentCounts);
-        setCognitiveAppCatalog(catalog.cognitiveApps);
-        setCollaborators(catalog.collaborators ?? []);
-        setTaskCounts(catalog.taskCounts);
-        setTasksLoaded(catalog.tasksLoaded);
-        setTasksHasMore(Boolean(catalog.tasksHasMore));
-        tasksCursorRef.current = catalog.tasksCursor ?? null;
-        setContentCatalogVersion(navigation.catalogVersion);
+        const commitCatalog = () => {
+          setContentCatalog(catalog.contents);
+          setContentCounts(catalog.contentCounts);
+          setCognitiveAppCatalog(catalog.cognitiveApps);
+          setCollaborators(catalog.collaborators ?? []);
+          setTaskCounts(catalog.taskCounts);
+          setTasksLoaded(catalog.tasksLoaded);
+          setTasksHasMore(Boolean(catalog.tasksHasMore));
+          tasksCursorRef.current = catalog.tasksCursor ?? null;
+          setContentCatalogVersion(navigation.catalogVersion);
+        };
+        if (!wasBooted && isStartupSplashFlying()) {
+          startTransition(commitCatalog);
+        } else {
+          commitCatalog();
+        }
         if (readAppViewEpoch !== appViewReceiptEpoch.current) {
           void refresh();
           return false;
@@ -1872,7 +1880,6 @@ export function useWorkspace() {
           ...snapshot,
           workspace: { ...snapshot.workspace, revision: 0 },
         });
-        const wasBooted = Boolean(bootedIdentityRef.current);
         if (serialized !== snapshotText.current) {
           const value = bootSchema.parse(snapshot);
           if (version !== epoch.current) return false;
