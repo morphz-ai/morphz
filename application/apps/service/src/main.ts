@@ -23,7 +23,7 @@ const port = Number(
 );
 if (!Number.isInteger(port) || port < 1024 || port > 65535)
   throw new Error("MORPHZ_APP_PORT 无效。");
-const source = fileURLToPath(import.meta.url);
+const source = fileURLToPath(import.meta.url).replaceAll("\\", "/");
 const webRoot = source.includes("/dist/service/")
   ? resolve(fileURLToPath(new URL("../../../../web/", import.meta.url)))
   : resolve(fileURLToPath(new URL("../../../dist/web/", import.meta.url)));
