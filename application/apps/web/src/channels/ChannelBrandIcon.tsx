@@ -207,13 +207,41 @@ export function channelStatusPresentation(account: ChannelAccountView): {
 }
 
 export function deliveryErrorExplanation(errorClass: string | null): string {
-  if (errorClass && /^send-rejected:ilink=-14(?::|$)/.test(errorClass))
+  if (
+    errorClass &&
+    /^(?:send|media-upload|media-send)-rejected:ilink=-14(?::|$)/.test(
+      errorClass,
+    )
+  )
     return t("channels.deliveryError.wechatAuthExpired");
-  if (errorClass?.startsWith("send-rejected:"))
+  if (errorClass?.startsWith("media-credentials-unavailable"))
+    return t("channels.deliveryError.wechatAuthExpired");
+  if (
+    errorClass?.startsWith("media-upload-connect-failed") ||
+    errorClass?.startsWith("media-upload-timeout") ||
+    errorClass?.startsWith("media-cdn-connect-failed") ||
+    errorClass?.startsWith("media-cdn-timeout")
+  )
+    return t("channels.deliveryError.wechatAttachmentUploadNetwork");
+  if (
+    errorClass?.startsWith("media-upload-") ||
+    errorClass?.startsWith("media-cdn-")
+  )
+    return t("channels.deliveryError.wechatAttachmentUploadFailed");
+  if (errorClass?.startsWith("attachment-read-failed"))
+    return t("channels.deliveryError.wechatAttachmentUnavailable");
+  if (errorClass?.startsWith("media-send-rejected:"))
+    return t("channels.deliveryError.wechatAttachmentRejected");
+  if (errorClass?.startsWith("media-send-connect-failed"))
+    return t("channels.deliveryError.wechatAttachmentConnectFailed");
+  const normalized = errorClass
+    ? errorClass.replace(/:with-attachments$/, "")
+    : null;
+  if (normalized?.startsWith("send-rejected:"))
     return t("channels.deliveryError.wechatRejected");
-  if (errorClass?.startsWith("send-connect-failed"))
+  if (normalized?.startsWith("send-connect-failed"))
     return t("channels.deliveryError.wechatConnectFailed");
-  switch (errorClass) {
+  switch (normalized) {
     case "dispatch-disabled":
       return t("channels.deliveryError.dispatchDisabled");
     case "reply-context-unavailable":

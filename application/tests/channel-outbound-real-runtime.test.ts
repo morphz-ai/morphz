@@ -1531,10 +1531,42 @@ test(
         "partial failure (part=2) MUST NOT auto-replay",
       );
 
-      // 4b: Unknown outcome ("send-outcome-uncertain") & short-form partial ("attachment-read-failed:part=2") NEVER replay
-      for (const [idx, reasonClass] of [
-        "send-outcome-uncertain",
-        "attachment-read-failed:part=2",
+      // 4b: Unknown outcome, pre-send media upload failure, post-text partial media failure
+      // & legacy send-outcome-uncertain:part=2/3 MUST NEVER replay, NEVER downgrade retry to text-only,
+      // and preserve attachment context in persisted errorClass!
+      for (const [idx, scenario] of [
+        {
+          status: "retryable_failed" as const,
+          reasonClass: "send-outcome-uncertain",
+          expectedErrorClass: "send-outcome-uncertain:with-attachments",
+          retryErrPattern: /发送结果未知/,
+        },
+        {
+          status: "quarantined" as const,
+          reasonClass: "send-outcome-uncertain:part=2/3",
+          expectedErrorClass: "send-outcome-uncertain:part=2/3:with-attachments",
+          retryErrPattern: /已确认前 1 项内容，第 2 项（共 3 项）发送结果未知/,
+        },
+        {
+          status: "retryable_failed" as const,
+          reasonClass: "attachment-read-failed:part=2",
+          expectedErrorClass: "attachment-read-failed:part=2",
+          retryErrPattern: /已确认前 1 项内容/,
+        },
+        {
+          status: "quarantined" as const,
+          reasonClass: "media-upload-rejected:ilink=-1",
+          expectedErrorClass: "media-upload-rejected:ilink=-1",
+          retryErrPattern: /暂存附件已过期或已清理/,
+        },
+        {
+          status: "quarantined" as const,
+          reasonClass:
+            "media-send-rejected:ilink=-2:part=2/3:after-text:attachment=1/2",
+          expectedErrorClass:
+            "media-send-rejected:ilink=-2:part=2/3:after-text:attachment=1/2",
+          retryErrPattern: /已发出回复正文，第 1 个附件（共 2 个）未能发送/,
+        },
       ].entries()) {
         const msgText = `未知/部分失败用例_${idx}`;
         gateway.pushEvent("inbound_message", {
@@ -1584,8 +1616,8 @@ test(
         });
         assert.equal(invUnk.ok, true, JSON.stringify(invUnk));
         gateway.nextReceiptOverride = {
-          status: "retryable_failed",
-          reason_class: reasonClass,
+          status: scenario.status,
+          reason_class: scenario.reasonClass,
         };
         const beforeCount = gateway.outbounds.filter(
           (o) => o.body.mode === "final_reply",
@@ -1601,14 +1633,38 @@ test(
         const outUnk = gateway.outbounds.find(
           (o) => o.body.mode === "final_reply" && o.body.text === msgText,
         )!;
+        const deliveryId = String(outUnk.body.delivery_id);
         await waitFor(() => !existsSync(outUnk.attachments[0]!.path), 5000, `unk cleaned ${idx}`);
-        await new Promise((r) => setTimeout(r, 300));
+        const listed = await session.listChannelDeliveries({
+          accountId: wxAcc.accountId,
+          limit: 50,
+        });
+        const persistedRow = listed.deliveries.find(
+          (d) => d.deliveryId === deliveryId,
+        );
+        assert.equal(persistedRow?.state, "quarantined", scenario.reasonClass);
+        assert.equal(
+          persistedRow?.errorClass,
+          scenario.expectedErrorClass,
+          scenario.reasonClass,
+        );
+        await assert.rejects(
+          () =>
+            session.retryChannelDelivery({
+              accountId: wxAcc.accountId,
+              deliveryId,
+              commandId: randomUUID(),
+            }),
+          scenario.retryErrPattern,
+          `${scenario.reasonClass} manual retry must refuse safely`,
+        );
+        await new Promise((r) => setTimeout(r, 200));
         assert.equal(
           gateway.outbounds.filter(
             (o) => o.body.mode === "final_reply" && o.body.text === msgText,
           ).length,
           1,
-          `${reasonClass} MUST NOT auto-replay`,
+          `${scenario.reasonClass} MUST NOT auto-replay`,
         );
       }
 

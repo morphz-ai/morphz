@@ -23,8 +23,10 @@ import {
   channelDeliveryUncertainty,
   classifyOutboundReceiptState,
   computeChannelReceiptTimeoutMs,
+  isAttachmentDeliveryErrorClass,
   unsafeChannelReplay,
 } from "../packages/core/src/channel-delivery-policy.js";
+import { deliveryErrorExplanation } from "../apps/web/src/channels/ChannelBrandIcon.js";
 import {
   ChannelOutboundAttachmentManager,
   OutboundAttachmentError,
@@ -1891,4 +1893,179 @@ test("7. 边界极限：40MB 总量配额、目录授权合法读、同轮重名
     await gateway.close();
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("8. MorphLink 媒体上传与发送阶段回执策略：区分预上传失败、正文后部分失败、孤立不确定发送与无降级重推", () => {
+  // Pre-send media upload / CDN failures: nothing sent to WeChat yet, not uncertain replay,
+  // but still recognized as attachment-bearing so Host never downgrades retry to text-only.
+  for (const preSendReason of [
+    "media-upload-url-missing",
+    "media-upload-url-invalid",
+    "media-upload-rejected:ilink=-1",
+    "media-upload-rejected:ilink=-14",
+    "media-upload-timeout",
+    "media-cdn-rejected:http=403",
+    "media-cdn-missing-param",
+    "attachment-read-failed",
+  ]) {
+    assert.equal(isAttachmentDeliveryErrorClass(preSendReason), true, preSendReason);
+    assert.equal(
+      unsafeChannelReplay({ state: "quarantined", errorClass: preSendReason }),
+      false,
+      preSendReason,
+    );
+    assert.equal(
+      channelDeliveryUncertainty(
+        { state: "quarantined", errorClass: preSendReason },
+        "wechat",
+      ),
+      null,
+      preSendReason,
+    );
+    assert.equal(
+      classifyOutboundReceiptState("quarantined", preSendReason),
+      "quarantined",
+      preSendReason,
+    );
+  }
+
+  // Pure text errors must NOT be misclassified as attachment-bearing
+  for (const textOnlyReason of [
+    null,
+    "",
+    "send-rejected:ilink=-2",
+    "send-connect-failed",
+    "reply-context-unavailable",
+  ]) {
+    assert.equal(isAttachmentDeliveryErrorClass(textOnlyReason), false, String(textOnlyReason));
+  }
+
+  // Single-attachment uncertain sendmessage MUST be fenced even without :part=
+  assert.equal(
+    unsafeChannelReplay({
+      state: "quarantined",
+      errorClass: "media-send-outcome-uncertain",
+    }),
+    true,
+  );
+  assert.equal(
+    classifyOutboundReceiptState("retryable_failed", "media-send-outcome-uncertain"),
+    "quarantined",
+  );
+  assert.equal(
+    channelDeliveryUncertainty(
+      { state: "quarantined", errorClass: "media-send-outcome-uncertain" },
+      "wechat",
+    ),
+    "微信附件发送结果未知。请先核对微信中的消息与文件，避免重复发送。",
+  );
+
+  // Post-text attachment failure carries exact attachment progress copy
+  assert.equal(
+    channelDeliveryUncertainty(
+      {
+        state: "quarantined",
+        errorClass:
+          "media-send-rejected:ilink=-2:part=2/3:after-text:attachment=1/2",
+      },
+      "wechat",
+    ),
+    "微信已发出回复正文，第 1 个附件（共 2 个）未能发送。未重复发送整条消息。",
+  );
+  assert.equal(
+    channelDeliveryUncertainty(
+      {
+        state: "quarantined",
+        errorClass:
+          "media-send-outcome-uncertain:part=2/3:after-text:attachment=1/2",
+      },
+      "wechat",
+    ),
+    "微信已发出回复正文，第 1 个附件（共 2 个）发送结果未知。未重复发送整条消息。",
+  );
+
+  // Multi-attachment pure-attachment partial failure
+  assert.equal(
+    channelDeliveryUncertainty(
+      {
+        state: "quarantined",
+        errorClass: "media-send-rejected:ilink=-2:part=2/2:attachment=2/2",
+      },
+      "wechat",
+    ),
+    "微信已确认前 1 个附件，第 2 个附件（共 2 个）未能发送。未重复发送整条消息。",
+  );
+
+  // Legacy MorphLink send-outcome-uncertain:part=2/3 tagged with :with-attachments by Host
+  assert.equal(
+    unsafeChannelReplay({
+      state: "quarantined",
+      errorClass: "send-outcome-uncertain:part=2/3:with-attachments",
+    }),
+    true,
+  );
+  assert.equal(
+    channelDeliveryUncertainty(
+      {
+        state: "quarantined",
+        errorClass: "send-outcome-uncertain:part=2/3:with-attachments",
+      },
+      "wechat",
+    ),
+    "微信已确认前 1 项内容，第 2 项（共 3 项）发送结果未知。未重复发送整条消息。",
+  );
+
+  // User-facing delivery error copy (Simplified Chinese, no raw protocol codes or jargon)
+  assert.equal(
+    deliveryErrorExplanation("media-upload-rejected:ilink=-1"),
+    "附件上传失败，本次回复未发出，请让智能体重新发送",
+  );
+  assert.equal(
+    deliveryErrorExplanation("media-upload-url-missing"),
+    "附件上传失败，本次回复未发出，请让智能体重新发送",
+  );
+  assert.equal(
+    deliveryErrorExplanation("media-cdn-rejected:http=403"),
+    "附件上传失败，本次回复未发出，请让智能体重新发送",
+  );
+  assert.equal(
+    deliveryErrorExplanation("media-cdn-missing-param"),
+    "附件上传失败，本次回复未发出，请让智能体重新发送",
+  );
+  assert.equal(
+    deliveryErrorExplanation("media-upload-timeout"),
+    "附件上传时网络异常，本次回复未发出，请稍后让智能体重新发送",
+  );
+  assert.equal(
+    deliveryErrorExplanation("media-cdn-connect-failed"),
+    "附件上传时网络异常，本次回复未发出，请稍后让智能体重新发送",
+  );
+  assert.equal(
+    deliveryErrorExplanation("media-upload-rejected:ilink=-14"),
+    "微信登录已过期，请重新扫码登录",
+  );
+  assert.equal(
+    deliveryErrorExplanation("media-send-rejected:ilink=-14"),
+    "微信登录已过期，请重新扫码登录",
+  );
+  assert.equal(
+    deliveryErrorExplanation("media-credentials-unavailable"),
+    "微信登录已过期，请重新扫码登录",
+  );
+  assert.equal(
+    deliveryErrorExplanation("attachment-read-failed"),
+    "待发送的附件已不可用，本次回复未发出，请让智能体重新发送",
+  );
+  assert.equal(
+    deliveryErrorExplanation("media-send-rejected:ilink=-2"),
+    "微信拒绝了这个附件，请让智能体重新发送",
+  );
+  assert.equal(
+    deliveryErrorExplanation("media-send-connect-failed"),
+    "发送附件时未连接到微信，请检查网络后让智能体重新发送",
+  );
+  assert.equal(
+    deliveryErrorExplanation("reply-context-unavailable:with-attachments"),
+    "请先在微信发一条消息，恢复同步后再试",
+  );
 });

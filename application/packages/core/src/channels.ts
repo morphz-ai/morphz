@@ -6,6 +6,7 @@ import {
   channelDeliveryUncertainty,
   classifyOutboundReceiptState,
   computeChannelReceiptTimeoutMs,
+  isAttachmentDeliveryErrorClass,
   unsafeChannelReplay,
 } from "./channel-delivery-policy.js";
 
@@ -16,6 +17,7 @@ export {
   channelDeliveryUncertainty,
   classifyOutboundReceiptState,
   computeChannelReceiptTimeoutMs,
+  isAttachmentDeliveryErrorClass,
   unsafeChannelReplay,
 };
 

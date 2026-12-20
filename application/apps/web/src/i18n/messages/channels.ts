@@ -58,6 +58,16 @@ export const channelsMessages = defineMessages({
     "channels.deliveryError.wechatAuthExpired": "微信登录已过期，请重新扫码登录",
     "channels.deliveryError.wechatRejected": "微信接口拒绝了这条消息",
     "channels.deliveryError.wechatConnectFailed": "未连接到微信，请检查网络",
+    "channels.deliveryError.wechatAttachmentUploadFailed":
+      "附件上传失败，本次回复未发出，请让智能体重新发送",
+    "channels.deliveryError.wechatAttachmentUploadNetwork":
+      "附件上传时网络异常，本次回复未发出，请稍后让智能体重新发送",
+    "channels.deliveryError.wechatAttachmentUnavailable":
+      "待发送的附件已不可用，本次回复未发出，请让智能体重新发送",
+    "channels.deliveryError.wechatAttachmentRejected":
+      "微信拒绝了这个附件，请让智能体重新发送",
+    "channels.deliveryError.wechatAttachmentConnectFailed":
+      "发送附件时未连接到微信，请检查网络后让智能体重新发送",
     "channels.deliveryError.dispatchDisabled": "发送前通道设置已变化，消息未发送",
     "channels.deliveryError.replyContextUnavailable":
       "请先在微信发一条消息，恢复同步后再试",
@@ -304,6 +314,16 @@ export const channelsMessages = defineMessages({
       "WeChat rejected this message.",
     "channels.deliveryError.wechatConnectFailed":
       "Not connected to WeChat. Check your network.",
+    "channels.deliveryError.wechatAttachmentUploadFailed":
+      "Attachment upload failed, so this reply was not sent. Ask the agent to send it again.",
+    "channels.deliveryError.wechatAttachmentUploadNetwork":
+      "Network interrupted while uploading attachments, so this reply was not sent. Ask the agent to send it again shortly.",
+    "channels.deliveryError.wechatAttachmentUnavailable":
+      "The staged attachment is no longer available, so this reply was not sent. Ask the agent to send it again.",
+    "channels.deliveryError.wechatAttachmentRejected":
+      "WeChat rejected this attachment. Ask the agent to send it again.",
+    "channels.deliveryError.wechatAttachmentConnectFailed":
+      "Not connected to WeChat while sending attachments. Check your network and ask the agent to send it again.",
     "channels.deliveryError.dispatchDisabled":
       "Channel settings changed before sending; message was not sent.",
     "channels.deliveryError.replyContextUnavailable":

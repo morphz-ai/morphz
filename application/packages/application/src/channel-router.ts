@@ -22,6 +22,7 @@ import {
   channelDeliveryUncertainty,
   classifyOutboundReceiptState,
   computeChannelReceiptTimeoutMs,
+  isAttachmentDeliveryErrorClass,
   unsafeChannelReplay,
   type ChannelAccountView,
   type ChannelCatalogEntry,
@@ -899,7 +900,7 @@ export class ChannelRouter {
       const hadAttachments = Boolean(
         cached?.hasAttachments ||
           hasClaimedAttachments ||
-          delivery.errorClass?.includes(":with-attachments"),
+          isAttachmentDeliveryErrorClass(delivery.errorClass),
       );
       if (hadAttachments && !hasClaimedAttachments) {
         throw new DomainError(
@@ -2936,15 +2937,10 @@ export class ChannelRouter {
       receipt.delivery_id,
     );
     const rawReasonClass = receipt.reason_class ?? null;
-    const isUnsafeReplay = unsafeChannelReplay({
-      state,
-      errorClass: rawReasonClass,
-    });
     const errorClassForReceipt =
-      (state === "failed" || (state === "quarantined" && !isUnsafeReplay)) &&
-      hasStagedForReceipt
+      (state === "failed" || state === "quarantined") && hasStagedForReceipt
         ? rawReasonClass
-          ? rawReasonClass.includes(":with-attachments")
+          ? isAttachmentDeliveryErrorClass(rawReasonClass)
             ? rawReasonClass
             : `${rawReasonClass}:with-attachments`.slice(0, 200)
           : `${state === "failed" ? "retryable_failed" : "quarantined"}:with-attachments`

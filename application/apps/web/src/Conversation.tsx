@@ -66,6 +66,7 @@ import {
 import type { LiveMessage } from "../../../packages/core/src/live-conversation.js";
 import {
   channelDeliveryUncertainty,
+  isAttachmentDeliveryErrorClass,
   type ChannelDeliveryView,
   type ChannelKind,
 } from "../../../packages/core/src/channels.js";
@@ -2078,6 +2079,12 @@ export function Conversation({
                           const uncertainty = activeChannelKind
                             ? channelDeliveryUncertainty(matched, activeChannelKind)
                             : null;
+                          const canRetryChannelDelivery =
+                            !uncertainty &&
+                            !(
+                              matched.state === "quarantined" &&
+                              isAttachmentDeliveryErrorClass(matched.errorClass)
+                            );
                           const retrying = Boolean(
                             retryingDeliveryIds?.has(matched.deliveryId),
                           );
@@ -2095,7 +2102,7 @@ export function Conversation({
                                     ),
                                   })}
                               </span>
-                              {!uncertainty && onRetryChannelDelivery && (
+                              {canRetryChannelDelivery && onRetryChannelDelivery && (
                                 <Button
                                   type="button"
                                   variant="link"

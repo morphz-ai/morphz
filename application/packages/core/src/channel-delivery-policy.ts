@@ -38,12 +38,31 @@ const ATTACHMENT_PROGRESS_PATTERN = /:attachment=(\d+)(?:\/(\d+))?(?:$|:)/;
 function isUncertainOutcomeReason(reason: string): boolean {
   return (
     reason.startsWith("send-outcome-uncertain") ||
+    reason.startsWith("media-send-outcome-uncertain") ||
     reason.startsWith("wechat-outcome-unknown") ||
     reason.startsWith("channel-outcome-unknown") ||
     reason.startsWith("wechat-attachment-outcome-unknown") ||
     reason.startsWith("channel-attachment-outcome-unknown") ||
     reason.startsWith("attachment-outcome-unknown") ||
     reason.includes(":outcome-unknown")
+  );
+}
+
+/** Whether the persisted error class indicates the delivery carried outbound attachments. */
+export function isAttachmentDeliveryErrorClass(
+  errorClass: string | null | undefined,
+): boolean {
+  const reason = errorClass ?? "";
+  if (!reason) return false;
+  return (
+    reason.includes(":with-attachments") ||
+    reason.includes(":attachment=") ||
+    reason.startsWith("media-") ||
+    reason.startsWith("attachment-") ||
+    reason.startsWith("wechat-attachment-") ||
+    reason.startsWith("channel-attachment-") ||
+    reason.startsWith("partial-attachment") ||
+    reason.startsWith("partial_attachment")
   );
 }
 
@@ -94,7 +113,7 @@ export function channelDeliveryUncertainty(
   const part = PART_PROGRESS_PATTERN.exec(reason);
   const attachmentContext =
     attachmentPart !== null ||
-    reason.includes("attachment") ||
+    isAttachmentDeliveryErrorClass(reason) ||
     textAlreadySent;
 
   if (textAlreadySent) {
