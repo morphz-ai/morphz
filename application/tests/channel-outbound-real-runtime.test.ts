@@ -592,6 +592,11 @@ class StrictTrustedGatewayMockRuntime {
         if (principalHeader && !principalHeader.startsWith("morphz:service:")) {
           sess.principals.add(principalHeader);
         }
+        const reqPermMode =
+          typeof (body.activation as { permission_mode?: unknown } | undefined)
+            ?.permission_mode === "string"
+            ? String((body.activation as { permission_mode: string }).permission_mode)
+            : undefined;
         const event: Record<string, unknown> = {
           id: eventId,
           timestamp: new Date().toISOString(),
@@ -605,6 +610,7 @@ class StrictTrustedGatewayMockRuntime {
             principal_id: principalHeader ?? [...sess.principals][0] ?? "",
             client_message_id: clientMessageId,
             root_turn_id: eventId,
+            ...(reqPermMode ? { request_permission_mode: reqPermMode } : {}),
             session_io: { request: storedRequest },
           },
         };
@@ -2724,6 +2730,664 @@ workspace_root=${JSON.stringify(workspaceRoot)}
       await gateway.close().catch(() => {});
       llmServer.closeAllConnections();
       await new Promise<void>((r) => llmServer.close(() => r()));
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  "AUTH-FLOW-1220 + WX-FIX/DELIVERY-1220 联合验收 Suite C：service 宿主全权透传/撤权/伪造防御、微信附件共存、非微信与协作者 list/describe/invoke 全一致及跨主体项目隔离",
+  { timeout: 30_000 },
+  async () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "auth-wx-joint-c-")));
+    const gateway = new MockWechatGateway();
+    const runtimeMock = new StrictTrustedGatewayMockRuntime();
+    await gateway.start();
+    await runtimeMock.start();
+
+    const store = new WorkspaceStore(join(dir, "workspace.sqlite"), {
+      mode: "transport",
+    });
+    const runtime = new RuntimeBridge(store, {
+      url: runtimeMock.url,
+      token: runtimeMock.gatewayToken,
+      operatorToken: runtimeMock.operatorToken,
+      namespace: runtimeMock.namespace,
+      identityMode: "trusted_gateway",
+    });
+
+    // 模拟 apps/service：无 Electron readOwnerApproval
+    const domains = await openApplicationDomainsHost(dir, store, undefined, {
+      channels: {
+        externalEndpoint: {
+          transport: "tcp",
+          url: gateway.url,
+          token: gateway.token,
+        },
+        receiptTimeoutMs: 500,
+      },
+    });
+    const binding = domains.bindRuntime(runtime);
+    const manifest = prepareLocalHostTools(dir, runtimeMock.namespace, false);
+    const toolsListener = await listenLocalHostTools(
+      manifest.endpoint,
+      runtimeAgentTools(
+        runtime,
+        manifest.token,
+        {
+          authority: binding.authority,
+          work: domains.work.service,
+          content: domains.content,
+          profile: domains.profiles.service,
+          reader: domains.reader.service,
+          cognitiveApps: domains.cognitiveApps.service,
+        },
+        {
+          bookmarkDomain: binding,
+          channelOutboundAttachments: binding.channels.outboundAttachmentBridge(),
+        },
+      ),
+    );
+    runtimeMock.workspaceFiles.set("reports/联合验收报告.pdf", SYNTHETIC_PDF);
+
+    try {
+      runtime.start();
+      await binding.channels.start();
+      const app = new Application(store, {
+        runtime,
+        channels: domains.channels,
+        platformWork: domains.work,
+        platformDocuments: domains.content,
+        platformScripts: domains.content,
+        platformReader: domains.reader,
+        workspaceChanges: domains.workspaceChanges,
+      });
+      const session = app.session(localAccess);
+
+      // 1. 绑定本人微信通道
+      const loginSnap = await session.startChannelLogin({
+        channel: "wechat",
+        mode: "qr",
+      });
+      gateway.confirmLogin(loginSnap.loginId, {
+        external_account_id: "wx_joint_acc",
+        display_name: "WX Joint Owner",
+        owner_peer_id: "wx_joint_owner_peer",
+        credential_file: "wechat/wx_joint_acc.json",
+      });
+      await waitFor(
+        async () => (await session.listChannelAccounts({})).accounts.length === 1,
+        5000,
+        "joint account bound",
+      );
+      const wxAcc = (await session.listChannelAccounts({})).accounts[0]!;
+      const wxSessionId = runtime.channelSessionId(
+        wxAcc.projectId,
+        wxAcc.conversationId,
+      );
+      const ownerRuntimePrincipal = runtime.principalId(localAccess.principalId);
+
+      // 2. sync.approval = false 时，入站伪造 permission_mode: "full_access" 必须被忽略
+      store.saveServiceState(`composer-preferences:${localAccess.principalId}`, {
+        revision: 1,
+        sync: { inference: false, target: false, approval: false },
+        values: { approval: "full_access" },
+      });
+      gateway.pushEvent("inbound_message", {
+        type: "inbound_message",
+        channel: "wechat",
+        external_account_id: "wx_joint_acc",
+        external_message_id: "wx_joint_msg_1",
+        chat_kind: "dm",
+        peer_id: "wx_joint_owner_peer",
+        peer_name: "Owner",
+        channel_principal: "wx_joint_owner_peer",
+        text: "未开同步但伪造 full_access",
+        permission_mode: "full_access",
+        attachments: [],
+        can_stream: false,
+        reply_turn_id: "gw-turn-joint-1",
+      });
+      await waitFor(() => runtimeMock.receivedInputs.length === 1, 5000, "joint in 1");
+      const in1 = runtimeMock.receivedInputs[0]!;
+      const act1 = (
+        (in1.event.payload as { session_io?: { request?: Record<string, unknown> } })
+          .session_io
+      )?.request;
+      assert.equal(
+        (in1.event.payload as { request_permission_mode?: unknown })
+          .request_permission_mode,
+        undefined,
+        "unsynced preference + forged inbound permission_mode must NOT escalate to full_access",
+      );
+      assert.ok(act1);
+
+      // 3. sync.approval = true + full_access -> service 宿主正确透传 full_access，且同轮微信附件 list/describe/invoke 全部通过
+      store.saveServiceState(`composer-preferences:${localAccess.principalId}`, {
+        revision: 2,
+        sync: { inference: false, target: false, approval: true },
+        values: { approval: "full_access" },
+      });
+      gateway.pushEvent("inbound_message", {
+        type: "inbound_message",
+        channel: "wechat",
+        external_account_id: "wx_joint_acc",
+        external_message_id: "wx_joint_msg_2",
+        chat_kind: "dm",
+        peer_id: "wx_joint_owner_peer",
+        peer_name: "Owner",
+        channel_principal: "wx_joint_owner_peer",
+        text: "同步全权并发送联合验收 PDF",
+        attachments: [],
+        can_stream: false,
+        reply_turn_id: "gw-turn-joint-2",
+      });
+      await waitFor(() => runtimeMock.receivedInputs.length === 2, 5000, "joint in 2");
+      const in2 = runtimeMock.receivedInputs[1]!;
+      assert.equal(
+        (in2.event.payload as { request_permission_mode?: unknown })
+          .request_permission_mode,
+        "full_access",
+        "apps/service host with sync.approval=true MUST pass full_access for owner WeChat DM",
+      );
+
+      const route2 = runtimeMock.registerJobAndInputSource({
+        jobId: "job_joint_wx_2",
+        toolCallId: "call_joint_wx_2",
+        sessionId: wxSessionId,
+        contextId: in2.contextId,
+        threadId: `thread_${in2.inputId}`,
+        principalId: ownerRuntimePrincipal,
+        inputEvent: in2.event,
+      });
+      const listWx = await callLocalHostToolsIpc(manifest.endpoint, manifest.token, {
+        tool: "host_morphz",
+        invocation: route2,
+        arguments: {
+          action: "operations",
+          operations: { action: "list", domain: "channels", limit: 20 },
+        },
+      });
+      assert.equal(listWx.ok, true, JSON.stringify(listWx));
+      assert.ok(
+        (listWx.value as { operations: Array<{ id: string }> }).operations.some(
+          (o) => o.id === "channels.attach-reply",
+        ),
+        "owner WeChat foreground MUST list channels.attach-reply",
+      );
+      const descWx = await callLocalHostToolsIpc(manifest.endpoint, manifest.token, {
+        tool: "host_morphz",
+        invocation: route2,
+        arguments: {
+          action: "operations",
+          operations: { action: "describe", operationId: "channels.attach-reply" },
+        },
+      });
+      assert.equal(descWx.ok, true, JSON.stringify(descWx));
+      const invWx = await callLocalHostToolsIpc(manifest.endpoint, manifest.token, {
+        tool: "host_morphz",
+        invocation: route2,
+        arguments: {
+          action: "operations",
+          operations: {
+            action: "invoke",
+            operationId: "channels.attach-reply",
+            parameters: {
+              intent: "deliver_in_current_wechat_reply",
+              source: {
+                kind: "workspace",
+                path: "reports/联合验收报告.pdf",
+                sha256: SYNTHETIC_PDF_SHA256,
+              },
+            },
+          },
+        },
+      });
+      assert.equal(invWx.ok, true, JSON.stringify(invWx));
+      runtimeMock.emitFinalReply(wxSessionId, in2.eventId, "联合验收正文");
+      await waitFor(
+        () => gateway.outbounds.some((o) => o.body.mode === "final_reply"),
+        5000,
+        "joint wx reply delivered",
+      );
+      const delivered = gateway.outbounds.find((o) => o.body.mode === "final_reply")!;
+      assert.equal(delivered.attachments.length, 1);
+      assert.equal(delivered.attachments[0]!.sha256, SYNTHETIC_PDF_SHA256);
+
+      // 4. 撤权（切回 request_approval）后下一条本人微信消息立即回落，不再带 full_access
+      store.saveServiceState(`composer-preferences:${localAccess.principalId}`, {
+        revision: 3,
+        sync: { inference: false, target: false, approval: true },
+        values: { approval: "request_approval" },
+      });
+      gateway.pushEvent("inbound_message", {
+        type: "inbound_message",
+        channel: "wechat",
+        external_account_id: "wx_joint_acc",
+        external_message_id: "wx_joint_msg_3",
+        chat_kind: "dm",
+        peer_id: "wx_joint_owner_peer",
+        peer_name: "Owner",
+        channel_principal: "wx_joint_owner_peer",
+        text: "撤权后消息",
+        attachments: [],
+        can_stream: false,
+        reply_turn_id: "gw-turn-joint-3",
+      });
+      await waitFor(() => runtimeMock.receivedInputs.length === 3, 5000, "joint in 3");
+      assert.equal(
+        (runtimeMock.receivedInputs[2]!.event.payload as { request_permission_mode?: unknown })
+          .request_permission_mode,
+        "request_approval",
+        "switching approval preference back to request_approval MUST take effect on next WeChat DM",
+      );
+
+      // 5. 非微信普通前台会话：list / describe / invoke 全维度一致隐藏并拒绝 channels.attach-reply
+      const spaces = await domains.work.authority.withSession(
+        localAccess,
+        () => {},
+        (actor) => domains.content.platform.ensurePersonalSpaces(actor),
+      );
+      const nonWxInputId = `in_joint_non_wx_${randomUUID().slice(0, 8)}`;
+      await runtime.as(localAccess, () =>
+        runtime.enqueuePlatformInput({
+          id: nonWxInputId,
+          projectId: spaces.deskId,
+          conversationId: spaces.deskId,
+          artifactId: null,
+          artifactRevision: null,
+          selection: "",
+          body: "非微信普通对话",
+          author: localAccess,
+          targetActantId: "morphz-agent",
+          status: "recorded",
+          createdAt: new Date().toISOString(),
+        }),
+      );
+      await waitFor(
+        () => runtimeMock.receivedInputs.some((i) => i.inputId === nonWxInputId),
+        5000,
+        "joint non-wx input",
+      );
+      const nonWxIn = runtimeMock.receivedInputs.find(
+        (i) => i.inputId === nonWxInputId,
+      )!;
+      const nonWxRoute = runtimeMock.registerJobAndInputSource({
+        jobId: "job_joint_non_wx",
+        toolCallId: "call_joint_non_wx",
+        sessionId: nonWxIn.sessionId,
+        contextId: nonWxIn.contextId,
+        threadId: `thread_${nonWxInputId}`,
+        principalId: ownerRuntimePrincipal,
+        inputEvent: nonWxIn.event,
+      });
+      const nonWxList = await callLocalHostToolsIpc(manifest.endpoint, manifest.token, {
+        tool: "host_morphz",
+        invocation: nonWxRoute,
+        arguments: {
+          action: "operations",
+          operations: { action: "list", domain: "channels", limit: 20 },
+        },
+      });
+      assert.equal(nonWxList.ok, true);
+      assert.equal(
+        (nonWxList.value as { total: number }).total,
+        0,
+        "non-WeChat foreground conversation MUST NOT advertise channels.attach-reply",
+      );
+      const nonWxDesc = await callLocalHostToolsIpc(manifest.endpoint, manifest.token, {
+        tool: "host_morphz",
+        invocation: nonWxRoute,
+        arguments: {
+          action: "operations",
+          operations: { action: "describe", operationId: "channels.attach-reply" },
+        },
+      });
+      assert.equal(nonWxDesc.ok, false);
+      assert.equal(nonWxDesc.code, "forbidden");
+      const nonWxInv = await callLocalHostToolsIpc(manifest.endpoint, manifest.token, {
+        tool: "host_morphz",
+        invocation: nonWxRoute,
+        arguments: {
+          action: "operations",
+          operations: {
+            action: "invoke",
+            operationId: "channels.attach-reply",
+            parameters: {
+              intent: "deliver_in_current_wechat_reply",
+              source: { kind: "workspace", path: "reports/联合验收报告.pdf" },
+            },
+          },
+        },
+      });
+      assert.equal(nonWxInv.ok, false);
+      assert.equal(nonWxInv.code, "forbidden");
+
+      // 6. 微信会话内关闭 syncUiReplies 后，端内 UI 输入的 list/describe/invoke 也同步拒绝；重开后恢复可见
+      await session.updateChannelAccount({
+        commandId: randomUUID(),
+        accountId: wxAcc.accountId,
+        expectedRevision: wxAcc.revision,
+        syncUiReplies: false,
+      });
+      const uiInputId = `in_joint_ui_${randomUUID().slice(0, 8)}`;
+      await runtime.as(localAccess, () =>
+        runtime.enqueuePlatformInput({
+          id: uiInputId,
+          projectId: wxAcc.projectId,
+          conversationId: wxAcc.conversationId,
+          artifactId: null,
+          artifactRevision: null,
+          selection: "",
+          body: "端内关闭同步测试",
+          author: localAccess,
+          targetActantId: "morphz-agent",
+          status: "recorded",
+          createdAt: new Date().toISOString(),
+        }),
+      );
+      await waitFor(
+        () => runtimeMock.receivedInputs.some((i) => i.inputId === uiInputId),
+        5000,
+        "joint ui input",
+      );
+      const uiIn = runtimeMock.receivedInputs.find((i) => i.inputId === uiInputId)!;
+      const uiRoute = runtimeMock.registerJobAndInputSource({
+        jobId: "job_joint_ui",
+        toolCallId: "call_joint_ui",
+        sessionId: uiIn.sessionId,
+        contextId: uiIn.contextId,
+        threadId: `thread_${uiInputId}`,
+        principalId: ownerRuntimePrincipal,
+        inputEvent: uiIn.event,
+      });
+      const uiListOff = await callLocalHostToolsIpc(manifest.endpoint, manifest.token, {
+        tool: "host_morphz",
+        invocation: uiRoute,
+        arguments: {
+          action: "operations",
+          operations: { action: "list", domain: "channels", limit: 20 },
+        },
+      });
+      assert.equal((uiListOff.value as { total: number }).total, 0);
+      const uiDescOff = await callLocalHostToolsIpc(manifest.endpoint, manifest.token, {
+        tool: "host_morphz",
+        invocation: uiRoute,
+        arguments: {
+          action: "operations",
+          operations: { action: "describe", operationId: "channels.attach-reply" },
+        },
+      });
+      assert.equal(uiDescOff.ok, false);
+      assert.equal(uiDescOff.code, "forbidden");
+
+      await session.updateChannelAccount({
+        commandId: randomUUID(),
+        accountId: wxAcc.accountId,
+        expectedRevision: wxAcc.revision + 1,
+        syncUiReplies: true,
+      });
+      const uiListOn = await callLocalHostToolsIpc(manifest.endpoint, manifest.token, {
+        tool: "host_morphz",
+        invocation: uiRoute,
+        arguments: {
+          action: "operations",
+          operations: { action: "list", domain: "channels", limit: 20 },
+        },
+      });
+      assert.equal((uiListOn.value as { total: number }).total, 1);
+
+      // 7. 跨项目隔离：在独立新项目会话中无法发现或调用微信附件交付
+      const otherProjId = "proj-joint-isolated-b";
+      await domains.work.authority.withSession(
+        localAccess,
+        () => {},
+        (actor) =>
+          domains.work.service.createProject(actor, {
+            commandId: randomUUID(),
+            projectId: otherProjId,
+            title: "隔离项目 B",
+          }),
+      );
+      const otherProjInputId = `in_joint_proj_b_${randomUUID().slice(0, 8)}`;
+      await runtime.as(localAccess, () =>
+        runtime.enqueuePlatformInput({
+          id: otherProjInputId,
+          projectId: otherProjId,
+          conversationId: otherProjId,
+          artifactId: null,
+          artifactRevision: null,
+          selection: "",
+          body: "独立项目 B 尝试访问微信附件",
+          author: localAccess,
+          targetActantId: "morphz-agent",
+          status: "recorded",
+          createdAt: new Date().toISOString(),
+        }),
+      );
+      await waitFor(
+        () => runtimeMock.receivedInputs.some((i) => i.inputId === otherProjInputId),
+        5000,
+        "joint proj B input",
+      );
+      const projBIn = runtimeMock.receivedInputs.find(
+        (i) => i.inputId === otherProjInputId,
+      )!;
+      const projBRoute = runtimeMock.registerJobAndInputSource({
+        jobId: "job_joint_proj_b",
+        toolCallId: "call_joint_proj_b",
+        sessionId: projBIn.sessionId,
+        contextId: projBIn.contextId,
+        threadId: `thread_${otherProjInputId}`,
+        principalId: ownerRuntimePrincipal,
+        inputEvent: projBIn.event,
+      });
+      const projBList = await callLocalHostToolsIpc(manifest.endpoint, manifest.token, {
+        tool: "host_morphz",
+        invocation: projBRoute,
+        arguments: {
+          action: "operations",
+          operations: { action: "list", domain: "channels", limit: 20 },
+        },
+      });
+      assert.equal((projBList.value as { total: number }).total, 0);
+      const projBInv = await callLocalHostToolsIpc(manifest.endpoint, manifest.token, {
+        tool: "host_morphz",
+        invocation: projBRoute,
+        arguments: {
+          action: "operations",
+          operations: {
+            action: "invoke",
+            operationId: "channels.attach-reply",
+            parameters: {
+              intent: "deliver_in_current_wechat_reply",
+              source: { kind: "workspace", path: "reports/联合验收报告.pdf" },
+            },
+          },
+        },
+      });
+      assert.equal(projBInv.ok, false);
+      assert.equal(projBInv.code, "forbidden");
+
+      // 8. 跨主体/陌生 peer 权限隔离：即使 Owner 已开启 sync.approval=true + full_access，
+      //    非本人 peer 发入的消息（即使携带伪造 permission_mode: "full_access"）直接被拦截，绝不会进入 Runtime 或继承 full_access！
+      store.saveServiceState(`composer-preferences:${localAccess.principalId}`, {
+        revision: 4,
+        sync: { inference: false, target: false, approval: true },
+        values: { approval: "full_access" },
+      });
+      const beforeExternalCount = runtimeMock.receivedInputs.length;
+      gateway.pushEvent("inbound_message", {
+        type: "inbound_message",
+        channel: "wechat",
+        external_account_id: "wx_joint_acc",
+        external_message_id: "wx_joint_ext_msg_1",
+        chat_kind: "dm",
+        peer_id: "wx_joint_external_peer_other",
+        peer_name: "ExternalPeer",
+        channel_principal: "wx_joint_external_peer_other",
+        text: "非本人 peer 发来的微信消息",
+        permission_mode: "full_access",
+        attachments: [],
+        can_stream: false,
+        reply_turn_id: "gw-turn-joint-ext-1",
+      });
+      await new Promise((r) => setTimeout(r, 250));
+      assert.equal(
+        runtimeMock.receivedInputs.length,
+        beforeExternalCount,
+        "non-owner peer WeChat DM carrying forged full_access MUST be rejected before entering Runtime",
+      );
+      // 伪造跨主体 principal_id 调 Host IPC list/describe/invoke 全部被拒绝
+      const forgedPrincipalRoute = {
+        ...route2,
+        principal_id: "morphz:owner:forged_other_0000",
+      };
+      for (const opReq of [
+        { action: "list", domain: "channels", limit: 20 },
+        { action: "describe", operationId: "channels.attach-reply" },
+        {
+          action: "invoke",
+          operationId: "channels.attach-reply",
+          parameters: {
+            intent: "deliver_in_current_wechat_reply",
+            source: { kind: "workspace", path: "reports/联合验收报告.pdf" },
+          },
+        },
+      ]) {
+        const forged = await callLocalHostToolsIpc(manifest.endpoint, manifest.token, {
+          tool: "host_morphz",
+          invocation: forgedPrincipalRoute,
+          arguments: { action: "operations", operations: opReq },
+        });
+        assert.equal(forged.ok, false, `forged principal ${opReq.action} must fail`);
+        assert.ok(
+          ["forbidden", "source_unverified"].includes(String(forged.code)),
+          JSON.stringify(forged),
+        );
+      }
+
+      // 9. 真实注册协作者（collab_*）经真实 Platform DB + Host + Unix IPC 调用：
+      //    能正常 list work-tasks（证明 bindPlatformAgentScope 的 access 与 collaborator 共存正常），
+      //    但 channels/routines/collaborators 的 list/describe/invoke 全部一致隐藏并拒绝！
+      const createdCollab = await session.createCollaborator({
+        name: "Joint Test Collab",
+        kind: "agent",
+        role: "developer",
+        projectAccess: "selected",
+        projectIds: [otherProjId],
+        unfiledTaskAccess: "assigned",
+        unfiledDocAccess: "linked",
+      });
+      const collabAccess = {
+        principalId: createdCollab.collaborator.principalId,
+        actantId: createdCollab.collaborator.actantId,
+      };
+      const collabRuntimePrincipal = runtime.principalId(collabAccess.principalId);
+      const collabInputId = `in_joint_collab_${randomUUID().slice(0, 8)}`;
+      const collabProjectId = spaces.dialogueId;
+      await runtime.as(collabAccess, () =>
+        runtime.enqueuePlatformInput({
+          id: collabInputId,
+          projectId: collabProjectId,
+          conversationId: createdCollab.collaborator.conversationId,
+          artifactId: null,
+          artifactRevision: null,
+          selection: "",
+          body: "协作者在专属对话发起消息",
+          author: collabAccess,
+          targetActantId: "morphz-agent",
+          status: "recorded",
+          createdAt: new Date().toISOString(),
+        }),
+      );
+      await waitFor(
+        () => runtimeMock.receivedInputs.some((i) => i.inputId === collabInputId),
+        5000,
+        "joint collab input",
+      );
+      const collabIn = runtimeMock.receivedInputs.find(
+        (i) => i.inputId === collabInputId,
+      )!;
+      const collabRoute = runtimeMock.registerJobAndInputSource({
+        jobId: "job_joint_collab",
+        toolCallId: "call_joint_collab",
+        sessionId: collabIn.sessionId,
+        contextId: collabIn.contextId,
+        threadId: `thread_${collabInputId}`,
+        principalId: collabRuntimePrincipal,
+        inputEvent: collabIn.event,
+      });
+      // 9a: 协作者正常可发现工作事项操作
+      const collabWorkList = await callLocalHostToolsIpc(manifest.endpoint, manifest.token, {
+        tool: "host_morphz",
+        invocation: collabRoute,
+        arguments: {
+          action: "operations",
+          operations: { action: "list", domain: "work-tasks", limit: 20 },
+        },
+      });
+      assert.equal(
+        collabWorkList.ok,
+        true,
+        `registered collaborator should list work-tasks: ${JSON.stringify(collabWorkList)}`,
+      );
+      assert.ok((collabWorkList.value as { total: number }).total > 0);
+      // 9b: 协作者对 channels/routines/collaborators 全部 list=0 且 describe/invoke=forbidden
+      for (const [domain, opId] of [
+        ["channels", "channels.attach-reply"],
+        ["routines", "routines.create"],
+        ["collaborators", "collaborators.list"],
+      ] as const) {
+        const cList = await callLocalHostToolsIpc(manifest.endpoint, manifest.token, {
+          tool: "host_morphz",
+          invocation: collabRoute,
+          arguments: {
+            action: "operations",
+            operations: { action: "list", domain, limit: 20 },
+          },
+        });
+        assert.equal(cList.ok, true, `${domain} list should succeed with 0 ops: ${JSON.stringify(cList)}`);
+        assert.equal(
+          (cList.value as { total: number }).total,
+          0,
+          `collaborator must not discover ${domain} operations`,
+        );
+        const cDesc = await callLocalHostToolsIpc(manifest.endpoint, manifest.token, {
+          tool: "host_morphz",
+          invocation: collabRoute,
+          arguments: {
+            action: "operations",
+            operations: { action: "describe", operationId: opId },
+          },
+        });
+        assert.equal(cDesc.ok, false, `collaborator describe ${opId} must fail`);
+        assert.equal(cDesc.code, "forbidden", JSON.stringify(cDesc));
+        const cInv = await callLocalHostToolsIpc(manifest.endpoint, manifest.token, {
+          tool: "host_morphz",
+          invocation: collabRoute,
+          arguments: {
+            action: "operations",
+            operations: {
+              action: "invoke",
+              operationId: opId,
+              parameters: {},
+            },
+          },
+        });
+        assert.equal(cInv.ok, false, `collaborator invoke ${opId} must fail`);
+        assert.equal(cInv.code, "forbidden", JSON.stringify(cInv));
+      }
+    } finally {
+      await toolsListener.close().catch(() => {});
+      await binding.channels.stop().catch(() => {});
+      await binding.dispatcher.stop().catch(() => {});
+      await domains.unbindRuntime(binding.authority).catch(() => {});
+      await runtime.stop().catch(() => {});
+      await domains.close().catch(() => {});
+      store.close();
+      await gateway.close().catch(() => {});
+      await runtimeMock.close().catch(() => {});
       rmSync(dir, { recursive: true, force: true });
     }
   },

@@ -2041,6 +2041,9 @@ export async function openApplicationDomainsHost(
             return rows;
           });
         const authority = agentFor(runtime);
+        let channelOutboundBridge:
+          | ReturnType<ChannelRouter["outboundAttachmentBridge"]>
+          | undefined;
         runtime.bindPlatformAgentScope((route, allowDelegatedReader) =>
           authority.withInvocation(
             route,
@@ -2050,6 +2053,34 @@ export async function openApplicationDomainsHost(
               platformSource: source.kind,
               ...(identity.collaborator ? { collaborator: true } : {}),
               ...(source.inputId ? { inputId: source.inputId } : {}),
+              ...(source.conversationId
+                ? { conversationId: source.conversationId }
+                : {}),
+              ...(source.kind === "input" &&
+              !identity.collaborator &&
+              source.inputId
+                ? {
+                    checkChannelOutbound: () =>
+                      source.conversationId && channelOutboundBridge
+                        ? channelOutboundBridge
+                            .resolveTarget({
+                              tenantId: identity.tenantId,
+                              principalId: identity.principalId,
+                              actorActantId: identity.humanActantId,
+                              projectId: source.projectId,
+                              conversationId: source.conversationId,
+                              inputId: source.inputId!,
+                              ...(source.channelOrigin
+                                ? { channelOrigin: source.channelOrigin }
+                                : {}),
+                            })
+                            .then(
+                              () => true,
+                              () => false,
+                            )
+                        : Promise.resolve(false),
+                  }
+                : {}),
               ...(source.delegatedOriginContextId
                 ? { delegatedReaderContextId: source.delegatedOriginContextId }
                 : {}),
@@ -2198,6 +2229,7 @@ export async function openApplicationDomainsHost(
             );
           },
         });
+        channelOutboundBridge = channels.outboundAttachmentBridge();
         activeAgent = {
           runtime,
           authority,

@@ -458,12 +458,16 @@ impl Orchestrator {
         )
         .await?
         .unwrap_or_default();
+        let session_id = route.session_id.clone();
         crate::permission::CURRENT_REQUEST_PERMISSION_MODE
             .scope(
-                (route.session_id.clone(), permissions.mode),
+                (session_id.clone(), permissions.mode),
                 crate::permission::write_roots::REQUEST.scope(
                     permissions.roots,
-                    Box::pin(self.execute_durable_plan_in_scope(route, program)),
+                    crate::tool::CURRENT_SESSION_ID.scope(
+                        session_id,
+                        Box::pin(self.execute_durable_plan_in_scope(route, program)),
+                    ),
                 ),
             )
             .await

@@ -93,6 +93,42 @@ impl EdgeApprovalCoordinator {
         }
     }
 
+    /// Computes live Edge execution authority for a durable Execution Job.
+    /// Reuses the ambient task-local request scope on the normal hot path, and
+    /// restores durable `RequestPermissions` from Store when invoked outside an
+    /// active Evaluation/Plan task (such as recovery or direct backend dispatch).
+    pub async fn current_authority_for_job(
+        &self,
+        job: &ExecutionJobRecord,
+        approval_grant: Option<DurableApprovalGrant>,
+    ) -> Result<EdgeExecutionAuthority, TargetExecutionError> {
+        let has_ambient_request_scope = crate::permission::CURRENT_REQUEST_PERMISSION_MODE
+            .try_with(|(scope, _)| scope == &job.session_id)
+            .unwrap_or(false);
+        if has_ambient_request_scope {
+            return Ok(self.current_authority(&job.session_id, approval_grant));
+        }
+        let permissions = crate::permission::RequestPermissions::for_execution_stores(
+            self.store.as_ref(),
+            self.store.as_ref(),
+            &job.activation_id,
+            &job.agent_id,
+            &job.context_id,
+            &job.session_id,
+            job.initiating_principal_id.as_deref(),
+        )
+        .await?
+        .unwrap_or_default();
+        Ok(crate::permission::CURRENT_REQUEST_PERMISSION_MODE.sync_scope(
+            (job.session_id.clone(), permissions.mode),
+            || {
+                crate::permission::write_roots::REQUEST.sync_scope(permissions.roots, || {
+                    self.current_authority(&job.session_id, approval_grant)
+                })
+            },
+        ))
+    }
+
     fn job_lease_expiry(&self) -> chrono::DateTime<Utc> {
         Utc::now() + chrono::Duration::seconds(self.job_lease_secs)
     }
@@ -1399,5 +1435,671 @@ mod tests {
                 assert_eq!(approvals[0].status, ApprovalStatus::Denied);
             }
         }
+    }
+
+    #[tokio::test]
+    async fn joint_full_access_window_continuous_remote_reads_lease_reuse_and_negatives() {
+        use super::{
+            EdgeApprovalCoordinator, EdgeApprovalEscalation, EdgeEscalationResolution,
+        };
+        use crate::approval::{
+            ApprovalAction, ApprovalDecision, ApprovalProvider, ApprovalRequest, ApprovalScope,
+            CapabilityDelta, HumanApprovalHub,
+        };
+        use crate::computer_use::ComputerTool;
+        use crate::event::{Event, InMemoryEventBus, TYPE_USER_MESSAGE};
+        use crate::memory::{
+            sqlite::SqliteStore, ActivationStore, ApprovalFilter, ApprovalStore,
+            CapabilityLeaseFilter, CapabilityLeaseStore, EdgeCommandStatus, EdgeExecutionStore,
+            EventStore, ExecutionJobMutation, ExecutionJobStore, ExecutionTargetKind,
+            ExecutionTargetRegistration, ExecutionTargetStatus, ExecutionTargetStore, NewAgent,
+            NewCognitiveContext, NewEdgeCommand, NewExecutionJob, NewNodePairingCode,
+            NewPrincipal, NewSession, NewThread, NewThreadActivation, PairExecutionNode,
+            RuntimeStore, SessionDirectoryStore, SessionMountKind, ThreadKind, ThreadLifetime,
+            ThreadStore, ThreadSupervision, ThreadSupervisorKind,
+        };
+        use crate::orchestrator::orchestrator::DurableApprovalServices;
+        use crate::permission::{
+            ApprovalRequirement, PermissionBroker, PermissionConfig, PermissionMode,
+            PermissionProfile, RequestPermissions,
+        };
+        use crate::tool::Tool;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        struct CountingAllowLeaseProvider(AtomicUsize);
+        #[async_trait::async_trait]
+        impl ApprovalProvider for CountingAllowLeaseProvider {
+            async fn review(
+                &self,
+                _request: &ApprovalRequest,
+            ) -> Result<ApprovalDecision, Box<dyn std::error::Error + Send + Sync>> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Ok(ApprovalDecision::AllowLease {
+                    rationale: "human approved thread lease in joint verification".into(),
+                    risk_tags: vec![
+                        "human-approved".into(),
+                        crate::approval::CAPABILITY_LEASE_APPROVED_RISK_TAG.into(),
+                        crate::approval::capability_lease_scope_risk_tag(
+                            crate::memory::CapabilityLeaseScope::Thread,
+                        )
+                        .into(),
+                    ],
+                })
+            }
+        }
+
+        let db = tempfile::NamedTempFile::new().unwrap();
+        let store = Arc::new(SqliteStore::new(db.path().to_str().unwrap()).await.unwrap());
+        // Runtime startup is AutoReview; Session overrides to RequestApproval.
+        // This reproduces the exact startup != session mode drift fixed by 592325a4.
+        let startup = PermissionProfile::from_config(&PermissionConfig {
+            mode: PermissionMode::AutoReview,
+            ..PermissionConfig::default()
+        })
+        .unwrap();
+        let approval_counter = Arc::new(CountingAllowLeaseProvider(AtomicUsize::new(0)));
+        let broker = Arc::new(PermissionBroker::new(
+            Arc::new(startup),
+            approval_counter.clone(),
+        ));
+        broker.set_session_permission_mode("sess-joint", Some(PermissionMode::RequestApproval));
+
+        let services = DurableApprovalServices::new(
+            broker.clone(),
+            Arc::clone(&store) as Arc<dyn ApprovalStore>,
+            Arc::clone(&store) as Arc<dyn crate::memory::ExecutionApprovalStore>,
+            Arc::clone(&store) as Arc<dyn CapabilityLeaseStore>,
+            HumanApprovalHub::default(),
+            true,
+            true,
+            300,
+        );
+        let coordinator = EdgeApprovalCoordinator::new(
+            services,
+            Arc::clone(&store) as Arc<dyn RuntimeStore>,
+            Arc::new(InMemoryEventBus::default()),
+            120,
+        );
+
+        store
+            .ensure_agent(NewAgent {
+                id: "agent-joint".into(),
+                title: "Joint Auth Agent".into(),
+                root_context_id: "ctx-joint".into(),
+            })
+            .await
+            .unwrap();
+        store
+            .ensure_context(NewCognitiveContext {
+                id: "ctx-joint".into(),
+                agent_id: "agent-joint".into(),
+                title: "Joint Auth Context".into(),
+            })
+            .await
+            .unwrap();
+        store
+            .ensure_principal(NewPrincipal {
+                id: "alice".into(),
+                provider_id: "test".into(),
+                assurance: "test".into(),
+                display_name: None,
+            })
+            .await
+            .unwrap();
+        store
+            .ensure_principal(NewPrincipal {
+                id: "bob".into(),
+                provider_id: "test".into(),
+                assurance: "test".into(),
+                display_name: None,
+            })
+            .await
+            .unwrap();
+        store
+            .create_session_for_principal(
+                NewSession {
+                    id: "sess-joint".into(),
+                    agent_id: "agent-joint".into(),
+                    context_id: "ctx-joint".into(),
+                    parent_session_id: None,
+                    title: "Joint Auth Session".into(),
+                    mount_kind: SessionMountKind::ExistingContext,
+                },
+                "alice",
+            )
+            .await
+            .unwrap();
+        store
+            .create_node_pairing_code(NewNodePairingCode {
+                code_hash: "edge-mac-joint-pair".into(),
+                owner_principal_id: "alice".into(),
+                expires_at: Utc::now() + chrono::Duration::minutes(5),
+            })
+            .await
+            .unwrap();
+        store
+            .pair_execution_node(PairExecutionNode {
+                code_hash: "edge-mac-joint-pair".into(),
+                node_id: "node-mac-joint".into(),
+                name: "Alice Mac Edge".into(),
+                device_key_fingerprint: "fp-mac-joint".into(),
+                device_public_key: "0011223344".into(),
+                protocol_version: 1,
+                platform: Some("macos-aarch64".into()),
+                capabilities: vec!["read".into(), "list_files".into(), "computer_use".into()],
+                metadata: serde_json::json!({}),
+            })
+            .await
+            .unwrap();
+
+        let target = store
+            .register_execution_target(ExecutionTargetRegistration {
+                id: "edge-mac-joint".into(),
+                owner_principal_id: Some("alice".into()),
+                provider_node_id: Some("node-mac-joint".into()),
+                kind: ExecutionTargetKind::EdgeNode,
+                name: "Alice Mac Edge".into(),
+                status: ExecutionTargetStatus::Online,
+                platform: Some("macos-aarch64".into()),
+                workspace_root: Some("/workspace".into()),
+                capabilities: vec!["read".into(), "list_files".into(), "computer_use".into()],
+                metadata: serde_json::json!({"node_owned_tool_approval": true}),
+                policy_digest: "edge-policy-joint-1".into(),
+                last_seen_at: Some(Utc::now()),
+            })
+            .await
+            .unwrap();
+
+        // 1) Root WeChat input carrying FullAccess + spawned child thread inheriting via schedule_tx
+        let fa_root_id = "ev-wx-full-access".to_string();
+        let mut fa_payload = serde_json::Map::new();
+        fa_payload.insert("context_id".into(), serde_json::json!("ctx-joint"));
+        fa_payload.insert("session_id".into(), serde_json::json!("sess-joint"));
+        fa_payload.insert("principal_id".into(), serde_json::json!("alice"));
+        fa_payload.insert(
+            "request_permission_mode".into(),
+            serde_json::json!("full_access"),
+        );
+        fa_payload.insert(
+            "text".into(),
+            serde_json::json!("查看窗口并连续读取三张远端图片"),
+        );
+        store
+            .append(Event::new(
+                fa_root_id.clone(),
+                "User-alice".into(),
+                TYPE_USER_MESSAGE.into(),
+                "chat/user_message".into(),
+                fa_payload,
+            ))
+            .await
+            .unwrap();
+        store
+            .ensure_thread(NewThread {
+                response_annotations: crate::response_annotations::Protocol::Off,
+                model_alias: None,
+                reasoning_effort: None,
+                id: "thread-fa-root".into(),
+                agent_id: "agent-joint".into(),
+                context_id: "ctx-joint".into(),
+                session_id: "sess-joint".into(),
+                initiating_principal_id: Some("alice".into()),
+                root_turn_id: fa_root_id.clone(),
+                kind: ThreadKind::Execution,
+                executor_kind: "self".into(),
+                executor_id: None,
+                target_id: Some("edge-mac-joint".into()),
+                supervision: ThreadSupervision::legacy(),
+            })
+            .await
+            .unwrap();
+        store
+            .ensure_thread_activation(NewThreadActivation {
+                id: "act-fa-root".into(),
+                agent_id: "agent-joint".into(),
+                context_id: "ctx-joint".into(),
+                session_id: "sess-joint".into(),
+                initiating_principal_id: Some("alice".into()),
+                trigger_event_id: fa_root_id.clone(),
+                trigger_sequence: 1,
+                trigger_kind: "chat/user_message".into(),
+                parent_activation_id: None,
+                root_turn_id: fa_root_id.clone(),
+            })
+            .await
+            .unwrap();
+
+        // Child thread spawned by schedule_tx from act-fa-root (synthetic root_turn_id)
+        let child_root = "sched-child-root-1".to_string();
+        store
+            .ensure_thread(NewThread {
+                response_annotations: crate::response_annotations::Protocol::Off,
+                model_alias: None,
+                reasoning_effort: None,
+                id: "thread-fa-child".into(),
+                agent_id: "agent-joint".into(),
+                context_id: "ctx-joint".into(),
+                session_id: "sess-joint".into(),
+                initiating_principal_id: Some("alice".into()),
+                root_turn_id: child_root.clone(),
+                kind: ThreadKind::Execution,
+                executor_kind: "self".into(),
+                executor_id: None,
+                target_id: Some("edge-mac-joint".into()),
+                supervision: ThreadSupervision {
+                    lifetime: ThreadLifetime::Attached,
+                    supervisor_kind: ThreadSupervisorKind::Thread,
+                    supervisor_id: Some("thread-fa-root".into()),
+                    generation: 1,
+                    parent_thread_id: Some("thread-fa-root".into()),
+                    origin_evaluation_id: Some("act-fa-root".into()),
+                    ..ThreadSupervision::legacy()
+                },
+            })
+            .await
+            .unwrap();
+        let child_act = store
+            .ensure_thread_activation(NewThreadActivation {
+                id: "act-fa-child".into(),
+                agent_id: "agent-joint".into(),
+                context_id: "ctx-joint".into(),
+                session_id: "sess-joint".into(),
+                initiating_principal_id: Some("alice".into()),
+                trigger_event_id: child_root.clone(),
+                trigger_sequence: 2,
+                trigger_kind: "schedule/trigger".into(),
+                parent_activation_id: Some("act-fa-root".into()),
+                root_turn_id: child_root,
+            })
+            .await
+            .unwrap();
+
+        // Verify Window View (computer_use.windows):
+        // - Under FullAccess (direct root AND inherited child thread): 0 approvals!
+        // - Under ordinary RequestApproval: 1 approval required (list_windows)!
+        let computer_tool = ComputerTool {
+            manager: Arc::new(crate::computer_use::Computer::default()),
+            permissions: broker.clone(),
+        };
+        let child_perms = RequestPermissions::resolve_with_stores(
+            store.as_ref(),
+            store.as_ref(),
+            &child_act,
+        )
+        .await
+        .unwrap();
+        assert_eq!(child_perms.mode, Some(PermissionMode::FullAccess));
+
+        let win_req_in_child_fa = crate::permission::CURRENT_REQUEST_PERMISSION_MODE.sync_scope(
+            ("sess-joint".into(), child_perms.mode),
+            || {
+                crate::tool::CURRENT_SESSION_ID.sync_scope("sess-joint".into(), || {
+                    computer_tool
+                        .approval_requirement(r#"{"action":"windows"}"#)
+                        .unwrap()
+                })
+            },
+        );
+        assert!(
+            win_req_in_child_fa.is_none(),
+            "FullAccess inherited across schedule_tx child thread must authorize computer_use.windows with 0 approvals"
+        );
+
+        let win_req_in_ordinary = crate::tool::CURRENT_SESSION_ID.sync_scope("sess-joint".into(), || {
+            computer_tool
+                .approval_requirement(r#"{"action":"windows"}"#)
+                .unwrap()
+        });
+        assert!(
+            win_req_in_ordinary.is_some(),
+            "Ordinary RequestApproval session must require human approval for computer_use.windows"
+        );
+
+        // Verify Fix 1 (Yao Plan CURRENT_SESSION_ID): when request_permission_mode is None
+        // and the Session itself is in FullAccess, tools inside CURRENT_SESSION_ID.scope see
+        // FullAccess (0 approvals); without CURRENT_SESSION_ID they fell back to startup mode.
+        broker.set_session_permission_mode("sess-plan-only", Some(PermissionMode::FullAccess));
+        let plan_with_session_scope = crate::permission::CURRENT_REQUEST_PERMISSION_MODE
+            .sync_scope(("sess-plan-only".into(), None), || {
+                crate::tool::CURRENT_SESSION_ID.sync_scope("sess-plan-only".into(), || {
+                    computer_tool
+                        .approval_requirement(r#"{"action":"windows"}"#)
+                        .unwrap()
+                })
+            });
+        assert!(
+            plan_with_session_scope.is_none(),
+            "Session-level FullAccess with request_permission_mode=None MUST take effect inside CURRENT_SESSION_ID.scope"
+        );
+        let plan_without_session_scope = crate::permission::CURRENT_REQUEST_PERMISSION_MODE
+            .sync_scope(("sess-plan-only".into(), None), || {
+                computer_tool
+                    .approval_requirement(r#"{"action":"windows"}"#)
+                    .unwrap()
+            });
+        assert!(
+            plan_without_session_scope.is_some(),
+            "Without CURRENT_SESSION_ID.scope, startup AutoReview/non-FullAccess fallback required approval (proving Fix 1)"
+        );
+
+        // 2) Continuous remote reads of 3 images outside Edge workspace under FullAccess,
+        // including initial dispatch via current_authority_for_job WITHOUT ambient task-local!
+        let mut last_valid_job = None;
+        for idx in 1..=3 {
+            let path = format!("/Users/alice/Desktop/remote_img_{idx}.png");
+            let act_id = if idx == 3 { "act-fa-child" } else { "act-fa-root" };
+            let thread_id = if idx == 3 { "thread-fa-child" } else { "thread-fa-root" };
+            let job_id = format!("job-fa-img-{idx}");
+            let job = store
+                .create_execution_job(NewExecutionJob {
+                    id: job_id.clone(),
+                    activation_id: act_id.into(),
+                    thread_id: thread_id.into(),
+                    agent_id: "agent-joint".into(),
+                    context_id: "ctx-joint".into(),
+                    session_id: "sess-joint".into(),
+                    initiating_principal_id: Some("alice".into()),
+                    target_id: target.id.clone(),
+                    tool_call_id: format!("call-fa-img-{idx}"),
+                    tool_name: "read".into(),
+                    request: serde_json::json!({"path": path}),
+                    retry_safety: ExecutionRetrySafety::Idempotent,
+                    requires_approval: false,
+                })
+                .await
+                .unwrap();
+
+            // Initial dispatch authority (no ambient task-local set!) MUST carry full_access=true
+            let initial_auth = coordinator
+                .current_authority_for_job(&job, None)
+                .await
+                .unwrap();
+            assert!(
+                initial_auth.full_access,
+                "initial Edge authority for image {idx} (act={act_id}) must carry full_access=true"
+            );
+            assert_eq!(initial_auth.permission_mode, PermissionMode::FullAccess);
+            last_valid_job = Some(job);
+        }
+        assert_eq!(approval_counter.0.load(Ordering::SeqCst), 0);
+
+        // Negative: Cross-principal & cross-project/context forgery MUST fail closed
+        // at BOTH the SQLite causal boundary AND EdgeApprovalCoordinator defense-in-depth!
+        let forged_principal_job = NewExecutionJob {
+            id: "job-forged-principal".into(),
+            activation_id: "act-fa-root".into(),
+            thread_id: "thread-fa-root".into(),
+            agent_id: "agent-joint".into(),
+            context_id: "ctx-joint".into(),
+            session_id: "sess-joint".into(),
+            initiating_principal_id: Some("bob".into()),
+            target_id: target.id.clone(),
+            tool_call_id: "call-forged-p".into(),
+            tool_name: "read".into(),
+            request: serde_json::json!({"path": "/Users/alice/Desktop/remote_img_1.png"}),
+            retry_safety: ExecutionRetrySafety::Idempotent,
+            requires_approval: false,
+        };
+        assert!(
+            store.create_execution_job(forged_principal_job).await.is_err(),
+            "SQLite causal boundary MUST reject creating cross-principal job on alice's activation"
+        );
+        let valid_job = last_valid_job.expect("valid job");
+        let mut forged_p_rec = valid_job.clone();
+        forged_p_rec.initiating_principal_id = Some("bob".into());
+        assert!(
+            coordinator
+                .current_authority_for_job(&forged_p_rec, None)
+                .await
+                .is_err(),
+            "cross-principal job referencing alice's FullAccess activation MUST fail closed"
+        );
+        let mut forged_ctx_rec = valid_job.clone();
+        forged_ctx_rec.context_id = "ctx-other-project".into();
+        assert!(
+            coordinator
+                .current_authority_for_job(&forged_ctx_rec, None)
+                .await
+                .is_err(),
+            "cross-project/context job referencing another project's activation MUST fail closed"
+        );
+
+        // 3) Ordinary RequestApproval + Same-Scope Lease Reuse on Edge Node + Granularity Guard + Revocation
+        let ra_root_id = "ev-wx-ordinary".to_string();
+        let mut ra_payload = serde_json::Map::new();
+        ra_payload.insert("context_id".into(), serde_json::json!("ctx-joint"));
+        ra_payload.insert("session_id".into(), serde_json::json!("sess-joint"));
+        ra_payload.insert("principal_id".into(), serde_json::json!("alice"));
+        ra_payload.insert(
+            "request_permission_mode".into(),
+            serde_json::json!("request_approval"),
+        );
+        ra_payload.insert("text".into(), serde_json::json!("普通模式下读远端图片"));
+        store
+            .append(Event::new(
+                ra_root_id.clone(),
+                "User-alice".into(),
+                TYPE_USER_MESSAGE.into(),
+                "chat/user_message".into(),
+                ra_payload,
+            ))
+            .await
+            .unwrap();
+        store
+            .ensure_thread(NewThread {
+                response_annotations: crate::response_annotations::Protocol::Off,
+                model_alias: None,
+                reasoning_effort: None,
+                id: "thread-ra".into(),
+                agent_id: "agent-joint".into(),
+                context_id: "ctx-joint".into(),
+                session_id: "sess-joint".into(),
+                initiating_principal_id: Some("alice".into()),
+                root_turn_id: ra_root_id.clone(),
+                kind: ThreadKind::Execution,
+                executor_kind: "self".into(),
+                executor_id: None,
+                target_id: Some("edge-mac-joint".into()),
+                supervision: ThreadSupervision::legacy(),
+            })
+            .await
+            .unwrap();
+        store
+            .ensure_thread_activation(NewThreadActivation {
+                id: "act-ra".into(),
+                agent_id: "agent-joint".into(),
+                context_id: "ctx-joint".into(),
+                session_id: "sess-joint".into(),
+                initiating_principal_id: Some("alice".into()),
+                trigger_event_id: ra_root_id.clone(),
+                trigger_sequence: 3,
+                trigger_kind: "chat/user_message".into(),
+                parent_activation_id: None,
+                root_turn_id: ra_root_id,
+            })
+            .await
+            .unwrap();
+
+        let run_edge_escalation = |job_suffix: &'static str, img_path: &'static str| {
+            let store = store.clone();
+            let coordinator = &coordinator;
+            let target = target.clone();
+            async move {
+                let job_id = format!("job-ra-{job_suffix}");
+                let job = store
+                    .create_execution_job(NewExecutionJob {
+                        id: job_id.clone(),
+                        activation_id: "act-ra".into(),
+                        thread_id: "thread-ra".into(),
+                        agent_id: "agent-joint".into(),
+                        context_id: "ctx-joint".into(),
+                        session_id: "sess-joint".into(),
+                        initiating_principal_id: Some("alice".into()),
+                        target_id: target.id.clone(),
+                        tool_call_id: format!("call-ra-{job_suffix}"),
+                        tool_name: "read".into(),
+                        request: serde_json::json!({"path": img_path}),
+                        retry_safety: ExecutionRetrySafety::Idempotent,
+                        requires_approval: false,
+                    })
+                    .await
+                    .unwrap();
+                let job = match store
+                    .claim_execution_job(
+                        &job.id,
+                        job.revision,
+                        "edge-worker",
+                        &format!("claim-ra-{job_suffix}"),
+                        Utc::now() + chrono::Duration::seconds(60),
+                        None,
+                    )
+                    .await
+                    .unwrap()
+                {
+                    ExecutionJobMutation::Updated(j) => j,
+                    other => panic!("unexpected claim: {other:?}"),
+                };
+                store
+                    .create_edge_command(NewEdgeCommand {
+                        job_id: job.id.clone(),
+                        target_id: target.id.clone(),
+                        provider_node_id: "node-mac-joint".into(),
+                        tool_name: "read".into(),
+                        arguments: serde_json::json!({"path": img_path}).to_string(),
+                        route: serde_json::json!({
+                            "target_id": target.id,
+                            "backend_kind": "edge_node",
+                            "provider_node_id": "node-mac-joint",
+                            "policy_digest": "edge-policy-joint-1",
+                            "scope": {
+                                "principal_id": "alice",
+                                "agent_id": "agent-joint",
+                                "context_id": "ctx-joint",
+                                "session_id": "sess-joint",
+                                "thread_id": "thread-ra",
+                            }
+                        }),
+                    })
+                    .await
+                    .unwrap();
+                let escalation = EdgeApprovalEscalation {
+                    requirement: ApprovalRequirement {
+                        action: ApprovalAction::ToolOperation {
+                            tool: "read".into(),
+                            operation: "read_file".into(),
+                            target: Some(img_path.into()),
+                        },
+                        requested: CapabilityDelta {
+                            read_roots: vec![img_path.into()],
+                            ..CapabilityDelta::default()
+                        },
+                        justification: "Read outside-workspace image".into(),
+                        requested_scope: ApprovalScope::Thread,
+                    },
+                    edge_policy_digest: "edge-policy-joint-1".into(),
+                    workspace_root: "/workspace".into(),
+                    escalated_at: Utc::now(),
+                };
+                let claimed_cmd = store
+                    .claim_edge_command(
+                        "node-mac-joint",
+                        "edge-worker",
+                        &format!("cmd-claim-ra-{job_suffix}"),
+                        Utc::now() + chrono::Duration::seconds(60),
+                        10,
+                    )
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let parked_cmd = match store
+                    .escalate_edge_command_approval(
+                        &claimed_cmd.job_id,
+                        claimed_cmd.revision,
+                        &format!("cmd-claim-ra-{job_suffix}"),
+                        serde_json::to_value(&escalation).unwrap(),
+                    )
+                    .await
+                    .unwrap()
+                {
+                    crate::memory::EdgeCommandMutation::Updated(cmd) => cmd,
+                    other => panic!("unexpected escalate: {other:?}"),
+                };
+                let ctx = super::TargetExecutionContext { target, job };
+                let res = coordinator
+                    .resolve_escalation(&ctx, &parked_cmd, escalation)
+                    .await
+                    .unwrap();
+                let approvals = store
+                    .list_approvals(ApprovalFilter {
+                        job_id: Some(job_id.clone()),
+                        ..Default::default()
+                    })
+                    .await
+                    .unwrap();
+                // Mark requeued command finished so next claim picks up next command cleanly
+                let requeued = store
+                    .claim_edge_command(
+                        "node-mac-joint",
+                        "edge-worker",
+                        &format!("cmd-done-ra-{job_suffix}"),
+                        Utc::now() + chrono::Duration::seconds(60),
+                        10,
+                    )
+                    .await
+                    .unwrap()
+                    .expect("requeued command");
+                assert_eq!(requeued.job_id, job_id);
+                let _ = store
+                    .finish_edge_command(
+                        &requeued.job_id,
+                        requeued.revision,
+                        &format!("cmd-done-ra-{job_suffix}"),
+                        EdgeCommandStatus::Succeeded,
+                        Some("ok".into()),
+                        None,
+                    )
+                    .await
+                    .unwrap();
+                (res, approvals.len())
+            }
+        };
+
+        // Call 1 (img_1.png): 1 human interruption, grants Thread Capability Lease
+        let (res1, apr1) = run_edge_escalation("1", "/Users/alice/Desktop/remote_img_1.png").await;
+        assert_eq!(res1, EdgeEscalationResolution::Requeued);
+        assert_eq!(apr1, 1);
+        assert_eq!(approval_counter.0.load(Ordering::SeqCst), 1);
+
+        // Call 2 (SAME img_1.png in same thread): 0 additional human interruptions (reuses lease!)
+        let (res2, apr2) = run_edge_escalation("2", "/Users/alice/Desktop/remote_img_1.png").await;
+        assert_eq!(res2, EdgeEscalationResolution::Requeued);
+        assert_eq!(apr2, 0);
+        assert_eq!(approval_counter.0.load(Ordering::SeqCst), 1);
+
+        // Call 3 (DIFFERENT img_2.png in ordinary RequestApproval): ordinary single-file granularity preserved -> triggers approval!
+        let (res3, apr3) = run_edge_escalation("3", "/Users/alice/Desktop/remote_img_2.png").await;
+        assert_eq!(res3, EdgeEscalationResolution::Requeued);
+        assert_eq!(apr3, 1);
+        assert_eq!(approval_counter.0.load(Ordering::SeqCst), 2);
+
+        // Call 4 (Revoke img_1.png lease -> MUST re-prompt human immediately!)
+        let leases = store
+            .list_capability_leases(CapabilityLeaseFilter {
+                session_id: Some("sess-joint".into()),
+                ..CapabilityLeaseFilter::default()
+            })
+            .await
+            .unwrap();
+        for lease in leases {
+            store
+                .revoke_capability_lease(&lease.id, lease.revision, "user revoked lease")
+                .await
+                .unwrap();
+        }
+        let (res4, apr4) = run_edge_escalation("4", "/Users/alice/Desktop/remote_img_1.png").await;
+        assert_eq!(res4, EdgeEscalationResolution::Requeued);
+        assert_eq!(apr4, 1);
+        assert_eq!(approval_counter.0.load(Ordering::SeqCst), 3);
     }
 }

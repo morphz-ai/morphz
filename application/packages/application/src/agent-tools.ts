@@ -741,6 +741,8 @@ export type ToolScope = {
   platformSource?: "input" | "task-run";
   /** True when the invocation originates from an external collaborator principal. */
   collaborator?: boolean;
+  /** Lazy Host-verified check for whether the active foreground input can deliver WeChat attachments. */
+  checkChannelOutbound?: () => Promise<boolean>;
   /** Host-verified parent project Context for the Reader-only path. */
   delegatedReaderContextId?: string;
   // Set by the Host's verified Runtime route, never accepted from tool arguments.
@@ -1381,7 +1383,13 @@ export class AgentTools {
     const isCollaborator = Boolean(
       scope.collaborator || scope.access.principalId.startsWith("collab_"),
     );
-    const available = (op: OperationSummary) =>
+    let channelOutboundChecked: Promise<boolean> | undefined;
+    const channelOutboundAllowed = () => {
+      if (!scope.checkChannelOutbound) return Promise.resolve(true);
+      channelOutboundChecked ??= scope.checkChannelOutbound().catch(() => false);
+      return channelOutboundChecked;
+    };
+    const staticAvailable = (op: OperationSummary) =>
       platformOperationIds.has(op.id) &&
       permittedSource(scope, op) &&
       (op.id !== "conversations.search" ||
@@ -1427,16 +1435,17 @@ export class AgentTools {
         op.id === "connection.status" ||
         op.domain === "bookmarks" ||
         !!this.options.platformAgent);
-    const requireVisible = (id: string) => {
+    const requireStaticVisible = (id: string) => {
       const op = hostOperations.find(id);
-      if (!op || !available(op))
+      if (!op || !staticAvailable(op))
         throw new DomainError("forbidden", "本次执行不可使用此操作。");
+      return op;
     };
     if (args.action === "reader" && args.reader)
-      requireVisible("reader." + args.reader.action);
-    if(args.action==="routines" && args.routines)requireVisible("routines."+args.routines.action);
+      requireStaticVisible("reader." + args.reader.action);
+    if(args.action==="routines" && args.routines) requireStaticVisible("routines."+args.routines.action);
     if (args.action === "work-task" && args.workTask)
-      requireVisible("work-tasks." + args.workTask.action);
+      requireStaticVisible("work-tasks." + args.workTask.action);
     if (args.action === "operations") {
       const request = args.operations;
       if (!request) throw new DomainError("invalid", "需要 operations 请求。");
@@ -1445,168 +1454,190 @@ export class AgentTools {
           throw new DomainError("forbidden", "本次执行不可查询此工具。");
         return directInputSchema(request.field, request.variant);
       }
-      if (request.action !== "list") requireVisible(request.operationId);
-      if (request.action === "invoke") {
-        // New domain operations use existing discovery, not a model-tool
-        // schema change. Their typed request still takes the common authority
-        // and fixed-workflow gates in PlatformAgentTools.call.
-        if (request.operationId === "reader.import") {
-          return this.options.platformAgent!.call(envelope.invocation, scope, {
-            action: "reader-import",
-            readerImport: readerImportSchema.parse(request.parameters),
-          });
-        }
-        if (request.operationId === "channels.attach-reply") {
-          return this.options.platformAgent!.call(envelope.invocation, scope, {
-            action: "channel-attach-reply",
-            channelAttachReply: channelAttachReplyRequestSchema.parse(
-              request.parameters,
-            ),
-          });
-        }
-        if (request.operationId === "content.archive") {
-          const parsed = contentArchiveOpSchema.parse(request.parameters);
-          return this.options.platformAgent!.call(envelope.invocation, scope, {
-            action: "content-archive",
-            contentId: parsed.contentId,
-            expectedRevision: parsed.revision,
-          });
-        }
-        if (request.operationId === "content.unarchive") {
-          const parsed = contentArchiveOpSchema.parse(request.parameters);
-          return this.options.platformAgent!.call(envelope.invocation, scope, {
-            action: "content-unarchive",
-            contentId: parsed.contentId,
-            expectedRevision: parsed.revision,
-          });
-        }
-        if (request.operationId === "content.pin") {
-          const parsed = contentPinOpSchema.parse(request.parameters);
-          return this.options.platformAgent!.call(envelope.invocation, scope, {
-            action: "content-pin",
-            contentId: parsed.contentId,
-            expectedRevision: parsed.revision,
-            pinned: parsed.pinned,
-          });
-        }
-        if (request.operationId === "content.star") {
-          const parsed = contentStarOpSchema.parse(request.parameters);
-          return this.options.platformAgent!.call(envelope.invocation, scope, {
-            action: "content-star",
-            contentId: parsed.contentId,
-            expectedRevision: parsed.revision,
-            starred: parsed.starred,
-          });
-        }
-        if (request.operationId === "content.tags.list") {
-          const parsed = contentTagsListOpSchema.parse(request.parameters ?? {});
-          return this.options.platformAgent!.call(envelope.invocation, scope, {
-            action: "content-tags-list",
-            ...parsed,
-          });
-        }
-        if (request.operationId === "content.tags.update") {
-          const parsed = contentTagsUpdateOpSchema.parse(request.parameters);
-          return this.options.platformAgent!.call(envelope.invocation, scope, {
-            action: "content-tags-update",
-            contentId: parsed.contentId,
-            expectedRevision: parsed.revision,
-            tags: parsed.tags,
-          });
-        }
-        if (request.operationId === "content.storage-candidates") {
-          const parsed = contentStorageCandidatesOpSchema.parse(
-            request.parameters ?? {},
-          );
-          return this.options.platformAgent!.call(envelope.invocation, scope, {
-            action: "content-storage-candidates",
-            ...parsed,
-          });
-        }
-        if (request.operationId === "content.update-relation") {
-          const parsed = contentUpdateRelationOpSchema.parse(
-            request.parameters,
-          );
-          return this.options.platformAgent!.call(envelope.invocation, scope, {
-            action: "content-update-relation",
-            relationId: parsed.relationId,
-            ...(parsed.relation !== undefined
-              ? { relation: parsed.relation }
-              : {}),
-            ...(parsed.reason !== undefined ? { reason: parsed.reason } : {}),
-          });
-        }
-        if (request.operationId === "content.unlink") {
-          const parsed = contentUnlinkOpSchema.parse(request.parameters);
-          return this.options.platformAgent!.call(envelope.invocation, scope, {
-            action: "content-unlink",
-            relationId: parsed.relationId,
-          });
-        }
-        if (request.operationId === "content.graph") {
-          const parsed = contentGraphOpSchema.parse(request.parameters ?? {});
-          return this.options.platformAgent!.call(envelope.invocation, scope, {
-            action: "content-graph",
-            ...parsed,
-          });
-        }
-        const invoked = {
-          ...envelope,
-          arguments: invokedRequestSchema.parse(
-            hostOperations.invoke(
-              request.operationId,
-              platformOperationParameters[request.operationId]?.parse(
+      if (request.action !== "list") {
+        const op = requireStaticVisible(request.operationId);
+        const runNonList = () => {
+          if (request.action === "invoke") {
+            // New domain operations use existing discovery, not a model-tool
+            // schema change. Their typed request still takes the common authority
+            // and fixed-workflow gates in PlatformAgentTools.call.
+            if (request.operationId === "reader.import") {
+              return this.options.platformAgent!.call(envelope.invocation, scope, {
+                action: "reader-import",
+                readerImport: readerImportSchema.parse(request.parameters),
+              });
+            }
+            if (request.operationId === "channels.attach-reply") {
+              return this.options.platformAgent!.call(envelope.invocation, scope, {
+                action: "channel-attach-reply",
+                channelAttachReply: channelAttachReplyRequestSchema.parse(
+                  request.parameters,
+                ),
+              });
+            }
+            if (request.operationId === "content.archive") {
+              const parsed = contentArchiveOpSchema.parse(request.parameters);
+              return this.options.platformAgent!.call(envelope.invocation, scope, {
+                action: "content-archive",
+                contentId: parsed.contentId,
+                expectedRevision: parsed.revision,
+              });
+            }
+            if (request.operationId === "content.unarchive") {
+              const parsed = contentArchiveOpSchema.parse(request.parameters);
+              return this.options.platformAgent!.call(envelope.invocation, scope, {
+                action: "content-unarchive",
+                contentId: parsed.contentId,
+                expectedRevision: parsed.revision,
+              });
+            }
+            if (request.operationId === "content.pin") {
+              const parsed = contentPinOpSchema.parse(request.parameters);
+              return this.options.platformAgent!.call(envelope.invocation, scope, {
+                action: "content-pin",
+                contentId: parsed.contentId,
+                expectedRevision: parsed.revision,
+                pinned: parsed.pinned,
+              });
+            }
+            if (request.operationId === "content.star") {
+              const parsed = contentStarOpSchema.parse(request.parameters);
+              return this.options.platformAgent!.call(envelope.invocation, scope, {
+                action: "content-star",
+                contentId: parsed.contentId,
+                expectedRevision: parsed.revision,
+                starred: parsed.starred,
+              });
+            }
+            if (request.operationId === "content.tags.list") {
+              const parsed = contentTagsListOpSchema.parse(request.parameters ?? {});
+              return this.options.platformAgent!.call(envelope.invocation, scope, {
+                action: "content-tags-list",
+                ...parsed,
+              });
+            }
+            if (request.operationId === "content.tags.update") {
+              const parsed = contentTagsUpdateOpSchema.parse(request.parameters);
+              return this.options.platformAgent!.call(envelope.invocation, scope, {
+                action: "content-tags-update",
+                contentId: parsed.contentId,
+                expectedRevision: parsed.revision,
+                tags: parsed.tags,
+              });
+            }
+            if (request.operationId === "content.storage-candidates") {
+              const parsed = contentStorageCandidatesOpSchema.parse(
+                request.parameters ?? {},
+              );
+              return this.options.platformAgent!.call(envelope.invocation, scope, {
+                action: "content-storage-candidates",
+                ...parsed,
+              });
+            }
+            if (request.operationId === "content.update-relation") {
+              const parsed = contentUpdateRelationOpSchema.parse(
                 request.parameters,
-              ) ?? request.parameters,
-            ),
-          ),
+              );
+              return this.options.platformAgent!.call(envelope.invocation, scope, {
+                action: "content-update-relation",
+                relationId: parsed.relationId,
+                ...(parsed.relation !== undefined
+                  ? { relation: parsed.relation }
+                  : {}),
+                ...(parsed.reason !== undefined ? { reason: parsed.reason } : {}),
+              });
+            }
+            if (request.operationId === "content.unlink") {
+              const parsed = contentUnlinkOpSchema.parse(request.parameters);
+              return this.options.platformAgent!.call(envelope.invocation, scope, {
+                action: "content-unlink",
+                relationId: parsed.relationId,
+              });
+            }
+            if (request.operationId === "content.graph") {
+              const parsed = contentGraphOpSchema.parse(request.parameters ?? {});
+              return this.options.platformAgent!.call(envelope.invocation, scope, {
+                action: "content-graph",
+                ...parsed,
+              });
+            }
+            const invoked = {
+              ...envelope,
+              arguments: invokedRequestSchema.parse(
+                hostOperations.invoke(
+                  request.operationId,
+                  platformOperationParameters[request.operationId]?.parse(
+                    request.parameters,
+                  ) ?? request.parameters,
+                ),
+              ),
+            };
+            return invoked.arguments.action === "bookmarks"
+              ? this.callBookmarks(invoked)
+              : this.callScoped(invoked, scope);
+          }
+          return { ok: true, operation: detail(request.operationId) };
         };
-        return invoked.arguments.action === "bookmarks"
-          ? this.callBookmarks(invoked)
-          : this.callScoped(invoked, scope);
+        if (op.domain === "channels" && scope.checkChannelOutbound) {
+          return channelOutboundAllowed().then((ok) => {
+            if (!ok)
+              throw new DomainError("forbidden", "本次执行不可使用此操作。");
+            return runNonList();
+          });
+        }
+        return runNonList();
       }
-      if (request.action === "describe")
-        return { ok: true, operation: detail(request.operationId) };
       const query = request.query.trim().toLowerCase();
-      // Count matching public summaries for the existing offset protocol.
-      // Materialize only the requested page and, if unique, one detail.
-      const operations = [];
-      let total = 0,
-        remaining = 32 * 1024;
-      for (const op of directoryCandidates(request.domain, query)) {
-        if (!available(op)) continue;
-        total++;
-        if (
-          total <= request.offset ||
-          operations.length >= request.limit ||
-          remaining <= 0
-        )
-          continue;
-        const item = {
-          ...op,
-          required: hostOperations.required(
-            op.id,
-            platformOperationParameters[op.id],
-          ),
+      const candidates = [...directoryCandidates(request.domain, query)];
+      const buildList = (allowChannels: boolean) => {
+        // Count matching public summaries for the existing offset protocol.
+        // Materialize only the requested page and, if unique, one detail.
+        const operations = [];
+        let total = 0,
+          remaining = 32 * 1024;
+        for (const op of candidates) {
+          if (!staticAvailable(op)) continue;
+          if (op.domain === "channels" && !allowChannels) continue;
+          total++;
+          if (
+            total <= request.offset ||
+            operations.length >= request.limit ||
+            remaining <= 0
+          )
+            continue;
+          const item = {
+            ...op,
+            required: hostOperations.required(
+              op.id,
+              platformOperationParameters[op.id],
+            ),
+          };
+          remaining -= Buffer.byteLength(JSON.stringify(item)) + 1;
+          if (remaining < 0) continue;
+          operations.push(item);
+        }
+        const only = (request.domain || query) && total === 1 && operations[0];
+        const next = request.offset + operations.length;
+        const operation = only ? detail(only.id) : undefined;
+        return {
+          ok: true,
+          total,
+          hasMore: next < total,
+          ...(next < total ? { nextOffset: next } : {}),
+          operations,
+          ...(operation && Buffer.byteLength(JSON.stringify(operation)) <= 8192
+            ? { operation }
+            : {}),
+          note: "参数已知时直接 invoke，需要详情时用 describe。实际执行会重新核验权限。",
         };
-        remaining -= Buffer.byteLength(JSON.stringify(item)) + 1;
-        if (remaining < 0) continue;
-        operations.push(item);
-      }
-      const only = (request.domain || query) && total === 1 && operations[0];
-      const next = request.offset + operations.length;
-      const operation = only ? detail(only.id) : undefined;
-      return {
-        ok: true,
-        total,
-        hasMore: next < total,
-        ...(next < total ? { nextOffset: next } : {}),
-        operations,
-        ...(operation && Buffer.byteLength(JSON.stringify(operation)) <= 8192
-          ? { operation }
-          : {}),
-        note: "参数已知时直接 invoke，需要详情时用 describe。实际执行会重新核验权限。",
       };
+      if (
+        scope.checkChannelOutbound &&
+        candidates.some((op) => op.domain === "channels" && staticAvailable(op))
+      ) {
+        return channelOutboundAllowed().then((ok) => buildList(ok));
+      }
+      return buildList(true);
     }
     if (envelope.arguments.action === "read-input") {
       if (scope.platformSource === "task-run")

@@ -70,9 +70,9 @@ impl EdgeNodeBackend {
     }
 }
 
-fn attach_edge_execution_authority(
+async fn attach_edge_execution_authority(
     coordinator: Option<&Arc<EdgeApprovalCoordinator>>,
-    session_id: &str,
+    job: &ExecutionJobRecord,
     route: &mut serde_json::Value,
 ) -> Result<(), TargetExecutionError> {
     let Some(coordinator) = coordinator else {
@@ -82,7 +82,7 @@ fn attach_edge_execution_authority(
         .try_with(Clone::clone)
         .ok()
         .flatten();
-    let authority = coordinator.current_authority(session_id, grant);
+    let authority = coordinator.current_authority_for_job(job, grant).await?;
     if let Some(map) = route.as_object_mut() {
         map.insert(
             EDGE_EXECUTION_AUTHORITY_KEY.to_string(),
@@ -149,19 +149,12 @@ impl ExecutionTargetBackend for EdgeNodeBackend {
             )
         })?;
         let mut route = edge_command_route_from_job(&context.job)?;
-        if let Some(coordinator) = &self.approval_coordinator {
-            let grant = crate::permission::CURRENT_DURABLE_APPROVAL
-                .try_with(Clone::clone)
-                .ok()
-                .flatten();
-            let authority = coordinator.current_authority(&context.job.session_id, grant);
-            if let Some(map) = route.as_object_mut() {
-                map.insert(
-                    EDGE_EXECUTION_AUTHORITY_KEY.to_string(),
-                    serde_json::to_value(authority)?,
-                );
-            }
-        }
+        attach_edge_execution_authority(
+            self.approval_coordinator.as_ref(),
+            &context.job,
+            &mut route,
+        )
+        .await?;
         self.store
             .create_edge_command(NewEdgeCommand {
                 job_id: context.job.id.clone(),
@@ -282,11 +275,8 @@ impl ArtifactTransferExecutionBackend for EdgeNodeBackend {
             .as_deref()
             .ok_or("Edge Artifact Route is missing provider_node_id")?;
         let mut route = edge_artifact_transfer_route_from_job(job, routes)?;
-        attach_edge_execution_authority(
-            self.approval_coordinator.as_ref(),
-            &job.session_id,
-            &mut route,
-        )?;
+        attach_edge_execution_authority(self.approval_coordinator.as_ref(), job, &mut route)
+            .await?;
         self.store
             .create_edge_command(NewEdgeCommand {
                 job_id: job.id.clone(),
@@ -428,11 +418,8 @@ impl ArtifactTransferExecutionBackend for EdgeProxyArtifactTransferBackend {
             .clone()
             .ok_or("Edge-proxy Artifact Route is missing provider_node_id")?;
         let mut route = edge_artifact_transfer_route_from_job(job, routes)?;
-        attach_edge_execution_authority(
-            self.approval_coordinator.as_ref(),
-            &job.session_id,
-            &mut route,
-        )?;
+        attach_edge_execution_authority(self.approval_coordinator.as_ref(), job, &mut route)
+            .await?;
         self.store
             .create_edge_command(NewEdgeCommand {
                 job_id: job.id.clone(),
@@ -855,11 +842,8 @@ impl ArtifactTransferExecutionBackend for RuntimeEdgeArtifactTransferBackend {
         };
         let mut route = edge_artifact_transfer_route_from_job(job, routes)?;
         attach_edge_artifact_data_channel(&mut route, &channel)?;
-        attach_edge_execution_authority(
-            self.approval_coordinator.as_ref(),
-            &job.session_id,
-            &mut route,
-        )?;
+        attach_edge_execution_authority(self.approval_coordinator.as_ref(), job, &mut route)
+            .await?;
         self.store
             .create_edge_command(NewEdgeCommand {
                 job_id: job.id.clone(),
@@ -1119,9 +1103,10 @@ impl EdgeRelayArtifactTransferBackend {
         attach_edge_artifact_data_channel(&mut command_route, &channel)?;
         attach_edge_execution_authority(
             self.approval_coordinator.as_ref(),
-            &leg_job.session_id,
+            leg_job,
             &mut command_route,
-        )?;
+        )
+        .await?;
         self.edges
             .create_edge_command(NewEdgeCommand {
                 job_id: leg_job.id.clone(),

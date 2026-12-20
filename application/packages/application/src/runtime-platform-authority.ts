@@ -63,6 +63,54 @@ const storedReaderInput = z.object({
   }),
 });
 
+function verifiedInputConversation(
+  source: Extract<
+    Awaited<ReturnType<typeof resolveRuntimeInvocationEvidence>>,
+    { kind: "input" }
+  >,
+  identity: RuntimePlatformIdentity,
+):
+  | {
+      conversationId: string;
+      channelOrigin?: { channel: string; accountId: string };
+    }
+  | undefined {
+  if (source.delegatedOriginContextId || identity.collaborator) return;
+  const parsed = storedReaderInput.safeParse(
+    source.inputEvent.payload.session_io,
+  );
+  if (!parsed.success) return;
+  const { client_metadata, message } = parsed.data.request;
+  const metadata = client_metadata.value.source.value;
+  if (
+    metadata.projectId.value !== source.projectId ||
+    metadata.author.value.principalId.value !== identity.principalId ||
+    metadata.author.value.actantId.value !== identity.humanActantId
+  )
+    return;
+  const origin = metadata.channelOrigin?.value;
+  const visible = message.content.value.value.channel_origin?.value;
+  const channelFormat = message.format.version === channelInputFormat.version;
+  if (!origin) {
+    if (visible || channelFormat || source.inputId.startsWith("chin_")) return;
+    return { conversationId: metadata.conversationId.value };
+  }
+  if (
+    (channelFormat && !visible) ||
+    (visible &&
+      (visible.channel.value !== origin.channel.value ||
+        visible.account_id.value !== origin.accountId.value))
+  )
+    return;
+  return {
+    conversationId: metadata.conversationId.value,
+    channelOrigin: {
+      channel: origin.channel.value,
+      accountId: origin.accountId.value,
+    },
+  };
+}
+
 // This only narrows an already verified input. A channel hint cannot grant
 // access: Platform also needs the exact inbound receipt and live owner binding.
 function readerInput(
@@ -200,6 +248,8 @@ export class RuntimePlatformAuthority {
         kind: "input" | "task-run";
         projectId: string;
         inputId: string | null;
+        conversationId?: string;
+        channelOrigin?: { channel: string; accountId: string };
         delegatedOriginContextId?: string;
       },
       identity: RuntimePlatformIdentity,
@@ -252,6 +302,10 @@ export class RuntimePlatformAuthority {
       identity,
       expiresAt: this.now() + 60_000,
     });
+    const verifiedConversation =
+      source.kind === "input"
+        ? verifiedInputConversation(source, identity)
+        : undefined;
     try {
       const actor = { credential };
       const check = this.options.authorizeInputAction;
@@ -267,6 +321,14 @@ export class RuntimePlatformAuthority {
             issuedSource.kind === "input"
               ? issuedSource.inputId
               : issuedSource.admission.sourceInputId,
+          ...(verifiedConversation
+            ? {
+                conversationId: verifiedConversation.conversationId,
+                ...(verifiedConversation.channelOrigin
+                  ? { channelOrigin: verifiedConversation.channelOrigin }
+                  : {}),
+              }
+            : {}),
           ...(source.kind === "input" && source.delegatedOriginContextId
             ? { delegatedOriginContextId: source.delegatedOriginContextId }
             : {}),
