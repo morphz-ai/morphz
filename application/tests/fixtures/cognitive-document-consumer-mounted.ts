@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import {
   chromium,
@@ -181,7 +182,7 @@ export async function openDocumentConsumerFixture() {
                       "__PROTOCOL__",
                       JSON.stringify(cognitiveDocumentBootstrapProtocol),
                     ),
-                  resolveDir: new URL("../../", import.meta.url).pathname,
+                  resolveDir: fileURLToPath(new URL("../../", import.meta.url)),
                   loader: "ts",
                 },
                 bundle: true,

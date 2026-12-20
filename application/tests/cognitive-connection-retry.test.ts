@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, webcrypto } from "node:crypto";
 import { createContext, runInContext } from "node:vm";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { buildSync } from "esbuild";
 import type {
@@ -37,7 +38,7 @@ const code = buildSync({
   stdin: {
     contents: `export { prepareCognitiveConnection, findCognitiveConnectionRetry } from "./apps/web/src/data/cognitive-connection-retry.ts";
   export { draftOwner, storageScope } from "./apps/web/src/local-preferences.ts";`,
-    resolveDir: new URL("../", import.meta.url).pathname,
+    resolveDir: fileURLToPath(new URL("../", import.meta.url)),
     loader: "ts",
   },
   bundle: true,
