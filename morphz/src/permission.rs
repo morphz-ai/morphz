@@ -2040,9 +2040,11 @@ mod tests {
         let outside = root.path().join("outside");
         std::fs::create_dir_all(&outside).unwrap();
 
-        let mut config = PermissionConfig::default();
-        config.workspace_root = workspace.to_string_lossy().into_owned();
-        config.protected_paths.push("secrets/*".to_string());
+        let config = PermissionConfig {
+            workspace_root: workspace.to_string_lossy().into_owned(),
+            protected_paths: vec!["secrets/*".to_string()],
+            ..Default::default()
+        };
         let mut profile = PermissionProfile::from_config(&config).unwrap();
         profile.workspace_boundary = true;
 
