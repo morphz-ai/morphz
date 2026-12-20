@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -223,4 +224,43 @@ test("WorkspaceCodeService enforces directory boundaries, pagination, SHA-256 CA
   const plainWt = await service.listWorktrees(plainGrant);
   assert.equal(plainWt.isGitRepo, false);
   assert.deepEqual(plainWt.worktrees, []);
+});
+
+test("restoreSnapshot preserves regular files larger than MAX_SNAPSHOT_FILE_BYTES", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "morphz-code-large-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const repoDir = join(root, "repo");
+  mkdirSync(repoDir, { recursive: true });
+  execFileSync("git", ["init", "-b", "main"], { cwd: repoDir });
+  execFileSync("git", ["config", "user.email", "test@morphz.local"], { cwd: repoDir });
+  execFileSync("git", ["config", "user.name", "Morphz Test"], { cwd: repoDir });
+  writeFileSync(join(repoDir, "small.txt"), "v1\n", "utf8");
+  execFileSync("git", ["add", "."], { cwd: repoDir });
+  execFileSync("git", ["commit", "-m", "initial"], { cwd: repoDir });
+
+  // Create a regular file exceeding the 5 MiB shadow-snapshot limit.
+  const largePath = join(repoDir, "large-asset.bin");
+  const largeBytes = Buffer.alloc(5 * 1024 * 1024 + 1024, 0x42);
+  writeFileSync(largePath, largeBytes);
+
+  const service = new WorkspaceCodeService();
+  const snap = await service.captureShadowSnapshot(repoDir, "refs/morphz/checkpoints/pre-large");
+  assert.equal(snap.isGitRepo, true);
+
+  writeFileSync(join(repoDir, "small.txt"), "v2\n", "utf8");
+  writeFileSync(join(repoDir, "temp-small.txt"), "delete-me\n", "utf8");
+
+  await service.restoreSnapshot(
+    repoDir,
+    "refs/morphz/checkpoints/pre-large",
+    "refs/morphz/rewind-backups/backup-large",
+  );
+
+  assert.equal(readFileSync(join(repoDir, "small.txt"), "utf8"), "v1\n");
+  assert.equal(existsSync(join(repoDir, "temp-small.txt")), false);
+  assert.equal(
+    existsSync(largePath),
+    true,
+    "restoreSnapshot must not delete >5 MiB files skipped by captureShadowSnapshot",
+  );
 });

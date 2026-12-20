@@ -1485,7 +1485,11 @@ export class WorkspaceCodeService {
       try {
         const absPath = resolve(root, relPath);
         const st = lstatSync(absPath);
-        if (!st.isSymbolicLink() && st.isFile()) {
+        if (
+          !st.isSymbolicLink() &&
+          st.isFile() &&
+          st.size <= MAX_SNAPSHOT_FILE_BYTES
+        ) {
           unlinkSync(absPath);
         }
       } catch {
