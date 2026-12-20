@@ -540,7 +540,7 @@ test("shared invitation claim verifies channel_accounts owner and uses atomic pe
         displayName: "A的家人",
         relationshipLabel: "家人",
         deriveRuntimePrincipalId: (id) =>
-          deriveFamilyPrincipalId("11111111-2222-3333-4444-555555555555", id),
+          deriveSharedPrincipalId("11111111-2222-3333-4444-555555555555", id),
       });
       const invA = await store.createSharedInvitation(ownerA, {
         memberId: memberA.memberId,

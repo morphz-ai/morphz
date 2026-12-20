@@ -306,6 +306,7 @@ export async function openApplicationDomainsHost(
       resourcesPath?: string;
       externalEndpoint?: ChannelGatewayEndpoint;
       receiptTimeoutMs?: number;
+      retryDelaysMs?: readonly number[];
       readOwnerApproval?: (centerId: string, principalId: string) => Promise<unknown>;
     };
   } = {},
@@ -2164,6 +2165,7 @@ export async function openApplicationDomainsHost(
           runtime,
           supervisor: channelSupervisor,
           receiptTimeoutMs: options.channels?.receiptTimeoutMs,
+          retryDelaysMs: options.channels?.retryDelaysMs,
           ownerApproval: !identity && readOwnerApproval
             ? async (principalId) => {
                 const settings = sharedComposerPreferencesSchema.safeParse(

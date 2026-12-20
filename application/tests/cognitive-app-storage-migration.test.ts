@@ -14,7 +14,7 @@ import {
 } from "../packages/platform/src/store.js";
 import { platformSchemaSql } from "../packages/platform/src/schema.js";
 import { schemaHash } from "../packages/storage/src/sql.js";
-import { platformV13Sql as v13Sql } from "./fixtures/platform-schema-history.js";
+import { platformV13Sql as v13Sql, platformV28Sql } from "./fixtures/platform-schema-history.js";
 
 // The known hashes are historical identities, not recalculated expectations.
 const v10Hash =
@@ -353,11 +353,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
   test(`${backend} v27 → Routines: atomic rename, receipts, no replay or new schedule`, options, async () => {
     await isolated(backend, async (h) => {
       const { q } = h;
-      const v29Cols =
-        "  account_role TEXT NOT NULL DEFAULT 'owner' CHECK (account_role IN ('owner','shared_invitee')),\n  bound_member_id TEXT,\n";
-      const v28Sql = platformSchemaSql
-        .slice(0, platformSchemaSql.indexOf("-- BEGIN shared-agent-v29"))
-        .replace(v29Cols, "");
+      const v28Sql = platformV28Sql;
       await q.exec(v28Sql);
       await q.exec(
         "CREATE TABLE platform_schema_version (version BIGINT PRIMARY KEY CHECK(version>0),schema_sha256 TEXT NOT NULL)",
@@ -425,7 +421,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
     });
   });
   test(
-    `cognitive ${backend} fresh initialization is v29 and concurrent-safe`,
+    `cognitive ${backend} fresh initialization is v31 and concurrent-safe`,
     options,
     async () => {
       await isolated(backend, async (h) => {
@@ -435,7 +431,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
           "SELECT version,schema_sha256 FROM platform_schema_version",
         );
         assert.equal(rows.length, 1);
-        assert.equal(Number(rows[0]!.version), 29);
+        assert.equal(Number(rows[0]!.version), 31);
         assert.equal(rows[0]!.schema_sha256, schemaHash(platformSchemaSql));
         for (const table of cognitiveTables)
           assert.equal((await h.q.all(`SELECT * FROM ${table}`)).length, 0);
@@ -444,7 +440,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
   );
   for (const version of [9, 10] as const)
     test(
-      `cognitive ${backend} v${version} upgrades to v29 preserving exact originals and reopens`,
+      `cognitive ${backend} v${version} upgrades to v31 preserving exact originals and reopens`,
       options,
       async () => {
         await isolated(backend, async (h) => {
@@ -472,7 +468,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
             const rows = await h.q.all(
               "SELECT version,schema_sha256 FROM platform_schema_version",
             );
-            assert.equal(Number(rows[0]!.version), 29);
+            assert.equal(Number(rows[0]!.version), 31);
             assert.equal(rows[0]!.schema_sha256, schemaHash(platformSchemaSql));
             assert.deepEqual(
               await h.q.all("SELECT * FROM profile_avatar_versions"),
@@ -532,7 +528,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
               (await h.q.all("SELECT version FROM platform_schema_version"))[0]!
                 .version,
             ),
-            29,
+            31,
           );
         }
       }),
@@ -694,7 +690,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
           )[0]!.schema_sha256,
           hash,
         );
-        await h.q.all("UPDATE platform_schema_version SET version=29,schema_sha256=?", [
+        await h.q.all("UPDATE platform_schema_version SET version=31,schema_sha256=?", [
           schemaHash(platformSchemaSql),
         ]);
         await h.q.exec("DROP TABLE cognitive_app_view_bindings");
@@ -707,7 +703,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
             (await h.q.all("SELECT version FROM platform_schema_version"))[0]!
               .version,
           ),
-          29,
+          31,
         );
       });
     },

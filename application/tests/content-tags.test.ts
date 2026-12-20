@@ -66,7 +66,7 @@ function makeVerifier(tenantId = "t1"): PlatformAuthorityVerifier {
       }
       throw new PlatformStorageError("forbidden", `未知凭据: ${cred}`);
     },
-    async resolveActant(actantId: string) {
+    async resolveActant({ actantId }: { tenantId: string; actantId: string }) {
       if (actantId === "alice")
         return { principalId: "p-alice", kind: "human" as const };
       if (actantId === "bob")

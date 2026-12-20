@@ -1944,8 +1944,8 @@ test(
       );
       const nonWxConvId = spaces.deskId;
       const nonWxInputId = `in_non_wx_${randomUUID().slice(0, 8)}`;
-      await runtime.as(localAccess, () =>
-        runtime.enqueuePlatformInput({
+      await runtime!.as(localAccess, () =>
+        runtime!.enqueuePlatformInput({
           id: nonWxInputId,
           projectId: spaces.deskId,
           conversationId: nonWxConvId,
@@ -2088,8 +2088,8 @@ test(
         syncUiReplies: false,
       });
       const uiInputId = `in_wx_ui_${randomUUID().slice(0, 8)}`;
-      await runtime.as(localAccess, () =>
-        runtime.enqueuePlatformInput({
+      await runtime!.as(localAccess, () =>
+        runtime!.enqueuePlatformInput({
           id: uiInputId,
           projectId: wxAcc.projectId,
           conversationId: wxAcc.conversationId,
@@ -2677,8 +2677,8 @@ workspace_root=${JSON.stringify(workspaceRoot)}
       const nonWxConvReal = spacesReal.deskId;
       const nonWxInputReal = `in_real_non_wx_${randomUUID().slice(0, 8)}`;
       llmStep = 1; // next LLM call invokes channels.attach-reply directly (step becomes 2)
-      await runtime.as(localAccess, () =>
-        runtime.enqueuePlatformInput({
+      await runtime!.as(localAccess, () =>
+        runtime!.enqueuePlatformInput({
           id: nonWxInputReal,
           projectId: spacesReal.deskId,
           conversationId: nonWxConvReal,
