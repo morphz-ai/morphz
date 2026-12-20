@@ -55,11 +55,8 @@ WORKDIR /home/morphz
 # 从 builder 复制编译产物
 COPY --from=builder /app/dist/morphz /usr/local/bin/morphz
 
-# 复制模型；Provider/凭证配置由 setup 写入宿主挂载的用户配置卷。
-COPY --from=builder /app/models /home/morphz/models
-
-# 数据目录（SQLite + LanceDB）
-RUN mkdir -p /home/morphz/data /home/morphz/.config/morphz && chown -R morphz:morphz /home/morphz
+# 数据、模型与配置目录（Provider/凭证配置由 setup 写入宿主挂载的用户配置卷）
+RUN mkdir -p /home/morphz/data /home/morphz/models /home/morphz/.config/morphz && chown -R morphz:morphz /home/morphz
 
 USER morphz
 
