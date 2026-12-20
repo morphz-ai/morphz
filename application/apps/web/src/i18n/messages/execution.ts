@@ -106,7 +106,8 @@ export const executionMessages = defineMessages({
     "execution.progress.previous": "此前进展 · {count} 条",
 
     // ExecutionSidebar.tsx
-    "execution.sidebar.organizingContext": "正在整理认知上下文…",
+    "execution.sidebar.organizingContext": "正在整理认知…",
+    "execution.sidebar.recalling": "正在回忆…",
     "execution.sidebar.waitingNextResponse": "等待下一步响应…",
     "execution.sidebar.args": "参数",
     "execution.sidebar.result": "结果",
@@ -778,7 +779,8 @@ export const executionMessages = defineMessages({
     "execution.progress.previous": "Earlier updates · {count}",
 
     // ExecutionSidebar.tsx
-    "execution.sidebar.organizingContext": "Organizing cognitive context…",
+    "execution.sidebar.organizingContext": "Organizing cognition…",
+    "execution.sidebar.recalling": "Recalling…",
     "execution.sidebar.waitingNextResponse": "Waiting for next response…",
     "execution.sidebar.args": "Arguments",
     "execution.sidebar.result": "Result",

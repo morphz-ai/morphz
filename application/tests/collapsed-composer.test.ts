@@ -464,3 +464,64 @@ test("collapsed entry prefers verified tool intent when a live tool call is runn
   assert.equal(state.label, "执行中");
   assert.equal(state.detail, "核对高清主图的打包路径。");
 });
+
+test("collapsed entry maps inline cognitive tools to processing labels without exposing raw tool names", () => {
+  for (const [toolName, expectedLabel] of [
+    ["recall", "正在回忆"],
+    ["context_tx", "正在整理认知"],
+    ["morph", "正在思考"],
+  ] as const) {
+    const f = facts();
+    f.runtime.deliveries = [delivery()];
+    f.messages = [
+      message({
+        kind: "tool",
+        text: "",
+        streaming: true,
+        tool: {
+          name: toolName,
+          arguments: '{"query":"private"}',
+          status: "generating",
+        },
+      }),
+    ];
+    const state = collapsedComposerState(f);
+    assert.equal(state.kind, "processing");
+    assert.equal(state.label, expectedLabel);
+    assert.equal(state.animated, true);
+    assert.doesNotMatch(JSON.stringify(state), /recall|context_tx|morph|private/);
+  }
+
+  // Physical tool running alongside a cognitive tool still takes precedence.
+  const f = facts();
+  f.runtime.deliveries = [delivery()];
+  f.messages = [
+    message({
+      id: "tool-exec",
+      kind: "tool",
+      text: "",
+      streaming: true,
+      createdAt: stamp,
+      tool: {
+        name: "terminal",
+        arguments: '{"action":"read"}',
+        status: "running",
+      },
+    }),
+    message({
+      id: "tool-recall",
+      kind: "tool",
+      text: "",
+      streaming: true,
+      createdAt: later,
+      tool: {
+        name: "recall",
+        arguments: '{"event_id":"@e1"}',
+        status: "generating",
+      },
+    }),
+  ];
+  const state = collapsedComposerState(f);
+  assert.equal(state.kind, "running");
+  assert.equal(state.label, "执行中");
+});

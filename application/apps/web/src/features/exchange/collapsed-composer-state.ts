@@ -5,6 +5,7 @@ import type {
   Workspace,
 } from "../../../../../packages/core/src/model.js";
 import {
+  cognitiveToolCollapsedLabel,
   isPendingResponse,
   responseAnswered,
   responseWaitingPresentation,
@@ -235,6 +236,22 @@ export function collapsedComposerState({
         message.tool &&
         ["generating", "pending", "running"].includes(message.tool.status)
       ) {
+        const cognitiveStage = cognitiveToolCollapsedLabel(message.tool.name);
+        if (cognitiveStage) {
+          offer(
+            id,
+            result(
+              "processing",
+              cognitiveStage,
+              detail(id, message.tool.intent?.trim() || inputMap.get(id)?.body),
+              true,
+              1,
+            ),
+            72,
+            message.createdAt,
+          );
+          continue;
+        }
         const stage =
           message.tool.status === "running"
             ? t("conversation.collapsed.toolRunning")

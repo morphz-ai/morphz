@@ -1,6 +1,7 @@
 import type { ConversationRuntime } from "../../../packages/core/src/conversation.js";
 import type { LiveMessage } from "../../../packages/core/src/live-conversation.js";
 import { isRuntimeMessageDiagnostic } from "../../../packages/core/src/runtime-message-failure.js";
+import { isPhysicalWorkToolMessage } from "./execution-activity.js";
 import { t } from "./i18n/index.js";
 import { formatElapsedDuration, intlLocale } from "./i18n/format.js";
 export { messageSourceSummary } from "../../../packages/core/src/message-source.js";
@@ -28,6 +29,26 @@ export const modelActivityLabels = {
     return t("conversation.activity.settling");
   },
 };
+
+export function cognitiveToolWaitingLabel(
+  toolName: string | undefined,
+): string | null {
+  if (toolName === "recall") return t("conversation.waiting.recalling");
+  if (toolName === "context_tx")
+    return t("conversation.waiting.organizingCognition");
+  if (toolName === "morph") return modelActivityLabels.reasoning;
+  return null;
+}
+
+export function cognitiveToolCollapsedLabel(
+  toolName: string | undefined,
+): string | null {
+  if (toolName === "recall") return t("conversation.collapsed.recalling");
+  if (toolName === "context_tx")
+    return t("conversation.collapsed.organizingCognition");
+  if (toolName === "morph") return t("conversation.collapsed.thinking");
+  return null;
+}
 
 /** Only actual input-bound receipts may name a stage. Silence is not proof
  * of model reasoning, retrieval, tool execution, or percentage progress. */
@@ -67,20 +88,31 @@ export function responseWaitingPresentation(
     latestRecovery?.providerRecovery?.phase === "waiting"
       ? latestRecovery
       : undefined;
-  const active = messages
+  const activeTools = messages
     .filter(
       (m) =>
         m.inputId === delivery.inputId &&
         m.kind === "tool" &&
         ["running", "generating", "pending"].includes(m.tool?.status ?? ""),
     )
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const active = activeTools.find(isPhysicalWorkToolMessage) ?? activeTools[0];
+  const activeCognitiveLabel = cognitiveToolWaitingLabel(active?.tool?.name);
   const model = messages
     .filter((m) => m.inputId === delivery.inputId && m.modelActivity)
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
   const latest = [active, model]
     .filter((m) => m !== undefined)
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
+  const cognitiveGeneratingMatchesModel = Boolean(
+    activeCognitiveLabel &&
+      active &&
+      ["generating", "pending"].includes(active.tool?.status ?? "") &&
+      model?.modelActivity === "generating_tool_call" &&
+      (!model.threadId ||
+        !active.threadId ||
+        model.threadId === active.threadId),
+  );
   const recoveryLabel =
     recovery?.providerRecovery?.reason === "credentials"
       ? t("conversation.waiting.recoveryCredentials")
@@ -107,7 +139,9 @@ export function responseWaitingPresentation(
     return recoveryPresentation();
   const modelPresentation = () =>
     waiting(modelActivityLabels[model!.modelActivity!]);
+  if (cognitiveGeneratingMatchesModel) return waiting(activeCognitiveLabel!);
   if (model && latest === model) return modelPresentation();
+  if (activeCognitiveLabel) return waiting(activeCognitiveLabel);
   if (active?.tool?.status === "running") {
     const progress = activity?.available
       ? activity.threads

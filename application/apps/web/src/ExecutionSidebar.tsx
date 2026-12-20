@@ -40,6 +40,7 @@ import {
   executionActivityChildren,
   executionActivityThreadAvailable,
   executionActivityOrigin,
+  isPhysicalWorkToolMessage,
   withLiveToolActivity,
   type ActivityThread,
 } from "./execution-activity.js";
@@ -67,15 +68,21 @@ export function executionLivePhaseLabel({
   running,
   hasLiveTools,
   runningContextTx,
+  runningRecall,
+  runningMorph,
   modelActivity,
 }: {
   running: boolean;
   hasLiveTools: boolean;
   runningContextTx: boolean;
+  runningRecall?: boolean;
+  runningMorph?: boolean;
   modelActivity?: keyof typeof modelActivityLabels;
 }): string | null {
   if (!running || hasLiveTools) return null;
+  if (runningRecall) return t("execution.sidebar.recalling");
   if (runningContextTx) return t("execution.sidebar.organizingContext");
+  if (runningMorph) return modelActivityLabels.reasoning;
   if (modelActivity) return modelActivityLabels[modelActivity];
   return t("execution.sidebar.waitingNextResponse");
 }
@@ -289,19 +296,24 @@ export function ExecutionSidebar({
       ? m.threadId === scope.threadId
       : m.inputId === scope.inputId,
   );
-  const liveTools = messages.filter(
-    (m) =>
+  const isLiveTool = (m: LiveMessage) =>
+    Boolean(
       m.tool &&
-      m.tool.name !== "context_tx" &&
-      (m.streaming ||
-        ["running", "generating", "pending"].includes(m.tool.status)),
+        (m.streaming ||
+          ["running", "generating", "pending"].includes(m.tool.status)),
+    );
+  const liveTools = messages.filter(
+    (m) => isPhysicalWorkToolMessage(m) && isLiveTool(m),
   );
-  const runningContextTx = messages.some(
-    (m) =>
-      m.tool?.name === "context_tx" &&
-      (m.streaming ||
-        ["running", "generating", "pending"].includes(m.tool.status)),
-  );
+  const latestLiveCognitiveTool = [...messages]
+    .filter(
+      (m) =>
+        m.kind === "tool" &&
+        m.tool &&
+        !isPhysicalWorkToolMessage(m) &&
+        isLiveTool(m),
+    )
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0]?.tool?.name;
   const latestModelActivity = [...messages]
     .filter((m) => m.modelActivity)
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
@@ -344,7 +356,9 @@ export function ExecutionSidebar({
   const livePhaseLabel = executionLivePhaseLabel({
     running: threadStatus?.kind === "running" || delivery?.state === "running",
     hasLiveTools: liveTools.length > 0,
-    runningContextTx,
+    runningContextTx: latestLiveCognitiveTool === "context_tx",
+    runningRecall: latestLiveCognitiveTool === "recall",
+    runningMorph: latestLiveCognitiveTool === "morph",
     modelActivity: latestModelActivity?.modelActivity,
   });
   const childrenInDetail = thread

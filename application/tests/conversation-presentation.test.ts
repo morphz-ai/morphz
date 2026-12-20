@@ -17,6 +17,7 @@ import {
 import type { LiveMessage } from "../packages/core/src/live-conversation.js";
 import type { Workspace } from "../packages/core/src/model.js";
 import type { ExecutionActivity } from "../packages/core/src/conversation.js";
+import { getLocale, setLocale } from "../apps/web/src/i18n/index.js";
 
 // These static-markup assertions cover content, not CSS or browser geometry.
 // Keep the real component; only make its stylesheet inert in this Node import.
@@ -546,7 +547,27 @@ test("executionLivePhaseLabel 精确映射当前实时阶段且在非运行或�
       runningContextTx: true,
       modelActivity: "generating_tool_call",
     }),
-    "正在整理认知上下文…",
+    "正在整理认知…",
+  );
+  assert.equal(
+    executionLivePhaseLabel({
+      running: true,
+      hasLiveTools: false,
+      runningContextTx: false,
+      runningRecall: true,
+      modelActivity: "generating_tool_call",
+    }),
+    "正在回忆…",
+  );
+  assert.equal(
+    executionLivePhaseLabel({
+      running: true,
+      hasLiveTools: false,
+      runningContextTx: false,
+      runningMorph: true,
+      modelActivity: "generating_tool_call",
+    }),
+    "正在思考…",
   );
   assert.equal(
     executionLivePhaseLabel({
@@ -621,4 +642,181 @@ test("liveToolCallSummary 在有已校验 intent 注解时优先展示注解标�
       statusLabel: "执行中",
     },
   );
+});
+
+test("responseWaitingPresentation 将内联认知工具映射为回忆/整理认知/思考，并处理流式时间戳竞态与物理工具优先级", () => {
+  const delivery = {
+    inputId: "i",
+    state: "running" as const,
+    error: null,
+    retryable: false,
+  };
+  const base = {
+    projectId: "p",
+    conversationId: "c",
+    artifactId: null,
+    inputId: "i",
+    rootId: "r",
+    threadId: "t",
+  };
+  const toolMsg = (
+    name: string,
+    status: "generating" | "pending" | "running",
+    createdAt = "2026-12-20T10:21:08.600Z",
+    id = `tool-${name}-${status}`,
+  ): LiveMessage => ({
+    ...base,
+    id,
+    createdAt,
+    text: "",
+    kind: "tool",
+    tool: { name, arguments: "{}", status },
+  });
+  const modelMsg = (
+    modelActivity:
+      | "generating_tool_call"
+      | "settling"
+      | "streaming_text",
+    createdAt = "2026-12-20T10:21:08.604Z",
+  ): LiveMessage => ({
+    ...base,
+    id: `model-${modelActivity}`,
+    createdAt,
+    text: "",
+    kind: "progress",
+    modelActivity,
+  });
+
+  for (const [toolName, expected] of [
+    ["recall", "正在回忆…"],
+    ["context_tx", "正在整理认知…"],
+    ["morph", "正在思考…"],
+  ] as const) {
+    for (const status of ["generating", "pending", "running"] as const) {
+      assert.equal(
+        responseWaitingPresentation(
+          delivery,
+          [toolMsg(toolName, status)],
+          true,
+        ).label,
+        expected,
+      );
+    }
+    // Real runtime timing: model_attempt_state(generating_tool_call) persists
+    // a few milliseconds after tool_call_started timestamp.
+    assert.equal(
+      responseWaitingPresentation(
+        delivery,
+        [
+          toolMsg(toolName, "generating", "2026-12-20T10:21:08.600Z"),
+          modelMsg("generating_tool_call", "2026-12-20T10:21:08.604Z"),
+        ],
+        true,
+      ).label,
+      expected,
+    );
+    assert.equal(
+      responseWaitingPresentation(
+        delivery,
+        [
+          toolMsg(toolName, "pending", "2026-12-20T10:21:08.600Z"),
+          modelMsg("generating_tool_call", "2026-12-20T10:21:08.604Z"),
+        ],
+        true,
+      ).label,
+      expected,
+    );
+  }
+
+  // Active physical tool takes priority even when a cognitive tool is newer.
+  assert.equal(
+    responseWaitingPresentation(
+      delivery,
+      [
+        toolMsg("exec", "running", "2026-12-20T10:21:08.500Z"),
+        toolMsg("recall", "generating", "2026-12-20T10:21:09.000Z"),
+      ],
+      true,
+    ).label,
+    "正在执行工具…",
+  );
+
+  // Subsequent model phases and newer provider recovery still override cognitive labels.
+  assert.equal(
+    responseWaitingPresentation(
+      delivery,
+      [
+        toolMsg("recall", "generating", "2026-12-20T10:21:08.600Z"),
+        modelMsg("settling", "2026-12-20T10:21:09.000Z"),
+      ],
+      true,
+    ).label,
+    "正在处理响应…",
+  );
+  assert.equal(
+    responseWaitingPresentation(
+      delivery,
+      [
+        toolMsg("context_tx", "running", "2026-12-20T10:21:08.600Z"),
+        modelMsg("streaming_text", "2026-12-20T10:21:09.000Z"),
+      ],
+      true,
+    ).label,
+    "正在生成回复…",
+  );
+  assert.equal(
+    responseWaitingPresentation(
+      delivery,
+      [
+        toolMsg("recall", "running", "2026-12-20T10:21:08.600Z"),
+        {
+          ...base,
+          id: "recovery",
+          createdAt: "2026-12-20T10:21:10.000Z",
+          kind: "progress",
+          text: "",
+          providerRecovery: {
+            phase: "waiting",
+            reason: "service",
+            startedAt: "2026-12-20T10:21:10.000Z",
+          },
+        },
+      ],
+      true,
+    ).label,
+    "模型服务暂时中断，自动重试中…",
+  );
+
+  // generating_tool_call without a tool message keeps the generic label.
+  assert.equal(
+    responseWaitingPresentation(
+      delivery,
+      [modelMsg("generating_tool_call")],
+      true,
+    ).label,
+    "正在准备工具调用…",
+  );
+
+  const prevLocale = getLocale();
+  try {
+    setLocale("en", { persist: false });
+    assert.equal(
+      responseWaitingPresentation(
+        delivery,
+        [toolMsg("recall", "generating")],
+        true,
+      ).label,
+      "Recalling…",
+    );
+    assert.equal(
+      responseWaitingPresentation(
+        delivery,
+        [toolMsg("context_tx", "running")],
+        true,
+      ).label,
+      "Organizing cognition…",
+    );
+  } finally {
+    setLocale(prevLocale, { persist: false });
+  }
 });
