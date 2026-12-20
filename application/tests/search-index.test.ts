@@ -9,19 +9,21 @@ import { viewModelFixture } from "./view-model-fixture.js";
 const forbidden = (error: unknown) =>
   error instanceof Error && "code" in error && error.code === "forbidden";
 
-test("实际索引重开只保留 Agent 正文；导入原件、来源和历史不受搜索策略影响", async () => {
+test("实际索引重开保留 Agent 与导入文档正文；原件、来源和历史不受搜索策略影响", async () => {
   const f = await searchDomainFixture();
   try {
     const generated = await f.createAgent("生成笔记", "共同词 Agent 搜索产物");
     const imported = await f.import("共同词 外部全文");
     const original = await f.readOriginal(imported.objectId);
-    await f.assertIndexOnly([generated.objectId]);
+    await f.assertIndexOnly([generated.objectId, imported.objectId]);
     await f.reopen();
     assert.deepEqual(await f.readOriginal(imported.objectId), original);
-    await f.assertIndexOnly([generated.objectId]);
+    await f.assertIndexOnly([generated.objectId, imported.objectId]);
     assert.deepEqual(
-      (await f.search({ query: "共同词" })).hits.map((hit) => hit.artifactId),
-      [generated.contentId],
+      new Set(
+        (await f.search({ query: "共同词" })).hits.map((hit) => hit.artifactId),
+      ),
+      new Set([generated.contentId, imported.contentId]),
     );
     f.assertNoLegacyData();
   } finally {
@@ -29,7 +31,7 @@ test("实际索引重开只保留 Agent 正文；导入原件、来源和历史�
   }
 });
 
-test("只索引 Agent 原创正文；人工及导入可按目录标题查找，人工编辑不改来源", async () => {
+test("统一索引 Agent、导入与人工文档正文，修订同步索引且人工编辑不改来源", async () => {
   const f = await searchDomainFixture();
   try {
     const generated = await f.createAgent(
@@ -46,12 +48,18 @@ test("只索引 Agent 原创正文；人工及导入可按目录标题查找，�
       markdown: "共同词 正文needle 保留来源",
     });
     assert.deepEqual(
-      (await f.search({ query: "正文needle" })).hits.map(
-        (hit) => hit.artifactId,
+      new Set(
+        (await f.search({ query: "正文needle" })).hits.map(
+          (hit) => hit.artifactId,
+        ),
       ),
-      [generated.contentId],
+      new Set([generated.contentId, imported.contentId, human.contentId]),
     );
-    await f.assertIndexOnly([generated.objectId]);
+    await f.assertIndexOnly([
+      generated.objectId,
+      imported.objectId,
+      human.objectId,
+    ]);
     assert.deepEqual(
       new Set(
         (await f.search({ query: "共同词" })).hits.map((hit) => hit.artifactId),
