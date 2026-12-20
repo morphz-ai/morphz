@@ -1863,6 +1863,7 @@ async function exercise(
     { credential: "alice" },
     first.contentId,
   );
+  let renamePlatformSource: "input" | "task-run" = "task-run";
   const renameTools = new PlatformAgentTools({
     authority: {
       withInvocation: async (
@@ -1875,7 +1876,11 @@ async function exercise(
       ) =>
         action(
           { credential: "agent-rename-input" },
-          { projectId: "project-one", inputId: "input-rename" },
+          {
+            projectId: "project-one",
+            inputId: "input-rename",
+            kind: renamePlatformSource,
+          },
           {
             tenantId: "tenant-one",
             principalId: "alice",
@@ -1890,6 +1895,20 @@ async function exercise(
       instanceIds: { objects: "objects-one", scriptStudio: "studio-one" },
     },
   } as unknown as PlatformAgentDomain);
+  await assert.rejects(
+    renameTools.call(
+      { ...scriptRoute, tool_call_id: "agent-rename-script-bg" },
+      { ...scope, inputId: "input-rename" },
+      {
+        action: "organize-content",
+        content: { kind: "script", id: "production-one" },
+        revision: currentCatalog.revision,
+        metadata: { title: "后台任务禁止改名" },
+      } as AgentToolArguments,
+    ),
+    /后台自主任务不能整理/,
+  );
+  renamePlatformSource = "input";
   const agentRename = (await renameTools.call(
     { ...scriptRoute, tool_call_id: "agent-rename-script" },
     { ...scope, inputId: "input-rename" },

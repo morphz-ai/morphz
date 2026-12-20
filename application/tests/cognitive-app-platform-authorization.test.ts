@@ -22,13 +22,15 @@ const now = "2026-10-05T00:00:00.000Z";
 const human = { credential: "alice" };
 const agent = { credential: "agent" };
 const definition = {
-  format: "morphz-cognitive-app/v1",
+  format: "morphz-cognitive-app/v1.1",
   protocol: "morphz-domain/v1",
   id: "example.notes",
   version: "1.0.0",
   title: "Notes",
   description: "Actual independent notes",
   icon: "book",
+  trustTier: "connected",
+  capabilities: [],
   harness: null,
   ui: null,
   operations: [
@@ -45,6 +47,14 @@ const definition = {
       description: "Write exact baseline",
       effect: "write",
       scope: "objects",
+    },
+    {
+      id: "autonomous-write-note",
+      title: "Autonomous Write",
+      description: "Write explicitly allowed for background task-run",
+      effect: "write",
+      scope: "objects",
+      authority: "autonomous-allowed",
     },
     {
       id: "execute-note",
@@ -534,17 +544,26 @@ for (const backend of ["sqlite", "postgres"] as const) {
         () =>
           h.store.resolveCognitiveAppOperation(
             { credential: "scheduled" },
-            request(),
+            { ...request(), operationId: "autonomous-write-note" },
           ),
         denied("conflict"),
       );
       await h.store.prepareTaskRun(human, admission.eventId, async () => {
         throw new Error("No prerequisite Runtime expected.");
       });
+      // Undeclared write remains denied under task-run even after preparation.
+      await assert.rejects(
+        () =>
+          h.store.resolveCognitiveAppOperation(
+            { credential: "scheduled" },
+            request(),
+          ),
+        denied("forbidden"),
+      );
       h.checkCallbackDepth = true;
       const resolved = await h.store.resolveCognitiveAppOperation(
         { credential: "scheduled" },
-        request(),
+        { ...request(), operationId: "autonomous-write-note" },
       );
       assert.deepEqual(resolved.actor.source, {
         kind: "task-run",
@@ -560,7 +579,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
         () =>
           h.store.resolveCognitiveAppOperation(
             { credential: "scheduled" },
-            request(),
+            { ...request(), operationId: "autonomous-write-note" },
           ),
         denied("forbidden"),
       );
@@ -573,7 +592,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
         () =>
           h.store.resolveCognitiveAppOperation(
             { credential: "scheduled" },
-            request(),
+            { ...request(), operationId: "autonomous-write-note" },
           ),
         denied("forbidden"),
       );
