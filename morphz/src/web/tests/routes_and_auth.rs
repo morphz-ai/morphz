@@ -4335,3 +4335,113 @@ async fn trusted_gateway_delegated_operator_allows_session_io_permission_mode_fo
         "delegated operator header must not bind principal-default"
     );
 }
+
+#[tokio::test]
+async fn patch_session_authorizes_principal_before_reading_missing_session_or_model_validation() {
+    let (_database, default_state, runtime) = test_state().await;
+    let state = Arc::new(AppState {
+        runtime: runtime.clone(),
+        sdk: MorphzSdk::new(runtime.clone()),
+        broadcast_tx: default_state.broadcast_tx.clone(),
+        auth_token: Some("operator-secret".to_string()),
+        gateway_token: Some("gateway-secret".to_string()),
+        default_agent_id: "agent-test".to_string(),
+        default_context_id: "context-test".to_string(),
+        identity: ServerIdentityConfig {
+            mode: ServerIdentityMode::TrustedGateway,
+            provider_id: "morphz-host".to_string(),
+            service_token_env: "MORPHZ_API_TOKEN".to_string(),
+        },
+        core_config_path: default_state.core_config_path.clone(),
+        managed_config_path: default_state.managed_config_path.clone(),
+        auth_tickets: Arc::new(AuthTicketStore::default()),
+        shutting_down: Arc::new(AtomicBool::new(false)),
+    });
+
+    // 1. Valid gateway bearer token + missing principal header + reasoning_effort
+    // targeting a nonexistent session MUST return UNAUTHORIZED (401), never 404.
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::AUTHORIZATION,
+        "Bearer gateway-secret".parse().unwrap(),
+    );
+    let response = handle_update_session(
+        State(Arc::clone(&state)),
+        Path("nonexistent-session-probe".to_string()),
+        headers,
+        Query(AuthQuery::default()),
+        Json(UpdateSessionRequest {
+            reasoning_effort: Some("low".to_string()),
+            ..Default::default()
+        }),
+    )
+    .await
+    .into_response();
+    assert_eq!(
+        response.status(),
+        StatusCode::UNAUTHORIZED,
+        "handle_update_session must require principal before probing session existence"
+    );
+
+    // 2. Foreign principal targeting an existing session owned by another principal
+    // MUST return FORBIDDEN (403) before validating reasoning_effort against the session's model.
+    runtime
+        .ensure_agent(NewAgent {
+            id: "agent-test".into(),
+            title: "Test".into(),
+            root_context_id: "context-test".into(),
+        })
+        .await
+        .unwrap();
+    runtime
+        .ensure_context(NewCognitiveContext {
+            id: "context-test".into(),
+            agent_id: "agent-test".into(),
+            title: "Test".into(),
+        })
+        .await
+        .unwrap();
+    let owned = state
+        .sdk
+        .create_session(
+            PrincipalAssertion {
+                principal_id: "owner-principal".into(),
+                provider_id: "morphz-host".into(),
+                assurance: "gateway".into(),
+                display_name: None,
+            },
+            NewSession {
+                id: "owned-session-auth-order".to_string(),
+                agent_id: "agent-test".to_string(),
+                context_id: "context-test".to_string(),
+                parent_session_id: None,
+                title: "Owned".to_string(),
+                mount_kind: SessionMountKind::ExistingContext,
+            },
+        )
+        .await
+        .unwrap();
+    let mut foreign_headers = HeaderMap::new();
+    foreign_headers.insert(
+        header::AUTHORIZATION,
+        "Bearer gateway-secret".parse().unwrap(),
+    );
+    foreign_headers.insert("x-morphz-principal", "foreign-principal".parse().unwrap());
+    let foreign_response = handle_update_session(
+        State(Arc::clone(&state)),
+        Path(owned.id.clone()),
+        foreign_headers,
+        Query(AuthQuery::default()),
+        Json(UpdateSessionRequest {
+            reasoning_effort: Some("xhigh".to_string()),
+            ..Default::default()
+        }),
+    )
+    .await
+    .into_response();
+    assert_eq!(
+        foreign_response.status(),
+        StatusCode::FORBIDDEN,
+        "foreign principal must receive 403 before model/reasoning validation"
+    );
+}
