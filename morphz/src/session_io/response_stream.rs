@@ -292,6 +292,10 @@ impl Projection {
                     });
                 }
                 '{' | '[' => {
+                    if self.stack.len() >= Limits::default().max_depth {
+                        self.invalid = true;
+                        break;
+                    }
                     self.stack.push(Frame {
                         path: self.path(),
                         expect_key: c == '{',
@@ -960,6 +964,14 @@ impl ReplyProjector {
             }
         }
         let Some(index) = self.chosen else {
+            if !self.candidates.is_empty()
+                && self.candidates.iter().all(|(_, parser)| parser.invalid)
+            {
+                return Err(super::IoError::new(
+                    "invalid_content_syntax",
+                    "The projected business value is invalid; no final value was admitted",
+                ));
+            }
             return Ok(String::new());
         };
         let (_, parser) = &self.candidates[index];
@@ -1759,5 +1771,22 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn deeply_nested_json_exceeding_max_depth_marks_projection_invalid() {
+        let mut proj = ReplyProjector::new(
+            vec![crate::sexpr_eval::ReplyProjection {
+                path: vec!["reply".into()],
+                conditions: vec![],
+            }],
+            false,
+        );
+        let deep = "[".repeat(Limits::default().max_depth + 16);
+        let outcome = proj.push(&deep);
+        assert!(
+            outcome.is_err(),
+            "expected ReplyProjector to reject nesting deeper than max_depth, got: {outcome:?}"
+        );
     }
 }
