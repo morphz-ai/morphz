@@ -731,9 +731,9 @@ def main() -> int:
             "MORPHZ_ME07_SNAPSHOT_DIR": str(snapshots),
             "MORPHZ_ME07_TASK_ROOT": str(output / "runtime" / "morphz"),
             "MORPHZ_ME07_REPLY_TIMEOUT_SECONDS": str(args.reply_timeout_seconds),
-            "MORPHZ_EXPERIMENTAL_FEATURES": "context-db",
         }
     )
+    os.environ.pop("MORPHZ_EXPERIMENTAL_FEATURES", None)
     os.environ.pop("MORPHZ_ENV_FILE", None)
 
     pending = [
