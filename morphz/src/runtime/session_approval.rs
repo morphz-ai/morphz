@@ -266,6 +266,27 @@ impl MorphzRuntime {
                 .as_str()?
                 .to_string(),
         };
+        let permissions = crate::permission::RequestPermissions::for_execution(
+            &self.inner.context_engine,
+            &job.activation_id,
+            &job.agent_id,
+            &job.context_id,
+            &job.session_id,
+            job.initiating_principal_id.as_deref(),
+        )
+        .await
+        .ok()?
+        .unwrap_or_default();
+        let runtime_policy_digest = crate::permission::CURRENT_REQUEST_PERMISSION_MODE.sync_scope(
+            (job.session_id.clone(), permissions.mode),
+            || {
+                crate::permission::write_roots::REQUEST.sync_scope(permissions.roots, || {
+                    crate::tool::CURRENT_SESSION_ID.sync_scope(job.session_id.clone(), || {
+                        self.inner.permissions.policy_digest()
+                    })
+                })
+            },
+        );
         Some(CapabilityLeaseOffer {
             principal_id,
             agent_id: job.agent_id.clone(),
@@ -283,7 +304,7 @@ impl MorphzRuntime {
             capabilities: action.offered_capabilities(requested),
             requested: requested.clone(),
             policy_digest: capability_lease_policy_digest(
-                &self.inner.permissions.policy_digest(),
+                &runtime_policy_digest,
                 &target.policy_digest,
             ),
             duration_secs: ttl,

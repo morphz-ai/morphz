@@ -862,3 +862,107 @@ test("Host HTTP rejects UI credentials, browser origins and missing service cred
     await fixture.close();
   }
 });
+
+test("operations list/describe 与执行权限一致：协作者与后台 task-run 不暴露不可调用操作", async () => {
+  const fixture = await agentDomainFixture();
+  try {
+    let currentScope = {
+      projectId: fixture.projectId,
+      platform: true,
+      platformSource: "input" as "input" | "task-run",
+      collaborator: false,
+      inputId: "input-1",
+      access: agent,
+    };
+    const tools = new AgentTools({
+      token: "test-token",
+      resolveScope: async () => currentScope,
+      platformAgent: {
+        supportsRoutines: true,
+        supportsCollaborators: true,
+        supportsChannelOutboundAttachments: true,
+        call: async () => ({ ok: true }),
+      } as never,
+    });
+    const callOps = async (operations: unknown) =>
+      await tools.call(envelope({ action: "operations", operations }));
+
+    // 1) 本人前台输入：允许查看并 describe collaborators/routines/channels/work-tasks.complete
+    for (const [domain, id] of [
+      ["collaborators", "collaborators.list"],
+      ["routines", "routines.create"],
+      ["channels", "channels.attach-reply"],
+      ["work-tasks", "work-tasks.complete"],
+    ] as const) {
+      const listed = (await callOps({
+        action: "list",
+        domain,
+        limit: 50,
+      })) as { operations: { id: string }[] };
+      assert.ok(
+        listed.operations.some((op) => op.id === id),
+        `owner input should list ${id}`,
+      );
+      await callOps({ action: "describe", operationId: id });
+    }
+
+    // 2) 协作者输入：list 与 describe 同步隐藏 collaborators/routines/channels
+    currentScope = { ...currentScope, collaborator: true };
+    for (const [domain, forbiddenId] of [
+      ["collaborators", "collaborators.list"],
+      ["collaborators", "collaborators.invoke"],
+      ["routines", "routines.create"],
+      ["channels", "channels.attach-reply"],
+    ] as const) {
+      const listed = (await callOps({
+        action: "list",
+        domain,
+        limit: 50,
+      })) as { operations: { id: string }[] };
+      assert.equal(
+        listed.operations.some((op) => op.id === forbiddenId),
+        false,
+        `collaborator must not list ${forbiddenId}`,
+      );
+      await assert.rejects(
+        () => callOps({ action: "describe", operationId: forbiddenId }),
+        /本次执行不可使用此操作/,
+      );
+      await assert.rejects(
+        () =>
+          callOps({
+            action: "invoke",
+            operationId: forbiddenId,
+            parameters: {},
+          }),
+        /本次执行不可使用此操作/,
+      );
+    }
+
+    // 3) 后台 task-run：list 与 describe 同步隐藏 foregroundOnly（如 work-tasks.complete/review/channels）
+    currentScope = {
+      ...currentScope,
+      collaborator: false,
+      platformSource: "task-run",
+      inputId: undefined as unknown as string,
+    };
+    const taskList = (await callOps({
+      action: "list",
+      domain: "work-tasks",
+      limit: 50,
+    })) as { operations: { id: string }[] };
+    for (const fgId of ["work-tasks.complete", "work-tasks.review"]) {
+      assert.equal(
+        taskList.operations.some((op) => op.id === fgId),
+        false,
+      );
+      await assert.rejects(
+        () => callOps({ action: "describe", operationId: fgId }),
+        /本次执行不可使用此操作/,
+      );
+    }
+    assert.ok(taskList.operations.some((op) => op.id === "work-tasks.deliver"));
+  } finally {
+    await fixture.close();
+  }
+});

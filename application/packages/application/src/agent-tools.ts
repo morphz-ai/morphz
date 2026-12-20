@@ -739,6 +739,8 @@ export type ToolScope = {
   /** The Runtime input belongs to Platform, not the legacy workspace. */
   platform?: boolean;
   platformSource?: "input" | "task-run";
+  /** True when the invocation originates from an external collaborator principal. */
+  collaborator?: boolean;
   /** Host-verified parent project Context for the Reader-only path. */
   delegatedReaderContextId?: string;
   // Set by the Host's verified Runtime route, never accepted from tool arguments.
@@ -1376,6 +1378,9 @@ export class AgentTools {
         "工具输入未通过 Platform 授权，操作未执行。",
       );
     const args = envelope.arguments;
+    const isCollaborator = Boolean(
+      scope.collaborator || scope.access.principalId.startsWith("collab_"),
+    );
     const available = (op: OperationSummary) =>
       platformOperationIds.has(op.id) &&
       permittedSource(scope, op) &&
@@ -1405,16 +1410,18 @@ export class AgentTools {
         (!!this.options.platformAgent?.supportsReader &&
           (op.id !== "reader.ocr" ||
             this.options.platformAgent.supportsReaderOcr))) &&
-      (op.domain !== "routines" || (scope.platformSource==="input" && !!this.options.platformAgent?.supportsRoutines)) &&
+      (op.domain !== "routines" || (scope.platformSource==="input" && !isCollaborator && !!this.options.platformAgent?.supportsRoutines)) &&
       (op.domain !== "bookmarks" || !!this.options.bookmarkDomain) &&
       (op.domain !== "profile" ||
         !!this.options.platformAgent?.supportsProfile) &&
       (op.domain !== "cognitive" ||
         !!this.options.platformAgent?.supportsCognitiveApps) &&
       (op.domain !== "collaborators" ||
-        !!this.options.platformAgent?.supportsCollaborators) &&
+        (!isCollaborator &&
+          !!this.options.platformAgent?.supportsCollaborators)) &&
       (op.domain !== "channels" ||
         (scope.platformSource === "input" &&
+          !isCollaborator &&
           !!this.options.platformAgent?.supportsChannelOutboundAttachments)) &&
       (op.id === "input.read" ||
         op.id === "connection.status" ||

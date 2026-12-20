@@ -1,6 +1,9 @@
 use super::{write_roots, PermissionError, PermissionMode};
 use crate::event::{is_input_event, Event};
-use crate::memory::{ThreadActivationRecord, ThreadKind, ThreadRecord, ThreadSupervisorKind};
+use crate::memory::{
+    EventStore, QueryFilter, SessionStore, ThreadActivationRecord, ThreadKind, ThreadRecord,
+    ThreadSupervisorKind,
+};
 use crate::orchestrator::context::ContextEngine;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -9,6 +12,38 @@ use std::sync::Arc;
 pub(crate) struct RequestPermissions {
     pub mode: Option<PermissionMode>,
     pub roots: Option<Arc<write_roots::Scope>>,
+}
+
+async fn find_root_input_event(
+    events: &dyn EventStore,
+    context_id: &str,
+    event_id: &str,
+) -> Result<Option<Event>, PermissionError> {
+    Ok(events
+        .query(QueryFilter {
+            event_id: Some(event_id.to_string()),
+            context_id: Some(context_id.to_string()),
+            top_k: Some(1),
+            ..Default::default()
+        })
+        .await?
+        .into_iter()
+        .next())
+}
+
+async fn resolve_root_input_permissions(
+    events: &dyn EventStore,
+    activation: &ThreadActivationRecord,
+) -> Result<Option<RequestPermissions>, PermissionError> {
+    let Some(input) =
+        find_root_input_event(events, &activation.context_id, &activation.root_turn_id).await?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(RequestPermissions {
+        mode: input_mode(&input, activation)?,
+        roots: write_roots::scope(Some(&input), &activation.agent_id)?,
+    }))
 }
 
 impl RequestPermissions {
@@ -25,7 +60,31 @@ impl RequestPermissions {
         let store = engine
             .session_store()
             .ok_or("Missing execution SessionStore")?;
-        let Some(activation) = store.get_thread_activation(activation_id).await? else {
+        let events = engine.event_store();
+        Self::for_execution_stores(
+            events.as_ref(),
+            store.as_ref(),
+            activation_id,
+            agent,
+            context,
+            session,
+            principal,
+        )
+        .await
+    }
+
+    /// Resolves execution-scoped request permissions directly from Event and Session stores
+    /// when a caller runs outside `ContextEngine` (such as Edge approval escalation).
+    pub(crate) async fn for_execution_stores(
+        events: &dyn EventStore,
+        sessions: &dyn SessionStore,
+        activation_id: &str,
+        agent: &str,
+        context: &str,
+        session: &str,
+        principal: Option<&str>,
+    ) -> Result<Option<Self>, PermissionError> {
+        let Some(activation) = sessions.get_thread_activation(activation_id).await? else {
             return Ok(None);
         };
         if activation.agent_id != agent
@@ -35,7 +94,9 @@ impl RequestPermissions {
         {
             return Err("Request permission Activation does not match the execution route".into());
         }
-        Self::resolve(engine, &activation).await.map(Some)
+        Self::resolve_with_stores(events, sessions, &activation)
+            .await
+            .map(Some)
     }
 
     /// A schedule_tx spawn owns a synthetic root. Its durable creator is the
@@ -45,20 +106,30 @@ impl RequestPermissions {
         engine: &ContextEngine,
         activation: &ThreadActivationRecord,
     ) -> Result<Self, PermissionError> {
-        if let Some(input) = engine
-            .find_event(&activation.context_id, &activation.root_turn_id)
-            .await?
-        {
-            return Ok(Self {
-                mode: input_mode(&input, activation)?,
-                roots: write_roots::scope(Some(&input), &activation.agent_id)?,
-            });
+        let events = engine.event_store();
+        match engine.session_store() {
+            Some(sessions) => {
+                Self::resolve_with_stores(events.as_ref(), sessions.as_ref(), activation).await
+            }
+            None => Ok(resolve_root_input_permissions(events.as_ref(), activation)
+                .await?
+                .unwrap_or_default()),
         }
-        let (Some(store), Some(_)) = (engine.session_store(), &activation.initiating_principal_id)
-        else {
+    }
+
+    /// Resolves request-level permission mode and write roots across `schedule_tx` ancestry.
+    pub(crate) async fn resolve_with_stores(
+        events: &dyn EventStore,
+        sessions: &dyn SessionStore,
+        activation: &ThreadActivationRecord,
+    ) -> Result<Self, PermissionError> {
+        if let Some(resolved) = resolve_root_input_permissions(events, activation).await? {
+            return Ok(resolved);
+        }
+        if activation.initiating_principal_id.is_none() {
             return Ok(Self::default());
-        };
-        let Some(mut child) = store.get_thread_by_root(&activation.root_turn_id).await? else {
+        }
+        let Some(mut child) = sessions.get_thread_by_root(&activation.root_turn_id).await? else {
             return Ok(Self::default());
         };
         let same_scope = |thread: &ThreadRecord| {
@@ -75,7 +146,7 @@ impl RequestPermissions {
             if visited.len() >= 64 || !visited.insert(child.id.clone()) {
                 return Err("Invalid request permission ancestry".into());
             }
-            let Some(origin) = store.get_thread_activation(origin_id).await? else {
+            let Some(origin) = sessions.get_thread_activation(origin_id).await? else {
                 // A native scheduler invocation can create detached work
                 // without a persisted Evaluation. It has no request preset
                 // or leases to inherit. Store errors and mismatches still fail.
@@ -91,7 +162,7 @@ impl RequestPermissions {
             {
                 return Err("Request permission origin is outside the invoking scope".into());
             }
-            let parent = store
+            let parent = sessions
                 .get_thread_by_root(&origin.root_turn_id)
                 .await?
                 .ok_or("Missing request permission origin Thread")?;
@@ -104,9 +175,8 @@ impl RequestPermissions {
             {
                 return Err("Request permission origin Thread does not match".into());
             }
-            if let Some(input) = engine
-                .find_event(&origin.context_id, &origin.root_turn_id)
-                .await?
+            if let Some(input) =
+                find_root_input_event(events, &origin.context_id, &origin.root_turn_id).await?
             {
                 return Ok(Self {
                     mode: input_mode(&input, &origin)?,

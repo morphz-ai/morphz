@@ -2048,6 +2048,7 @@ export async function openApplicationDomainsHost(
               projectId: source.projectId,
               platform: true,
               platformSource: source.kind,
+              ...(identity.collaborator ? { collaborator: true } : {}),
               ...(source.inputId ? { inputId: source.inputId } : {}),
               ...(source.delegatedOriginContextId
                 ? { delegatedReaderContextId: source.delegatedOriginContextId }
@@ -2166,7 +2167,7 @@ export async function openApplicationDomainsHost(
           supervisor: channelSupervisor,
           receiptTimeoutMs: options.channels?.receiptTimeoutMs,
           retryDelaysMs: options.channels?.retryDelaysMs,
-          ownerApproval: !identity && readOwnerApproval
+          ownerApproval: !identity
             ? async (principalId) => {
                 const settings = sharedComposerPreferencesSchema.safeParse(
                   workspace.serviceState(`composer-preferences:${principalId}`)
@@ -2176,7 +2177,9 @@ export async function openApplicationDomainsHost(
                 const { sync, values } = settings.data;
                 if (sync.approval && values.approval !== undefined)
                   return values.approval;
-                return readOwnerApproval(tenantId, principalId);
+                return readOwnerApproval
+                  ? readOwnerApproval(tenantId, principalId)
+                  : undefined;
               }
             : undefined,
           resolveOwnerAccess: (principalId) =>

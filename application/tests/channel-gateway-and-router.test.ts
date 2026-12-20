@@ -3276,3 +3276,129 @@ test("WeChat outbound attachments: PDF+text, attachment-only no_reply, plain-tex
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("service 宿主无 readOwnerApproval 时同步开关开启仍可为本人微信透传 full_access", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "morphz-ch-svc-sync-"));
+  const gateway = new MockMorphlinkGateway();
+  await gateway.start();
+  const runtimeMock = new MockMorphzRuntime({ advertiseChannelV17: true });
+  await runtimeMock.start();
+
+  const store = new WorkspaceStore(join(dir, "workspace.sqlite"), {
+    mode: "transport",
+  });
+  const runtime = new RuntimeBridge(
+    store,
+    {
+      url: runtimeMock.url,
+      token: runtimeMock.gatewayToken,
+      operatorToken: runtimeMock.operatorToken,
+      namespace: runtimeMock.namespace,
+      identityMode: "trusted_gateway",
+    },
+    undefined,
+    false,
+  );
+  // 模拟 apps/service：未传入 Electron 专属 readOwnerApproval。
+  const domains = await openApplicationDomainsHost(dir, store, undefined, {
+    channels: {
+      externalEndpoint: {
+        transport: "tcp",
+        url: gateway.url,
+        token: gateway.token,
+      },
+    },
+  });
+  const binding = domains.bindRuntime(runtime);
+  try {
+    runtime.start();
+    await waitFor(() => runtimeMock.capabilitiesRequests >= 1);
+    await binding.channels.start();
+    const app = new Application(store, {
+      runtime,
+      channels: domains.channels,
+      platformWork: domains.work,
+      platformDocuments: domains.content,
+      platformScripts: domains.content,
+      platformReader: domains.reader,
+      workspaceChanges: domains.workspaceChanges,
+    });
+    const session = app.session(localAccess);
+    const loginSnap = await session.startChannelLogin({
+      channel: "wechat",
+      mode: "qr",
+    });
+    gateway.confirmLogin(loginSnap.loginId, {
+      external_account_id: "wx_svc_1",
+      display_name: "WeChat Service Sync",
+      owner_peer_id: "wx_owner_svc",
+      credential_file: "wechat/wx_svc_1.json",
+    });
+    await waitFor(
+      async () => (await session.listChannelAccounts({})).accounts.length === 1,
+    );
+
+    const requestMode = (index: number) =>
+      (
+        runtimeMock.receivedMessages[index]!.body.activation as {
+          permission_mode?: string;
+        }
+      ).permission_mode;
+
+    // 1) sync.approval = false 时，即使入站携带伪造 permission_mode，也不下发 full_access
+    store.saveServiceState(`composer-preferences:${localAccess.principalId}`, {
+      revision: 1,
+      sync: { inference: false, target: false, approval: false },
+      values: { approval: "full_access" },
+    });
+    gateway.pushEvent("inbound_message", {
+      type: "inbound_message",
+      channel: "wechat",
+      external_account_id: "wx_svc_1",
+      external_message_id: "wx_svc_msg_1",
+      chat_kind: "dm",
+      peer_id: "wx_owner_svc",
+      peer_name: "本人",
+      channel_principal: "wx_owner_svc",
+      text: "unsynced check",
+      permission_mode: "full_access",
+      attachments: [],
+      can_stream: false,
+      reply_turn_id: "gw-turn-svc-1",
+    });
+    await waitFor(() => runtimeMock.receivedMessages.length === 1);
+    assert.equal(requestMode(0), undefined);
+
+    // 2) sync.approval = true 时，无 readOwnerApproval 也能从 serviceState 透传 full_access
+    store.saveServiceState(`composer-preferences:${localAccess.principalId}`, {
+      revision: 2,
+      sync: { inference: false, target: false, approval: true },
+      values: { approval: "full_access" },
+    });
+    gateway.pushEvent("inbound_message", {
+      type: "inbound_message",
+      channel: "wechat",
+      external_account_id: "wx_svc_1",
+      external_message_id: "wx_svc_msg_2",
+      chat_kind: "dm",
+      peer_id: "wx_owner_svc",
+      peer_name: "本人",
+      channel_principal: "wx_owner_svc",
+      text: "synced check",
+      attachments: [],
+      can_stream: false,
+      reply_turn_id: "gw-turn-svc-2",
+    });
+    await waitFor(() => runtimeMock.receivedMessages.length === 2);
+    assert.equal(requestMode(1), "full_access");
+  } finally {
+    await binding.channels.stop();
+    await binding.dispatcher.stop();
+    await runtime.stop();
+    await domains.close();
+    store.close();
+    await gateway.close();
+    await runtimeMock.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

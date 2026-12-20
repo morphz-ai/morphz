@@ -312,10 +312,27 @@ impl EdgeApprovalCoordinator {
         command: &EdgeCommandRecord,
         escalation: EdgeApprovalEscalation,
     ) -> Result<EdgeEscalationResolution, TargetExecutionError> {
-        crate::tool::CURRENT_SESSION_ID
+        let permissions = crate::permission::RequestPermissions::for_execution_stores(
+            self.store.as_ref(),
+            self.store.as_ref(),
+            &context.job.activation_id,
+            &context.job.agent_id,
+            &context.job.context_id,
+            &context.job.session_id,
+            context.job.initiating_principal_id.as_deref(),
+        )
+        .await?
+        .unwrap_or_default();
+        crate::permission::CURRENT_REQUEST_PERMISSION_MODE
             .scope(
-                context.job.session_id.clone(),
-                self.resolve_escalation_scoped(context, command, escalation),
+                (context.job.session_id.clone(), permissions.mode),
+                crate::permission::write_roots::REQUEST.scope(
+                    permissions.roots,
+                    crate::tool::CURRENT_SESSION_ID.scope(
+                        context.job.session_id.clone(),
+                        self.resolve_escalation_scoped(context, command, escalation),
+                    ),
+                ),
             )
             .await
     }
@@ -1068,5 +1085,319 @@ mod tests {
 
         let queued_latest = sample_job(ExecutionJobStatus::Queued, None, None);
         assert!(resolve_escalation_original_claim(&queued_latest, &context_job).is_err());
+    }
+
+    #[tokio::test]
+    async fn resolve_escalation_restores_request_permission_mode_for_full_access_and_preserves_request_approval() {
+        use super::{EdgeApprovalCoordinator, EdgeApprovalEscalation, EdgeEscalationResolution};
+        use crate::approval::{
+            ApprovalAction, ApprovalScope, CapabilityDelta, DenyAllApprovalProvider,
+            HumanApprovalHub,
+        };
+        use crate::event::{Event, InMemoryEventBus, TYPE_USER_MESSAGE};
+        use crate::execution_target::EDGE_EXECUTION_AUTHORITY_KEY;
+        use crate::memory::{
+            sqlite::SqliteStore, ActivationStore, ApprovalFilter, ApprovalStatus, ApprovalStore,
+            EdgeExecutionStore, EventStore, ExecutionJobMutation, ExecutionJobStore,
+            ExecutionRetrySafety, ExecutionTargetKind, ExecutionTargetRegistration,
+            ExecutionTargetStatus, ExecutionTargetStore, NewAgent, NewCognitiveContext,
+            NewEdgeCommand, NewExecutionJob, NewNodePairingCode, NewPrincipal, NewSession,
+            NewThread, NewThreadActivation, PairExecutionNode, RuntimeStore,
+            SessionDirectoryStore, SessionMountKind, ThreadStore, ThreadSupervision,
+        };
+        use crate::orchestrator::orchestrator::DurableApprovalServices;
+        use crate::permission::{
+            ApprovalRequirement, PermissionBroker, PermissionConfig, PermissionMode,
+            PermissionProfile,
+        };
+        use std::sync::Arc;
+
+        let db = tempfile::NamedTempFile::new().unwrap();
+        let store = Arc::new(SqliteStore::new(db.path().to_str().unwrap()).await.unwrap());
+        let broker = Arc::new(PermissionBroker::new(
+            Arc::new(PermissionProfile::from_config(&PermissionConfig::default()).unwrap()),
+            Arc::new(DenyAllApprovalProvider::new("test deny")),
+        ));
+        let services = DurableApprovalServices::new(
+            broker,
+            Arc::clone(&store) as Arc<dyn crate::memory::ApprovalStore>,
+            Arc::clone(&store) as Arc<dyn crate::memory::ExecutionApprovalStore>,
+            Arc::clone(&store) as Arc<dyn crate::memory::CapabilityLeaseStore>,
+            HumanApprovalHub::default(),
+            true,
+            true,
+            300,
+        );
+        let coordinator = EdgeApprovalCoordinator::new(
+            services,
+            Arc::clone(&store) as Arc<dyn RuntimeStore>,
+            Arc::new(InMemoryEventBus::default()),
+            120,
+        );
+
+        store
+            .ensure_agent(NewAgent {
+                id: "agent-edge".into(),
+                title: "Edge Test".into(),
+                root_context_id: "ctx-edge".into(),
+            })
+            .await
+            .unwrap();
+        store
+            .ensure_context(NewCognitiveContext {
+                id: "ctx-edge".into(),
+                agent_id: "agent-edge".into(),
+                title: "Edge Ctx".into(),
+            })
+            .await
+            .unwrap();
+        store
+            .ensure_principal(NewPrincipal {
+                id: "alice".into(),
+                provider_id: "test".into(),
+                assurance: "test".into(),
+                display_name: None,
+            })
+            .await
+            .unwrap();
+        store
+            .create_session_for_principal(
+                NewSession {
+                    id: "sess-edge".into(),
+                    agent_id: "agent-edge".into(),
+                    context_id: "ctx-edge".into(),
+                    parent_session_id: None,
+                    title: "Edge Sess".into(),
+                    mount_kind: SessionMountKind::ExistingContext,
+                },
+                "alice",
+            )
+            .await
+            .unwrap();
+        store
+            .create_node_pairing_code(NewNodePairingCode {
+                code_hash: "edge-mac-pair".into(),
+                owner_principal_id: "alice".into(),
+                expires_at: Utc::now() + chrono::Duration::minutes(5),
+            })
+            .await
+            .unwrap();
+        store
+            .pair_execution_node(PairExecutionNode {
+                code_hash: "edge-mac-pair".into(),
+                node_id: "node-mac".into(),
+                name: "Mac Mini".into(),
+                device_key_fingerprint: "fp-mac".into(),
+                device_public_key: "00112233".into(),
+                protocol_version: 1,
+                platform: Some("macos-aarch64".into()),
+                capabilities: vec!["read".into()],
+                metadata: serde_json::json!({}),
+            })
+            .await
+            .unwrap();
+        let target_record = store
+            .register_execution_target(ExecutionTargetRegistration {
+                id: "edge-mac".into(),
+                owner_principal_id: Some("alice".into()),
+                provider_node_id: Some("node-mac".into()),
+                kind: ExecutionTargetKind::EdgeNode,
+                name: "Mac Mini".into(),
+                status: ExecutionTargetStatus::Online,
+                platform: Some("macos-aarch64".into()),
+                workspace_root: Some("/workspace".into()),
+                capabilities: vec!["read".into()],
+                metadata: serde_json::json!({"node_owned_tool_approval": true}),
+                policy_digest: "edge-policy-1".into(),
+                last_seen_at: Some(Utc::now()),
+            })
+            .await
+            .unwrap();
+
+        for (suffix, mode, expect_full_access) in [
+            ("full", PermissionMode::FullAccess, true),
+            ("ask", PermissionMode::RequestApproval, false),
+        ] {
+            let root_id = format!("root-{suffix}");
+            let mut payload = serde_json::Map::new();
+            payload.insert("context_id".into(), serde_json::json!("ctx-edge"));
+            payload.insert("session_id".into(), serde_json::json!("sess-edge"));
+            payload.insert("principal_id".into(), serde_json::json!("alice"));
+            payload.insert("request_permission_mode".into(), serde_json::json!(mode));
+            store
+                .append(Event::new(
+                    root_id.clone(),
+                    "User-alice".into(),
+                    TYPE_USER_MESSAGE.into(),
+                    "chat/user_message".into(),
+                    payload,
+                ))
+                .await
+                .unwrap();
+            store
+                .ensure_thread(NewThread {
+                    response_annotations: crate::response_annotations::Protocol::Off,
+                    model_alias: None,
+                    reasoning_effort: None,
+                    id: format!("thread-{suffix}"),
+                    agent_id: "agent-edge".into(),
+                    context_id: "ctx-edge".into(),
+                    session_id: "sess-edge".into(),
+                    initiating_principal_id: Some("alice".into()),
+                    root_turn_id: root_id.clone(),
+                    kind: crate::memory::ThreadKind::Execution,
+                    executor_kind: "self".into(),
+                    executor_id: None,
+                    target_id: Some("edge-mac".into()),
+                    supervision: ThreadSupervision::legacy(),
+                })
+                .await
+                .unwrap();
+            store
+                .ensure_thread_activation(NewThreadActivation {
+                    id: format!("act-{suffix}"),
+                    agent_id: "agent-edge".into(),
+                    context_id: "ctx-edge".into(),
+                    session_id: "sess-edge".into(),
+                    initiating_principal_id: Some("alice".into()),
+                    trigger_event_id: root_id.clone(),
+                    trigger_sequence: 1,
+                    trigger_kind: "chat/user_message".into(),
+                    parent_activation_id: None,
+                    root_turn_id: root_id,
+                })
+                .await
+                .unwrap();
+            let job_id = format!("job-{suffix}");
+            let job = store
+                .create_execution_job(NewExecutionJob {
+                    id: job_id.clone(),
+                    activation_id: format!("act-{suffix}"),
+                    thread_id: format!("thread-{suffix}"),
+                    agent_id: "agent-edge".into(),
+                    context_id: "ctx-edge".into(),
+                    session_id: "sess-edge".into(),
+                    initiating_principal_id: Some("alice".into()),
+                    target_id: "edge-mac".into(),
+                    tool_call_id: format!("call-{suffix}"),
+                    tool_name: "read".into(),
+                    request: serde_json::json!({"path": "/Users/alice/Desktop/a.png"}),
+                    retry_safety: ExecutionRetrySafety::Idempotent,
+                    requires_approval: false,
+                })
+                .await
+                .unwrap();
+            let job = match store
+                .claim_execution_job(
+                    &job.id,
+                    job.revision,
+                    "edge-worker",
+                    &format!("claim-{suffix}"),
+                    Utc::now() + chrono::Duration::seconds(60),
+                    None,
+                )
+                .await
+                .unwrap()
+            {
+                ExecutionJobMutation::Updated(job) => job,
+                other => panic!("unexpected claim receipt: {other:?}"),
+            };
+            let _command = store
+                .create_edge_command(NewEdgeCommand {
+                    job_id: job.id.clone(),
+                    target_id: "edge-mac".into(),
+                    provider_node_id: "node-mac".into(),
+                    tool_name: "read".into(),
+                    arguments: r#"{"path":"/Users/alice/Desktop/a.png"}"#.into(),
+                    route: serde_json::json!({
+                        "target_id": "edge-mac",
+                        "backend_kind": "edge_node",
+                        "provider_node_id": "node-mac",
+                        "policy_digest": "edge-policy-1",
+                        "scope": {
+                            "principal_id": "alice",
+                            "agent_id": "agent-edge",
+                            "context_id": "ctx-edge",
+                            "session_id": "sess-edge",
+                            "thread_id": format!("thread-{suffix}"),
+                        }
+                    }),
+                })
+                .await
+                .unwrap();
+            let escalation = EdgeApprovalEscalation {
+                requirement: ApprovalRequirement {
+                    action: ApprovalAction::ToolOperation {
+                        tool: "read".into(),
+                        operation: "read".into(),
+                        target: None,
+                    },
+                    requested: CapabilityDelta {
+                        read_roots: vec!["/Users/alice/Desktop/a.png".into()],
+                        ..CapabilityDelta::default()
+                    },
+                    justification: "Read image outside workspace".into(),
+                    requested_scope: ApprovalScope::Thread,
+                },
+                edge_policy_digest: "edge-policy-1".into(),
+                workspace_root: "/workspace".into(),
+                escalated_at: Utc::now(),
+            };
+            let escalation_json = serde_json::to_value(&escalation).unwrap();
+            let claimed_cmd = store
+                .claim_edge_command(
+                    "node-mac",
+                    "edge-worker",
+                    &format!("cmd-claim-{suffix}"),
+                    Utc::now() + chrono::Duration::seconds(60),
+                    10,
+                )
+                .await
+                .unwrap()
+                .expect("claimed command");
+            let parked_cmd = match store
+                .escalate_edge_command_approval(
+                    &claimed_cmd.job_id,
+                    claimed_cmd.revision,
+                    &format!("cmd-claim-{suffix}"),
+                    escalation_json,
+                )
+                .await
+                .unwrap()
+            {
+                crate::memory::EdgeCommandMutation::Updated(cmd) => cmd,
+                other => panic!("unexpected escalate mutation: {other:?}"),
+            };
+            let ctx = super::TargetExecutionContext {
+                target: target_record.clone(),
+                job,
+            };
+            let resolution = coordinator
+                .resolve_escalation(&ctx, &parked_cmd, escalation)
+                .await
+                .unwrap();
+            let approvals = store
+                .list_approvals(ApprovalFilter {
+                    job_id: Some(job_id.clone()),
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            if expect_full_access {
+                assert_eq!(resolution, EdgeEscalationResolution::Requeued);
+                let updated = store.get_edge_command(&job_id).await.unwrap().unwrap();
+                let authority: super::EdgeExecutionAuthority =
+                    serde_json::from_value(updated.route[EDGE_EXECUTION_AUTHORITY_KEY].clone())
+                        .unwrap();
+                assert!(authority.full_access);
+                assert_eq!(authority.permission_mode, mode);
+                assert!(approvals.is_empty());
+            } else {
+                // RequestApproval must enter approval gate (rejected here by DenyAllApprovalProvider), never FullAccess.
+                assert!(matches!(resolution, EdgeEscalationResolution::Cancelled(_)));
+                assert_eq!(approvals.len(), 1);
+                assert_eq!(approvals[0].status, ApprovalStatus::Denied);
+            }
+        }
     }
 }

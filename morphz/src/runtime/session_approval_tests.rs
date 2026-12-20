@@ -1205,3 +1205,235 @@ fn session_approval_command_rejects_identity_and_capability_injection() {
     )
     .is_err());
 }
+
+#[tokio::test]
+async fn approval_lease_offer_matches_covering_lease_when_session_or_request_mode_differs() {
+    use crate::approval::CapabilityDelta;
+    use crate::event::{Event, TYPE_USER_MESSAGE};
+    use crate::memory::{
+        CapabilityLeaseFilter, CapabilityLeaseStore, EventStore, ExecutionTargetKind,
+        ExecutionTargetRegistration, ExecutionTargetStatus, SessionDirectoryStore, ThreadStore,
+    };
+    use crate::orchestrator::orchestrator::{
+        covering_capability_lease_grant, ensure_approved_capability_lease, DurableApprovalServices,
+    };
+    use crate::permission::{ApprovalRequirement, PermissionMode, CURRENT_REQUEST_PERMISSION_MODE};
+
+    let db = tempfile::NamedTempFile::new().unwrap();
+    let store = Arc::new(SqliteStore::new(db.path().to_str().unwrap()).await.unwrap());
+    let mut config = AppConfig::default();
+    config.permissions.mode = PermissionMode::AutoReview;
+    let (runtime, sdk) = fixture_with_config(store.clone(), config).await;
+
+    let (job, approval) = seed_operation(
+        &runtime,
+        "mode-override",
+        ApprovalStatus::PendingHuman,
+        ApprovalScope::Thread,
+        None,
+    )
+    .await;
+    // Session overrides standing permission mode relative to startup AutoReview.
+    store
+        .update_session(
+            &job.session_id,
+            crate::memory::SessionUpdate {
+                permission_mode: Some(Some(PermissionMode::RequestApproval)),
+                sandbox_mode: None,
+                default_target_id: None,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    runtime
+        .inner
+        .permissions
+        .set_session_permission_mode(&job.session_id, Some(PermissionMode::RequestApproval));
+
+    // Request also carries explicit per-request mode (RequestApproval).
+    let mut payload = serde_json::Map::new();
+    payload.insert("context_id".into(), json!(job.context_id));
+    payload.insert("session_id".into(), json!(job.session_id));
+    payload.insert("principal_id".into(), json!("alice"));
+    payload.insert(
+        "request_permission_mode".into(),
+        json!(PermissionMode::RequestApproval),
+    );
+    store
+        .append(Event::new(
+            format!("root-mode-override"),
+            "User-alice".into(),
+            TYPE_USER_MESSAGE.into(),
+            "chat/user_message".into(),
+            payload,
+        ))
+        .await
+        .unwrap();
+
+    let pending = runtime
+        .get_pending_approval(&approval.id)
+        .await
+        .unwrap()
+        .unwrap();
+    let offer = pending
+        .request
+        .lease_offer
+        .expect("pending request should carry a CapabilityLeaseOffer");
+
+    let view = sdk
+        .session_approval("alice", &job.session_id, &approval.id)
+        .await
+        .unwrap();
+    assert!(view.available_scopes.contains(&ApprovalScope::Thread));
+
+    sdk.decide_session_approval(
+        &principal("alice"),
+        &job.session_id,
+        &approval.id,
+        SessionApprovalCommand {
+            expected_revision: approval.revision,
+            decision: SessionApprovalChoice::AllowThread,
+        },
+    )
+    .await
+    .unwrap();
+
+    let services = DurableApprovalServices::new(
+        Arc::clone(&runtime.inner.permissions),
+        Arc::clone(&runtime.inner.store) as Arc<dyn crate::memory::ApprovalStore>,
+        Arc::clone(&runtime.inner.store) as Arc<dyn crate::memory::ExecutionApprovalStore>,
+        Arc::clone(&runtime.inner.store) as Arc<dyn crate::memory::CapabilityLeaseStore>,
+        runtime.inner.human_approval_hub.clone(),
+        true,
+        true,
+        runtime.inner.config.edge_execution.capability_lease_ttl.as_secs(),
+    );
+    let record = store.get_approval(&approval.id).await.unwrap().unwrap();
+    ensure_approved_capability_lease(&services, &record, Some(&offer), None)
+        .await
+        .unwrap();
+    let thread = store.get_thread(&job.thread_id).await.unwrap().unwrap();
+    let target = store
+        .get_execution_target(crate::execution_target::DEFAULT_EXECUTION_TARGET_ID)
+        .await
+        .unwrap()
+        .unwrap_or_else(|| {
+            let reg = ExecutionTargetRegistration {
+                id: crate::execution_target::DEFAULT_EXECUTION_TARGET_ID.into(),
+                owner_principal_id: None,
+                provider_node_id: None,
+                kind: ExecutionTargetKind::InProcessLocal,
+                name: "default".into(),
+                status: ExecutionTargetStatus::Online,
+                platform: None,
+                workspace_root: Some("/workspace".into()),
+                capabilities: vec!["exec".into()],
+                metadata: serde_json::json!({}),
+                policy_digest: "".into(),
+                last_seen_at: None,
+            };
+            crate::memory::ExecutionTargetRecord {
+                id: reg.id,
+                revision: 1,
+                owner_principal_id: reg.owner_principal_id,
+                provider_node_id: reg.provider_node_id,
+                kind: reg.kind,
+                name: reg.name,
+                status: reg.status,
+                platform: reg.platform,
+                workspace_root: reg.workspace_root,
+                capabilities: reg.capabilities,
+                metadata: reg.metadata,
+                policy_digest: reg.policy_digest,
+                last_seen_at: reg.last_seen_at,
+                created_at: chrono::Utc::now(),
+                updated_at: chrono::Utc::now(),
+            }
+        });
+    let requirement = ApprovalRequirement {
+        action: ApprovalAction::Shell {
+            command: "printf again".into(),
+            cwd: "/workspace".into(),
+        },
+        requested: CapabilityDelta {
+            write_roots: vec!["/new-project".into()],
+            ..CapabilityDelta::default()
+        },
+        justification: "Follow-up write in approved thread".into(),
+        requested_scope: ApprovalScope::Thread,
+    };
+
+    let matched = CURRENT_REQUEST_PERMISSION_MODE
+        .scope(
+            (job.session_id.clone(), Some(PermissionMode::RequestApproval)),
+            crate::tool::CURRENT_SESSION_ID.scope(
+                job.session_id.clone(),
+                covering_capability_lease_grant(
+                    &services,
+                    &requirement,
+                    "alice",
+                    &thread,
+                    None,
+                    &target,
+                ),
+            ),
+        )
+        .await
+        .unwrap();
+    assert!(
+        matched.is_some(),
+        "approved Thread lease must match subsequent request under overridden session/request mode"
+    );
+
+    // Negative checks: unrelated principal must not match, and revoking lease removes coverage.
+    let foreign = CURRENT_REQUEST_PERMISSION_MODE
+        .scope(
+            (job.session_id.clone(), Some(PermissionMode::RequestApproval)),
+            crate::tool::CURRENT_SESSION_ID.scope(
+                job.session_id.clone(),
+                covering_capability_lease_grant(
+                    &services,
+                    &requirement,
+                    "bob",
+                    &thread,
+                    None,
+                    &target,
+                ),
+            ),
+        )
+        .await
+        .unwrap();
+    assert!(foreign.is_none());
+
+    let leases = store
+        .list_capability_leases(CapabilityLeaseFilter {
+            session_id: Some(job.session_id.clone()),
+            ..CapabilityLeaseFilter::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(leases.len(), 1);
+    store
+        .revoke_capability_lease(&leases[0].id, leases[0].revision, "test revoke")
+        .await
+        .unwrap();
+    let after_revoke = CURRENT_REQUEST_PERMISSION_MODE
+        .scope(
+            (job.session_id.clone(), Some(PermissionMode::RequestApproval)),
+            crate::tool::CURRENT_SESSION_ID.scope(
+                job.session_id.clone(),
+                covering_capability_lease_grant(
+                    &services,
+                    &requirement,
+                    "alice",
+                    &thread,
+                    None,
+                    &target,
+                ),
+            ),
+        )
+        .await
+        .unwrap();
+    assert!(after_revoke.is_none());
+}
