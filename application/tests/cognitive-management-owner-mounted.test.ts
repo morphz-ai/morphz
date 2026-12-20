@@ -140,6 +140,7 @@ function safe(
     "runtime.navigation",
     "conversations.history",
     "tasks.order",
+    "collaborators.list",
     "cognitive-apps.list",
     ...allowed,
   ]);

@@ -115,6 +115,7 @@ function assertSafe(r: Snapshot, errors: string[], external: string[]) {
     "runtime.navigation",
     "conversations.history",
     "tasks.order",
+    "collaborators.list",
     "cognitive-apps.list",
   ]);
   assert.deepEqual(

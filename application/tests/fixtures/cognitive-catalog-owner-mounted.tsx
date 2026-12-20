@@ -304,6 +304,8 @@ const bridge: Bridge = {
         return ok({});
       case "logout":
         return ok({});
+      case "collaborators.list":
+        return ok([]);
       case "cognitive-apps.list": {
         // Finite response script, not a second pagination/merging algorithm.
         const v = params.versionsAfter;
