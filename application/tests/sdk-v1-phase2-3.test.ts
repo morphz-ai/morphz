@@ -149,6 +149,19 @@ test("CLI app validate, pack, and dev --dry-run work cleanly against examples/co
     );
     assert.equal(devCode, 0);
     assert.equal(JSON.parse(devText).mode, "dev");
+
+    const devFlagFirstOut = new PassThrough();
+    let devFlagFirstText = "";
+    devFlagFirstOut.on("data", (chunk) => {
+      devFlagFirstText += String(chunk);
+    });
+    const devFlagFirstCode = await runCli(
+      ["app", "dev", "--dry-run", exampleDir],
+      { stdout: devFlagFirstOut, stderr },
+    );
+    assert.equal(devFlagFirstCode, 0);
+    assert.equal(JSON.parse(devFlagFirstText).mode, "dev");
+    assert.equal(JSON.parse(devFlagFirstText).appId, "example.cognitive-notes-v1");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
