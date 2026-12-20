@@ -277,7 +277,7 @@ export function deriveWorkSurface<
     selectedDialogueChannel ??
     state?.conversations.find(
       (c) =>
-        Boolean(activeProjectScope) &&
+        !!activeProjectScope &&
         c.projectId === activeProjectScope?.id &&
         c.id === prefs.selectedConversations?.[activeProjectScope?.id ?? ""] &&
         (!sharedDefault || c.id !== activeProjectScope?.id),
@@ -320,7 +320,7 @@ export function deriveWorkSurface<
         (navigationProject?.id ?? "") + ":" + prefs.view));
   const collaboratorSurface =
     rawActiveInstance?.applicationId === "morphz.collaborators" &&
-    Boolean(collaboratorScopeId);
+    !!collaboratorScopeId;
   const baseExchangeKey =
     conversationId === defaultConversation
       ? prefs.view === "content"
