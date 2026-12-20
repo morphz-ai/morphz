@@ -6034,19 +6034,22 @@ export class ApplicationSession {
     if (backup.undoneAt) {
       throw new DomainError("conflict", "该安全备份已经撤销过了。");
     }
-    const files = this.options.localFiles;
-    if (!files) {
-      throw new DomainError("invalid", "工作区文件访问仅在本机桌面应用可用。");
+    const grant = await this.resolveWorkspaceCodeGrant({
+      projectId: backup.projectId,
+      conversationId:
+        backup.conversationId && backup.conversationId !== backup.projectId
+          ? backup.conversationId
+          : undefined,
+      grantId: backup.grantId,
+    });
+    if (grant.root !== backup.grantRoot) {
+      throw new DomainError("conflict", "原目录授权路径已变更，无法撤销回滚。");
     }
-    await this.work((service, actor) =>
-      service.authorizeLocalFileProject(actor, backup.projectId, false),
-    );
-    this.active();
 
     if (backup.backupRef !== "none") {
       const undoRef = `${BACKUP_REF_PREFIX}undo-${randomUUID()}`;
       await this.workspaceCodeService.restoreSnapshot(
-        backup.grantRoot,
+        grant.root,
         backup.backupRef,
         undoRef,
       );

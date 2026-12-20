@@ -698,6 +698,39 @@ test("M2 Worktree Scheme A lifecycle, concurrent conflict fork, quick->project p
       }),
     (err: unknown) => err instanceof DomainError && err.code === "invalid",
   );
+
+  // 6. workspaceCodeUndoRewind must re-verify active workspace directory grant (revocation blocks restore)
+  laterConflictMap.delete("cp-turn-1");
+  const filesOnlyRes = await session.workspaceCodeRewindTurn({
+    projectId: promoted.projectId,
+    grantId: promoted.grantId,
+    checkpointId: "cp-turn-1",
+    mode: "files-only",
+    commandId: randomUUID(),
+  });
+  assert.equal(filesOnlyRes.ok, true);
+  assert.equal(
+    readFileSync(join(repoDir, "src", "index.ts"), "utf8"),
+    "export const state = 'clean';\n",
+  );
+  harness.localFiles.revoke(
+    promoted.grantId,
+    promoted.projectId,
+    localAccess,
+    true,
+  );
+  await assert.rejects(
+    () =>
+      session.workspaceCodeUndoRewind({
+        backupId: filesOnlyRes.backupId!,
+        commandId: randomUUID(),
+      }),
+    (err: unknown) => err instanceof DomainError && err.code === "forbidden",
+  );
+  assert.equal(
+    readFileSync(join(repoDir, "src", "index.ts"), "utf8"),
+    "export const state = 'clean';\n",
+  );
 });
 
 test("RuntimeBridge.rewindSessionCognitiveVersion accepts exact Rust CognitiveRewindReceipt wire shape", async () => {
