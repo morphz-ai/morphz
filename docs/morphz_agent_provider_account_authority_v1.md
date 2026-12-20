@@ -75,10 +75,10 @@ Morphz 的模型凭证属于 Agent 的运营者，而不是与 Agent 对话的 P
 Operator HTTP API：
 
 ```text
-GET    /api/agents/{agent_id}/provider-accounts
-PUT    /api/agents/{agent_id}/provider-accounts
-PUT    /api/agents/{agent_id}/provider-accounts/{account_id}
-DELETE /api/agents/{agent_id}/provider-accounts/{account_id}
+GET    /api/admin/agents/{agent_id}/provider-accounts
+PUT    /api/admin/agents/{agent_id}/provider-accounts
+PUT    /api/admin/agents/{agent_id}/provider-accounts/{account_id}
+DELETE /api/admin/agents/{agent_id}/provider-accounts/{account_id}
 ```
 
 集合级 `PUT` 接收 `{ "mode": "inherit" }`（恢复完整继承并清除排除项），或 `{ "mode": "restricted", "accounts": ["account-id"] }`；可携带 `expected_revision`，过期更新返回 409。继承模式不得携带非空 `accounts`。

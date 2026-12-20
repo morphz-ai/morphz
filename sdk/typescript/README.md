@@ -63,9 +63,11 @@ silently truncating it or making it drain every page.
 
 `listCustomAsOperator(agentId, principalScope?, options?)` returns
 `{ entries, has_more, next_cursor }`. Entries are metadata;
-`getCustomAsOperator(key)` or its exact revision path opens the body and editor
-state. A configuration directory read never silently loads every body. The
-Agent's existing maximum of 32 Custom heads and frozen manifest rules remain.
+`getCustomAsOperator(key)` opens the current body and editor state (the
+Runtime HTTP endpoint also supports an optional `?revision=` query parameter
+for exact-revision point reads). A configuration directory read never silently
+loads every body. The Agent's existing maximum of 32 Custom heads and frozen
+manifest rules remain.
 
 `listMessageAttachmentStages(principal, sessionId, clientMessageId?, options?)`
 returns `{ stages, has_more, next_cursor }`. Retain the draft filter on every

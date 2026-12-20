@@ -83,7 +83,7 @@ Mesh 来源只产生由运营者授权的候选端点，不直接证明节点身
 - `POST /api/experimental/cognitive-coordination/projection`
 - `POST /api/experimental/cognitive-coordination/evaluate`
 - `POST /api/experimental/cognitive-coordination/cancel`
-- `GET /api/experimental/cognitive-coordination/status`（使用运营者认证的 Dashboard 接口）
+- `GET /api/admin/experimental/cognitive-coordination/status`（使用运营者认证的 Dashboard 接口）
 
 身份探测返回自签名公有信封；其余四个有状态协议接口使用认证信封。状态接口使用 Morphz 既有运营者认证，并且永不返回密钥或 Assignment 的协议输入/输出载荷。
 

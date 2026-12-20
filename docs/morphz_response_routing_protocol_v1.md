@@ -2,7 +2,7 @@
 
 > 状态：已实现
 >
-> 当前 Context Protocol：v32（普通响应语义自 v16 起生效；Session Signal 自 v31 起生效；结构化 Session 引用自 v32 起生效）
+> 当前 Context Protocol：v35（普通响应语义自 v16 起生效；Session Signal 自 v31 起生效；结构化 Session 引用自 v32 起生效）
 >
 > 日期：2026-07-17
 

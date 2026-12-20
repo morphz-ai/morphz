@@ -32,7 +32,10 @@ Qwen 三次阶段实跑的机器可读摘要见 [`results/forgedepot_qwen_202607
 
 ## 公开基准目录
 
+- [`arc_agi3/`](arc_agi3/)：ARC-AGI-3 评测适配与运行脚本；
 - [`harbor/`](harbor/)：Harbor custom agent 和 ForgeDepot challenge；
-- [`pi_bench/`](pi_bench/)：π-Bench Test Channel bridge、配置示例和协议测试。
+- [`longmemeval_v2/`](longmemeval_v2/)：LongMemEval v2 记忆评测适配；
+- [`pi_bench/`](pi_bench/)：π-Bench Test Channel bridge、配置示例和协议测试；
+- [`state_bench/`](state_bench/)：StateBench 状态评测适配与历史对比脚本。
 
 后续推荐顺序是先完成 Harbor 容器试跑，再接 AppWorld MCP 完成 π-Bench 单任务、单 persona episode，最后按官方三次重复协议运行全量评测。

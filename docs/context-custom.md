@@ -103,15 +103,19 @@ upstream provider cache-hit rates or guaranteed model adherence.
 - TypeScript: `context.Custom` and related types;
   `listCustomAsOperator`, `getCustomAsOperator`, `putCustomAsOperator`,
   `threadCustomAsOperator`.
-- HTTP: `GET /api/agents/:id/custom`, `GET/PUT /api/agents/:id/custom/:namespace`,
-  and `GET /api/threads/:id/custom`. The optional principal-scope query and
-  route/key consistency validation are unchanged.
+- HTTP: `GET /api/admin/agents/:agent_id/custom`,
+  `GET/PUT /api/admin/agents/:agent_id/custom/:namespace`, and
+  `GET /api/admin/threads/:thread_id/custom`. The optional `principal_scope`
+  query (and optional `revision` query on point reads) and route/key
+  consistency validation apply to these canonical routes.
 
-Old `/rom` routes share the same handlers, authorization, revisions and receipt
-store. Legacy SDK/type names remain compatibility aliases or forwarding
-methods. Legacy TypeScript methods explicitly request `/rom` for old Runtime
-interoperability; canonical methods request `/custom` and never retry a failed
-write on another route. The application Profile client uses `/custom` only.
+Legacy `/api/agents/:id/rom` HTTP routes and legacy TypeScript `/rom` client
+methods have been retired under Clean-Slate routing. Current Runtime HTTP and
+the TypeScript SDK expose only the canonical `/api/admin/.../custom` endpoints
+above and never retry a failed write on another route; the application Profile
+client uses `/api/admin/.../custom` only. Legacy SQLite/PostgreSQL physical
+table compatibility and previously bound `(agent-rom ...)` Threads described
+above remain intact.
 
 The internal storage trait is now `CustomStore`; old method calls forward to the
 canonical methods. External implementations of the implementation-surface Store

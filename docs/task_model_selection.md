@@ -3,7 +3,7 @@
 目标、线程调度和委托使用相同的两个可选参数：
 
 - `model`：已配置的模型路由或别名，不是任意 Provider 模型名。SDK 的 `SessionScheduleRequest` 兼容原有 `model_alias`。
-- `reasoning_effort`：`provider_default`、`none`、`low`、`medium`、`high`、`max`。`provider_default` 明确使用 Provider 默认设置，`none` 明确关闭思考；两者不等价。
+- `reasoning_effort`：`provider_default`、`none`、`low`、`medium`、`high`、`xhigh`、`max`。`provider_default` 明确使用 Provider 默认设置，`none` 明确关闭思考；两者不等价。
 
 省略字段表示继承，不会修改 Session 或 Runtime 默认值。不同线程、目标和委托可以并发使用不同设置。显式设置持久化到任务记录，等待、工具续接与 Runtime 重启后仍然有效。
 

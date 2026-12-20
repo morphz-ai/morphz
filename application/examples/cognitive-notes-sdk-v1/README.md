@@ -12,11 +12,11 @@
 ## 快速命令
 
 ```bash
-# 校验清单与 UI 资源哈希
-node apps/cli/dist/main.js app validate examples/cognitive-notes-sdk-v1
+# 校验清单与 UI 资源哈希（在 application/ 目录执行；需先执行 npm run build）
+node bin/morphz.mjs app validate examples/cognitive-notes-sdk-v1
 
 # 打包为 .morphzapp.json 安装包
-node apps/cli/dist/main.js app pack examples/cognitive-notes-sdk-v1
+node bin/morphz.mjs app pack examples/cognitive-notes-sdk-v1
 
 # 本地启动 Mode B 开发服务
 node examples/cognitive-notes-sdk-v1/service.mjs --socket /tmp/notes.sock

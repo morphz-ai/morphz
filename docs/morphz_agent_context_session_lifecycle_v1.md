@@ -271,15 +271,14 @@ ContextShareGrant
 ## 7. API v1
 
 ```text
-POST /api/agents
+POST /api/admin/agents
 POST /api/sessions
-POST /api/sessions/independent
-GET  /api/delegations
-GET  /api/delegations/:id
-POST /api/delegations/:id/cancel
+GET  /api/admin/delegations
+GET  /api/admin/delegations/:delegation_id
+POST /api/admin/delegations/:delegation_id/cancel
 ```
 
-`POST /api/sessions` 保持旧 `context_id` 兼容，同时接受 `mount`。`POST /api/sessions/independent` 是高层原子封装，不要求调用方理解 Seed Context ID。
+`POST /api/sessions` 保持旧 `context_id` 兼容，同时接受 `mount`（不再提供单独的 `POST /api/sessions/independent` 端点）。
 
 Agent 创建响应返回：
 

@@ -8,9 +8,11 @@
  * Usage:
  *   HOST_TOOL_TOKEN=secret PORT=8787 node docs/examples/sidecar-host-tool.mjs
  *
- * Register in Morphz config (`[host_tools]`):
- *   endpoint = "http://127.0.0.1:8787/invoke"
- *   bearer_token_env = "HOST_TOOL_TOKEN"
+ * Register via `MORPHZ_HOST_TOOLS_FILE` (a `0600` JSON manifest, `protocol: 1`)
+ * pointing a `tools[]` entry at:
+ *   "endpoint": "http://127.0.0.1:8787/invoke"
+ *   "token": "<at least 32 ASCII graphic characters, matching HOST_TOOL_TOKEN>"
+ *   "context_id_prefixes": ["<your-context-prefix>-"]
  */
 import http from "node:http";
 
@@ -42,7 +44,13 @@ http.createServer(async (req, res) => {
   try {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
-    const { tool, arguments: args = {}, principal_id = "unknown", session_id = "" } = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    const {
+      tool,
+      arguments: args = {},
+      invocation = {},
+    } = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    const principal_id = invocation.principal_id ?? "unknown";
+    const session_id = invocation.session_id ?? "";
     const handler = HANDLERS[tool];
     if (!handler) return res.writeHead(404, { "content-type": "application/json" }).end(JSON.stringify({ error: `unknown tool: ${tool}` }));
     const output = await handler(args, { principal_id, session_id });

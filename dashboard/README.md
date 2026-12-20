@@ -12,7 +12,7 @@ Dashboard 是 Morphz Runtime 的浏览器界面。它围绕 Morphz 自身的三�
 - **任务**：展示 Runtime 可验证的 Objective、Evaluation、后台进程和 Delegation；
 - **认知**：展示 Mind Frame、关系、来源、版本、生命周期与 Context pressure。
 
-`Ctrl+W` 切换任务视图，`Ctrl+M` 切换认知视图，`Esc` 返回对话。输入框始终可用，因此 Agent 工作时仍可继续对话。
+`Ctrl+T` 切换任务视图，`Ctrl+M` 切换认知视图，`Esc` 返回对话。输入框始终可用，因此 Agent 工作时仍可继续对话。
 
 顶部主题菜单支持鸢尾紫、电光青、暖珊瑚和纯单色四种强调色。选择保存在浏览器本地，不会写入 Runtime 或认知 Context。
 

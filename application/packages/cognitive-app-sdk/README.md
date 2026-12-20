@@ -22,9 +22,10 @@ Agent 无需 GUI，沿真实输入或后台来源调用同一领域网关；Huma
 - `@morphz/cognitive-app-sdk/domain-wire`：Service 请求、响应、回执与身份字节。
 - `@morphz/cognitive-app-sdk/browser`：可选沙箱消息桥和严格 UI wire 类型；
   不从主入口自动导出或建立连接。
+- `@morphz/cognitive-app-sdk/in-process`：进程内可信认知应用适配器入口。
+- `@morphz/cognitive-app-sdk/server`：Node 侧作者 Service 辅助入口（幂等命令账本与 Host 委托校验，依赖 Node 内置模块如 `node:sqlite`）。
 
-唯一运行依赖为固定版本 `zod@4.6.6`。本包不导入 Node、Host、Runtime、数据库
-或浏览器私有实现，不读取环境、凭据或文件，也不自动发起网络请求。
+核心协议子入口的唯一第三方运行依赖为固定版本 `zod@4.6.6`（`./server` 仅在 Node 服务端使用，调用 Node 内置模块）。本包核心子入口不导入 Host、Runtime 或浏览器私有实现，不读取环境、凭据或文件，也不自动发起网络请求。
 
 声明消费已验证 `ES2023 + DOM` 标准库、`types: []`、严格模式且不跳过
 依赖声明检查；Zod 的声明引用标准 `URL` 类型。这里的 DOM 标准库不是
@@ -192,7 +193,7 @@ prompt 是可编辑的用户草稿，不是系统指令、权限或调用。仅�
 菜单选项固定的是准确应用与数据连接，operationId 是发现来源，不是强制
 调用。详情见 docs/42 中的新建意图贡献约定。
 
-1. 真实接口现状：`bindProject` 为 `0.3.0` Browser SDK 新增的第 9 个客户端方法（用于请求宿主将外部对象关联到 Morphz 项目），注：当前宿主 `apps/web/src/host/cognitive-document-consumer.ts` 漏传该 port 回调，将在后续补齐；`README` 下文与部分旧注释中的「八方法」系沿用早先表述。
+1. 真实接口现状：`bindProject` 为 `0.3.0` Browser SDK 新增的第 9 个客户端方法（用于请求宿主将外部对象关联到 Morphz 项目），宿主 `apps/web/src/host/cognitive-document-consumer.ts` 已在 `createCognitiveBrowserRouter` 透传该 port 回调；`README` 下文与部分旧注释中的「八方法」系沿用早先表述。
 2. `0.2.0` 改变 Browser 的内部生命周期契约，不改变 `morphz-domain/v1` 或
 `morphz-cognitive-ui/v1` 原有八方法的核心 wire。已安装的 `0.1.0` HTML／SHA
 不会由 Host 注入代码或改写：GUI 作者应显式重新打包 SDK，生成新原字节

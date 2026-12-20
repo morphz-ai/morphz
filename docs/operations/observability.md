@@ -22,8 +22,8 @@ HTTP 消息提交成功后，响应头 `x-morphz-trace-id` 等于该消息的 Ev
 
 ```text
 GET /metrics
-GET /api/observability/turns?limit=50
-GET /api/observability/turns/{root_turn_id}
+GET /api/admin/observability/turns?limit=50
+GET /api/admin/observability/turns/{root_turn_id}
 ```
 
 示例：
@@ -33,7 +33,7 @@ curl -H "Authorization: Bearer $MORPHZ_OPERATOR_TOKEN" \
   "$MORPHZ_BASE_URL/metrics"
 
 curl -H "Authorization: Bearer $MORPHZ_OPERATOR_TOKEN" \
-  "$MORPHZ_BASE_URL/api/observability/turns?limit=20"
+  "$MORPHZ_BASE_URL/api/admin/observability/turns?limit=20"
 ```
 
 不要把 Token 放进 Prometheus 配置仓库。生产抓取应通过 Secret 注入 `Authorization` Header。
