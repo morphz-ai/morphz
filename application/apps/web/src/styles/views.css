@@ -5048,6 +5048,7 @@ body:has(dialog[open]) .cognitive-application-frame {
   max-height: 280px;
   overflow-y: auto;
   overscroll-behavior: contain;
+  contain: layout paint;
   margin: 0;
   border: 1px solid var(--studio-border);
   border-radius: var(--radius-card);

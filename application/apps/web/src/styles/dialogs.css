@@ -163,8 +163,19 @@
   .app .create-dialog::backdrop,
   .app .search-dialog::backdrop {
     background: var(--studio-popup-backdrop);
-    -webkit-backdrop-filter: var(--studio-backdrop-blur);
-    backdrop-filter: var(--studio-backdrop-blur);
+  }
+
+  /* Avoid stacking top-layer CSS backdrop-filter over macOS native vibrancy. */
+  :root[data-native-material="sidebar"]
+    .app
+    :is(.create-dialog, .search-dialog) {
+    background-color: var(--studio-popup-solid);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+
+  .app .create-dialog > [data-slot="dialog-body"] {
+    contain: layout paint;
   }
 
   .app .create-dialog:not(.search-dialog) {
@@ -505,6 +516,7 @@
     min-height: 0;
     overflow-y: auto;
     overscroll-behavior: contain;
+    contain: layout paint;
     -webkit-overflow-scrolling: touch;
     touch-action: pan-y;
     padding: 4px 2px 8px;
@@ -596,6 +608,7 @@
     min-height: 0;
     overflow-y: auto;
     overscroll-behavior: contain;
+    contain: layout paint;
     padding-right: 2px;
   }
 
@@ -656,6 +669,7 @@
     max-height: 100%;
     overflow-y: auto;
     overscroll-behavior: contain;
+    contain: layout paint;
     -webkit-overflow-scrolling: touch;
     padding: 2px 2px 6px 0;
   }
@@ -735,6 +749,7 @@
     overflow-y: auto;
     overflow-x: hidden;
     overscroll-behavior: contain;
+    contain: layout paint;
     -webkit-overflow-scrolling: touch;
     touch-action: pan-y;
     padding: 4px 8px 18px 20px;
@@ -2741,4 +2756,13 @@
     color: var(--studio-muted);
     font-variant-numeric: tabular-nums;
   }
+}
+
+/* Pause background SVG glint animations while a modal dialog is open; must sit
+   outside @layer components to override unlayered subject-logo animations in views.css. */
+html:has(dialog:modal[open])
+  .app
+  > :is(.sidebar, .workspace)
+  :is(.brand-mark, .brand-mark-glint) {
+  animation-play-state: paused;
 }

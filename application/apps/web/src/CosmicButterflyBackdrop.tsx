@@ -43,11 +43,38 @@ export function CosmicButterflyBackdrop({
   backdropIntensityRef.current = backdropIntensity;
   const themeRef = useRef(theme);
   themeRef.current = theme;
+  const modalPausedRef = useRef(false);
   const [webglFailed, setWebglFailed] = useState(false);
   const [ready, setReady] = useState(false);
 
   const shouldRenderCanvas =
     enabled && !reducedMotion && !suspended && !webglFailed;
+
+  useEffect(() => {
+    if (!shouldRenderCanvas || typeof document === "undefined") {
+      modalPausedRef.current = false;
+      return;
+    }
+    const syncModalPause = () => {
+      const next = Boolean(document.querySelector("dialog:modal[open]"));
+      if (next !== modalPausedRef.current) {
+        modalPausedRef.current = next;
+        handleRef.current?.setPaused(next);
+      }
+    };
+    modalPausedRef.current = Boolean(document.querySelector("dialog:modal[open]"));
+    handleRef.current?.setPaused(modalPausedRef.current);
+    const observer = new MutationObserver(syncModalPause);
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["open"],
+    });
+    return () => {
+      observer.disconnect();
+    };
+  }, [shouldRenderCanvas]);
 
   // Reset webgl failure state when switching variants so users can retry butterfly/scenery
   useEffect(() => {
@@ -82,6 +109,7 @@ export function CosmicButterflyBackdrop({
           butterflyScale: butterflyScaleRef.current,
           backdropIntensity: backdropIntensityRef.current,
           theme: themeRef.current,
+          paused: modalPausedRef.current,
           onFirstFrame: () => {
             if (!disposed) {
               setReady(true);
@@ -106,6 +134,7 @@ export function CosmicButterflyBackdrop({
           mounted.setTheme?.(themeRef.current);
           mounted.setButterflyScale?.(butterflyScaleRef.current);
           mounted.setBackdropIntensity?.(backdropIntensityRef.current);
+          mounted.setPaused(modalPausedRef.current);
         });
       })
       .catch(() => {

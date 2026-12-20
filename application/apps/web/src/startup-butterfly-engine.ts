@@ -81,6 +81,8 @@ export interface MountStartupButterflyOptions {
   backdropIntensity?: number;
   theme?: "dark" | "light";
   initialTourTarget?: { x: number; y: number; perchTilt?: number };
+  /** Initial paused state (ambient/scenery still paints a single frame for preview). */
+  paused?: boolean;
   /** Owner may withdraw an unpainted scene while its assets are loading. */
   shouldStart?: () => boolean;
   onFirstFrame?: () => void;
@@ -780,8 +782,9 @@ export async function mountStartupButterflyEngine(
     measureAndResize();
 
     let firstFrameNotified = false;
-    let externalPaused = false;
+    let externalPaused = Boolean(options.paused);
     let windowBlurred = false;
+    let singleFrameRafId = 0;
     const minFrameMs = 33;
     let lastNow = performance.now();
     let lastRenderNow = 0;
@@ -791,10 +794,15 @@ export async function mountStartupButterflyEngine(
     const isPaused = () =>
       disposed || document.hidden || externalPaused || windowBlurred;
 
-    const step = (now: number) => {
-      rafId = 0;
-      if (disposed || externalPaused || (firstFrameNotified && isPaused())) return;
-      if (firstFrameNotified && now - lastRenderNow < minFrameMs) {
+    const cancelSingleFrame = () => {
+      if (singleFrameRafId) {
+        window.cancelAnimationFrame(singleFrameRafId);
+        singleFrameRafId = 0;
+      }
+    };
+
+    const drawFrame = (now: number, forceSingleFrame: boolean) => {
+      if (!forceSingleFrame && firstFrameNotified && now - lastRenderNow < minFrameMs) {
         rafId = window.requestAnimationFrame(step);
         return;
       }
@@ -847,15 +855,30 @@ export async function mountStartupButterflyEngine(
           onFirstFrame?.();
         } catch {}
       }
-      if (!isPaused()) {
+      if (!forceSingleFrame && !isPaused()) {
         rafId = window.requestAnimationFrame(step);
       }
     };
 
+    const step = (now: number) => {
+      rafId = 0;
+      if (disposed || externalPaused || (firstFrameNotified && isPaused())) return;
+      drawFrame(now, false);
+    };
+
+    const renderSingleFrame = () => {
+      if (disposed || singleFrameRafId) return;
+      singleFrameRafId = window.requestAnimationFrame((now) => {
+        singleFrameRafId = 0;
+        if (disposed) return;
+        drawFrame(now, true);
+      });
+    };
     const ensureFirstFrame = () => {
-      if (!firstFrameNotified && !disposed && !externalPaused) {
+      if (!firstFrameNotified && !disposed) {
         lastNow = performance.now();
-        step(lastNow);
+        if (externalPaused) drawFrame(lastNow, true);
+        else step(lastNow);
       }
     };
     const kick = () => {
@@ -870,12 +893,14 @@ export async function mountStartupButterflyEngine(
           rafId = 0;
         }
       } else {
+        cancelSingleFrame();
         kick();
       }
     };
     const onResize = () => {
       measureAndResize();
       if (!rafId && !isPaused()) kick();
+      else if (externalPaused && !disposed) renderSingleFrame();
     };
     const onVisibility = () => syncPlayback();
     const onWindowBlur = () => {
@@ -895,8 +920,11 @@ export async function mountStartupButterflyEngine(
     window.addEventListener("blur", onWindowBlur);
     window.addEventListener("focus", onWindowFocus);
 
-    if (!disposed && !externalPaused) {
-      if ((document.hidden || windowBlurred) && !firstFrameNotified) {
+    if (!disposed) {
+      if (externalPaused) {
+        if (document.hidden) ensureFirstFrame();
+        else renderSingleFrame();
+      } else if ((document.hidden || windowBlurred) && !firstFrameNotified) {
         ensureFirstFrame();
       } else {
         kick();
@@ -906,21 +934,36 @@ export async function mountStartupButterflyEngine(
     return {
       setPaused(paused: boolean) {
         externalPaused = paused;
-        syncPlayback();
+        if (paused) {
+          if (rafId) {
+            window.cancelAnimationFrame(rafId);
+            rafId = 0;
+          }
+          if (!firstFrameNotified && !disposed) {
+            if (document.hidden) ensureFirstFrame();
+            else renderSingleFrame();
+          }
+        } else {
+          cancelSingleFrame();
+          syncPlayback();
+        }
       },
       setBackdropIntensity(intensity: number) {
         backdropIntensity = clamp(Number.isFinite(intensity) ? intensity : 1, 0.25, 1.6);
         if (!isPaused() && !rafId) kick();
+        else if (externalPaused && !disposed) renderSingleFrame();
       },
       setTheme(theme: "dark" | "light") {
         activeTheme = theme === "light" ? "light" : "dark";
         applyTheme();
         if (!isPaused() && !rafId) kick();
+        else if (externalPaused && !disposed) renderSingleFrame();
       },
       dispose() {
         if (disposed) return;
         disposed = true;
         if (rafId) window.cancelAnimationFrame(rafId);
+        cancelSingleFrame();
         ro.disconnect();
         canvas.removeEventListener("webglcontextlost", onContextLost);
         window.removeEventListener("resize", onResize);
@@ -1569,8 +1612,9 @@ export async function mountStartupButterflyEngine(
   measureAndResize();
 
   let firstFrameNotified = false;
-  let externalPaused = false;
+  let externalPaused = isAmbient ? Boolean(options.paused) : false;
   let windowBlurred = false;
+  let singleFrameRafId = 0;
   const minFrameMs = softwareSplash ? 100 : isAmbient ? 33 : 0;
   let lastNow = performance.now();
   let lastRenderNow = 0;
@@ -1589,6 +1633,13 @@ export async function mountStartupButterflyEngine(
     document.hidden ||
     externalPaused ||
     (isAmbient && windowBlurred);
+
+  const cancelSingleFrame = () => {
+    if (singleFrameRafId) {
+      window.cancelAnimationFrame(singleFrameRafId);
+      singleFrameRafId = 0;
+    }
+  };
 
   const compPos = new THREE.Vector3().copy(originPerch);
   const compVel = new THREE.Vector3();
@@ -1859,11 +1910,8 @@ export async function mountStartupButterflyEngine(
   const m4 = new THREE.Matrix4();
   const perchEuler = new THREE.Euler();
 
-  const step = (now: number) => {
-    rafId = 0;
-    if (disposed || externalPaused || (firstFrameNotified && isPaused())) return;
-
-    if (firstFrameNotified && now - lastRenderNow < minFrameMs) {
+  const drawFrame = (now: number, forceSingleFrame: boolean) => {
+    if (!forceSingleFrame && firstFrameNotified && now - lastRenderNow < minFrameMs) {
       rafId = window.requestAnimationFrame(step);
       return;
     }
@@ -2479,15 +2527,31 @@ export async function mountStartupButterflyEngine(
       } catch {}
     }
 
-    if (!isPaused()) {
+    if (!forceSingleFrame && !isPaused()) {
       rafId = window.requestAnimationFrame(step);
     }
   };
 
+  const step = (now: number) => {
+    rafId = 0;
+    if (disposed || externalPaused || (firstFrameNotified && isPaused())) return;
+    drawFrame(now, false);
+  };
+
+  const renderSingleFrame = () => {
+    if (disposed || singleFrameRafId) return;
+    singleFrameRafId = window.requestAnimationFrame((now) => {
+      singleFrameRafId = 0;
+      if (disposed) return;
+      drawFrame(now, true);
+    });
+  };
+
   const ensureFirstFrame = () => {
-    if (!firstFrameNotified && !disposed && !externalPaused) {
+    if (!firstFrameNotified && !disposed) {
       lastNow = performance.now();
-      step(lastNow);
+      if (isAmbient && externalPaused) drawFrame(lastNow, true);
+      else step(lastNow);
     }
   };
 
@@ -2500,6 +2564,7 @@ export async function mountStartupButterflyEngine(
   const onResize = () => {
     measureAndResize();
     if (!rafId && !isPaused()) kick();
+    else if (isAmbient && externalPaused && !disposed) renderSingleFrame();
   };
 
   const onPointerMove = (e: PointerEvent) => {
@@ -2522,6 +2587,7 @@ export async function mountStartupButterflyEngine(
         rafId = 0;
       }
     } else {
+      cancelSingleFrame();
       kick();
     }
   };
@@ -2553,32 +2619,52 @@ export async function mountStartupButterflyEngine(
     window.addEventListener("focus", onWindowFocus);
   }
 
-  if (!disposed && !externalPaused) {
-    if ((document.hidden || (isAmbient && windowBlurred)) && !firstFrameNotified) {
-      ensureFirstFrame();
-    } else {
-      kick();
+  if (!disposed) {
+    if (isAmbient && externalPaused) {
+      if (document.hidden) ensureFirstFrame();
+      else renderSingleFrame();
+    } else if (!externalPaused) {
+      if ((document.hidden || (isAmbient && windowBlurred)) && !firstFrameNotified) {
+        ensureFirstFrame();
+      } else {
+        kick();
+      }
     }
   }
 
   return {
     setPaused(paused: boolean) {
       externalPaused = paused;
-      syncPlayback();
+      if (isAmbient && paused) {
+        if (rafId) {
+          window.cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+        if (!firstFrameNotified && !disposed) {
+          if (document.hidden) ensureFirstFrame();
+          else renderSingleFrame();
+        }
+      } else {
+        cancelSingleFrame();
+        syncPlayback();
+      }
     },
     setButterflyScale(scale: number) {
       if (!isAmbient) return;
       butterflyScale = clamp(Number.isFinite(scale) ? scale : 1, 0.35, 1.6);
+      if (externalPaused && !disposed) renderSingleFrame();
     },
     setBackdropIntensity(intensity: number) {
       if (!isAmbient) return;
       backdropIntensity = clamp(Number.isFinite(intensity) ? intensity : 1, 0.25, 1.6);
       if (!isPaused() && !rafId) kick();
+      else if (externalPaused && !disposed) renderSingleFrame();
     },
     setTheme(theme: "dark" | "light") {
       activeTheme = theme === "light" ? "light" : "dark";
       applyTheme();
       if (!isPaused() && !rafId) kick();
+      else if (isAmbient && externalPaused && !disposed) renderSingleFrame();
     },
     setTourTarget(screenX: number, screenY: number, perchTilt?: number) {
       if (!isTour) return;
@@ -2611,6 +2697,7 @@ export async function mountStartupButterflyEngine(
       if (disposed) return;
       disposed = true;
       if (rafId) window.cancelAnimationFrame(rafId);
+      cancelSingleFrame();
       ro.disconnect();
       canvas.removeEventListener("webglcontextlost", onContextLost);
       window.removeEventListener("resize", onResize);
