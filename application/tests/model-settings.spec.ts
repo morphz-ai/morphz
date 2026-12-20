@@ -1234,3 +1234,89 @@ test("账号入口在四主题亮暗和窄窗下保持整行按钮与清晰选�
     }
   }
 });
+
+test("选择模型子页：复选框保持 16x16 单行对齐、警告提示条使用 warning 色调、底部操作栏贴底无大片空白", async ({
+  page,
+}) => {
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const state = await prepare(page);
+  state.accounts[0]!.label = "API 连接";
+  state.accounts[0]!.models = [
+    { id: "gpt-6.1-terra", enabled: false },
+    { id: "gpt-6.2-astra", enabled: false },
+    { id: "gpt-6.2-sol", enabled: true },
+    { id: "gpt-6.3-astra", enabled: true },
+    { id: "claude-sonnet-4", enabled: false },
+    { id: "claude-opus-4", enabled: false },
+    { id: "gemini-2.5-pro", enabled: false },
+    { id: "gemini-2.5-flash", enabled: false },
+    { id: "deepseek-r1", enabled: false },
+    { id: "qwen-max", enabled: false },
+  ];
+  await page.route("**/api/model-settings/update", (r) =>
+    r.fulfill({
+      json: {
+        kind: "saved",
+        warning: "模型列表已更新，但测试调用未通过。配置已保留。",
+      },
+    }),
+  );
+
+  const dialog = await open(page);
+  await dialog.getByRole("button", { name: "选择模型：API 连接" }).click();
+  await expect(dialog.getByRole("heading", { name: "选择模型" })).toBeVisible();
+
+  await dialog.getByRole("button", { name: "读取并测试" }).click();
+  const banner = dialog.locator(".settings-banner");
+  await expect(banner).toBeVisible();
+  await expect(banner).toHaveAttribute("data-tone", "warning");
+
+  await dialog.getByRole("searchbox", { name: "筛选账号模型" }).fill("gpt");
+  const rows = dialog.locator(".model-enabled-list label");
+  await expect(rows).toHaveCount(4);
+  await expect(dialog.locator(".model-picker-selection-count")).toContainText("2 / 10");
+
+  const metrics = await dialog.evaluate((el) => {
+    const content = el.querySelector(".settings-content")!.getBoundingClientRect();
+    const footer = el.querySelector(".model-picker-footer")!.getBoundingClientRect();
+    const labels = Array.from(el.querySelectorAll(".model-enabled-list label"));
+    return {
+      footerBottomGap: content.bottom - footer.bottom,
+      rows: labels.map((label) => {
+        const cb = label.querySelector('input[type="checkbox"]')!.getBoundingClientRect();
+        const spanEl = label.querySelector("span")!;
+        const span = spanEl.getBoundingClientRect();
+        return {
+          cbWidth: Math.round(cb.width),
+          cbHeight: Math.round(cb.height),
+          cbCenterY: cb.top + cb.height / 2,
+          textCenterY: span.top + span.height / 2,
+          cbRight: cb.right,
+          textLeft: span.left,
+          selected: label.classList.contains("is-selected"),
+          text: spanEl.textContent?.trim(),
+        };
+      }),
+    };
+  });
+
+  for (const row of metrics.rows) {
+    expect(row.cbWidth).toBe(16);
+    expect(row.cbHeight).toBe(16);
+    expect(Math.abs(row.cbCenterY - row.textCenterY)).toBeLessThanOrEqual(4);
+    expect(row.cbRight).toBeLessThan(row.textLeft);
+  }
+  expect(metrics.rows.filter((r) => r.selected).map((r) => r.text)).toEqual([
+    "gpt-6.2-sol",
+    "gpt-6.3-astra",
+  ]);
+  expect(metrics.footerBottomGap).toBeLessThanOrEqual(28);
+
+  const shotDir =
+    "/Users/shafreeck/.gemini/antigravity/brain/ac23889d-e8e3-41f1-850c-57640a6538ad/scratch/model-picker-fix";
+  await page.screenshot({ path: `${shotDir}/light.png` });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.waitForTimeout(100);
+  await page.screenshot({ path: `${shotDir}/dark.png` });
+});

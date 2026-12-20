@@ -87,21 +87,27 @@ function AgentModelAccess({
         role="group"
         aria-label={t("settings.model.agentAccess.summary")}
       >
-        {Array.from(choices, ([id, label]) => (
-          <label key={id}>
-            <Checkbox
-              disabled={busy || id === current || (!selected.includes(id) && !options.some((option) => option.id === id))}
-              checked={id === current || selected.includes(id)}
-              onChange={(e) =>
-                setDraft(e.target.checked ? [...selected, id] : selected.filter((item) => item !== id))
-              }
-            />
-            <span title={id}>
-              {label}
-              {id === current && t("settings.model.agentAccess.defaultBadge")}
-            </span>
-          </label>
-        ))}
+        {Array.from(choices, ([id, label]) => {
+          const isChecked = id === current || selected.includes(id);
+          return (
+            <label
+              key={id}
+              className={`model-choice-row${isChecked ? " is-selected" : ""}`}
+            >
+              <Checkbox
+                disabled={busy || id === current || (!selected.includes(id) && !options.some((option) => option.id === id))}
+                checked={isChecked}
+                onChange={(e) =>
+                  setDraft(e.target.checked ? [...selected, id] : selected.filter((item) => item !== id))
+                }
+              />
+              <span title={id}>
+                {label}
+                {id === current && t("settings.model.agentAccess.defaultBadge")}
+              </span>
+            </label>
+          );
+        })}
       </div>
       <div className="dialog-actions">
         <Button variant="secondary" disabled={busy || !dirty} onClick={() => setDraft(null)}>
@@ -155,7 +161,12 @@ export function ModelSettings({
     null,
   );
   const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
+  const [notice, setNoticeState] = useState("");
+  const [noticeTone, setNoticeTone] = useState<"success" | "warning">("success");
+  const setNotice = (message: string, tone: "success" | "warning" = "success") => {
+    setNoticeState(message);
+    setNoticeTone(tone);
+  };
   const [model, setModel] = useState("");
   const [accountId, setAccountId] = useState("");
   const [selected, setSelected] = useState<string[]>([]);
@@ -571,7 +582,7 @@ export function ModelSettings({
           ))}
         {notice &&
           (embedded ? (
-            <SettingsInlineBanner tone="success">{notice}</SettingsInlineBanner>
+            <SettingsInlineBanner tone={noticeTone}>{notice}</SettingsInlineBanner>
           ) : (
             <p role="status">{notice}</p>
           ))}
@@ -1641,8 +1652,16 @@ export function ModelSettings({
             )}
           </section>
         )}
-        {snapshot && view === "models" && account && (
-          <section aria-label={t("settings.model.accountModels.aria")}>
+        {snapshot && view === "models" && account && (() => {
+          const filteredAccountModels = account.models.filter((m) => {
+            const q = accountModelFilter.trim().toLocaleLowerCase();
+            return !q || m.id.toLocaleLowerCase().includes(q);
+          });
+          return (
+          <section
+            className="model-picker-subpage"
+            aria-label={t("settings.model.accountModels.aria")}
+          >
             <div className="model-settings-section-heading">
               <h3 title={account.label}>{account.label}</h3>
               <Button
@@ -1658,10 +1677,11 @@ export function ModelSettings({
                     editAccount(await load(signal), accountId);
                     changed();
                     if (result.kind === "saved") {
-                      setNotice(
-                        result.warning ??
-                          t("settings.model.accountModels.updated"),
-                      );
+                      if (result.warning) {
+                        setNotice(result.warning, "warning");
+                      } else {
+                        setNotice(t("settings.model.accountModels.updated"));
+                      }
                     }
                   })
                 }
@@ -1670,10 +1690,12 @@ export function ModelSettings({
                 {t("settings.model.accountModels.refreshAndTest")}
               </Button>
             </div>
-            <p className="muted">{t("settings.model.accountModels.desc")}</p>
-            <small className="muted">
-              {t("settings.model.accountModels.note")}
-            </small>
+            <div className="model-picker-intro">
+              <p className="muted">{t("settings.model.accountModels.desc")}</p>
+              <small className="muted">
+                {t("settings.model.accountModels.note")}
+              </small>
+            </div>
             {!account.models.length && (
               <p>{t("settings.model.accountModels.empty")}</p>
             )}
@@ -1691,30 +1713,45 @@ export function ModelSettings({
                 onChange={setAccountModelFilter}
               />
             )}
-            <div className="model-enabled-list">
-              {account.models
-                .filter((m) => {
-                  const q = accountModelFilter.trim().toLocaleLowerCase();
-                  return !q || m.id.toLocaleLowerCase().includes(q);
-                })
-                .map((m) => (
-                  <label key={m.id}>
-                    <Checkbox
-                      disabled={busy}
-                      checked={selected.includes(m.id)}
-                      onChange={(e) =>
-                        setSelected(
-                          e.target.checked
-                            ? [...selected, m.id]
-                            : selected.filter((id) => id !== m.id),
-                        )
-                      }
-                    />
-                    <span title={m.id}>{m.id}</span>
-                  </label>
-                ))}
-            </div>
-            <div className="dialog-actions">
+            {account.models.length > 0 && (
+              <div className="model-enabled-list">
+                {filteredAccountModels.length === 0 ? (
+                  <p className="model-enabled-list-empty">
+                    {t("settings.model.accountModels.noMatch")}
+                  </p>
+                ) : (
+                  filteredAccountModels.map((m) => {
+                    const isChecked = selected.includes(m.id);
+                    return (
+                      <label
+                        key={m.id}
+                        className={`model-choice-row${isChecked ? " is-selected" : ""}`}
+                      >
+                        <Checkbox
+                          disabled={busy}
+                          checked={isChecked}
+                          onChange={(e) =>
+                            setSelected(
+                              e.target.checked
+                                ? [...selected, m.id]
+                                : selected.filter((id) => id !== m.id),
+                            )
+                          }
+                        />
+                        <span title={m.id}>{m.id}</span>
+                      </label>
+                    );
+                  })
+                )}
+              </div>
+            )}
+            <div className="model-picker-footer">
+              <span className="model-picker-selection-count">
+                {t("settings.model.accountModels.selectedSummary", {
+                  selected: selected.length,
+                  total: account.models.length,
+                })}
+              </span>
               <Button
                 variant="primary"
                 className="primary"
@@ -1741,7 +1778,8 @@ export function ModelSettings({
               </Button>
             </div>
           </section>
-        )}
+          );
+        })()}
       </div>
     </>
   );

@@ -894,6 +894,7 @@ export function SettingsDialog({
           )}
           {visited.includes("models") && (
             <section
+              className="settings-panel-fill"
               hidden={active !== "models"}
               aria-label={t("settings.dialog.nav.models")}
             >

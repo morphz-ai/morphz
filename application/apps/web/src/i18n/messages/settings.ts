@@ -542,6 +542,8 @@ export const settingsMessages = defineMessages({
     "settings.model.accountModels.filterLabel": "筛选账号模型",
     "settings.model.accountModels.filterPlaceholder": "筛选模型名称或 ID…",
     "settings.model.accountModels.savedNotice": "可用模型已保存。",
+    "settings.model.accountModels.selectedSummary": "已选择 {selected} / {total} 个模型",
+    "settings.model.accountModels.noMatch": "没有匹配的模型",
     "settings.model.accountModels.save": "保存模型",
 
     // ProfileEditor.tsx
@@ -1522,6 +1524,8 @@ export const settingsMessages = defineMessages({
     "settings.model.accountModels.filterLabel": "Filter account models",
     "settings.model.accountModels.filterPlaceholder": "Filter by model name or ID…",
     "settings.model.accountModels.savedNotice": "Available models saved.",
+    "settings.model.accountModels.selectedSummary": "{selected} of {total} models selected",
+    "settings.model.accountModels.noMatch": "No matching models",
     "settings.model.accountModels.save": "Save models",
 
     // ProfileEditor.tsx

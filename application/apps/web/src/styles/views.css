@@ -4883,7 +4883,8 @@ body:has(dialog[open]) .cognitive-application-frame {
   margin: 0;
   font-size: 1em;
 }
-.model-settings label:not(.settings-row-item) {
+.model-settings
+  label:not(.settings-row-item, .model-choice-row, .model-shared-confirm) {
   display: grid;
   gap: 6px;
   min-width: 0;
@@ -4963,11 +4964,20 @@ body:has(dialog[open]) .cognitive-application-frame {
   flex: 1 1 180px;
   min-width: 0;
 }
-.model-connection-editor .model-shared-confirm {
+.model-settings .model-connection-editor .model-shared-confirm {
   display: flex;
+  flex-direction: row;
   align-items: start;
-  gap: 6px;
+  gap: 8px;
   font-size: 12px;
+}
+.model-settings .model-shared-confirm .ui-checkbox {
+  width: 16px;
+  height: 16px;
+  min-width: 16px;
+  min-height: 16px;
+  flex: 0 0 16px;
+  margin-top: 2px;
 }
 .model-api-form,
 .model-login,
@@ -5033,22 +5043,59 @@ body:has(dialog[open]) .cognitive-application-frame {
   white-space: nowrap;
 }
 .model-enabled-list {
-  display: grid;
-  gap: 4px;
-  max-height: 240px;
-  overflow-y: auto;
-  margin: 12px 0;
-}
-.model-enabled-list label {
   display: flex;
+  flex-direction: column;
+  max-height: 280px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  margin: 0;
+  border: 1px solid var(--studio-border);
+  border-radius: var(--radius-card);
+  background: var(--studio-surface);
+}
+.model-settings .model-enabled-list label,
+.model-settings .model-enabled-list .model-choice-row {
+  display: flex;
+  flex-direction: row;
   align-items: center;
   gap: 10px;
-  padding: 6px 0;
+  min-height: 38px;
+  padding: 8px 12px;
+  margin: 0;
+  cursor: pointer;
+  color: var(--studio-ink-secondary);
+  font-size: var(--text-base);
   overflow-wrap: anywhere;
+  transition:
+    background-color var(--motion-feedback) ease,
+    color var(--motion-feedback) ease;
 }
-.model-enabled-list input {
-  width: auto;
-  flex-shrink: 0;
+.model-settings .model-enabled-list label + label {
+  border-top: 1px solid var(--studio-hairline);
+}
+@media (hover: hover) {
+  .model-settings .model-enabled-list label:hover {
+    background: var(--studio-hover);
+    color: var(--studio-ink);
+  }
+}
+.model-settings .model-enabled-list label.is-selected {
+  background: var(--studio-accent-soft);
+  color: var(--studio-ink);
+  font-weight: 500;
+}
+.model-settings .model-enabled-list .ui-checkbox {
+  width: 16px;
+  height: 16px;
+  min-width: 16px;
+  min-height: 16px;
+  flex: 0 0 16px;
+}
+.model-enabled-list-empty {
+  padding: 20px 14px;
+  font-size: var(--text-sm);
+  color: var(--studio-muted);
+  text-align: center;
 }
 .model-user-code {
   user-select: all;
