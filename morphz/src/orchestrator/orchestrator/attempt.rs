@@ -1,4 +1,5 @@
 use super::{outcomes_and_delivery::ModelAttemptRequestShape, *};
+use crate::context_economics::FinalBudget;
 
 #[path = "thread_images.rs"]
 mod thread_images;
@@ -20,6 +21,35 @@ struct DeltaFallback {
 }
 
 impl DeltaFallback {
+    /// Explain the rejected physical candidate, not the replacement sent
+    /// to the model. Use the same calibration as the admission check.
+    fn rejection(
+        full: Option<&PromptTokenCount>,
+        count: Option<&PromptTokenCount>,
+        pressure: &ContextPressure,
+        rescue: bool,
+    ) -> (Option<FinalBudget>, Option<u64>) {
+        let comparable = count
+            .cloned()
+            .and_then(|m| comparable_delta_measurement(full, m));
+        let critical = pressure
+            .hard_limit
+            .saturating_sub(pressure.maintenance_reserve);
+        let reason = match (full, count, comparable.as_ref()) {
+            (None, _, _) | (_, None, _) => FinalBudget::MissingCount,
+            (_, _, None) => FinalBudget::Incomparable,
+            (Some(f), _, Some(d)) if d.tokens >= critical || f.tokens >= critical => {
+                FinalBudget::Critical
+            }
+            (Some(f), _, Some(d)) if rescue && d.tokens > f.tokens => FinalBudget::RescueGrowth,
+            _ => FinalBudget::WarningRequired,
+        };
+        (
+            Some(reason),
+            comparable.as_ref().or(count).map(|m| m.tokens as u64),
+        )
+    }
+
     fn capture(
         policy: &EffectiveModelRequestPolicy,
         messages: &mut Vec<Message>,
@@ -2282,8 +2312,9 @@ impl Orchestrator {
             DeltaReason::UnsupportedShape
         };
         let mut append_execution = false;
-        // At most one extra local pass, with a coordinated warning if only
-        // the measured continuation reaches the soft limit. No model retry.
+        let (mut initial_budget, mut initial_candidate_tokens) = (None, None);
+        // At most one extra local pass to bind a coordinated warning.
+        // This includes an earlier Full forecast that had room to wait.
         for pass in 0..if transport_shape_is_safe { 2 } else { 0 } {
             let legacy_contract_digest = prompt_cache_transport_contract_digest_with_custom(
                 &initial_request_policy.model_alias,
@@ -2468,8 +2499,10 @@ impl Orchestrator {
                 let baseline = request_prompt_measurement.as_ref();
                 let count = self.count_encoding_tokens(&context, &candidate_messages, &tools,
                     &initial_request_policy.model_alias).await;
-                if pass == 0 && split_state && established && maintenance_assignment.is_none() {
-                    if let Some(measured) = delta_warning_crossing(baseline, count.as_ref(), &context.pressure) {
+                if pass == 0 && split_state {
+                    if let Some(measured) = self.delta_maintenance_measurement(
+                        &context, baseline, count.as_ref(), maintenance_assignment,
+                    ) {
                         self.context_engine.apply_prompt_token_count(&mut context, &measured).await?;
                         (maintenance_assignment, maintenance_lease) = self.plan_maintenance(
                             &context,
@@ -2482,9 +2515,9 @@ impl Orchestrator {
                         messages[1] = prompts::compose_scheduled_context_message(
                             context_message_prefix, &context.sexpr, request_overlay, defer,
                         )?;
-                        request_prompt_measurement = self.count_encoding_tokens(
+                        request_prompt_measurement = remeasure_full(baseline, self.count_encoding_tokens(
                             &context, &messages, &tools, &initial_request_policy.model_alias
-                        ).await;
+                        ).await);
                         full_tokens = request_prompt_measurement.as_ref().map(|c| c.tokens as u64);
                         continue;
                     }
@@ -2493,7 +2526,7 @@ impl Orchestrator {
                     new.tokens > full.tokens || new.base_estimate_tokens > full.base_estimate_tokens
                 });
                 delta_reason = if count.is_none() { DeltaReason::MissingMeasurement } else { DeltaReason::Budget };
-                let mut measured = count.and_then(|value|
+                let mut measured = count.clone().and_then(|value|
                     receipt_delta_candidate_measurement(baseline, value, &context.pressure));
                 // The first step can already refer to the seed. Measure the
                 // ordinary representation first to distinguish a saving from
@@ -2518,6 +2551,10 @@ impl Orchestrator {
                         measured = self.measure_receipt_delta_candidate(&context, &candidate_messages, &tools,
                             &initial_request_policy.model_alias, baseline).await;
                     }
+                }
+                if measured.is_none() {
+                    (initial_budget, initial_candidate_tokens) =
+                        DeltaFallback::rejection(baseline, count.as_ref(), &context.pressure, false);
                 }
                 if let Some(measured) = measured {
                     delta_reason = if structured.structured_deltas.iter()
@@ -2963,82 +3000,76 @@ impl Orchestrator {
                 .filter(|full| binding_changed || protocol_messages.len() != full.encoded_len)
             {
                 let canonical = fallback.full_request(&protocol_messages);
-                let full_count = self.count_encoding_tokens(
+                let full_count = remeasure_full(prompt_measurement.as_ref(), self.count_encoding_tokens(
                     &context, &canonical, &tools, &request_policy.model_alias,
-                ).await;
-                use crate::context_economics::FinalBudget;
+                ).await);
                 let count = self.count_encoding_tokens(
                     &context, &physical.messages, &tools, &request_policy.model_alias,
                 ).await;
                 let full = full_count.as_ref();
-                let comparable = count.clone().and_then(|m| comparable_delta_measurement(full, m));
                 let mut candidate = count.clone()
                     .and_then(|m| receipt_delta_candidate_measurement(full, m, &context.pressure))
                     .filter(|m| DeltaFallback::fits_rescue_budget(fallback.pressure_rescue, full, m));
                 if candidate.is_none() {
-                    let critical = context.pressure.hard_limit.saturating_sub(context.pressure.maintenance_reserve);
-                    final_candidate_tokens = comparable.as_ref().or(count.as_ref()).map(|m| m.tokens as u64);
-                    final_budget = Some(match (full, count.as_ref(), comparable.as_ref()) {
-                        (None, _, _) | (_, None, _) => FinalBudget::MissingCount,
-                        (_, _, None) => FinalBudget::Incomparable,
-                        (Some(f), _, Some(d)) if d.tokens >= critical || f.tokens >= critical => FinalBudget::Critical,
-                        (Some(f), _, Some(d)) if fallback.pressure_rescue && d.tokens > f.tokens => FinalBudget::RescueGrowth,
-                        _ => FinalBudget::WarningRequired,
-                    });
-                    // A return binding or a media layout can move an established
-                    // branch into warning *after* initial admission. Run the same
-                    // coordinator, without another model call or a silent crossing.
-                    if matches!(final_budget, Some(FinalBudget::WarningRequired))
-                        && split_state && request_index == 0 && protocol_errors == 0
-                        && !fallback.pressure_rescue && maintenance_assignment.is_none()
-                        && prompt_cache_lineage_step_to_persist.is_some()
-                    {
-                        if let Some(measured) = delta_warning_crossing(full, count.as_ref(), &context.pressure) {
-                            let mut proposed = context.clone();
-                            self.context_engine.apply_prompt_token_count(&mut proposed, &measured).await?;
-                            let (assignment, lease) = self.plan_maintenance(
-                                &proposed, Some(&measured),
-                                allowed_tool_names.contains("context_tx") && !safety_refusal_recovery_active,
-                                maintenance_epoch,
-                            ).await?;
-                            if lease.is_none() && assignment.is_some() {
-                                candidate = Some(measured);
-                            } else if let Some(entry) = prompt_cache_lineage_step_to_persist.as_mut()
-                                .and_then(|step| step.appended_deltas.last_mut())
-                            {
-                                if let Some((updated, logical)) = bind_late_warning(
-                                    &base_protocol_messages[1], entry, &proposed.sexpr,
-                                ) {
-                                    let mut amended = protocol_messages.clone();
-                                    amended[1] = updated;
-                                    let mut actual = thread_images::PhysicalRequest::plain(&amended, &retained_images);
-                                    actual.interleave(&retained_images, &continuation, &repeated_reads, fallback.encoded_len)?;
-                                    let checked = self.count_encoding_tokens(
-                                        &proposed, &actual.messages, &tools, &request_policy.model_alias,
-                                    ).await;
-                                    candidate = checked.clone().and_then(|m|
-                                        receipt_delta_candidate_measurement(full, m, &proposed.pressure));
-                                    if candidate.is_some() {
-                                        base_protocol_messages[1] = amended[1].clone();
-                                        protocol_messages = amended;
-                                        physical = actual;
-                                        entry.text = logical;
-                                    } else {
-                                        final_candidate_tokens = checked.as_ref().map(|m| m.tokens as u64);
-                                        final_budget = Some(match checked.and_then(|m| comparable_delta_measurement(full, m)) {
-                                            Some(m) if m.tokens >= critical => FinalBudget::Critical,
-                                            _ if final_candidate_tokens.is_none() => FinalBudget::MissingCount,
-                                            _ => FinalBudget::Incomparable,
-                                        });
-                                    }
+                    (final_budget, final_candidate_tokens) =
+                        DeltaFallback::rejection(full, count.as_ref(), &context.pressure, fallback.pressure_rescue);
+                }
+                // Binding an annotation receipt or placing images can push
+                // an otherwise admissible Delta out of forecast headroom.
+                if split_state && request_index == 0 && protocol_errors == 0
+                    && !fallback.pressure_rescue
+                    && prompt_cache_lineage_step_to_persist.is_some()
+                {
+                    if let Some(measured) = self.delta_maintenance_measurement(
+                        &context, full, count.as_ref(), maintenance_assignment,
+                    ) {
+                        let measured_tokens = measured.tokens as u64;
+                        let mut proposed = context.clone();
+                        self.context_engine.apply_prompt_token_count(&mut proposed, &measured).await?;
+                        let (assignment, lease) = self.plan_maintenance(
+                            &proposed, Some(&measured),
+                            allowed_tool_names.contains("context_tx") && !safety_refusal_recovery_active,
+                            maintenance_epoch,
+                        ).await?;
+                        // The earlier unmodified candidate cannot be sent
+                        // if this request has just become the owner.
+                        candidate = None;
+                        if lease.is_none() && assignment.is_some() {
+                            candidate = Some(measured);
+                        } else if let Some(entry) = prompt_cache_lineage_step_to_persist.as_mut()
+                            .and_then(|step| step.appended_deltas.last_mut())
+                        {
+                            if let Some((updated, logical)) = bind_late_warning(
+                                &base_protocol_messages[1], entry, &proposed.sexpr,
+                            ) {
+                                let mut amended = protocol_messages.clone();
+                                amended[1] = updated;
+                                let mut actual = thread_images::PhysicalRequest::plain(&amended, &retained_images);
+                                actual.interleave(&retained_images, &continuation, &repeated_reads, fallback.encoded_len)?;
+                                let checked = self.count_encoding_tokens(
+                                    &proposed, &actual.messages, &tools, &request_policy.model_alias,
+                                ).await;
+                                candidate = checked.clone().and_then(|m|
+                                    receipt_delta_candidate_measurement(full, m, &proposed.pressure));
+                                if candidate.is_some() {
+                                    base_protocol_messages[1] = amended[1].clone();
+                                    protocol_messages = amended;
+                                    physical = actual;
+                                    entry.text = logical;
+                                } else {
+                                    (final_budget, final_candidate_tokens) =
+                                        DeltaFallback::rejection(full, checked.as_ref(), &proposed.pressure, false);
                                 }
                             }
-                            if candidate.is_some() {
-                                final_budget = Some(FinalBudget::Coordinated);
-                                maintenance_assignment = assignment;
-                                maintenance_lease = lease;
-                                context = proposed;
-                            }
+                        }
+                        if candidate.is_some() {
+                            final_budget = Some(FinalBudget::Coordinated);
+                            maintenance_assignment = assignment;
+                            maintenance_lease = lease;
+                            context = proposed;
+                        } else if final_budget.is_none() {
+                            final_budget = Some(FinalBudget::WarningRequired);
+                            final_candidate_tokens = Some(measured_tokens);
                         }
                     }
                 }
@@ -3150,6 +3181,8 @@ impl Orchestrator {
                                 || trigger_event.as_ref().is_some_and(context_tx_output_succeeded)),
                             new_seed: prompt_cache_transport_seed_to_persist.is_some() && request_index == 0,
                             delta_reason: Some(delta_reason),
+                            initial_budget: (request_index == 0).then_some(initial_budget).flatten(),
+                            initial_candidate_tokens: (request_index == 0).then_some(initial_candidate_tokens).flatten(),
                             final_budget,
                             final_candidate_tokens,
                             maintenance_assignment,

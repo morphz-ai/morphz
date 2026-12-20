@@ -689,6 +689,8 @@ def measure(events, wire, model):
                 "critical": view.get("critical_at"),
                 "after_commit": view.get("after_commit"),
                 "assignment": view.get("maintenance_assignment"),
+                "initial_budget": view.get("initial_budget"),
+                "initial_candidate_tokens": view.get("initial_candidate_tokens"),
                 "final_budget": view.get("final_budget"),
                 "final_candidate_tokens": view.get("final_candidate_tokens"),
             },

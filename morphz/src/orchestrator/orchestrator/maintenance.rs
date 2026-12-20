@@ -8,13 +8,16 @@ use crate::context_economics::MaintenanceAssignment;
 /// with at least a quarter of the maintenance reserve as forecasting error.
 /// A cold or incomparable request receives the ordinary 80% warning. We never
 /// promote or demote an admission/critical decision based on this forecast.
-fn warning_due(pressure: &ContextPressure, recent: Option<(usize, usize)>) -> bool {
-    let Some((last, growth)) = recent else {
+/// Allow for one observed underprediction, without summing it with growth
+/// or adding it to a calibrated prompt count.
+fn warning_due(pressure: &ContextPressure, recent: Option<(usize, usize, usize)>) -> bool {
+    let Some((last, growth, shortfall)) = recent else {
         return true;
     };
     let next = growth.max(pressure.estimated_tokens.saturating_sub(last));
     let lead = next
         .saturating_mul(2)
+        .max(shortfall)
         .max(pressure.maintenance_reserve.div_ceil(4));
     let critical = pressure
         .hard_limit
@@ -71,6 +74,55 @@ impl Orchestrator {
         )
     }
 
+    fn forecast_due(
+        &self,
+        context: &ContextView,
+        pressure: &ContextPressure,
+        measurement: Option<&PromptTokenCount>,
+    ) -> bool {
+        let recent = measurement.and_then(|count| {
+            let key = (
+                context.context_id.clone(),
+                context.active_session_id.clone(),
+                count.model.clone(),
+                local_counter_source(&count.source),
+            );
+            let anchor = self.prompt_usage_anchors.get(&key)?;
+            (anchor.actual_input_tokens > 0 && anchor.calibration_shape == count.calibration_shape)
+                .then(|| {
+                    let shortfall = if count.accuracy == PromptTokenAccuracy::Exact
+                        || count.calibration_shape.is_none()
+                    {
+                        0
+                    } else {
+                        anchor.prediction_shortfall
+                    };
+                    (anchor.actual_input_tokens, anchor.growth, shortfall)
+                })
+        });
+        warning_due(pressure, recent)
+    }
+
+    /// Only rebuild the local evaluation if we actually need to change
+    /// a previously deferred warning. Normal growth stays on the fast path.
+    pub(super) fn delta_maintenance_measurement(
+        &self,
+        context: &ContextView,
+        full: Option<&PromptTokenCount>,
+        candidate: Option<&PromptTokenCount>,
+        previous: Option<MaintenanceAssignment>,
+    ) -> Option<PromptTokenCount> {
+        let measured = delta_warning_measurement(full, candidate, &context.pressure, previous)?;
+        if previous == Some(MaintenanceAssignment::Headroom) {
+            let mut pressure = context.pressure.clone();
+            pressure.estimated_tokens = measured.tokens;
+            if !self.forecast_due(context, &pressure, Some(&measured)) {
+                return None;
+            }
+        }
+        Some(measured)
+    }
+
     pub(super) async fn plan_maintenance(
         &self,
         context: &ContextView,
@@ -86,18 +138,7 @@ impl Orchestrator {
             return Ok((Some(MaintenanceAssignment::Ineligible), None));
         }
         let required = pressure.level == "critical";
-        let recent = measurement.and_then(|count| {
-            let key = (
-                context.context_id.clone(),
-                context.active_session_id.clone(),
-                count.model.clone(),
-                local_counter_source(&count.source),
-            );
-            let anchor = self.prompt_usage_anchors.get(&key)?;
-            (anchor.actual_input_tokens > 0 && anchor.calibration_shape == count.calibration_shape)
-                .then_some((anchor.actual_input_tokens, anchor.growth))
-        });
-        let due = required || warning_due(pressure, recent);
+        let due = required || self.forecast_due(context, pressure, measurement);
         let lease = if due {
             self.maintenance_gate(&context.context_id)
                 .claim(epoch, required)
@@ -152,11 +193,17 @@ mod tests {
     fn warning_following_slow_growth_can_wait_but_spikes_and_low_headroom_cannot() {
         let p = pressure(211_440);
         assert!(warning_due(&p, None));
-        assert!(!warning_due(&p, Some((208_400, 2_600))));
-        assert!(warning_due(&p, Some((185_376, 100))));
-        assert!(warning_due(&p, Some((210_000, 9_000))));
-        assert!(warning_due(&pressure(221_184), Some((221_183, 0))));
-        assert!(warning_due(&pressure(219_000), Some((0, usize::MAX))));
+        assert!(!warning_due(&p, Some((208_400, 2_600, 0))));
+        assert!(warning_due(&p, Some((185_376, 100, 0))));
+        assert!(warning_due(&p, Some((210_000, 9_000, 0))));
+        assert!(warning_due(&pressure(221_184), Some((221_183, 0, 0))));
+        assert!(warning_due(&pressure(219_000), Some((0, usize::MAX, 0))));
+        // A preceding 216,362-token request was predicted at 202,766.
+        let last = 216_362;
+        let delta = pressure(217_727);
+        assert!(!warning_due(&delta, Some((last, 0, 0))));
+        assert!(warning_due(&delta, Some((last, 0, last - 202_766))));
+        assert!(!warning_due(&p, Some((210_000, 6_000, 13_596))));
     }
 
     #[tokio::test]

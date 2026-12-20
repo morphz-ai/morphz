@@ -1567,7 +1567,7 @@ fn receipt_delta_measurement_is_an_adoption_gate_not_only_accounting() {
         &pressure
     )
     .is_none());
-    let replan = |n| delta_warning_crossing(Some(&base), Some(&with_tokens(n)), &pressure);
+    let replan = |n| delta_warning_measurement(Some(&base), Some(&with_tokens(n)), &pressure, None);
     assert!(replan(999).is_none());
     assert!(replan(1_000).is_some());
     assert!(replan(1_799).is_some());
@@ -1576,7 +1576,26 @@ fn receipt_delta_measurement_is_an_adoption_gate_not_only_accounting() {
         level: "warning".into(),
         ..pressure.clone()
     };
-    assert!(delta_warning_crossing(Some(&base), Some(&with_tokens(1_005)), &coordinated).is_none());
+    use crate::context_economics::MaintenanceAssignment;
+    let reassess = |n, assigned| {
+        delta_warning_measurement(
+            Some(&with_tokens(1_001)),
+            Some(&with_tokens(n)),
+            &coordinated,
+            assigned,
+        )
+    };
+    assert!(reassess(1_005, None).is_none());
+    assert!(reassess(1_798, Some(MaintenanceAssignment::Headroom)).is_some());
+    assert!(reassess(1_800, Some(MaintenanceAssignment::Headroom)).is_none());
+    for assigned in [
+        MaintenanceAssignment::Peer,
+        MaintenanceAssignment::Owner,
+        MaintenanceAssignment::Ineligible,
+        MaintenanceAssignment::Critical,
+    ] {
+        assert!(reassess(1_798, Some(assigned)).is_none());
+    }
     assert!(
         receipt_delta_candidate_measurement(Some(&base), with_tokens(1_005), &coordinated)
             .is_some()
@@ -1595,7 +1614,7 @@ fn receipt_delta_measurement_is_an_adoption_gate_not_only_accounting() {
         model: "other".into(),
         ..with_tokens(1_005)
     };
-    assert!(delta_warning_crossing(Some(&base), Some(&incomparable), &pressure).is_none());
+    assert!(delta_warning_measurement(Some(&base), Some(&incomparable), &pressure, None).is_none());
     let same_bucket = PromptTokenCount {
         tokens: 999,
         base_estimate_tokens: 999,
@@ -1661,6 +1680,21 @@ fn receipt_delta_measurement_is_an_adoption_gate_not_only_accounting() {
         calibration_key: Some(12),
         ..base.clone()
     };
+    let recounted = remeasure_full(Some(&calibrated), Some(local.clone())).unwrap();
+    assert_eq!(recounted.tokens, 950);
+    assert_eq!(
+        remeasure_full(Some(&calibrated), Some(recounted.clone())),
+        Some(recounted)
+    );
+    let changed_media = PromptTokenCount {
+        calibration_shape: Some(99),
+        ..local.clone()
+    };
+    assert_eq!(
+        remeasure_full(Some(&calibrated), Some(changed_media.clone())),
+        Some(changed_media)
+    );
+    assert!(remeasure_full(Some(&calibrated), None).is_none());
     let accepted =
         receipt_delta_candidate_measurement(Some(&calibrated), local, &pressure).unwrap();
     assert_eq!(accepted.tokens, 950);
@@ -2196,7 +2230,7 @@ async fn media_shape_fences_persisted_and_resident_usage_anchors() {
         .await
         .unwrap();
     let payload = json!({"context_id":"c","session_id":"s","model":"m","counter_source":"provider","calibration_shape":123,
-        "attempt_id":"clip","local_base_estimate_tokens":500,"usage":{"input_tokens":530}});
+        "attempt_id":"clip","local_base_estimate_tokens":500,"predicted_input_tokens":518,"usage":{"input_tokens":530}});
     store
         .append(Event::new(
             "u".into(),
@@ -2213,6 +2247,9 @@ async fn media_shape_fences_persisted_and_resident_usage_anchors() {
             .await
             .unwrap();
         assert_eq!(anchor.is_some(), shape == Some(123));
+        if let Some(anchor) = anchor {
+            assert_eq!(anchor.prediction_shortfall, 12);
+        }
     }
     assert_eq!(orchestrator.prompt_usage_anchors.len(), 1);
 

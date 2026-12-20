@@ -657,6 +657,25 @@ impl Orchestrator {
                     serde_json::json!(assignment),
                 ));
             }
+            for (stage, decision, tokens) in [
+                (
+                    "initial",
+                    view.initial_budget,
+                    view.initial_candidate_tokens,
+                ),
+                ("final", view.final_budget, view.final_candidate_tokens),
+            ] {
+                if let Some(decision) = decision {
+                    model_input_attributes
+                        .push((format!("{stage}_budget"), serde_json::json!(decision)));
+                    if let Some(tokens) = tokens {
+                        model_input_attributes.push((
+                            format!("{stage}_candidate_tokens"),
+                            serde_json::json!(tokens),
+                        ));
+                    }
+                }
+            }
         }
         persist_model_attempt_state(
             &stream_bus,
@@ -1632,6 +1651,7 @@ impl Orchestrator {
             calibration_shape: measurement.calibration_shape,
             actual_input_tokens,
             growth: 0,
+            prediction_shortfall: actual_input_tokens.saturating_sub(measurement.tokens),
             local_base_estimate_tokens: measurement.base_estimate_tokens,
             counter_source: counter_source.clone(),
             attempt_id: attempt_id.to_string(),
@@ -1696,16 +1716,21 @@ impl Orchestrator {
             if event_model != model || local_counter_source(event_source) != counter_source {
                 return None;
             }
+            let actual_input_tokens =
+                usize::try_from(event.payload.get("usage")?.get("input_tokens")?.as_u64()?).ok()?;
             Some(DurablePromptUsageAnchor {
                 growth: 0,
+                prediction_shortfall: event
+                    .payload
+                    .get("predicted_input_tokens")
+                    .and_then(serde_json::Value::as_u64)
+                    .and_then(|n| usize::try_from(n).ok())
+                    .map_or(0, |n| actual_input_tokens.saturating_sub(n)),
                 calibration_shape: event
                     .payload
                     .get("calibration_shape")
                     .and_then(serde_json::Value::as_u64),
-                actual_input_tokens: usize::try_from(
-                    event.payload.get("usage")?.get("input_tokens")?.as_u64()?,
-                )
-                .ok()?,
+                actual_input_tokens,
                 local_base_estimate_tokens: usize::try_from(
                     event.payload.get("local_base_estimate_tokens")?.as_u64()?,
                 )

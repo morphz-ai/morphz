@@ -184,6 +184,9 @@ pub(in crate::orchestrator::orchestrator) struct DurablePromptUsageAnchor {
     pub(in crate::orchestrator::orchestrator) actual_input_tokens: usize,
     /// Last measured increase within one calibration shape. In-memory only.
     pub(super) growth: usize,
+    /// Last actual input minus the prediction made for that same request,
+    /// after calibration. Used only as an uncertainty allowance for warnings.
+    pub(super) prediction_shortfall: usize,
     pub(in crate::orchestrator::orchestrator) local_base_estimate_tokens: usize,
     pub(in crate::orchestrator::orchestrator) counter_source: String,
     pub(in crate::orchestrator::orchestrator) attempt_id: String,
