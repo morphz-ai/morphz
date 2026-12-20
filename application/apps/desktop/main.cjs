@@ -1964,13 +1964,13 @@ else {
       ipcMain.handle("directories:choosePrincipal", async (event) => {
         requireMain(event);
         if (connection?.mode !== "local" || !host)
-          throw new Error("身份全局目录授权仅在本机桌面应用可用。");
+          throw new Error("全局读写目录仅在本机桌面应用可用。");
         const before = await application.call("platform.bootstrap");
         const result = await dialog.showOpenDialog(window, {
-          title: "添加身份全局读写目录",
+          title: "添加全局读写目录",
           buttonLabel: "允许读写",
           message:
-            "授权后，你本人从桌面端或微信发起的本机对话都可直接读写所选目录。可随时在「设置 → 身份权限」撤销。",
+            "授权后，你在桌面端或微信本人私聊发起的本机对话都可直接读写所选目录。可随时在「设置 → 权限」撤销。",
           properties: ["openDirectory", "multiSelections"],
         });
         requireMain(event);

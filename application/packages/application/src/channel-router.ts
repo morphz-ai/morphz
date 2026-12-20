@@ -2329,7 +2329,7 @@ export class ChannelRouter {
         const total = claim.challenge.items.length;
         const actionText =
           approvalCmd.decision === "allow_principal"
-            ? "已为你的身份全局允许"
+            ? "已全局允许"
             : approvalCmd.decision === "allow_once"
               ? "已允许一次"
               : "已拒绝";
@@ -2447,14 +2447,14 @@ export class ChannelRouter {
                 ? `${dirs.length} 个（${dirs.slice(0, 3).map((d) => d.name).join("、")}${dirs.length > 3 ? " 等" : ""}）`
                 : "0 个";
             text = [
-              `当前身份权限：${modeLabel(effectiveMode)}（桌面端与微信本人私聊统一生效）`,
-              `身份全局租约：${leaseText}`,
-              `身份全局目录：${dirText}`,
+              `当前权限：${modeLabel(effectiveMode)}（桌面端与微信本人私聊统一生效）`,
+              `持久授权：${leaseText}`,
+              `全局目录：${dirText}`,
               "常用指令：开启完全访问、关闭完全访问、撤销全部权限",
             ].join("\n");
           } else if (policyCmd === "full_access" || policyCmd === "request_approval") {
             if (!this.options.updateOwnerApproval) {
-              text = "当前运行环境不支持从微信修改默认审批策略，请在 Morphz 桌面端「设置 → 身份权限」调整。";
+              text = "当前运行环境不支持从微信修改默认审批策略，请在 Morphz 桌面端「设置 → 权限」调整。";
             } else {
               await this.options.updateOwnerApproval(ownerAccess, policyCmd);
               text =
@@ -2480,9 +2480,9 @@ export class ChannelRouter {
                 if (!hasMore) break;
               }
             }
-            text ??= `已撤销 ${totalRevoked} 条有效身份全局授权租约${
+            text ??= `已撤销 ${totalRevoked} 条持久授权${
               hasMore ? "（仍有剩余，可再次发送「撤销全部权限」继续清理）" : ""
-            }。身份全局目录仍可在桌面端「设置 → 身份权限」管理。`;
+            }。全局读写目录仍可在桌面端「设置 → 权限」管理。`;
           }
         } catch (error) {
           text = `权限操作未完成：${error instanceof Error ? error.message : "请稍后在 Morphz 桌面端重试。"}`;

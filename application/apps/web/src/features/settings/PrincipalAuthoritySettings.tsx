@@ -123,7 +123,7 @@ export function PrincipalAuthoritySettings({
       setNextLeaseCursor(next.nextLeaseCursor);
     } catch (err) {
       if (aliveRef.current) {
-        setError(err instanceof Error ? err.message : "读取身份权限失败，请重试。");
+        setError(err instanceof Error ? err.message : "读取权限设置失败，请重试。");
       }
     } finally {
       if (aliveRef.current) setLoading(false);
@@ -196,11 +196,11 @@ export function PrincipalAuthoritySettings({
       const added = await picker();
       if (!added || added.length === 0) return;
       invalidateDirectoriesListCache();
-      setNotice(`已添加 ${added.length} 个身份全局目录。`);
+      setNotice(`已添加 ${added.length} 个全局读写目录。`);
       await load();
     } catch (err) {
       if (aliveRef.current) {
-        setError(err instanceof Error ? err.message : "添加身份全局目录失败。");
+        setError(err instanceof Error ? err.message : "添加全局读写目录失败。");
       }
     } finally {
       if (aliveRef.current) setBusyKey(null);
@@ -220,7 +220,7 @@ export function PrincipalAuthoritySettings({
       invalidateDirectoriesListCache();
       if (!aliveRef.current) return;
       setSnapshot((prev) => (prev ? { ...prev, directories: updated } : prev));
-      setNotice(`已移除身份全局目录「${grant.name}」，并撤销相关活跃写入权限。`);
+      setNotice(`已移除全局读写目录「${grant.name}」，并撤销相关活跃写入权限。`);
     } catch (err) {
       if (aliveRef.current) {
         setError(err instanceof Error ? err.message : "移除目录失败，请重试。");
@@ -294,7 +294,7 @@ export function PrincipalAuthoritySettings({
       )) as { revokedCount?: number; hasMore?: boolean };
       if (!aliveRef.current) return;
       setNotice(
-        `已撤销 ${res.revokedCount ?? 0} 条活跃授权租约${
+        `已撤销 ${res.revokedCount ?? 0} 条持久授权${
           res.hasMore ? "，仍有剩余可再次点击清理。" : "。"
         }`,
       );
@@ -315,8 +315,8 @@ export function PrincipalAuthoritySettings({
   return (
     <div className="settings-stack">
       <SettingsPageHeader
-        title="身份权限"
-        description="权限绑定到你的本人身份，而不是某个单独会话。桌面端与微信本人私聊共享以下默认策略、全局目录与持久授权。"
+        title="权限"
+        description="桌面端与微信本人私聊共用以下默认审批方式、全局目录与持久授权。"
         scope="account"
         actions={
           <Button
@@ -374,8 +374,8 @@ export function PrincipalAuthoritySettings({
 
       <SettingsGroup
         id="settings-card-authority-directories"
-        title="身份全局目录"
-        description="授权后，你本人从桌面端或微信发起的本机对话都可直接读写这些目录（最多 8 个），无需在每个对话里重复添加。"
+        title="全局读写目录"
+        description="授权后，你在桌面端或微信本人私聊发起的本机对话都可直接读写这些目录（最多 8 个），无需在每个对话里重复添加。"
         actions={
           desktopPickerAvailable && snapshot?.canManage ? (
             <Button
@@ -417,7 +417,7 @@ export function PrincipalAuthoritySettings({
           ))
         ) : (
           <SettingsRow
-            label={loading ? "正在读取…" : "尚未添加身份全局目录"}
+            label={loading ? "正在读取…" : "尚未添加全局读写目录"}
             description={
               desktopPickerAvailable
                 ? "点击右上角「添加目录」授权常用工作目录，微信与桌面端都可直接使用。"
@@ -429,8 +429,8 @@ export function PrincipalAuthoritySettings({
 
       <SettingsGroup
         id="settings-card-authority-leases"
-        title="已授权能力租约"
-        description="通过「本人全局允许」或微信「全局同意」授出的跨会话持久授权，可在此随时查看或撤销。"
+        title="持久授权"
+        description="通过审批中的「全局允许」或微信「全局同意」授出的跨会话持久授权，可在此随时查看或撤销。"
         actions={
           snapshot?.canManage && leases.length > 0 ? (
             <Button
@@ -447,7 +447,7 @@ export function PrincipalAuthoritySettings({
       >
         {snapshot && !snapshot.leasesSupported ? (
           <SettingsRow
-            label="当前 Runtime 暂不支持列出身份租约"
+            label="当前 Runtime 暂不支持列出持久授权"
             description="升级本机 Runtime 后可在此查看并逐项撤销持久授权。"
           />
         ) : leases.length > 0 ? (
@@ -496,8 +496,8 @@ export function PrincipalAuthoritySettings({
           </>
         ) : (
           <SettingsRow
-            label={loading ? "正在读取…" : "暂无活跃的身份全局租约"}
-            description="当你在审批提示中选择「本人全局允许」或微信回复「全局同意」后，会显示在这里。"
+            label={loading ? "正在读取…" : "暂无活跃的持久授权"}
+            description="当你在审批提示中选择「全局允许」或微信回复「全局同意」后，会显示在这里。"
           />
         )}
       </SettingsGroup>

@@ -391,7 +391,7 @@ export class LocalFiles {
       }
       if (this.principalDirectories(access).length > 8)
         throw new Error(
-          "身份全局目录最多可配置 8 个，请先移除不再使用的目录。",
+          "全局读写目录最多可配置 8 个，请先移除不再使用的目录。",
         );
       this.save();
       return selected;
@@ -410,7 +410,7 @@ export class LocalFiles {
           g.principalId === access.principalId,
       )
     )
-      throw new DomainError("forbidden", "身份全局目录不属于当前身份。");
+      throw new DomainError("forbidden", "该全局读写目录不属于当前用户。");
     const before = this.saved.grants;
     this.saved.grants = before.filter((g) => g.id !== id);
     try {

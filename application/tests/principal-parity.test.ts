@@ -495,15 +495,15 @@ test("ChannelRouter ownerDM auto-attaches principal directories, handles allow_p
     });
     await send("ext-owner", "wx-owner", "全局同意 7788");
     assert.deepEqual(decided, [{ decision: "allow_principal", appInteraction: true }]);
-    assert.match(outbound.at(-1)?.text ?? "", /已为你的身份全局允许/);
+    assert.match(outbound.at(-1)?.text ?? "", /已全局允许/);
 
     // 3. Owner DM policy commands sync preferences & revoke leases
     await send("ext-owner", "wx-owner", "开启完全访问");
     assert.equal(notified, 1);
     assert.match(outbound.at(-1)?.text ?? "", /已开启「完全访问」/);
     await send("ext-owner", "wx-owner", "/权限");
-    assert.match(outbound.at(-1)?.text ?? "", /当前身份权限：完全访问/);
-    assert.match(outbound.at(-1)?.text ?? "", /身份全局目录：1 个/);
+    assert.match(outbound.at(-1)?.text ?? "", /当前权限：完全访问/);
+    assert.match(outbound.at(-1)?.text ?? "", /全局目录：1 个/);
     await send("ext-owner", "wx-owner", "撤销全部权限");
     assert.equal(revokedCount, 2);
     assert.match(outbound.at(-1)?.text ?? "", /已撤销 2 条/);

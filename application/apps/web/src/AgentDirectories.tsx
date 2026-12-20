@@ -207,7 +207,7 @@ export function AgentDirectories({
             <span
               title={
                 inheritedPrincipal
-                  ? `身份全局目录：${grant.path}`
+                  ? `全局目录：${grant.path}`
                   : projectMode
                     ? t("common.agentDirectories.projectGrantTitle", {
                         path: grant.path,
@@ -225,7 +225,7 @@ export function AgentDirectories({
                 <>
                   <strong>{grant.name}</strong>
                   {inheritedPrincipal ? (
-                    <small>身份全局</small>
+                    <small>全局</small>
                   ) : (
                     inheritedInConversation && (
                       <small>
@@ -236,7 +236,7 @@ export function AgentDirectories({
                   <small>{grant.path}</small>
                 </>
               ) : inheritedPrincipal ? (
-                `${grant.name} · 身份全局`
+                `${grant.name} · 全局`
               ) : inheritedInConversation ? (
                 t("common.agentDirectories.inheritedShort", {
                   name: grant.name,

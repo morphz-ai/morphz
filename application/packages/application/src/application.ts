@@ -4930,7 +4930,7 @@ export class ApplicationSession {
         if (match.scope === "principal")
           throw new DomainError(
             "forbidden",
-            "这是身份全局目录，请在「设置 → 身份权限」中移除。",
+            "这是全局读写目录，请在「设置 → 权限」中移除。",
           );
         if (match.scope === "project")
           throw new DomainError(
@@ -4945,7 +4945,7 @@ export class ApplicationSession {
         ) {
           throw new DomainError(
             "forbidden",
-            "这是身份全局目录，请在「设置 → 身份权限」中移除。",
+            "这是全局读写目录，请在「设置 → 权限」中移除。",
           );
         }
         const match = files
@@ -6533,7 +6533,7 @@ export class ApplicationSession {
     this.assertForegroundHuman();
     const files = this.options.localFiles;
     if (!files)
-      throw new DomainError("invalid", "身份全局目录仅在本机桌面应用可用。");
+      throw new DomainError("invalid", "全局读写目录仅在本机桌面应用可用。");
     const request = z
       .object({
         grantId: z.string().uuid(),
