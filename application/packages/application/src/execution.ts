@@ -144,6 +144,12 @@ export class ExecutionControls {
     const binding = this.binding(scope);
     if (!binding) return 0;
     if (binding.legacySessionIds?.length) return undefined;
+    const roots = binding.additionalRoot
+      ? undefined
+      : binding.rootId
+        ? [binding.rootId]
+        : binding.rootsBySession?.[binding.sessionId];
+    if (roots && roots.length > 32) return undefined;
     const page = await this.approvals(binding);
     return page.has_more ? undefined : page.records.length;
   }
@@ -217,14 +223,58 @@ export class ExecutionControls {
     const requestedIds = binding.threadIds
       ? [...new Set(await binding.threadIds())]
       : undefined;
-    if (requestedIds?.length === 0)
+    if (requestedIds?.length === 0) {
+      if (!includeApprovals) return { jobs: [], approvals: [], limit: 100 };
+      const paged = await boundedSourcePage({
+        owner: [
+          binding.contextId,
+          binding.sessionId,
+          binding.threadId,
+          binding.rootId,
+          requestedIds,
+          binding.rootsBySession,
+        ],
+        sources: sessionIds(binding).map((sessionId) => ({
+          key: sessionId,
+          sessionId,
+          contextId: binding.contextId,
+          roots: binding.rootId
+            ? [binding.rootId]
+            : (binding.rootsBySession?.[sessionId] ?? []),
+        })),
+        cursor: scope.approvalCursor,
+        parse: (value) =>
+          value as {
+            approvalPage: Awaited<ReturnType<ExecutionControls["approvals"]>>;
+            has_more: boolean;
+            next_cursor?: string | null;
+          },
+        read: async (source, roots, cursor) => {
+          const ap = await this.approvals(
+            {
+              ...binding,
+              sessionId: source.sessionId,
+              legacySessionIds: [],
+              ...(roots.length
+                ? { rootsBySession: { [source.sessionId]: [...roots] } }
+                : {}),
+            },
+            cursor ?? undefined,
+          );
+          return {
+            approvalPage: ap,
+            has_more: ap.has_more,
+            next_cursor: ap.next_cursor,
+          };
+        },
+      });
       return {
         jobs: [],
-        approvals: includeApprovals
-          ? (await this.approvals(binding)).records
-          : [],
+        approvals: paged.page?.approvalPage.records ?? [],
+        ...(paged.next_cursor ? { nextApprovalCursor: paged.next_cursor } : {}),
         limit: 100,
       };
+    }
     let nextJobCursor: string | null = null;
     let nextApprovalCursor: string | null = null;
     const approvalOnly = !!scope.approvalCursor || !!page?.approvalOnly;
@@ -237,6 +287,7 @@ export class ExecutionControls {
         }) => string | null)
       | undefined;
     let physicalSession = binding.sessionId;
+    let selectedRoots: readonly string[] | undefined;
     let pages: RuntimeExecutionRecords[];
     const read = (
       sessionId: string,
@@ -341,6 +392,7 @@ export class ExecutionControls {
             roots.length ? roots : undefined,
             cursor ?? undefined,
           );
+          selectedRoots = roots.length ? roots : undefined;
           return {
             records,
             has_more: records.has_more_jobs,
@@ -358,12 +410,17 @@ export class ExecutionControls {
       }
     }
     if (includeApprovals && !approvalPage && !scope.jobCursor) {
-      approvalPage = await this.approvals({
-        ...binding,
-        sessionId: physicalSession,
-        legacySessionIds: [],
-      });
-      if (!page && !approvalContinuationFor && approvalPage.has_more) {
+      const explicitRoots = page?.roots?.length
+        ? [...page.roots]
+        : selectedRoots?.length
+          ? [...selectedRoots]
+          : undefined;
+      const rawRoots = binding.additionalRoot
+        ? undefined
+        : binding.rootId
+          ? [binding.rootId]
+          : explicitRoots ?? binding.rootsBySession?.[physicalSession];
+      if (!page && !approvalContinuationFor && rawRoots && rawRoots.length > 32) {
         const coordinate = await boundedSourcePage({
           owner: [
             binding.contextId,
@@ -373,24 +430,79 @@ export class ExecutionControls {
             requestedIds,
             binding.rootsBySession,
           ],
-          sources: [
-            {
-              key: binding.sessionId,
-              sessionId: binding.sessionId,
-              contextId: binding.contextId,
-              roots: binding.rootId
-                ? [binding.rootId]
-                : (binding.rootsBySession?.[binding.sessionId] ?? []),
-            },
-          ],
+          sources: sessionIds(binding).map((sessionId) => ({
+            key: sessionId,
+            sessionId,
+            contextId: binding.contextId,
+            roots: binding.rootId
+              ? [binding.rootId]
+              : (binding.rootsBySession?.[sessionId] ?? []),
+          })),
           parse: (value) =>
-            value as typeof approvalPage & { has_more: boolean },
-          read: async () => approvalPage!,
+            value as {
+              approvalPage: Awaited<ReturnType<ExecutionControls["approvals"]>>;
+              has_more: boolean;
+              next_cursor?: string | null;
+            },
+          read: async (source, roots, cursor) => {
+            const ap = await this.approvals(
+              {
+                ...binding,
+                sessionId: source.sessionId,
+                legacySessionIds: [],
+                ...(roots.length
+                  ? { rootsBySession: { [source.sessionId]: [...roots] } }
+                  : {}),
+              },
+              cursor ?? undefined,
+            );
+            return {
+              approvalPage: ap,
+              has_more: ap.has_more,
+              next_cursor: ap.next_cursor,
+            };
+          },
         });
+        approvalPage = coordinate.page?.approvalPage;
         nextApprovalCursor = coordinate.next_cursor;
-      } else
-        nextApprovalCursor =
-          approvalContinuationFor?.(approvalPage) ?? approvalPage.next_cursor;
+      } else {
+        approvalPage = await this.approvals({
+          ...binding,
+          sessionId: physicalSession,
+          legacySessionIds: [],
+          ...(explicitRoots
+            ? { rootsBySession: { [physicalSession]: explicitRoots } }
+            : {}),
+        });
+        if (!page && !approvalContinuationFor && approvalPage.has_more) {
+          const coordinate = await boundedSourcePage({
+            owner: [
+              binding.contextId,
+              binding.sessionId,
+              binding.threadId,
+              binding.rootId,
+              requestedIds,
+              binding.rootsBySession,
+            ],
+            sources: [
+              {
+                key: binding.sessionId,
+                sessionId: binding.sessionId,
+                contextId: binding.contextId,
+                roots: binding.rootId
+                  ? [binding.rootId]
+                  : (binding.rootsBySession?.[binding.sessionId] ?? []),
+              },
+            ],
+            parse: (value) =>
+              value as typeof approvalPage & { has_more: boolean },
+            read: async () => approvalPage!,
+          });
+          nextApprovalCursor = coordinate.next_cursor;
+        } else
+          nextApprovalCursor =
+            approvalContinuationFor?.(approvalPage) ?? approvalPage.next_cursor;
+      }
     }
     const approvals = approvalPage?.records ?? [];
     const jobs = pages

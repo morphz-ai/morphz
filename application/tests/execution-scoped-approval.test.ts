@@ -449,3 +449,61 @@ test("single-approval point read uses /api/admin/approvals/:id, maps 404 to reso
   mode = "error";
   await assert.rejects(controls.approval(scope, "a"), /500/);
 });
+
+test("ExecutionControls bounds >32 rootsBySession for pendingApprovalCount and snapshot approvals", async () => {
+  const roots = Array.from({ length: 40 }, (_, i) => `root_${String(i).padStart(2, "0")}`);
+  const approvalQueries: string[] = [];
+  const baseBinding = {
+    sessionId: "s",
+    contextId: "c",
+    principalId: "human",
+    rootsBySession: { s: roots },
+  };
+  const makeRequest = async (path: string) => {
+    if (path.startsWith("/api/admin/approvals?")) {
+      approvalQueries.push(path);
+      const url = new URL(path, "http://127.0.0.1");
+      const rootIds = JSON.parse(url.searchParams.get("root_ids") ?? "[]") as string[];
+      assert.ok(rootIds.length > 0 && rootIds.length <= 32, `root_ids exceeded 32: ${rootIds.length}`);
+      return { approvals: [], has_more: false, next_cursor: null };
+    }
+    return {
+      session_id: "s",
+      context_id: "c",
+      selected_thread_id: null,
+      source_root_id: null,
+      threads: [],
+      jobs: [],
+      limit: 100,
+      has_more_jobs: false,
+      threads_truncated: false,
+      next_job_cursor: null,
+    };
+  };
+
+  const controls = new ExecutionControls(makeRequest, () => baseBinding);
+  assert.equal(await controls.pendingApprovalCount({ projectId: "p", artifactId: null }), undefined);
+
+  const snap = await controls.snapshot({ projectId: "p", artifactId: null }, true);
+  assert.ok(snap.nextApprovalCursor, "expected continuation cursor for remaining roots");
+  assert.equal(approvalQueries.length, 1);
+
+  const preloadedControls = new ExecutionControls(makeRequest, () => ({
+    ...baseBinding,
+    records: {
+      session_id: "s",
+      context_id: "c",
+      selected_thread_id: null,
+      source_root_id: null,
+      threads: [],
+      jobs: [],
+      limit: 100,
+      has_more_jobs: false,
+      threads_truncated: false,
+      next_job_cursor: null,
+    },
+  }));
+  const preloadedSnap = await preloadedControls.snapshot({ projectId: "p", artifactId: null }, true);
+  assert.ok(preloadedSnap.nextApprovalCursor, "expected continuation cursor for preloaded records path");
+  assert.equal(approvalQueries.length, 2);
+});
