@@ -81,6 +81,12 @@ pub struct View {
     pub delta_reason: Option<DeltaReason>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub maintenance_assignment: Option<MaintenanceAssignment>,
+    /// Candidate discarded before binding. The admitted seed's size cannot
+    /// explain why the previous Delta was rejected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_budget: Option<FinalBudget>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_candidate_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub final_budget: Option<FinalBudget>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

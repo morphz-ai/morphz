@@ -1141,24 +1141,44 @@ pub(in crate::orchestrator::orchestrator) fn comparable_delta_measurement(
     Some(candidate)
 }
 
-/// Replan only an established, independently measured Delta. Sending a warning
-/// through the normal coordinator is cheaper than discarding the same prefix
-/// once at the soft threshold and again when the model actually frees space.
-pub(super) fn delta_warning_crossing(
+/// A Full forecast of "headroom" is provisional. An existing owner, sibling
+/// or ineligible request must never acquire another lease when we remeasure.
+pub(super) fn delta_warning_measurement(
     baseline: Option<&PromptTokenCount>,
     candidate: Option<&PromptTokenCount>,
     pressure: &ContextPressure,
+    assignment: Option<crate::context_economics::MaintenanceAssignment>,
 ) -> Option<PromptTokenCount> {
-    if !matches!(pressure.level.as_str(), "normal" | "notice")
-        || baseline?.tokens >= pressure.soft_limit
-    {
-        return None;
-    }
+    use crate::context_economics::MaintenanceAssignment::Headroom;
     let measured = comparable_delta_measurement(baseline, candidate?.clone())?;
     let critical = pressure
         .hard_limit
         .saturating_sub(pressure.maintenance_reserve);
-    (measured.tokens >= pressure.soft_limit && measured.tokens < critical).then_some(measured)
+    if baseline?.tokens >= critical || !(pressure.soft_limit..critical).contains(&measured.tokens) {
+        return None;
+    }
+    match (assignment, pressure.level.as_str()) {
+        (None, "normal" | "notice") => Some(measured),
+        (Some(Headroom), "warning") if measured.tokens > pressure.estimated_tokens => {
+            Some(measured)
+        }
+        _ => None,
+    }
+}
+
+/// Rerendering the warning or binding a receipt changes the request size.
+/// Keep the Full request's usage calibration across a comparable recount.
+pub(super) fn remeasure_full(
+    original: Option<&PromptTokenCount>,
+    latest: Option<PromptTokenCount>,
+) -> Option<PromptTokenCount> {
+    let current = latest?;
+    if original.is_some_and(|m| m.accuracy == PromptTokenAccuracy::UsageCalibratedEstimate) {
+        if let Some(adjusted) = comparable_delta_measurement(original, current.clone()) {
+            return Some(adjusted);
+        }
+    }
+    Some(current)
 }
 
 pub(in crate::orchestrator::orchestrator) fn receipt_delta_candidate_measurement(
