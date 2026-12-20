@@ -1,7 +1,4 @@
 import {
-  createContext,
-  useCallback,
-  useContext,
   useEffect,
   useId,
   useMemo,
@@ -79,25 +76,18 @@ import { useResourceActions } from "../../resource-actions.js";
 import { t, useLocale } from "../../i18n/index.js";
 import { formatDateTime } from "../../i18n/format.js";
 
+import {
+  RoutineProvider,
+  useRoutines,
+  type RoutineOpenTarget,
+} from "./routine-context.js";
+
 const FEED_SELECTION = "__feed__";
 const CORE_INTERVALS = [0, 3600, 86400, 604800] as const;
 
 type ClientProps = { client: WorkspaceClient };
-type Open = { id: string } | { projectId: string };
-type Navigation = {
-  openApp: () => void;
-  openInWorkspace: (id: string) => void;
-  selectedWorkspaceId: string | null;
-  clearSelectedWorkspaceId: () => void;
-  detail: (id: string) => void;
-  create: (projectId: string) => void;
-  discuss: (text: string) => void;
-  openDocument: (id: string) => void;
-  change: number;
-  refresh: () => void;
-};
-const NavigationContext = createContext<Navigation | null>(null);
-export const useRoutines = () => useContext(NavigationContext);
+type Open = RoutineOpenTarget;
+export { RoutineProvider, useRoutines };
 
 const invoke = (
   identityGeneration: string,
@@ -333,84 +323,6 @@ function nextPresetDate(kind: "hour" | "tomorrow" | "monday"): string {
     d.setHours(9, 0, 0, 0);
   }
   return localTime(d.toISOString());
-}
-
-export function RoutineProvider({
-  client,
-  openApp,
-  onDiscuss,
-  onOpenDocument,
-  children,
-}: ClientProps & {
-  openApp: () => void;
-  onDiscuss?: (text: string) => void;
-  onOpenDocument?: (id: string) => void;
-  children: ReactNode;
-}) {
-  const [opened, setOpened] = useState<{ target: Open; identity: string }>();
-  const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<string | null>(
-    null,
-  );
-  const [change, invalidate] = useState(0);
-  const identity =
-    client.boot!.csrfToken + ":" + client.conversationSearchGeneration;
-  const refresh = useCallback(() => invalidate((v) => v + 1), []);
-  const open = useCallback(
-    (target: Open) => setOpened({ target, identity }),
-    [identity],
-  );
-  const openInWorkspace = useCallback(
-    (id: string) => {
-      setSelectedWorkspaceId(id);
-      setOpened(undefined);
-      openApp();
-    },
-    [openApp],
-  );
-  const clearSelectedWorkspaceId = useCallback(
-    () => setSelectedWorkspaceId(null),
-    [],
-  );
-  const discuss = useCallback(
-    (text: string) => {
-      onDiscuss?.(text);
-    },
-    [onDiscuss],
-  );
-  const openDocument = useCallback(
-    (id: string) => {
-      onOpenDocument?.(id);
-    },
-    [onOpenDocument],
-  );
-  return (
-    <NavigationContext.Provider
-      value={{
-        openApp,
-        openInWorkspace,
-        selectedWorkspaceId,
-        clearSelectedWorkspaceId,
-        detail: (id) => open({ id }),
-        create: (projectId) => open({ projectId }),
-        discuss,
-        openDocument,
-        change,
-        refresh,
-      }}
-    >
-      {children}
-      {opened?.identity === identity && (
-        <RoutineDialog
-          key={
-            ("id" in opened.target ? opened.target.id : "new") + ":" + identity
-          }
-          client={client}
-          target={opened.target}
-          close={() => setOpened(undefined)}
-        />
-      )}
-    </NavigationContext.Provider>
-  );
 }
 
 function useDirectory(client: WorkspaceClient, active: boolean, limit: number) {
@@ -1791,7 +1703,7 @@ export function RoutinesWorkspace({
 }
 
 type Mode = "detail" | "edit" | "history" | "cancel";
-function RoutineDialog({
+export function RoutineDialog({
   client,
   target,
   close,

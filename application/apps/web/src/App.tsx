@@ -5,7 +5,9 @@ import {
 } from "./CommentDiscussions.js";
 import { SafeMarkdown } from "./SafeMarkdown.js";
 import {
+  Suspense,
   createElement,
+  lazy,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -43,9 +45,15 @@ import {
 import { actorName, useWorkspace, storageScope } from "./client.js";
 import { t, useLocale } from "./i18n/index.js";
 import { compareLocaleStrings } from "./i18n/format.js";
-import { CreateDialog } from "./features/creation/CreateDialog.js";
+const CreateDialog = lazy(() =>
+  import("./features/creation/CreateDialog.js").then((m) => ({
+    default: m.CreateDialog,
+  })),
+);
 import { CreateProjectDialog } from "./CreateProjectDialog.js";
-import { ProjectHub } from "./ProjectHub.js";
+const ProjectHub = lazy(() =>
+  import("./ProjectHub.js").then((m) => ({ default: m.ProjectHub })),
+);
 import {
   ProjectAssociationDialog,
   type ProjectAssociationOutcome,
@@ -57,7 +65,9 @@ import {
 } from "./features/content/ObjectAnnotations.js";
 import { createAnnotationsInspectorContribution, retainedAnnotationsContribution } from "./features/content/annotations-inspector-contribution.js";
 import { useInspectorOwner } from "./host/use-inspector-owner.js";
-import { ArtifactEditor } from "./ArtifactEditor.js";
+const ArtifactEditor = lazy(() =>
+  import("./ArtifactEditor.js").then((m) => ({ default: m.ArtifactEditor })),
+);
 import { ComposerActionBar } from "./ComposerActionBar.js";
 import { ComposerStatus } from "./ComposerStatus.js";
 import { ComposerScope } from "./ComposerScope.js";
@@ -74,11 +84,26 @@ import {
 } from "./features/terminal/terminal-context.js";
 import { ComposerExecutionSettings } from "./ComposerExecutionSettings.js";
 import { invalidateExecutionTargetsCache } from "./ComposerSessionPermissions.js";
-import { AddExecutionNodeDialog } from "./AddExecutionNodeDialog.js";
+const AddExecutionNodeDialog = lazy(() =>
+  import("./AddExecutionNodeDialog.js").then((m) => ({
+    default: m.AddExecutionNodeDialog,
+  })),
+);
 import { ComposerContextCapacity } from "./ComposerContextCapacity.js";
-import { ConnectionDetails } from "./ConnectionDetails.js";
-import { SettingsDialog, type SettingsSection } from "./SettingsDialog.js";
-import { ChannelOnboardingDialog } from "./channels/ChannelOnboardingDialog.js";
+const ConnectionDetails = lazy(() =>
+  import("./ConnectionDetails.js").then((m) => ({
+    default: m.ConnectionDetails,
+  })),
+);
+import type { SettingsSection } from "./SettingsDialog.js";
+const SettingsDialog = lazy(() =>
+  import("./SettingsDialog.js").then((m) => ({ default: m.SettingsDialog })),
+);
+const ChannelOnboardingDialog = lazy(() =>
+  import("./channels/ChannelOnboardingDialog.js").then((m) => ({
+    default: m.ChannelOnboardingDialog,
+  })),
+);
 import { DialogueChannelList } from "./channels/DialogueChannelList.js";
 import { DialogueChannelSwitcher } from "./channels/DialogueChannelSwitcher.js";
 import {
@@ -93,7 +118,11 @@ import {
 } from "./channels/useChannels.js";
 import type { CollaboratorView } from "../../../packages/core/src/collaborators.js";
 import { CollaboratorsSidebarList } from "./collaborators/CollaboratorsSidebarList.js";
-import { CodeAddProjectDialog } from "./features/code/CodeAddProjectDialog.js";
+const CodeAddProjectDialog = lazy(() =>
+  import("./features/code/CodeAddProjectDialog.js").then((m) => ({
+    default: m.CodeAddProjectDialog,
+  })),
+);
 import { CodeSidebarList } from "./features/code/CodeSidebarList.js";
 import { useCodeWorkspaceController } from "./features/code/useCodeWorkspaceController.js";
 import { createCodeAppPrivateStore } from "./host/code-sdk-host.js";
@@ -121,9 +150,17 @@ import {
 } from "./hosted-website-navigation.js";
 import type { DesktopCloudState } from "./desktop.js";
 import { DesktopCloudMenu } from "./DesktopCloudMenu.js";
-import { CloudLoginDialog } from "./CloudLoginDialog.js";
+const CloudLoginDialog = lazy(() =>
+  import("./CloudLoginDialog.js").then((m) => ({
+    default: m.CloudLoginDialog,
+  })),
+);
 import { WebCloudAgentMenu } from "./WebCloudAgentMenu.js";
-import { LocalAgentUploadDialog } from "./LocalAgentUploadDialog.js";
+const LocalAgentUploadDialog = lazy(() =>
+  import("./LocalAgentUploadDialog.js").then((m) => ({
+    default: m.LocalAgentUploadDialog,
+  })),
+);
 import { useShowDesktopCloudEntry } from "./desktop-cloud-entry.js";
 import { useProfile } from "./useProfile.js";
 import { useComposerPreferences } from "./useComposerPreferences.js";
@@ -131,10 +168,16 @@ import { useSessionEvaluation } from "./useSessionEvaluation.js";
 import type { SessionPermissionsSnapshot } from "../../../packages/core/src/session-permissions.js";
 import { AppearanceMenu } from "./AppearanceControls.js";
 import { CosmicButterflyBackdrop } from "./CosmicButterflyBackdrop.js";
-import {
-  ButterflyGuidedTour,
-  FirstLaunchWelcomeOverlay,
-} from "./OnboardingExperience.js";
+const ButterflyGuidedTour = lazy(() =>
+  import("./OnboardingExperience.js").then((m) => ({
+    default: m.ButterflyGuidedTour,
+  })),
+);
+const FirstLaunchWelcomeOverlay = lazy(() =>
+  import("./OnboardingExperience.js").then((m) => ({
+    default: m.FirstLaunchWelcomeOverlay,
+  })),
+);
 import { inputDispatchMode } from "./interface-preferences.js";
 import {
   draftOwner,
@@ -184,7 +227,7 @@ import { createMonitorInspectorContribution } from "./features/monitor/MonitorIn
 import { MonitorSource } from "./features/monitor/MonitorSource.js";
 import {readReferenceSource} from "./ObjectResults.js";
 import type {SourceRequest} from "../../../packages/core/src/object-reference.js";
-import { RoutineProvider } from "./features/routines/Routines.js";
+import { RoutineProvider } from "./features/routines/routine-context.js";
 import { ResourceActionsProvider } from "./resource-actions.js";
 import type { ResourceAddress } from "../../../packages/core/src/resource-address.js";
 import { ComputerStage } from "./ComputerView.js";
@@ -310,19 +353,33 @@ import {
   writeDesktopCloudModeHint,
 } from "./StartupButterflyStage.js";
 import { isColdStartErrorCode } from "./startup-preload.js";
-import { ObjectCollection } from "./ObjectCollection.js";
+const ObjectCollection = lazy(() =>
+  import("./ObjectCollection.js").then((m) => ({
+    default: m.ObjectCollection,
+  })),
+);
 import { ProjectDirectory } from "./WorkspaceViews.js";
-import { TaskList } from "./TaskList.js";
+const TaskList = lazy(() =>
+  import("./TaskList.js").then((m) => ({ default: m.TaskList })),
+);
 import { taskListOptions } from "./task-list.js";
 import { ApplicationHost } from "./ApplicationHost.js";
-import { CognitiveOriginalView } from "./CognitiveOriginalView.js";
+const CognitiveOriginalView = lazy(() =>
+  import("./CognitiveOriginalView.js").then((m) => ({
+    default: m.CognitiveOriginalView,
+  })),
+);
 import {
   useCognitiveOriginal,
   type CognitiveOriginal,
 } from "./host/use-cognitive-original.js";
 import type { CognitiveNavigationLocation } from "./host/cognitive-navigation-location.js";
 import { useCognitiveView } from "./host/use-cognitive-view.js";
-import { CognitiveDocumentView } from "./features/applications/CognitiveDocumentView.js";
+const CognitiveDocumentView = lazy(() =>
+  import("./features/applications/CognitiveDocumentView.js").then((m) => ({
+    default: m.CognitiveDocumentView,
+  })),
+);
 import { createCognitiveComposePreparation } from "./host/cognitive-compose-preparation.js";
 import { createCognitiveObjectOwner } from "./host/cognitive-object-owner.js";
 import { createCognitiveViewOpening } from "./host/cognitive-view-opening.js";
@@ -354,17 +411,32 @@ import {
   readerApplication,
   writingApplication,
 } from "../../../packages/core/src/applications.js";
-import { Reader } from "./Reader.js";
+const Reader = lazy(() =>
+  import("./Reader.js").then((m) => ({ default: m.Reader })),
+);
 import {
   ReadingContext,
   type ReadingSurface,
   type ReadingContextChange,
 } from "./ReadingContext.js";
-import { SearchDocuments } from "./LibraryDialogs.js";
+const SearchDocuments = lazy(() =>
+  import("./LibraryDialogs.js").then((m) => ({ default: m.SearchDocuments })),
+);
 import { LibraryUndoToast } from "./LibraryUndoToast.js";
-import { UnderstandingPanel } from "./UnderstandingPanel.js";
-import { ReadAloudDialog, SpeechDialog } from "./SpeechDialog.js";
-import { CaptureDialog } from "./CaptureDialog.js";
+const UnderstandingPanel = lazy(() =>
+  import("./UnderstandingPanel.js").then((m) => ({
+    default: m.UnderstandingPanel,
+  })),
+);
+const ReadAloudDialog = lazy(() =>
+  import("./SpeechDialog.js").then((m) => ({ default: m.ReadAloudDialog })),
+);
+const SpeechDialog = lazy(() =>
+  import("./SpeechDialog.js").then((m) => ({ default: m.SpeechDialog })),
+);
+const CaptureDialog = lazy(() =>
+  import("./CaptureDialog.js").then((m) => ({ default: m.CaptureDialog })),
+);
 import { MessageAttachments } from "./MessageAttachments.js";
 import { useComposerExecutionFiles } from "./composer-execution-files.js";
 import type { BrowserView } from "./desktop.js";
@@ -764,26 +836,28 @@ export function App() {
       /Electron\//.test(navigator.userAgent) &&
       /Mac|iPhone|iPad/.test(navigator.platform);
     return (
-      <FirstLaunchWelcomeOverlay
-        open
-        instantReveal
-        cloudState={desktopCloudState}
-        isMacDesktop={isMacDesktop}
-        enable3D={
-          typeof window !== "undefined" && Boolean(window.morphzDesktop)
-        }
-        onVisualReady={() => {
-          window.morphzDesktop?.signalStartupReady?.();
-        }}
-        onChooseLocal={async () => {
-          if (cloudBridge?.completeWelcome) {
-            const updated = await cloudBridge.completeWelcome("local");
-            setDesktopCloudState(updated);
+      <Suspense fallback={null}>
+        <FirstLaunchWelcomeOverlay
+          open
+          instantReveal
+          cloudState={desktopCloudState}
+          isMacDesktop={isMacDesktop}
+          enable3D={
+            typeof window !== "undefined" && Boolean(window.morphzDesktop)
           }
-          setFreshWelcomePending(false);
-          void client.refresh();
-        }}
-      />
+          onVisualReady={() => {
+            window.morphzDesktop?.signalStartupReady?.();
+          }}
+          onChooseLocal={async () => {
+            if (cloudBridge?.completeWelcome) {
+              const updated = await cloudBridge.completeWelcome("local");
+              setDesktopCloudState(updated);
+            }
+            setFreshWelcomePending(false);
+            void client.refresh();
+          }}
+        />
+      </Suspense>
     );
   }
   if (client.authenticationRequired) {
@@ -7159,26 +7233,28 @@ function WorkspaceApp({
             data-exchange-orb={workSurface.defaultExchangeCollapsed ? "true" : undefined}
           >
             {readAloud && (
-              <ReadAloudDialog
-                key={`${readAloud.scope.artifactId}:${readAloud.scope.revision}:${readAloud.requestId}`}
-                client={client}
-                scope={readAloud.scope}
-                title={readAloud.title}
-                source={readAloud.text}
-                detached={
-                  applicationWorkspaceOpen ||
-                  cognitiveView.requested ||
-                  !artifact ||
-                  artifact.id !== readAloud.scope.artifactId
-                }
-                onOpenSource={() => {
-                  void openUser(
-                    readAloud.scope.artifactId,
-                    readAloud.scope.revision,
-                  );
-                }}
-                onClose={() => setReadAloud(null)}
-              />
+              <Suspense fallback={null}>
+                <ReadAloudDialog
+                  key={`${readAloud.scope.artifactId}:${readAloud.scope.revision}:${readAloud.requestId}`}
+                  client={client}
+                  scope={readAloud.scope}
+                  title={readAloud.title}
+                  source={readAloud.text}
+                  detached={
+                    applicationWorkspaceOpen ||
+                    cognitiveView.requested ||
+                    !artifact ||
+                    artifact.id !== readAloud.scope.artifactId
+                  }
+                  onOpenSource={() => {
+                    void openUser(
+                      readAloud.scope.artifactId,
+                      readAloud.scope.revision,
+                    );
+                  }}
+                  onClose={() => setReadAloud(null)}
+                />
+              </Suspense>
             )}
             <main
               ref={main}
@@ -7213,19 +7289,21 @@ function WorkspaceApp({
               hidden={historyVisible}
             >
               {creating === "document" && (
-                <CreateDialog
-                  key={project.id}
-                  kind="document"
-                  toolbarTarget={detailToolbarTarget}
-                  projectId={project.id}
-                  projects={state.projects}
-                  client={client}
-                  onClose={() => setCreating(null)}
-                  onCreated={(id, _kind, targetProjectId) => {
-                    setCreating(null);
-                    void openObject(targetProjectId ?? project.id, id);
-                  }}
-                />
+                <Suspense fallback={null}>
+                  <CreateDialog
+                    key={project.id}
+                    kind="document"
+                    toolbarTarget={detailToolbarTarget}
+                    projectId={project.id}
+                    projects={state.projects}
+                    client={client}
+                    onClose={() => setCreating(null)}
+                    onCreated={(id, _kind, targetProjectId) => {
+                      setCreating(null);
+                      void openObject(targetProjectId ?? project.id, id);
+                    }}
+                  />
+                </Suspense>
               )}
               <div className="object-surface" hidden={creating === "document"}>
                 {isOpening && showOpeningSheet && (
@@ -7314,58 +7392,61 @@ function WorkspaceApp({
                   onUninstallApplication={uninstallApplication}
                   onReinstallApplication={reinstallBuiltinApplication}
                   renderProjectHub={({ recent }) => (
-                    <ProjectHub
-                      client={client}
-                      project={project}
-                      state={state}
-                      recent={recent}
-                      openingItemId={isOpening ? (openingHint?.id ?? null) : null}
-                      onOpeningHint={beginOpeningHint}
-                      taskOptions={taskListOptions(prefs.taskList)}
-                      onTaskOptions={(taskList) => prefer({ taskList })}
-                      onOpenRecent={builtinApplications.openRecentContent}
-                      onOpenObject={(targetProjectId, id, revision) =>
-                        void openObject(targetProjectId, id, revision)
-                      }
-                      onOpenTask={(id) => void openUser(id)}
-                      onCompose={(text, artifactId) =>
-                        applicationCompose(text, artifactId)
-                      }
-                      onWriteDocument={() => openDocumentDraft()}
-                      onDraftDocument={() => composeIntent("document")}
-                      onCreateTask={() => composeIntent("task")}
-                      onOpenConversation={(targetProjectId, id) =>
-                        selectConversation(targetProjectId, id, true)
-                      }
-                      onCreateConversation={createProjectConversation}
-                      onManageProject={manageProject}
-                      onOpenAppLink={(link) => {
-                        if (link.appId === "morphz.script-studio") {
-                          void openScriptLocation({
-                            productionId: link.resourceId,
-                          });
-                          return;
+                    <Suspense fallback={null}>
+                      <ProjectHub
+                        client={client}
+                        project={project}
+                        state={state}
+                        recent={recent}
+                        openingItemId={isOpening ? (openingHint?.id ?? null) : null}
+                        onOpeningHint={beginOpeningHint}
+                        taskOptions={taskListOptions(prefs.taskList)}
+                        onTaskOptions={(taskList) => prefer({ taskList })}
+                        onOpenRecent={builtinApplications.openRecentContent}
+                        onOpenObject={(targetProjectId, id, revision) =>
+                          void openObject(targetProjectId, id, revision)
                         }
-                        if (link.appId === "morphz.writing") {
-                          void openWritingDocument(link.resourceId);
-                          return;
+                        onOpenTask={(id) => void openUser(id)}
+                        onCompose={(text, artifactId) =>
+                          applicationCompose(text, artifactId)
                         }
-                        setNotice(
-                          t("shell.sidebar.openInLauncher", {
-                            title: link.title,
-                          }),
-                        );
-                      }}
-                      onOpenWriting={
-                        prefs.experimentalApps
-                          ? (id) => void openWritingDocument(id)
-                          : undefined
-                      }
-                      onNotice={setNotice}
-                      metrics={projectMetrics.get(project.id)}
-                    />
+                        onWriteDocument={() => openDocumentDraft()}
+                        onDraftDocument={() => composeIntent("document")}
+                        onCreateTask={() => composeIntent("task")}
+                        onOpenConversation={(targetProjectId, id) =>
+                          selectConversation(targetProjectId, id, true)
+                        }
+                        onCreateConversation={createProjectConversation}
+                        onManageProject={manageProject}
+                        onOpenAppLink={(link) => {
+                          if (link.appId === "morphz.script-studio") {
+                            void openScriptLocation({
+                              productionId: link.resourceId,
+                            });
+                            return;
+                          }
+                          if (link.appId === "morphz.writing") {
+                            void openWritingDocument(link.resourceId);
+                            return;
+                          }
+                          setNotice(
+                            t("shell.sidebar.openInLauncher", {
+                              title: link.title,
+                            }),
+                          );
+                        }}
+                        onOpenWriting={
+                          prefs.experimentalApps
+                            ? (id) => void openWritingDocument(id)
+                            : undefined
+                        }
+                        onNotice={setNotice}
+                        metrics={projectMetrics.get(project.id)}
+                      />
+                    </Suspense>
                   )}
                 >
+                  <Suspense fallback={null}>
                   {cognitiveView.requested ? (
                     <CognitiveDocumentView
                       source={cognitiveView.value}
@@ -7696,6 +7777,7 @@ function WorkspaceApp({
                       }
                     />
                   )}
+                  </Suspense>
                 </ApplicationHost>
               </div>
             </main>
@@ -9265,7 +9347,8 @@ function WorkspaceApp({
             />
           )}
         {understandingOpen && (
-          <UnderstandingPanel
+          <Suspense fallback={null}>
+            <UnderstandingPanel
             client={client}
             viewOptions={inspectorViewOptions}
             layout={rightInspector}
@@ -9286,6 +9369,7 @@ function WorkspaceApp({
             }}
             onClose={closeInspector}
           />
+          </Suspense>
         )}
       </div>
       {(() => {
@@ -9294,19 +9378,21 @@ function WorkspaceApp({
         return null;
       })()}
       {creating && creating !== "document" && (
-        <CreateDialog
-          kind={creating}
-          projectId={project.id}
-          client={client}
-          onClose={() => setCreating(null)}
-          prepareCreated={
-            creating === "project" ? prepareCreatedProject : undefined
-          }
-          onCreated={(id, kind) => {
-            setCreating(null);
-            if (kind !== "project") void openObject(project.id, id);
-          }}
-        />
+        <Suspense fallback={null}>
+          <CreateDialog
+            kind={creating}
+            projectId={project.id}
+            client={client}
+            onClose={() => setCreating(null)}
+            prepareCreated={
+              creating === "project" ? prepareCreatedProject : undefined
+            }
+            onCreated={(id, kind) => {
+              setCreating(null);
+              if (kind !== "project") void openObject(project.id, id);
+            }}
+          />
+        </Suspense>
       )}
       {creatingProject && (
         <CreateProjectDialog
@@ -9348,10 +9434,12 @@ function WorkspaceApp({
         />
       )}
       {connectionOpen && (
-        <ConnectionDetails
-          client={client}
-          onClose={() => setConnectionOpen(false)}
-        />
+        <Suspense fallback={null}>
+          <ConnectionDetails
+            client={client}
+            onClose={() => setConnectionOpen(false)}
+          />
+        </Suspense>
       )}
       {cognitiveChoice &&
         cognitiveChoice.scopeKey === cognitiveChoiceScopeKey && (
@@ -9399,81 +9487,95 @@ function WorkspaceApp({
           />
         )}
       {settingsSection !== null && (
-        <SettingsDialog
-          client={client}
-          profile={profile}
-          initialSection={settingsSection}
-          composerPreferences={composerPreferences}
-          prefs={prefs}
-          onPreference={prefer}
-          onAddExecutionNode={openAddExecutionNode}
-          onOpenLocalUpload={
-            typeof window !== "undefined" &&
-            window.morphzDesktop?.cloud?.uploadPreflight
-              ? () => setLocalUploadOpen(true)
-              : undefined
-          }
-          onPreviewWelcome={
-            typeof window !== "undefined" && window.morphzDesktop?.cloud
-              ? () => setPreviewWelcomeOpen(true)
-              : undefined
-          }
-          onStartTour={() => setTourOpen(true)}
-          onOpenChannelConversation={openChannelConversation}
-          onStartChannelOnboarding={(options) =>
-            setChannelOnboarding(options ?? {})
-          }
-          onPurgedIds={(purgedIds) =>
-            setArchiveUndo((current) =>
-              current && purgedIds.includes(current.contentId) ? null : current,
-            )
-          }
-          onClose={() => setSettingsSection(null)}
-        />
+        <Suspense fallback={null}>
+          <SettingsDialog
+            client={client}
+            profile={profile}
+            initialSection={settingsSection}
+            composerPreferences={composerPreferences}
+            prefs={prefs}
+            onPreference={prefer}
+            onAddExecutionNode={openAddExecutionNode}
+            onOpenLocalUpload={
+              typeof window !== "undefined" &&
+              window.morphzDesktop?.cloud?.uploadPreflight
+                ? () => setLocalUploadOpen(true)
+                : undefined
+            }
+            onPreviewWelcome={
+              typeof window !== "undefined" && window.morphzDesktop?.cloud
+                ? () => setPreviewWelcomeOpen(true)
+                : undefined
+            }
+            onStartTour={() => setTourOpen(true)}
+            onOpenChannelConversation={openChannelConversation}
+            onStartChannelOnboarding={(options) =>
+              setChannelOnboarding(options ?? {})
+            }
+            onPurgedIds={(purgedIds) =>
+              setArchiveUndo((current) =>
+                current && purgedIds.includes(current.contentId) ? null : current,
+              )
+            }
+            onClose={() => setSettingsSection(null)}
+          />
+        </Suspense>
       )}
       {channelOnboarding && (
-        <ChannelOnboardingDialog
-          open
-          initialChannel={channelOnboarding.channel}
-          initialAccount={channelOnboarding.account}
-          onClose={() => setChannelOnboarding(null)}
-          onAccountCreated={() => setChannelListVersion((v) => v + 1)}
-          onCompleted={(account) => {
-            setChannelListVersion((v) => v + 1);
-            openChannelConversation(account);
-            void client.refresh();
-          }}
-        />
+        <Suspense fallback={null}>
+          <ChannelOnboardingDialog
+            open
+            initialChannel={channelOnboarding.channel}
+            initialAccount={channelOnboarding.account}
+            onClose={() => setChannelOnboarding(null)}
+            onAccountCreated={() => setChannelListVersion((v) => v + 1)}
+            onCompleted={(account) => {
+              setChannelListVersion((v) => v + 1);
+              openChannelConversation(account);
+              void client.refresh();
+            }}
+          />
+        </Suspense>
       )}
-      <AddExecutionNodeDialog
-        open={addNodeDialogOpen}
-        mode={isCloudWorkspaceSurface ? "cloud" : "local"}
-        onClose={() => setAddNodeDialogOpen(false)}
-        onNodeChanged={() => invalidateExecutionTargetsCache()}
-      />
-      <LocalAgentUploadDialog
-        open={localUploadOpen}
-        onClose={() => setLocalUploadOpen(false)}
-      />
+      {addNodeDialogOpen && (
+        <Suspense fallback={null}>
+          <AddExecutionNodeDialog
+            open
+            mode={isCloudWorkspaceSurface ? "cloud" : "local"}
+            onClose={() => setAddNodeDialogOpen(false)}
+            onNodeChanged={() => invalidateExecutionTargetsCache()}
+          />
+        </Suspense>
+      )}
+      {localUploadOpen && (
+        <Suspense fallback={null}>
+          <LocalAgentUploadDialog
+            open
+            onClose={() => setLocalUploadOpen(false)}
+          />
+        </Suspense>
+      )}
       {speech &&
         (speech.modal || dictationSlot) &&
         speech.key === contextKey && (
-          <SpeechDialog
-            key={`${speech.key}:${speech.modal ? "transcription" : "dictation"}`}
-            controls={speech.modal ? undefined : dictationControls}
-            onRecording={speech.modal ? undefined : setSpeechRecording}
-            inlineTarget={speech.modal ? undefined : dictationSlot!}
-            transcriptLimit={30000 - draft.body.length - (draft.body ? 1 : 0)}
-            onTranscript={
-              speech.modal ? undefined : inputTools.transcriptChanged
-            }
-            client={client}
-            scope={speech.scope}
-            title={speech.title}
-            onClose={closeSpeech}
-            onInsert={inputTools.transcriptInserted}
-            onNotice={setNotice}
-          />
+          <Suspense fallback={null}>
+            <SpeechDialog
+              key={`${speech.key}:${speech.modal ? "transcription" : "dictation"}`}
+              controls={speech.modal ? undefined : dictationControls}
+              onRecording={speech.modal ? undefined : setSpeechRecording}
+              inlineTarget={speech.modal ? undefined : dictationSlot!}
+              transcriptLimit={30000 - draft.body.length - (draft.body ? 1 : 0)}
+              onTranscript={
+                speech.modal ? undefined : inputTools.transcriptChanged
+              }
+              client={client}
+              scope={speech.scope}
+              title={speech.title}
+              onClose={closeSpeech}
+              onInsert={inputTools.transcriptInserted}
+              onNotice={setNotice}
+            />
+          </Suspense>
         )}
       {client.boot && <ComputerStage key={client.boot.csrfToken} identity={client.boot.csrfToken} client={client} accent={prefs.accent} />}
       <UserInputDialogHost
@@ -9488,26 +9590,34 @@ function WorkspaceApp({
         }
       />
       {capture && (
-        <CaptureDialog
-          client={client}
-          {...capture}
-          onClose={inputTools.closeCapture}
-          onAttach={inputTools.captureAttached}
-          onSaved={inputTools.captureSaved}
-        />
+        <Suspense fallback={null}>
+          <CaptureDialog
+            client={client}
+            {...capture}
+            onClose={inputTools.closeCapture}
+            onAttach={inputTools.captureAttached}
+            onSaved={inputTools.captureSaved}
+          />
+        </Suspense>
       )}
       {searchOpen && (
-        <SearchDocuments
-          client={client}
-          onClose={() => setSearchOpen(false)}
-          onOpen={openUser}
-          onQuote={prepareSearchQuote}
-        />
+        <Suspense fallback={null}>
+          <SearchDocuments
+            client={client}
+            onClose={() => setSearchOpen(false)}
+            onOpen={openUser}
+            onQuote={prepareSearchQuote}
+          />
+        </Suspense>
       )}
-      <CodeAddProjectDialog
-        controller={codeWorkspace}
-        availableProjects={codeAvailableProjects}
-      />
+      {codeWorkspace.addProjectDialogOpen && (
+        <Suspense fallback={null}>
+          <CodeAddProjectDialog
+            controller={codeWorkspace}
+            availableProjects={codeAvailableProjects}
+          />
+        </Suspense>
+      )}
       {ambientBackdropMode && (
         <CosmicButterflyBackdrop
           enabled
@@ -9521,33 +9631,43 @@ function WorkspaceApp({
           suspended={splashActive}
         />
       )}
-      <FirstLaunchWelcomeOverlay
-        open={welcomeOpen}
-        cloudState={cloudState}
-        preview={previewWelcomeOpen}
-        isMacDesktop={
-          typeof navigator !== "undefined" &&
-          /Electron\//.test(navigator.userAgent) &&
-          mac
-        }
-        enable3D={
-          typeof window !== "undefined" && Boolean(window.morphzDesktop)
-        }
-        onChooseLocal={handleChooseLocalWelcome}
-        onCompletedCloud={() => setPreviewWelcomeOpen(false)}
-        onCancelPreview={() => setPreviewWelcomeOpen(false)}
-      />
-      <ButterflyGuidedTour
-        open={tourOpen && !welcomeOpen}
-        theme={effectiveDark ? "dark" : "light"}
-        onFinish={handleFinishTour}
-      />
+      {welcomeOpen && (
+        <Suspense fallback={null}>
+          <FirstLaunchWelcomeOverlay
+            open
+            cloudState={cloudState}
+            preview={previewWelcomeOpen}
+            isMacDesktop={
+              typeof navigator !== "undefined" &&
+              /Electron\//.test(navigator.userAgent) &&
+              mac
+            }
+            enable3D={
+              typeof window !== "undefined" && Boolean(window.morphzDesktop)
+            }
+            onChooseLocal={handleChooseLocalWelcome}
+            onCompletedCloud={() => setPreviewWelcomeOpen(false)}
+            onCancelPreview={() => setPreviewWelcomeOpen(false)}
+          />
+        </Suspense>
+      )}
+      {tourOpen && !welcomeOpen && (
+        <Suspense fallback={null}>
+          <ButterflyGuidedTour
+            open
+            theme={effectiveDark ? "dark" : "light"}
+            onFinish={handleFinishTour}
+          />
+        </Suspense>
+      )}
       {cloudLoginOpen && (
-        <CloudLoginDialog
-          open={cloudLoginOpen}
-          state={cloudState}
-          onClose={() => setCloudLoginOpen(false)}
-        />
+        <Suspense fallback={null}>
+          <CloudLoginDialog
+            open={cloudLoginOpen}
+            state={cloudState}
+            onClose={() => setCloudLoginOpen(false)}
+          />
+        </Suspense>
       )}
       <AppShortcutMenu
         menu={sidebarModeMenu}

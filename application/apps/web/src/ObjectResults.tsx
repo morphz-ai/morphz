@@ -35,7 +35,7 @@ import {
   DialogTitle,
 } from "./components/ui/index.js";
 import { ObjectIcon } from "./ui/ObjectIcon.js";
-import { useRoutines } from "./features/routines/Routines.js";
+import { useRoutines } from "./features/routines/routine-context.js";
 import { useResourceActions, useSourceOption } from "./resource-actions.js";
 import { runtimeArrangementLabel } from "./subject-schedules-model.js";
 import { RuntimeScheduleActions } from "./features/subject/RuntimeScheduleActions.js";

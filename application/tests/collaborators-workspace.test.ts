@@ -198,7 +198,7 @@ test("collaborator UI copy avoids parenthetical explanations and internal develo
     "utf8",
   );
   const messagesSource = readFileSync(
-    resolve("apps/web/src/i18n/messages/collaborators.ts"),
+    resolve("apps/web/src/i18n/messages/zh/collaborators.ts"),
     "utf8",
   );
   assert.doesNotMatch(workspaceSource, /<span>人类<\/span>/);
@@ -297,7 +297,7 @@ test("selectPartnerLocalTools scopes settings local tools to the selected partne
     "utf8",
   );
   const messagesSource = readFileSync(
-    resolve("apps/web/src/i18n/messages/collaborators.ts"),
+    resolve("apps/web/src/i18n/messages/zh/collaborators.ts"),
     "utf8",
   );
   const toolsBlockMatch = workspaceSource.match(

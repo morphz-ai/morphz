@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { Suspense, lazy, type ReactNode } from "react";
 import type { CollaboratorView } from "../../../../packages/core/src/collaborators.js";
 import type { ScriptGeneration } from "../../../../packages/core/src/script-studio.js";
 import type { ScriptLocation } from "../../../../packages/core/src/script-delivery.js";
@@ -12,31 +12,67 @@ import {
 } from "./builtin-sdk-context.js";
 import type { WorkspaceClient } from "../client.js";
 import type { BuiltinApplicationSurface } from "../ApplicationHost.js";
-import { ScriptStudio, type ScriptComposeResult } from "../ScriptStudio.js";
-import { BrowserHost } from "../BrowserHost.js";
-import {
-  WritingWorkspace,
-  type WritingTarget,
+import type { ScriptComposeResult } from "../ScriptStudio.js";
+import type {
+  WritingTarget,
+  WritingWorkspace as WritingWorkspaceType,
 } from "../features/writing/WritingWorkspace.js";
-import { Terminal } from "../features/terminal/Terminal.js";
-import { ActivityMonitor } from "../features/monitor/ActivityMonitor.js";
-import {
-  CodeView,
-  type CodeStream,
-  type CodeSupplementTarget,
+import type {
+  CodeStream,
+  CodeSupplementTarget,
 } from "../features/code/CodeView.js";
 import type { CodeWorkspaceController } from "../features/code/useCodeWorkspaceController.js";
-import { RoutinesWorkspace } from "../features/routines/Routines.js";
-import { CognitionView } from "../features/cognition/CognitionView.js";
-import { CollaboratorsWorkspace } from "../features/collaborators/CollaboratorsWorkspace.js";
 import type { TerminalContext } from "../features/terminal/terminal-context.js";
-import { Reader, type ReadingCompose } from "../Reader.js";
+import type { ReadingCompose } from "../Reader.js";
 import type { ReadingContextChange } from "../ReadingContext.js";
 import type { BrowserView } from "../desktop.js";
 import {
   listingKind,
   type CatalogContentEntry,
 } from "../catalog-content-entries.js";
+
+const ScriptStudio = lazy(() =>
+  import("../ScriptStudio.js").then((m) => ({ default: m.ScriptStudio })),
+);
+const BrowserHost = lazy(() =>
+  import("../BrowserHost.js").then((m) => ({ default: m.BrowserHost })),
+);
+const WritingWorkspace = lazy(() =>
+  import("../features/writing/WritingWorkspace.js").then((m) => ({
+    default: m.WritingWorkspace,
+  })),
+);
+const Terminal = lazy(() =>
+  import("../features/terminal/Terminal.js").then((m) => ({
+    default: m.Terminal,
+  })),
+);
+const ActivityMonitor = lazy(() =>
+  import("../features/monitor/ActivityMonitor.js").then((m) => ({
+    default: m.ActivityMonitor,
+  })),
+);
+const CodeView = lazy(() =>
+  import("../features/code/CodeView.js").then((m) => ({ default: m.CodeView })),
+);
+const RoutinesWorkspace = lazy(() =>
+  import("../features/routines/Routines.js").then((m) => ({
+    default: m.RoutinesWorkspace,
+  })),
+);
+const CognitionView = lazy(() =>
+  import("../features/cognition/CognitionView.js").then((m) => ({
+    default: m.CognitionView,
+  })),
+);
+const CollaboratorsWorkspace = lazy(() =>
+  import("../features/collaborators/CollaboratorsWorkspace.js").then((m) => ({
+    default: m.CollaboratorsWorkspace,
+  })),
+);
+const Reader = lazy(() =>
+  import("../Reader.js").then((m) => ({ default: m.Reader })),
+);
 
 export type BuiltinApplicationOptions = {
   conversationId?: string;
@@ -87,7 +123,7 @@ export type BuiltinApplicationOptions = {
   onOpenTask?: (taskId: string) => void;
   onOpenTasks?: () => void;
   onNotice: (message: string) => void;
-  onAssociateProject?: Parameters<typeof WritingWorkspace>[0]["onAssociateProject"];
+  onAssociateProject?: Parameters<typeof WritingWorkspaceType>[0]["onAssociateProject"];
   writingTarget?: WritingTarget | null;
   onWritingTargetConsumed?: (requestId: string) => void;
   onWritingOpenInLibrary?: (id: string) => void;
@@ -191,7 +227,7 @@ export function createBuiltinApplicationAdapters({
               navigation.navigationId ?? `${instance.id}:${instance.revision}`,
           }
         : null;
-    return view === "terminal" ? (
+    const content = view === "terminal" ? (
       <Terminal
         client={client}
         instance={instance}
@@ -406,6 +442,7 @@ export function createBuiltinApplicationAdapters({
     ) : (
       fallback
     );
+    return <Suspense fallback={null}>{content}</Suspense>;
   }
   const openRecentContent = (entry: CatalogContentEntry) =>
     listingKind(entry) === "script"

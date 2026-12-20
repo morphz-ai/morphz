@@ -41,6 +41,7 @@ test("main.tsx loads the exact 10 ordered layered CSS files and zero legacy CSS 
     "styles/computer-view.css",
     "styles/dialogs.css",
     "styles/exchange.css",
+    "styles/katex.css",
     "styles/markdown.css",
     "styles/reader.css",
     "styles/script-studio.css",

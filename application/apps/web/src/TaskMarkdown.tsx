@@ -5,19 +5,21 @@ import {
   normalizeMathDelimiters,
 } from "./markdown-parsing.js";
 import { preserveMarkdownLineBreaks } from "./markdown-line-breaks.js";
-import { markdownMathRehypePlugins } from "./markdown-math-rehype.js";
+import { useMarkdownMathPlugins } from "./markdown-math-registry.js";
 import { t, useLocale } from "./i18n/index.js";
 
 /** Shared safe Markdown renderer for task descriptions and activity entries. */
 export function TaskMarkdown({ source }: { source: string }) {
   useLocale();
+  const normalized = normalizeMathDelimiters(source);
+  const mathRehypePlugins = useMarkdownMathPlugins(normalized);
   return (
     <Markdown
       skipHtml
       remarkPlugins={markdownRemarkPlugins}
       rehypePlugins={[
         preserveMarkdownLineBreaks,
-        ...markdownMathRehypePlugins,
+        ...mathRehypePlugins,
       ]}
       components={{
         table: MarkdownTable,
@@ -27,7 +29,7 @@ export function TaskMarkdown({ source }: { source: string }) {
         ),
       }}
     >
-      {normalizeMathDelimiters(source)}
+      {normalized}
     </Markdown>
   );
 }

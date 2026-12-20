@@ -1,5 +1,11 @@
 import { useCallback, useSyncExternalStore } from "react";
-import { enMessages, zhMessages, type MessageKey } from "./messages/index.js";
+import {
+  getEnMessagesRevision,
+  getRegisteredEnMessages,
+  registerEnMessages,
+  subscribeEnMessages,
+} from "./locale-store.js";
+import { zhMessages, type MessageKey } from "./messages/zh.js";
 import {
   DEFAULT_LOCALE,
   LOCALE_STORAGE_KEY,
@@ -13,6 +19,27 @@ export type { AppLocale, TranslationParams, MessageKey };
 export { DEFAULT_LOCALE, LOCALE_STORAGE_KEY, normalizeAppLocale };
 
 const listeners = new Set<() => void>();
+let enLoadPromise: Promise<void> | null = null;
+
+function notifyListeners(): void {
+  for (const listener of listeners) {
+    listener();
+  }
+}
+
+subscribeEnMessages(notifyListeners);
+
+function ensureEnMessagesLoaded(): Promise<void> {
+  if (getRegisteredEnMessages()) return Promise.resolve();
+  enLoadPromise ??= import("./messages/en.js")
+    .then(({ enMessages }) => {
+      registerEnMessages(enMessages);
+    })
+    .catch(() => {
+      enLoadPromise = null;
+    });
+  return enLoadPromise;
+}
 
 function readInitialLocale(): AppLocale {
   if (typeof window !== "undefined") {
@@ -46,6 +73,9 @@ function syncDocumentLang(locale: AppLocale) {
 }
 
 syncDocumentLang(currentLocale);
+if (currentLocale === "en") {
+  void ensureEnMessagesLoaded();
+}
 
 export function getLocale(): AppLocale {
   return currentLocale;
@@ -75,11 +105,12 @@ export function setLocale(
     }
   }
   syncDocumentLang(normalized);
+  if (normalized === "en") {
+    void ensureEnMessagesLoaded();
+  }
   if (normalized === currentLocale) return;
   currentLocale = normalized;
-  for (const listener of listeners) {
-    listener();
-  }
+  notifyListeners();
 }
 
 export function subscribeLocale(listener: () => void): () => void {
@@ -94,8 +125,12 @@ export function translate(
   key: MessageKey,
   params?: TranslationParams,
 ): string {
-  const table = locale === "en" ? enMessages : zhMessages;
-  const template = table[key] ?? zhMessages[key] ?? key;
+  const enTable = locale === "en" ? getRegisteredEnMessages() : null;
+  if (locale === "en" && !enTable) {
+    void ensureEnMessagesLoaded();
+  }
+  const template =
+    (enTable ? enTable[key] : undefined) ?? zhMessages[key] ?? key;
   return interpolate(template, params);
 }
 
@@ -106,11 +141,12 @@ export function t(key: MessageKey, params?: TranslationParams): string {
 
 /** Subscribe a React component to live locale changes. */
 export function useLocale(): AppLocale {
-  return useSyncExternalStore(
+  useSyncExternalStore(
     subscribeLocale,
-    getLocale,
-    () => DEFAULT_LOCALE,
+    () => `${currentLocale}:${getEnMessagesRevision()}`,
+    () => `${DEFAULT_LOCALE}:0`,
   );
+  return currentLocale;
 }
 
 /** Convenience hook returning active locale, setter, and bound t(). */

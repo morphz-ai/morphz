@@ -1,5 +1,3 @@
-@import "katex/dist/katex.min.css" layer(base);
-
 @layer components {
   /* =========================================================================
      Markdown Prose, Document Body & Copyable Code Blocks

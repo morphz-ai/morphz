@@ -1,5 +1,5 @@
-import { RoutineSidebar } from "./features/routines/Routines.js";
-import {ScheduleSourceButton} from "./ObjectResults.js";
+import { Suspense, lazy } from "react";
+import { ScheduleSourceButton } from "./ObjectResults.js";
 import { CalendarClock, RefreshCw } from "lucide-react";
 import { applicationCall } from "./application-transport.js";
 import { useSubjectSchedules } from "./features/subject/useSubjectSchedules.js";
@@ -14,6 +14,12 @@ import {
 } from "./subject-schedules-model.js";
 import { Button } from "./components/ui/index.js";
 import { t, useLocale } from "./i18n/index.js";
+
+const RoutineSidebar = lazy(() =>
+  import("./features/routines/Routines.js").then((m) => ({
+    default: m.RoutineSidebar,
+  })),
+);
 
 export function SubjectSchedules({
   client,
@@ -40,7 +46,9 @@ export function SubjectSchedules({
       className="subject-section"
       aria-label={t("tasks.schedules.sectionAria")}
     >
-      <RoutineSidebar client={client} />
+      <Suspense fallback={null}>
+        <RoutineSidebar client={client} />
+      </Suspense>
       <div className="subject-section-heading">
         <h3>{t("tasks.schedules.otherHeading")}</h3>
         <Button

@@ -30,7 +30,7 @@ import {
   normalizeMathDelimiters,
 } from "./markdown-parsing.js";
 import { preserveMarkdownLineBreaks } from "./markdown-line-breaks.js";
-import { markdownMathRehypePlugins } from "./markdown-math-rehype.js";
+import { useMarkdownMathPlugins } from "./markdown-math-registry.js";
 import { omitRepeatedDocumentTitle } from "./document-presentation.js";
 import {
   attachmentLink,
@@ -1392,6 +1392,7 @@ const MarkdownBody = memo(function MarkdownBody({
   streaming: boolean;
 }) {
   const source = normalizeMathDelimiters(children);
+  const mathRehypePlugins = useMarkdownMathPlugins(source);
   const previous = useRef<StreamTextState>({
     source,
     active: streaming,
@@ -1417,7 +1418,7 @@ const MarkdownBody = memo(function MarkdownBody({
       rehypePlugins={[
         [streamingTextPlugin, { source, ranges: next.ranges }],
         preserveMarkdownLineBreaks,
-        ...markdownMathRehypePlugins,
+        ...mathRehypePlugins,
       ]}
       urlTransform={(url, key) =>
         webURL(url) ||
