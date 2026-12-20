@@ -408,16 +408,13 @@ impl DurableEventWriter {
         entry: EventAppend,
     ) -> Result<(), DynError> {
         let (committed, receiver) = oneshot::channel();
-        self.metrics.queue_depth.fetch_add(1, Ordering::Relaxed);
-        if self
+        let permit = self
             .sender
-            .send(DurableEventWriteRequest { entry, committed })
+            .reserve()
             .await
-            .is_err()
-        {
-            self.metrics.queue_depth.fetch_sub(1, Ordering::Relaxed);
-            return Err(std::io::Error::other("Durable Event Writer has stopped").into());
-        }
+            .map_err(|_| std::io::Error::other("Durable Event Writer has stopped"))?;
+        self.metrics.queue_depth.fetch_add(1, Ordering::Relaxed);
+        permit.send(DurableEventWriteRequest { entry, committed });
         match receiver.await {
             Ok(Ok(())) => Ok(()),
             Ok(Err(error)) => Err(std::io::Error::other(error).into()),
