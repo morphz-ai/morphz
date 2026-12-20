@@ -253,6 +253,7 @@ export function Terminal({
     setScreenError("");
     setScrollback(0);
     setCopyState("idle");
+    setSelecting(false);
     setOpening(false);
     setCreateError("");
     setClearedUncertain(null);
