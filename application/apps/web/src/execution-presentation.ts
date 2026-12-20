@@ -31,8 +31,16 @@ function operationRequest(id: string, parameters: Record<string, unknown>) {
     "content.create-document": "create-document",
     "content.revise-document": "revise-document",
     "content.organize": "organize-content",
+    "content.archive": "archive-content",
+    "content.unarchive": "unarchive-content",
+    "content.pin": "pin-content",
+    "content.star": "star-content",
+    "content.storage-candidates": "storage-candidates",
     "content.link": "link",
+    "content.update-relation": "update-relation",
+    "content.unlink": "unlink",
     "content.relations": "relations",
+    "content.graph": "content-graph",
     "content.annotate": "annotate",
     "table.create": "create-interactive",
     "table.revise": "revise-interactive",
@@ -117,6 +125,28 @@ function operationRequest(id: string, parameters: Record<string, unknown>) {
         "stop",
         "pause",
         "resume",
+      ],
+    ],
+    collaborators: [
+      "collaborators",
+      "collaborators",
+      ["list", "invoke", "wait", "cancel", "invocations"],
+    ],
+    routines: [
+      "routines",
+      "routines",
+      [
+        "list",
+        "feed",
+        "get",
+        "history",
+        "create",
+        "update",
+        "pause",
+        "resume",
+        "cancel",
+        "run",
+        "retry",
       ],
     ],
   };
@@ -599,7 +629,14 @@ export function executionPresentation(
     "control-task": "execution.presentation.action.controlTask",
     "finish-task": "execution.presentation.action.finishTask",
     "organize-content": "execution.presentation.action.organizeContent",
+    "archive-content": "execution.presentation.action.archiveContent",
+    "unarchive-content": "execution.presentation.action.unarchiveContent",
+    "pin-content": "execution.presentation.action.pinContent",
+    "star-content": "execution.presentation.action.starContent",
+    "storage-candidates": "execution.presentation.action.storageCandidates",
     link: "execution.presentation.action.link",
+    "update-relation": "execution.presentation.action.updateRelation",
+    unlink: "execution.presentation.action.unlink",
     annotate: "execution.presentation.action.annotate",
     "publish-understanding":
       "execution.presentation.action.publishUnderstanding",
@@ -607,6 +644,7 @@ export function executionPresentation(
     "launch-application": "execution.presentation.action.launchApplication",
     "conversation-search": "execution.presentation.action.conversationSearch",
     relations: "execution.presentation.action.relations",
+    "content-graph": "execution.presentation.action.contentGraph",
     "patch-interactive": "execution.presentation.action.patchInteractive",
   };
   const nounKeys: Record<string, MessageKey> = {
@@ -618,6 +656,8 @@ export function executionPresentation(
     profile: "execution.presentation.noun.profile",
     cognitive: "execution.presentation.noun.cognitive",
     "work-task": "execution.presentation.noun.workTask",
+    collaborators: "execution.presentation.noun.collaborators",
+    routines: "execution.presentation.noun.routines",
   };
   const verbKeys: Record<string, MessageKey> = {
     list: "execution.presentation.verb.list",
@@ -659,6 +699,13 @@ export function executionPresentation(
     stop: "execution.presentation.verb.stop",
     pause: "execution.presentation.verb.pause",
     resume: "execution.presentation.verb.resume",
+    wait: "execution.presentation.verb.wait",
+    invocations: "execution.presentation.verb.invocations",
+    feed: "execution.presentation.verb.feed",
+    get: "execution.presentation.verb.get",
+    history: "execution.presentation.verb.history",
+    run: "execution.presentation.verb.run",
+    retry: "execution.presentation.verb.retry",
   };
   const nested = record(
     args.management ??
@@ -668,7 +715,9 @@ export function executionPresentation(
       args.applications ??
       args.profile ??
       args.cognitive ??
-      args.workTask,
+      args.workTask ??
+      args.collaborators ??
+      args.routines,
   );
   const nestedAction =
     text(nested.action) ||
