@@ -3873,7 +3873,7 @@ export class PlatformStore {
            JOIN pg_catalog.pg_class t ON t.oid = c.conrelid
            JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace
            WHERE n.nspname = current_schema()
-             AND t.relname = $1
+             AND t.relname = ?
              AND c.contype = 'c'`,
           [table],
         );
