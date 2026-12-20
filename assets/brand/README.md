@@ -1,6 +1,6 @@
 # Morphz brand assets
 
-The primary mark is the pointed, butterfly-shaped M in electric cyan (`#56d0de`).
+The primary mark is the fluid, butterfly-shaped M in electric cyan (`#56d0de`).
 Both repository READMEs reference the same SVG as the website navigation:
 [`morphz-mark-cyan.svg`](../../website/public/brand/morphz-mark-cyan.svg).
 
@@ -19,5 +19,5 @@ The previous `(M)` design remains in `morphz-mark.svg`, `morphz-avatar.svg`, and
 - Paper: `#f7f8f8`
 - Accent: `#56d0de`
 
-Preserve the pointed tips, continuous wings, and proportions of the primary mark.
+Preserve the smooth curved wings, central gap, and proportions of the primary mark.
 See the [website brand guide](../../website/brand/README.md) for other approved formats.
