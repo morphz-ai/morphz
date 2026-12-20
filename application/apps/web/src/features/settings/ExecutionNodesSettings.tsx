@@ -16,6 +16,7 @@ import { CloudSandboxPanel } from "../../AddExecutionNodeDialog.js";
 import { scopeCloudFetch } from "../../cloud-workspace-agent.js";
 import { invalidateExecutionTargetsCache } from "../../ComposerSessionPermissions.js";
 import { LocalExecutionNodesSettings } from "../../LocalExecutionNodesSettings.js";
+import { MobilePairingSettings } from "./MobilePairingSettings.js";
 import type {
   CloudEdgeNodeSummary,
   DesktopCloudAccountSummary,
@@ -463,6 +464,7 @@ export function ExecutionNodesSettings({
           onBusy={onBusy}
           onAddExecutionNode={onAddExecutionNode}
         />
+        <MobilePairingSettings active={active} onBusy={onBusy} />
       </div>
     );
   }

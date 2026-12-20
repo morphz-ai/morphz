@@ -73,6 +73,7 @@ const {
   LocalEdgeRelayManager,
   buildLocalEdgeServerUrl,
 } = require("./local-edge-relay.cjs");
+const { LocalMobileBridgeManager } = require("./local-mobile-bridge.cjs");
 const {
   ManagedRuntimeManager,
   devRuntimeBinaryCandidates,
@@ -145,6 +146,7 @@ else {
   let cloudEdgeManager;
   let localAgentUploader;
   let localEdgeRelay;
+  let localMobileBridge;
   let managedRuntime;
   let preferences;
   let scriptExports;
@@ -530,6 +532,13 @@ else {
           window.webContents.send("local-edge:changed", snapshot);
         } catch {}
       };
+      const pushLocalMobileState = (snapshot) => {
+        if (!window || window.isDestroyed()) return;
+        try {
+          if (!trustedMainURL(window.webContents.getURL(), uiURL)) return;
+          window.webContents.send("local-mobile:changed", snapshot);
+        } catch {}
+      };
 
       cloudEdgeManager = new CloudEdgeManager({
         session: cloudSession,
@@ -544,6 +553,33 @@ else {
               directory: localDirectory,
               getRuntimeUrl: () => host?.localRuntimeUrl?.() ?? null,
               onStateChanged: (snapshot) => pushLocalEdgeState(snapshot),
+            })
+          : null;
+      localMobileBridge =
+        !lockedToRemoteCenter && localDirectory
+          ? new LocalMobileBridgeManager({
+              directory: localDirectory,
+              getLocalApiUrl: () => host?.localApiUrl?.() ?? null,
+              issueToken: async ({ access, collaboratorId, name }) => {
+                if (!host || typeof host.createApiTokenForAccess !== "function") {
+                  throw new Error("当前桌面版本暂不支持签发手机令牌。");
+                }
+                const issued = await host.createApiTokenForAccess(access, {
+                  name,
+                  ...(collaboratorId ? { collaboratorId } : {}),
+                });
+                let collaboratorPrincipalId = null;
+                if (collaboratorId && typeof host.listCollaboratorsForAccess === "function") {
+                  try {
+                    const page = await host.listCollaboratorsForAccess(access, { limit: 100 });
+                    const items = Array.isArray(page?.items) ? page.items : [];
+                    const found = items.find((c) => (c.id ?? c.collaborator_id) === collaboratorId);
+                    collaboratorPrincipalId = found?.principalId ?? found?.principal_id ?? null;
+                  } catch {}
+                }
+                return { ...issued, collaboratorPrincipalId };
+              },
+              onStateChanged: (snapshot) => pushLocalMobileState(snapshot),
             })
           : null;
       managedRuntime = new ManagedRuntimeManager({
@@ -731,7 +767,10 @@ else {
           existsSync(join(localDirectory, "platform.sqlite"))
         ) {
           void ensureLocalHost({ waitForRuntime: false })
-            .then(() => localEdgeRelay?.reconcile().catch(() => {}))
+            .then(() => {
+              void localEdgeRelay?.reconcile().catch(() => {});
+              void localMobileBridge?.reconcile().catch(() => {});
+            })
             .catch((error) => {
               console.warn(
                 `本机后台工作区服务启动失败：${error instanceof Error ? error.message : String(error)}`,
@@ -744,6 +783,7 @@ else {
           waitForRuntime: !cloudSession.isWelcomePending(),
         });
         await localEdgeRelay?.reconcile().catch(() => {});
+        await localMobileBridge?.reconcile().catch(() => {});
         initialTarget = openedHost.connection;
       }
 
@@ -851,6 +891,7 @@ else {
             host = nextHost;
             connection = { mode: "local", directory: localDirectory };
             await localEdgeRelay?.reconcile().catch(() => {});
+            await localMobileBridge?.reconcile().catch(() => {});
             cloudSession.setMode("local", cloudEdgeManager.getEdgeState());
             if (reload && window && !window.isDestroyed()) {
               await window.loadURL(uiURL + "/");
@@ -1540,6 +1581,121 @@ else {
           return result ?? { removed: false, nodeId };
         },
       );
+      const unavailableLocalMobileState = () => ({
+        available: false,
+        enabled: false,
+        running: false,
+        listeningPort: null,
+        preferredHost: null,
+        selectedHost: null,
+        serverUrl: null,
+        serverName: "",
+        certFingerprint: null,
+        certNotAfter: null,
+        hosts: [],
+        error: null,
+      });
+      const requireLocalMobileHost = () => {
+        if (!localMobileBridge || connection?.mode !== "local" || !host) {
+          throw new Error("当前未运行本机智能体工作区。");
+        }
+        return { bridge: localMobileBridge, localHost: host };
+      };
+      ipcMain.handle("local-mobile:state", (event) => {
+        requireMain(event);
+        if (!localMobileBridge || connection?.mode !== "local") {
+          return unavailableLocalMobileState();
+        }
+        return localMobileBridge.getState();
+      });
+      ipcMain.handle("local-mobile:set-enabled", async (event, enabled) => {
+        requireMain(event);
+        const { bridge } = requireLocalMobileHost();
+        return bridge.setEnabled(Boolean(enabled));
+      });
+      ipcMain.handle("local-mobile:set-preferred-host", async (event, hostValue) => {
+        requireMain(event);
+        const { bridge } = requireLocalMobileHost();
+        return bridge.setPreferredHost(hostValue);
+      });
+      ipcMain.handle("local-mobile:refresh-hosts", async (event) => {
+        requireMain(event);
+        const { bridge } = requireLocalMobileHost();
+        return bridge.refreshHosts();
+      });
+      ipcMain.handle("local-mobile:create-pairing", async (event, options) => {
+        requireMain(event);
+        const { bridge } = requireLocalMobileHost();
+        const boot = await application.call("platform.bootstrap");
+        const collaboratorId =
+          typeof options?.collaboratorId === "string" && options.collaboratorId.trim()
+            ? options.collaboratorId.trim()
+            : null;
+        const collaboratorName =
+          typeof options?.collaboratorName === "string" && options.collaboratorName.trim()
+            ? options.collaboratorName.trim()
+            : null;
+        return bridge.createPairing({
+          access: { principalId: boot.principalId, actantId: boot.actantId },
+          displayName: boot.displayName || "我",
+          collaboratorId,
+          collaboratorName,
+          serverUrlOverride:
+            typeof options?.serverUrl === "string" ? options.serverUrl : null,
+        });
+      });
+      ipcMain.handle("local-mobile:list-devices", async (event) => {
+        requireMain(event);
+        const { localHost } = requireLocalMobileHost();
+        const boot = await application.call("platform.bootstrap");
+        const access = { principalId: boot.principalId, actantId: boot.actantId };
+        const page = await localHost.listApiTokensForAccess(access, { limit: 100 });
+        const items = Array.isArray(page?.items) ? page.items : Array.isArray(page) ? page : [];
+        let collaborators = [];
+        if (typeof localHost.listCollaboratorsForAccess === "function") {
+          try {
+            const cPage = await localHost.listCollaboratorsForAccess(access, { limit: 100 });
+            const cItems = Array.isArray(cPage?.items) ? cPage.items : [];
+            collaborators = cItems
+              .filter((c) => c.status === "active" && !(c.revokedAt ?? c.revoked_at))
+              .map((c) => ({
+                id: c.id ?? c.collaborator_id,
+                name: c.name,
+                kind: c.kind,
+              }));
+          } catch {}
+        }
+        return {
+          devices: items
+            .filter((t) => typeof t?.name === "string" && t.name.startsWith("手机 · "))
+            .map((t) => ({
+              tokenId: t.id ?? t.token_id,
+              name: t.name,
+              tokenPrefix: t.tokenPrefix ?? t.token_prefix,
+              collaboratorId: t.collaboratorId ?? t.collaborator_id ?? null,
+              collaboratorName: t.collaboratorName ?? t.collaborator_name ?? null,
+              status: t.status,
+              lastUsedAt: t.lastUsedAt ?? t.last_used_at ?? null,
+              createdAt: t.createdAt ?? t.created_at,
+              revokedAt: t.revokedAt ?? t.revoked_at ?? null,
+            })),
+          collaborators,
+          currentPrincipalId: boot.principalId,
+          currentDisplayName: boot.displayName || "我",
+        };
+      });
+      ipcMain.handle("local-mobile:revoke-device", async (event, tokenId) => {
+        requireMain(event);
+        const { localHost } = requireLocalMobileHost();
+        if (typeof tokenId !== "string" || !tokenId.trim()) {
+          throw new Error("设备令牌标识无效。");
+        }
+        const boot = await application.call("platform.bootstrap");
+        return localHost.revokeApiTokenForAccess(
+          { principalId: boot.principalId, actantId: boot.actantId },
+          tokenId.trim(),
+        );
+      });
       ipcMain.handle("open-external", async (event, value) => {
         requireMain(event);
         if (typeof value !== "string" || value.length > 8192)
@@ -1821,6 +1977,7 @@ else {
     })
     .catch(async (error) => {
       await localEdgeRelay?.shutdown().catch(() => {});
+      await localMobileBridge?.shutdown().catch(() => {});
       await managedRuntime?.shutdown().catch(() => {});
       await cloudEdgeManager?.shutdown().catch(() => {});
       await pendingLocalHost?.catch(() => {});
@@ -1860,6 +2017,7 @@ else {
     hasApplication: () => Boolean(application),
     close: async () => {
       await localEdgeRelay?.shutdown().catch(() => {});
+      await localMobileBridge?.shutdown().catch(() => {});
       await cloudEdgeManager?.shutdown();
       await pendingLocalHost?.catch(() => {});
       const activeTarget = application?.current?.();

@@ -406,6 +406,22 @@ export async function openEmbeddedApplication(
       }) => runtime?.localFileExecutionNode(access),
       localRuntimeUrl: () => runtime?.runtimeEndpointUrl() ?? null,
       localApiUrl: () => localApiUrl,
+      createApiTokenForAccess: (
+        access: { principalId: string; actantId: string },
+        raw: unknown,
+      ) => application.session(access, () => {}).createApiToken(raw),
+      listApiTokensForAccess: (
+        access: { principalId: string; actantId: string },
+        raw: unknown,
+      ) => application.session(access, () => {}).listApiTokens(raw),
+      revokeApiTokenForAccess: (
+        access: { principalId: string; actantId: string },
+        tokenId: string,
+      ) => application.session(access, () => {}).revokeApiToken(tokenId),
+      listCollaboratorsForAccess: (
+        access: { principalId: string; actantId: string },
+        raw: unknown,
+      ) => application.session(access, () => {}).listCollaborators(raw),
       createLocalEdgePairingCode: (
         access: { principalId: string; actantId: string },
         expiresInSeconds?: number,

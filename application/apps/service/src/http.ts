@@ -271,8 +271,17 @@ function authorizeBearerRoute(
   };
 
   if (method === "GET") {
-    if (pathname === "/api/health" || pathname === "/api/platform/whoami")
+    if (
+      pathname === "/api/health" ||
+      pathname === "/api/platform/whoami" ||
+      pathname === "/api/platform/bootstrap" ||
+      pathname === "/api/profile"
+    )
       return;
+    if (pathname === "/api/notifications") {
+      requireScope("chat:read");
+      return;
+    }
     if (pathname === "/api/platform/collaborators/bridge/poll") {
       if (!auth.collaborator) requireOwnerScope("collaborators:admin");
       return;
@@ -324,7 +333,8 @@ function authorizeBearerRoute(
       /^\/api\/platform\/content\/[a-zA-Z0-9_-]+$/.test(pathname) ||
       /^\/api\/platform\/objects\/[a-zA-Z0-9_-]+$/.test(pathname) ||
       /^\/api\/platform\/objects\/[a-zA-Z0-9_-]+\/versions$/.test(pathname) ||
-      /^\/api\/platform\/documents\/[a-zA-Z0-9_-]+$/.test(pathname)
+      /^\/api\/platform\/documents\/[a-zA-Z0-9_-]+$/.test(pathname) ||
+      /^\/api\/platform\/work\/[a-zA-Z0-9_-]+\/relations$/.test(pathname)
     ) {
       requireScope("docs:read");
       return;
@@ -400,15 +410,38 @@ function authorizeBearerRoute(
       return;
     }
     if (
+      pathname === "/api/platform/projects" ||
+      pathname === "/api/platform/projects/rename" ||
+      pathname === "/api/platform/projects/update" ||
+      pathname === "/api/platform/projects/state" ||
+      pathname === "/api/executions/control"
+    ) {
+      requireOwnerScope("tasks:admin");
+      return;
+    }
+    if (pathname === "/api/platform/cognitive-apps/list") {
+      requireScope("projects:read");
+      return;
+    }
+    if (
       pathname === "/api/platform/documents" ||
       pathname === "/api/platform/documents/revise" ||
+      pathname === "/api/platform/documents/import" ||
       pathname === "/api/platform/objects/rename" ||
-      pathname === "/api/platform/objects/annotate"
+      pathname === "/api/platform/objects/annotate" ||
+      pathname === "/api/platform/work/relations" ||
+      pathname === "/api/platform/work/relations/update" ||
+      pathname === "/api/platform/work/relations/unlink"
     ) {
       requireScope("docs:write");
       return;
     }
-    if (pathname === "/api/platform/messages") {
+    if (
+      pathname === "/api/platform/messages" ||
+      pathname === "/api/platform/spaces/ensure" ||
+      pathname === "/api/attachments" ||
+      /^\/api\/inputs\/[a-zA-Z0-9_-]+\/cancel$/.test(pathname)
+    ) {
       requireScope("chat:send");
       return;
     }
@@ -3390,7 +3423,7 @@ export function createAppServer(
           );
           if (!route) throw new DomainError("not_found", "接口不存在。");
           platformQuery(url, []);
-          if (req.headers["content-type"] !== "application/json") {
+          if (!isJsonContentType(req.headers["content-type"])) {
             json(res, 415, { message: "需要 JSON 请求。" });
             return;
           }
@@ -4349,7 +4382,7 @@ export function createAppServer(
           return;
         }
         if (url.pathname === "/api/executions/control") {
-          if (req.headers["content-type"] !== "application/json") {
+          if (!isJsonContentType(req.headers["content-type"])) {
             json(res, 415, { message: "需要 JSON 请求。" });
             return;
           }

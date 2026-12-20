@@ -467,9 +467,69 @@ declare global {
           expectedRevision: number,
         ): Promise<{ removed: boolean; nodeId: string }>;
       };
+      localMobile?: {
+        state(): Promise<DesktopLocalMobileState>;
+        onState(callback: (state: DesktopLocalMobileState) => void): () => void;
+        setEnabled(enabled: boolean): Promise<DesktopLocalMobileState>;
+        setPreferredHost(host: string | null): Promise<DesktopLocalMobileState>;
+        refreshHosts(): Promise<DesktopLocalMobileState>;
+        createPairing(options?: {
+          collaboratorId?: string | null;
+          collaboratorName?: string | null;
+          serverUrl?: string | null;
+        }): Promise<LocalMobilePairingResult>;
+        listDevices(): Promise<LocalMobileDevicesSnapshot>;
+        revokeDevice(tokenId: string): Promise<unknown>;
+      };
     };
   }
 }
+
+export type DesktopLocalMobileState = {
+  available: boolean;
+  enabled: boolean;
+  running: boolean;
+  listeningPort: number | null;
+  preferredHost: string | null;
+  selectedHost: string | null;
+  serverUrl: string | null;
+  serverName: string;
+  certFingerprint: string | null;
+  certNotAfter: string | null;
+  hosts: DesktopLocalEdgeHost[];
+  error: string | null;
+};
+
+export type LocalMobilePairingResult = {
+  pairingUri: string;
+  code: string;
+  serverUrl: string;
+  serverName: string;
+  certFingerprint: string;
+  expiresAt: string;
+  ttlSeconds: number;
+  principalId: string;
+  collaboratorId: string | null;
+};
+
+export type LocalMobileDeviceSummary = {
+  tokenId: string;
+  name: string;
+  tokenPrefix: string;
+  collaboratorId: string | null;
+  collaboratorName: string | null;
+  status: string;
+  lastUsedAt: string | null;
+  createdAt: string;
+  revokedAt: string | null;
+};
+
+export type LocalMobileDevicesSnapshot = {
+  devices: LocalMobileDeviceSummary[];
+  collaborators: { id: string; name: string; kind: string }[];
+  currentPrincipalId: string;
+  currentDisplayName: string;
+};
 
 export type DesktopLocalEdgeHost = {
   address: string;

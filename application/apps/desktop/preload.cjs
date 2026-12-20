@@ -325,6 +325,27 @@ contextBridge.exposeInMainWorld(
             ),
         })
       : undefined,
+    localMobile: hasApplicationBridge
+      ? Object.freeze({
+          state: () => ipcRenderer.invoke("local-mobile:state"),
+          onState: (callback) => {
+            const receive = (_event, state) => callback(state);
+            ipcRenderer.on("local-mobile:changed", receive);
+            return () =>
+              ipcRenderer.removeListener("local-mobile:changed", receive);
+          },
+          setEnabled: (enabled) =>
+            ipcRenderer.invoke("local-mobile:set-enabled", enabled),
+          setPreferredHost: (host) =>
+            ipcRenderer.invoke("local-mobile:set-preferred-host", host),
+          refreshHosts: () => ipcRenderer.invoke("local-mobile:refresh-hosts"),
+          createPairing: (options) =>
+            ipcRenderer.invoke("local-mobile:create-pairing", options),
+          listDevices: () => ipcRenderer.invoke("local-mobile:list-devices"),
+          revokeDevice: (tokenId) =>
+            ipcRenderer.invoke("local-mobile:revoke-device", tokenId),
+        })
+      : undefined,
     signalStartupReady: hasApplicationBridge
       ? () => ipcRenderer.send("desktop:startup-ready")
       : undefined,
