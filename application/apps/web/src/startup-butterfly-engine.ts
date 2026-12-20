@@ -293,12 +293,7 @@ function evalCompFlap(clock: number): number {
 function createCosmosStarfield(
   scene: THREE.Scene,
   pr: number,
-  options?: { directOutput?: boolean },
 ) {
-  const directOutput = Boolean(options?.directOutput);
-  const outputChunks = directOutput
-    ? "\n#include <tonemapping_fragment>\n#include <colorspace_fragment>"
-    : "";
   const rnd = mkRnd(7);
   const ptVS = `
     attribute vec4 aR; uniform float uTime, uFocus, uBright, uPr; uniform vec3 uSO, uSD; varying float vA; varying float vSharp;
@@ -320,7 +315,7 @@ function createCosmosStarfield(
     varying float vA; varying float vSharp;
     void main() { float r = length(gl_PointCoord - 0.5) * 2.0; if (r > 1.0) discard;
       float core = smoothstep(1.0, 0.2, r); float disc = smoothstep(1.0, 0.82, r) * (0.55 + 0.45 * smoothstep(0.35, 0.92, r));
-      float a = mix(disc, core, smoothstep(0.35, 0.9, vSharp)); gl_FragColor = vec4(vec3(0.72, 0.84, 1.0) * a * vA, 1.0);${outputChunks} }`;
+      float a = mix(disc, core, smoothstep(0.35, 0.9, vSharp)); gl_FragColor = vec4(vec3(0.72, 0.84, 1.0) * a * vA, 1.0); }`;
 
   // Compute the exact shaft axis constants once instead of mounting dead meshes.
   const shaftMatrix = new THREE.Matrix4().compose(
@@ -402,8 +397,8 @@ function createCosmosStarfield(
       void main() {
         float r = length(gl_PointCoord - 0.5) * 2.0;
         if (r > 1.0) discard;
-        float core = ${directOutput ? "exp(-r * r * 6.0) + 0.42 * smoothstep(1.0, 0.08, r)" : "exp(-r * r * 7.5) + 0.32 * smoothstep(1.0, 0.12, r)"};
-        gl_FragColor = vec4(vC * core * vA, 1.0);${outputChunks}
+        float core = exp(-r * r * 7.5) + 0.32 * smoothstep(1.0, 0.12, r);
+        gl_FragColor = vec4(vC * core * vA, 1.0);
       }`,
   });
   const starPts = new THREE.Points(starGeo, starMat);
@@ -493,6 +488,45 @@ function createWingBufferGeometry(data: WingGeometryArrays): THREE.BufferGeometr
 
 const KEY_LIGHT_DIR = new THREE.Vector3(-2, 3, 3).normalize();
 
+function createButterflyEnvScene(): {
+  scene: THREE.Scene;
+  dispose: () => void;
+} {
+  const envScene = new THREE.Scene();
+  const panelGeo = new THREE.BoxGeometry(1, 1, 1);
+  panelGeo.deleteAttribute("uv");
+
+  const materials: THREE.MeshBasicMaterial[] = [];
+  const addPanel = (
+    color: THREE.ColorRepresentation,
+    intensity: number,
+    position: [number, number, number],
+    scale: [number, number, number],
+  ) => {
+    const mat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(color).multiplyScalar(intensity),
+    });
+    materials.push(mat);
+    const mesh = new THREE.Mesh(panelGeo, mat);
+    mesh.position.set(...position);
+    mesh.scale.set(...scale);
+    envScene.add(mesh);
+  };
+
+  // Key, fill, and back softbox panels for eye/antenna PMREM reflections without PBR shader overhead.
+  addPanel(0xe6f4ff, 6.0, [-10, 12, 8], [4, 4, 0.2]);
+  addPanel(0x9ec5ff, 3.2, [10, 6, 10], [4.5, 4.5, 0.2]);
+  addPanel(0xdff2ff, 4.0, [0, 14, -10], [5, 0.2, 5]);
+
+  return {
+    scene: envScene,
+    dispose: () => {
+      panelGeo.dispose();
+      for (const m of materials) m.dispose();
+    },
+  };
+}
+
 export async function mountStartupButterflyEngine(
   options: MountStartupButterflyOptions,
 ): Promise<StartupButterflyHandle | null> {
@@ -502,7 +536,6 @@ export async function mountStartupButterflyEngine(
   if (!shouldStart()) return null;
   const isTour = mode === "tour";
   const isAmbient = mode === "ambient" || isSceneryOnly;
-  const directDarkSplash = mode === "splash";
 
   let backdropIntensity = clamp(
     Number.isFinite(options.backdropIntensity) ? options.backdropIntensity! : 1,
@@ -598,10 +631,6 @@ export async function mountStartupButterflyEngine(
       composer.setPixelRatio(ratio);
     }
     composer.setSize(w, h);
-    bloom.setSize(
-      Math.max(16, Math.round(w * ratio * 0.5)),
-      Math.max(16, Math.round(h * ratio * 0.5)),
-    );
   };
 
   const ensureDarkComposer = () => {
@@ -614,10 +643,7 @@ export async function mountStartupButterflyEngine(
     nextComposer.setPixelRatio(currentRatio);
     nextComposer.addPass(new RenderPass(scene, camera));
     const nextBloom = new UnrealBloomPass(
-      new THREE.Vector2(
-        Math.max(16, Math.round(currentVw * currentRatio * 0.5)),
-        Math.max(16, Math.round(currentVh * currentRatio * 0.5)),
-      ),
+      new THREE.Vector2(currentVw, currentVh),
       0.55,
       0.32,
       0.86,
@@ -928,7 +954,7 @@ export async function mountStartupButterflyEngine(
   const buildWingTexture = (img: HTMLImageElement): THREE.Texture => {
     const tex = new THREE.Texture(img);
     tex.colorSpace = THREE.SRGBColorSpace;
-    tex.anisotropy = 4;
+    tex.anisotropy = 8;
     tex.needsUpdate = true;
     return tex;
   };
@@ -936,10 +962,26 @@ export async function mountStartupButterflyEngine(
   const foreTex = buildWingTexture(foreImg);
   const hindTex = buildWingTexture(hindImg);
 
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const envRig = createButterflyEnvScene();
+  // The tiny reflections on the eyes and antennae do not need a 256px
+  // cube face on a software CPU. PMREM submission is synchronous.
+  const envTarget = pmrem.fromScene(
+    envRig.scene,
+    0.04,
+    0.1,
+    100,
+    softwareSplash ? { size: 64 } : undefined,
+  );
+  const envTex = envTarget.texture;
+  envRig.dispose();
+
   if (disposed || !shouldStart()) {
     canvas.removeEventListener("webglcontextlost", onContextLost);
     foreTex.dispose();
     hindTex.dispose();
+    pmrem.dispose();
+    envTarget.dispose();
     disposeRenderer();
     return null;
   }
@@ -1053,7 +1095,7 @@ export async function mountStartupButterflyEngine(
       vec4 w = modelMatrix * vec4(p, 1.0); vN = normalize(mat3(modelMatrix) * normal); vV = normalize(cameraPosition - w.xyz); gl_Position = projectionMatrix * viewMatrix * w; }`;
   const furFS = `uniform float uK, uO, uRoot; uniform vec3 uKey; varying vec3 vP; varying vec3 vN; varying vec3 vV;
     float hash(vec3 p){ return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
-    void main(){ vec3 c = floor(vP * 1500.0); float n = hash(c); if (uK > 0.0 && n < uK * 0.90) discard; if (hash(c + 7.0) > uO) discard;
+    void main(){ vec3 c = floor(vP * 1500.0); float n = hash(c); if (uK > 0.0 && n < uK * 0.97) discard; if (hash(c + 7.0) > uO) discard;
       vec3 N = normalize(vN); float lam = clamp(dot(N, normalize(uKey)) * 0.5 + 0.5, 0.0, 1.0); float rim = pow(1.0 - clamp(abs(dot(N, normalize(vV))), 0.0, 1.0), 2.0);
       vec3 col = mix(vec3(0.006, 0.005, 0.004), vec3(0.075, 0.052, 0.036), uK * (0.5 + 0.5 * n)) * (0.25 + 0.95 * lam) + rim * vec3(0.09, 0.075, 0.065) * (0.25 + uK);
       gl_FragColor = vec4(col * uRoot, uO);
@@ -1062,7 +1104,7 @@ export async function mountStartupButterflyEngine(
     }`;
 
   const furMats: THREE.ShaderMaterial[] = [];
-  const FUR_SHELLS = 5;
+  const FUR_SHELLS = 12;
   const furry = (
     geo: THREE.BufferGeometry,
     pos: THREE.Vector3,
@@ -1079,7 +1121,7 @@ export async function mountStartupButterflyEngine(
           uLen: { value: len },
           uO: { value: 1 },
           uRoot: { value: 1 },
-          uKey: { value: KEY_LIGHT_DIR },
+          uKey: { value: new THREE.Vector3(-0.4, 0.8, 0.6) },
         },
       });
       furMats.push(m);
@@ -1124,47 +1166,13 @@ export async function mountStartupButterflyEngine(
     0.005,
   );
 
-  const simpleBodyVS = `
-    varying vec3 vN;
-    varying vec3 vV;
-    void main() {
-      vec4 w = modelMatrix * vec4(position, 1.0);
-      vN = normalize(mat3(modelMatrix) * normal);
-      vV = normalize(cameraPosition - w.xyz);
-      gl_Position = projectionMatrix * viewMatrix * w;
-    }`;
-  // Analytical clearcoat highlights matching the original 3 softbox panels
-  // without compiling heavy PBR uber-shaders or baking a synchronous PMREM cube.
-  const eyeMat = new THREE.ShaderMaterial({
-    vertexShader: simpleBodyVS,
-    fragmentShader: `
-      uniform float uOpacity;
-      varying vec3 vN;
-      varying vec3 vV;
-      void main() {
-        vec3 N = normalize(vN);
-        vec3 V = normalize(vV);
-        vec3 R = reflect(-V, N);
-        float ndotv = clamp(dot(N, V), 0.0, 1.0);
-        float fresnel = pow(1.0 - ndotv, 4.0);
-        vec3 L1 = normalize(vec3(-10.0, 12.0, 8.0));
-        vec3 L2 = normalize(vec3(10.0, 6.0, 10.0));
-        vec3 L3 = normalize(vec3(0.0, 14.0, -10.0));
-        float spec1 = pow(clamp(dot(R, L1), 0.0, 1.0), 48.0);
-        float spec2 = pow(clamp(dot(R, L2), 0.0, 1.0), 32.0);
-        float spec3 = pow(clamp(dot(R, L3), 0.0, 1.0), 28.0);
-        float hemi = 0.5 + 0.5 * N.y;
-        vec3 col = vec3(0.008, 0.006, 0.005) * (0.4 + 0.8 * hemi);
-        col += vec3(0.90, 0.96, 1.0) * spec1 * 1.15;
-        col += vec3(0.62, 0.77, 1.0) * spec2 * 0.55;
-        col += vec3(0.87, 0.95, 1.0) * spec3 * 0.45;
-        col += vec3(0.55, 0.72, 0.95) * fresnel * 0.28;
-        gl_FragColor = vec4(col, uOpacity);
-        #include <tonemapping_fragment>
-        #include <colorspace_fragment>
-      }`,
+  const eyeMat = new THREE.MeshPhysicalMaterial({
+    color: 0x0a0806,
+    roughness: 0.25,
+    clearcoat: 1,
+    envMap: envTex,
+    envMapIntensity: 0.6,
     transparent: true,
-    uniforms: { uOpacity: { value: 1 } },
   });
   const eyeGeo = new THREE.SphereGeometry(0.0075, 16, 12);
   for (const sx of [-1, 1]) {
@@ -1172,29 +1180,12 @@ export async function mountStartupButterflyEngine(
     e.position.set(sx * 0.0095, 0.088, 0.011);
     body.add(e);
   }
-  const antMat = new THREE.ShaderMaterial({
-    vertexShader: simpleBodyVS,
-    fragmentShader: `
-      uniform float uOpacity;
-      uniform vec3 uKey;
-      varying vec3 vN;
-      varying vec3 vV;
-      void main() {
-        vec3 N = normalize(vN);
-        vec3 V = normalize(vV);
-        float diff = clamp(dot(N, normalize(uKey)) * 0.5 + 0.5, 0.0, 1.0);
-        vec3 H = normalize(normalize(uKey) + V);
-        float spec = pow(clamp(dot(N, H), 0.0, 1.0), 12.0);
-        vec3 col = vec3(0.014, 0.010, 0.008) * (0.35 + 1.1 * diff) + vec3(0.24, 0.30, 0.38) * spec * 0.25;
-        gl_FragColor = vec4(col, uOpacity);
-        #include <tonemapping_fragment>
-        #include <colorspace_fragment>
-      }`,
+  const antMat = new THREE.MeshStandardMaterial({
+    color: 0x120d0a,
+    roughness: 0.6,
+    envMap: envTex,
+    envMapIntensity: 0.4,
     transparent: true,
-    uniforms: {
-      uOpacity: { value: 1 },
-      uKey: { value: KEY_LIGHT_DIR },
-    },
   });
   const antGeos: THREE.BufferGeometry[] = [];
   const knobGeo = new THREE.SphereGeometry(0.0042, 12, 8);
@@ -1216,6 +1207,11 @@ export async function mountStartupButterflyEngine(
     body.add(k);
   }
 
+  scene.add(new THREE.HemisphereLight(0x8fb4ff, 0x05060a, 0.6));
+  const key = new THREE.DirectionalLight(0xdff2ff, 1.4);
+  key.position.set(-2, 3, 3);
+  scene.add(key);
+
   let darkSky: ReturnType<typeof createCosmosStarfield> | null = null;
   let nightSky: ReturnType<typeof createNightSky> | null = null;
   let flowerMeadow: ReturnType<typeof createSunlitFlowerMeadow> | null = null;
@@ -1223,14 +1219,10 @@ export async function mountStartupButterflyEngine(
 
   const ensureDarkSky = () => {
     if (!darkSky) {
-      darkSky = createCosmosStarfield(scene, currentRatio, {
-        directOutput: directDarkSplash,
-      });
+      darkSky = createCosmosStarfield(scene, currentRatio);
     }
     if (!nightSky) {
-      nightSky = createNightSky(scene, renderer, {
-        directOutput: directDarkSplash,
-      });
+      nightSky = createNightSky(scene, renderer);
       nightSky.setAspect(curAspect);
     }
     return { darkSky, nightSky };
@@ -1352,50 +1344,12 @@ export async function mountStartupButterflyEngine(
     fragmentShader: `uniform float uTour; uniform vec3 uTourColor; varying float vA;
       void main() { if (vA <= 0.005) discard; float r = length(gl_PointCoord - 0.5) * 2.0; if (r > 1.0) discard; float a = smoothstep(1.0, 0.0, r);
         if (uTour > 0.5) { gl_FragColor = vec4(uTourColor, clamp(a * vA * 0.92, 0.0, 0.92)); }
-        else { gl_FragColor = vec4(vec3(0.75, 0.95, 1.0) * a * vA * 0.9, 1.0);${directDarkSplash ? "\n#include <tonemapping_fragment>\n#include <colorspace_fragment>" : ""} } }`,
+        else { gl_FragColor = vec4(vec3(0.75, 0.95, 1.0) * a * vA * 0.9, 1.0); } }`,
   });
   const spPts = new THREE.Points(spGeo, spMat);
   spPts.frustumCulled = false;
   spPts.renderOrder = 5;
   scene.add(spPts);
-
-  // Single-quad soft halo behind the hero butterfly for direct-render dark splash
-  // (1 draw call, 0 FBOs) replacing the multi-pass HalfFloat UnrealBloomPass.
-  let bflyGlowGeo: THREE.PlaneGeometry | null = null;
-  let bflyGlowMat: THREE.ShaderMaterial | null = null;
-  let bflyGlowMesh: THREE.Mesh | null = null;
-  if (directDarkSplash) {
-    bflyGlowGeo = new THREE.PlaneGeometry(1.3, 1.3);
-    bflyGlowMat = new THREE.ShaderMaterial({
-      transparent: true,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-      uniforms: {
-        uStrength: { value: 1 },
-      },
-      vertexShader: `
-        varying vec2 vUv;
-        void main() {
-          vUv = uv;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-        }`,
-      fragmentShader: `
-        uniform float uStrength;
-        varying vec2 vUv;
-        void main() {
-          float r = length(vUv - 0.5) * 2.0;
-          if (r >= 1.0) discard;
-          float falloff = exp(-r * r * 6.5) * (1.0 - smoothstep(0.55, 1.0, r));
-          vec3 col = mix(vec3(0.02, 0.07, 0.18), vec3(0.05, 0.18, 0.36), exp(-r * r * 10.0));
-          gl_FragColor = vec4(col * falloff * uStrength, 1.0);
-        }`,
-    });
-    bflyGlowMesh = new THREE.Mesh(bflyGlowGeo, bflyGlowMat);
-    bflyGlowMesh.frustumCulled = false;
-    bflyGlowMesh.renderOrder = 0;
-    bflyGlowMesh.visible = false;
-    scene.add(bflyGlowMesh);
-  }
 
   const wingTipL = new THREE.Object3D();
   const wingTipR = new THREE.Object3D();
@@ -2416,8 +2370,8 @@ export async function mountStartupButterflyEngine(
       fm.uniforms.uO!.value = 1;
       fm.uniforms.uKey!.value.copy(KEY_LIGHT_DIR);
     }
-    eyeMat.uniforms.uOpacity!.value = 1;
-    antMat.uniforms.uOpacity!.value = 1;
+    eyeMat.opacity = 1;
+    antMat.opacity = 1;
     bfly.visible = true;
 
     const effectiveEmitRate = isLightScene
@@ -2461,7 +2415,6 @@ export async function mountStartupButterflyEngine(
       renderer.toneMappingExposure = 1.0;
       renderer.render(scene, camera);
     } else if (isLightScene) {
-      if (bflyGlowMesh) bflyGlowMesh.visible = false;
       ensureFlowerMeadow().update(worldTime, camera, isAmbient, isAmbient ? backdropIntensity : 1);
       renderer.toneMappingExposure = isAmbient
         ? 0.88 + 0.14 * seg(fadeElapsed, 0.0, 0.65, p3io)
@@ -2483,28 +2436,13 @@ export async function mountStartupButterflyEngine(
           ? 0.78 * sstep(0.05, 0.8, worldTime)
           : 1.0 * (0.55 + 0.45 * sstep(0.0, 0.35, worldTime))) * mainStarBoost;
 
-      if (directDarkSplash) {
-        if (bflyGlowMesh && bflyGlowMat) {
-          bflyGlowMesh.visible = true;
-          tmpA.copy(bfly.position).sub(camera.position).normalize();
-          bflyGlowMesh.position.copy(bfly.position).addScaledVector(tmpA, 0.06);
-          bflyGlowMesh.quaternion.copy(camera.quaternion);
-          bflyGlowMesh.scale.setScalar(bfly.scale.x * 0.95);
-          bflyGlowMat.uniforms.uStrength!.value =
-            0.28 * (0.45 + 0.55 * sstep(0.0, 0.35, worldTime));
-        }
-        renderer.toneMappingExposure = 0.78 + 0.22 * seg(worldTime, 0.0, 0.28, p3io);
-        sky.nightSky.update(worldTime, camera, false, 1);
-        renderer.render(scene, camera);
-      } else {
-        const darkComposer = ensureDarkComposer();
-        darkComposer.bloom.strength = isAmbient ? 0.36 : 0.55;
-        renderer.toneMappingExposure = isAmbient
-          ? 0.16 + 0.7 * seg(fadeElapsed, 0.0, 0.9, p3io)
-          : 0.78 + 0.22 * seg(worldTime, 0.0, 0.28, p3io);
-        sky.nightSky.update(worldTime, camera, isAmbient, isAmbient ? backdropIntensity : 1);
-        darkComposer.composer.render();
-      }
+      const darkComposer = ensureDarkComposer();
+      darkComposer.bloom.strength = isAmbient ? 0.36 : 0.55;
+      renderer.toneMappingExposure = isAmbient
+        ? 0.16 + 0.7 * seg(fadeElapsed, 0.0, 0.9, p3io)
+        : 0.78 + 0.22 * seg(worldTime, 0.0, 0.28, p3io);
+      sky.nightSky.update(worldTime, camera, isAmbient, isAmbient ? backdropIntensity : 1);
+      darkComposer.composer.render();
     }
 
     if (!firstFrameNotified && document.hidden) {
@@ -2714,11 +2652,10 @@ export async function mountStartupButterflyEngine(
       flowerMeadow?.dispose();
       spGeo.dispose();
       spMat.dispose();
-      bflyGlowMesh?.removeFromParent();
-      bflyGlowGeo?.dispose();
-      bflyGlowMat?.dispose();
       eyeMat.dispose();
       antMat.dispose();
+      pmrem.dispose();
+      envTarget.dispose();
       for (const m of wingMats) m.dispose();
       for (const m of furMats) m.dispose();
       disposeRenderer();

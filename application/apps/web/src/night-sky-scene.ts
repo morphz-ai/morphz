@@ -12,8 +12,8 @@ export interface NightSky {
   dispose(): void;
 }
 
-const BAKE_WIDTH = 640;
-const BAKE_HEIGHT = 384;
+const BAKE_WIDTH = 1280;
+const BAKE_HEIGHT = 768;
 const BAKE_OVERSCAN = 1.28;
 
 /**
@@ -24,9 +24,7 @@ const BAKE_OVERSCAN = 1.28;
 export function createNightSky(
   scene: THREE.Scene,
   renderer: THREE.WebGLRenderer,
-  options?: { directOutput?: boolean },
 ): NightSky {
-  const directOutput = Boolean(options?.directOutput);
   const bakeTarget = new THREE.WebGLRenderTarget(BAKE_WIDTH, BAKE_HEIGHT, {
     type: THREE.UnsignedByteType,
     minFilter: THREE.LinearFilter,
@@ -233,12 +231,11 @@ export function createNightSky(
         vec3 t2;
         float s1 = starLayer(p, 60.0, 0.18 + 0.30 * band, t1);
         float s2 = starLayer(p + 7.3, 120.0, 0.12 + 0.30 * band, t2);
-        col += (t1 * s1 * ${directOutput ? "0.72" : "0.55"} * (1.0 - 0.5 * uSoften) + t2 * s2 * ${directOutput ? "0.38" : "0.30"} * (1.0 - 0.6 * uSoften)) * starGain;
+        col += (t1 * s1 * 0.55 * (1.0 - 0.5 * uSoften) + t2 * s2 * 0.30 * (1.0 - 0.6 * uSoften)) * starGain;
         float vigAmbient = clamp(0.40 + (1.0 - b) * 0.30, 0.25, 0.65);
         col *= 1.0 - mix(0.55, vigAmbient, uSoften) * smoothstep(0.25, 1.0, length(vUv - 0.5) * 1.4);
         col += (hash(gl_FragCoord.xy + fract(uTime)) - 0.5) / 255.0;
         gl_FragColor = vec4(max(col, vec3(0.0)), 1.0);
-        ${directOutput ? "#include <tonemapping_fragment>\n#include <colorspace_fragment>" : ""}
       }
     `,
   });
