@@ -336,11 +336,15 @@ contextBridge.exposeInMainWorld(
           },
           setEnabled: (enabled) =>
             ipcRenderer.invoke("local-mobile:set-enabled", enabled),
+          setWebEnabled: (enabled) =>
+            ipcRenderer.invoke("local-mobile:set-web-enabled", enabled),
           setPreferredHost: (host) =>
             ipcRenderer.invoke("local-mobile:set-preferred-host", host),
           refreshHosts: () => ipcRenderer.invoke("local-mobile:refresh-hosts"),
           createPairing: (options) =>
             ipcRenderer.invoke("local-mobile:create-pairing", options),
+          createWebPairing: (options) =>
+            ipcRenderer.invoke("local-mobile:create-web-pairing", options),
           listDevices: () => ipcRenderer.invoke("local-mobile:list-devices"),
           revokeDevice: (tokenId) =>
             ipcRenderer.invoke("local-mobile:revoke-device", tokenId),

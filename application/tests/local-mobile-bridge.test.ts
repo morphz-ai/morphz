@@ -1,13 +1,18 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash, X509Certificate } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import http from "node:http";
 import https from "node:https";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openEmbeddedApplication } from "../apps/desktop/application-host.js";
 import { localAccess } from "../packages/core/src/model.js";
+import {
+  randomUuidV4Fallback,
+  sha256Fallback,
+} from "../apps/web/src/web-crypto-polyfill.js";
 
 const require = createRequire(import.meta.url);
 const { ensureLocalMobileTlsCertificate } = require("../apps/desktop/local-mobile-tls.cjs");
@@ -275,4 +280,425 @@ test("LocalMobileBridgeManager pairs over pinned HTTPS, enforces principal-faith
     rmSync(dataDir, { recursive: true, force: true });
     rmSync(profileDir, { recursive: true, force: true });
   }
+});
+
+function plainHttpRequest(
+  urlStr: string,
+  options: {
+    method?: string;
+    headers?: Record<string, string>;
+    body?: string;
+  } = {},
+): Promise<{
+  status: number;
+  headers: http.IncomingHttpHeaders;
+  text: string;
+  json: () => unknown;
+}> {
+  const url = new URL(urlStr);
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      {
+        hostname: url.hostname,
+        port: Number(url.port || 80),
+        path: `${url.pathname}${url.search}`,
+        method: options.method ?? "GET",
+        headers: options.headers ?? {},
+        agent: false,
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (c) => chunks.push(c));
+        res.on("end", () => {
+          const text = Buffer.concat(chunks).toString("utf8");
+          resolve({
+            status: res.statusCode ?? 0,
+            headers: res.headers,
+            text,
+            json: () => JSON.parse(text),
+          });
+        });
+      },
+    );
+    req.on("error", reject);
+    if (options.body) req.write(options.body);
+    req.end();
+  });
+}
+
+function extractCookiePair(setCookie: string[] | string | undefined, name: string): string | null {
+  const list = Array.isArray(setCookie) ? setCookie : setCookie ? [setCookie] : [];
+  for (const line of list) {
+    if (line.startsWith(`${name}=`)) {
+      return line.split(";")[0] ?? null;
+    }
+  }
+  return null;
+}
+
+test("LocalMobileBridgeManager LAN HTTP Web access pairs with single-use cookie, enforces Host/Origin/CSRF/principal isolation, persists across restart, and clears on revoke/logout", async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), "morphz-web-data-"));
+  const profileDir = mkdtempSync(join(tmpdir(), "morphz-web-prof-"));
+  const webRoot = mkdtempSync(join(tmpdir(), "morphz-web-root-"));
+  writeFileSync(join(webRoot, "index.html"), "<!doctype html><html><body>Morphz Web OK</body></html>");
+
+  const host = await openEmbeddedApplication(dataDir, profileDir);
+  const makeBridge = () =>
+    new LocalMobileBridgeManager({
+      directory: dataDir,
+      preferredPort: 0,
+      preferredWebPort: 0,
+      getLocalApiUrl: () => host.localApiUrl(),
+      ensureLocalWebProxy: () => host.ensureLocalWebProxy(webRoot),
+      closeLocalWebProxy: () => host.closeLocalWebProxy(),
+      discoverAddresses: () => [
+        {
+          address: "127.0.0.1",
+          interfaceName: "lo0",
+          kind: "lan",
+          label: "Loopback Test",
+          recommended: true,
+        },
+      ],
+      issueToken: async ({
+        access,
+        collaboratorId,
+        name,
+      }: {
+        access: { principalId: string; actantId: string };
+        collaboratorId: string | null;
+        name: string;
+      }) => {
+        const issued = await host.createApiTokenForAccess(access, {
+          name,
+          ...(collaboratorId ? { collaboratorId } : {}),
+        });
+        return { ...issued, collaboratorPrincipalId: null };
+      },
+    });
+
+  let bridge = makeBridge();
+  try {
+    // 1. Default OFF.
+    assert.equal(bridge.getState().webEnabled, false);
+    assert.equal(bridge.getState().webRunning, false);
+    assert.equal(bridge.getState().webAvailable, true);
+
+    // 2. Create web pairing ticket (auto-starts HTTP web bridge).
+    const webPairing = await bridge.createWebPairing({
+      access: localAccess,
+      displayName: "Eric",
+      serverUrlOverride: "127.0.0.1",
+      ttlSeconds: 120,
+    });
+    assert.match(webPairing.pairingUrl, /^http:\/\/127\.0\.0\.1:\d+\/pair-web\?code=/);
+    assert.ok(!webPairing.pairingUrl.includes("mz_pat_"), "QR URL must never contain a durable token");
+    const baseUrl = webPairing.webUrl;
+    const expectedOrigin = new URL(baseUrl).origin;
+
+    // 3. Cross-kind ticket isolation: native exchange rejects web ticket.
+    const nativePairing = await bridge.createPairing({
+      access: localAccess,
+      displayName: "Eric",
+      serverUrlOverride: "127.0.0.1",
+    });
+    const wrongKindNative = await pinnedHttpsRequest(
+      `${nativePairing.serverUrl}/api/mobile-pair/exchange`,
+      nativePairing.certFingerprint,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ code: webPairing.code, deviceName: "Bad" }),
+      },
+    );
+    assert.equal(wrongKindNative.status, 401);
+
+    // And web /pair-web rejects native ticket.
+    const wrongKindWeb = await plainHttpRequest(
+      `${baseUrl}/pair-web?code=${encodeURIComponent(nativePairing.code)}`,
+    );
+    assert.equal(wrongKindWeb.status, 401);
+
+    // 4. HEAD and prefetch requests must NOT consume the web ticket.
+    const headRes = await plainHttpRequest(webPairing.pairingUrl, { method: "HEAD" });
+    assert.equal(headRes.status, 405);
+    const prefetchRes = await plainHttpRequest(webPairing.pairingUrl, {
+      headers: { "sec-purpose": "prefetch" },
+    });
+    assert.equal(prefetchRes.status, 204);
+
+    // 5. Invalid Host header is rejected (DNS rebinding protection).
+    const badHost = await plainHttpRequest(`${baseUrl}/api/health`, {
+      headers: { host: "evil.example:80" },
+    });
+    assert.equal(badHost.status, 403);
+
+    // 6. Unauthenticated static HTML succeeds; API returns 401 local_web_pairing_required.
+    const indexRes = await plainHttpRequest(`${baseUrl}/`);
+    assert.equal(indexRes.status, 200);
+    assert.match(indexRes.text, /Morphz Web OK/);
+
+    const unauthBoot = await plainHttpRequest(`${baseUrl}/api/platform/bootstrap`);
+    assert.equal(unauthBoot.status, 401);
+    assert.equal(
+      (unauthBoot.json() as { code: string }).code,
+      "local_web_pairing_required",
+    );
+
+    // 7. Spoofed internal proxy headers cannot bypass auth.
+    const spoofed = await plainHttpRequest(`${baseUrl}/api/platform/bootstrap`, {
+      headers: {
+        "x-morphz-local-web-proxy-token": "forged",
+        "x-morphz-local-web-token": "forged",
+      },
+    });
+    assert.equal(spoofed.status, 401);
+
+    // 8. Real GET /pair-web consumes ticket, sets HttpOnly SameSite=Strict cookie, redirects 302 to /.
+    const pairRes = await plainHttpRequest(webPairing.pairingUrl, {
+      headers: { "user-agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Safari/604.1" },
+    });
+    assert.equal(pairRes.status, 302);
+    assert.equal(pairRes.headers.location, "/");
+    const setCookieLines = Array.isArray(pairRes.headers["set-cookie"])
+      ? pairRes.headers["set-cookie"]
+      : [];
+    assert.ok(setCookieLines.some((l) => /HttpOnly/i.test(l) && /SameSite=Strict/i.test(l)));
+    const ownerCookie = extractCookiePair(pairRes.headers["set-cookie"], "morphz_local_web");
+    assert.ok(ownerCookie);
+
+    // 9. Replaying the same ticket fails with 401.
+    const replayRes = await plainHttpRequest(webPairing.pairingUrl);
+    assert.equal(replayRes.status, 401);
+
+    // 10. Owner session bootstraps and passes same-origin + X-Morphz-Token write checks.
+    const ownerBoot = await plainHttpRequest(`${baseUrl}/api/platform/bootstrap`, {
+      headers: { cookie: ownerCookie! },
+    });
+    assert.equal(ownerBoot.status, 200);
+    const ownerBootData = ownerBoot.json() as {
+      principalId: string;
+      csrfToken: string;
+    };
+    assert.equal(ownerBootData.principalId, localAccess.principalId);
+
+    // Missing Origin, cross-site Origin, or bad CSRF are rejected with 403.
+    const noOriginWrite = await plainHttpRequest(`${baseUrl}/api/platform/projects`, {
+      method: "POST",
+      headers: {
+        cookie: ownerCookie!,
+        "content-type": "application/json",
+        "x-morphz-token": ownerBootData.csrfToken,
+      },
+      body: JSON.stringify({ commandId: "33333333-3333-4333-8333-333333333333", projectId: "p_no_origin", title: "X" }),
+    });
+    assert.equal(noOriginWrite.status, 403);
+
+    const crossSiteWrite = await plainHttpRequest(`${baseUrl}/api/platform/projects`, {
+      method: "POST",
+      headers: {
+        cookie: ownerCookie!,
+        origin: "http://evil.example",
+        "content-type": "application/json",
+        "x-morphz-token": ownerBootData.csrfToken,
+      },
+      body: JSON.stringify({ commandId: "44444444-4444-4444-8444-444444444444", projectId: "p_evil", title: "X" }),
+    });
+    assert.equal(crossSiteWrite.status, 403);
+
+    const badCsrfWrite = await plainHttpRequest(`${baseUrl}/api/platform/projects`, {
+      method: "POST",
+      headers: {
+        cookie: ownerCookie!,
+        origin: expectedOrigin,
+        "content-type": "application/json",
+        "x-morphz-token": "wrong-csrf",
+      },
+      body: JSON.stringify({ commandId: "55555555-5555-4555-8555-555555555555", projectId: "p_csrf", title: "X" }),
+    });
+    assert.equal(badCsrfWrite.status, 403);
+
+    // Valid Owner write succeeds.
+    const ownerCreateProj = await plainHttpRequest(`${baseUrl}/api/platform/projects`, {
+      method: "POST",
+      headers: {
+        cookie: ownerCookie!,
+        origin: expectedOrigin,
+        "content-type": "application/json",
+        "x-morphz-token": ownerBootData.csrfToken,
+      },
+      body: JSON.stringify({
+        commandId: "66666666-6666-4666-8666-666666666666",
+        projectId: "web_owner_proj",
+        title: "Owner Web Project",
+      }),
+    });
+    assert.equal(ownerCreateProj.status, 200);
+
+    // 11. Restart bridge: persisted AES-256-GCM cookie key keeps valid sessions working.
+    await bridge.shutdown();
+    bridge = makeBridge();
+    const restartedState = await bridge.reconcile();
+    assert.equal(restartedState.webRunning, true);
+    const restartedBase = restartedState.webUrl!;
+    const afterRestartBoot = await plainHttpRequest(`${restartedBase}/api/platform/bootstrap`, {
+      headers: { cookie: ownerCookie! },
+    });
+    assert.equal(afterRestartBoot.status, 200);
+    const afterRestartBootData = afterRestartBoot.json() as { csrfToken: string };
+
+    // 12. Collaborator web pairing enforces Principal isolation & blocks owner/terminal/settings routes.
+    const ownerAppBoot = (await host.connection.call("platform.bootstrap")) as { csrfToken: string };
+    const collab = (await host.connection.call(
+      "collaborators.create",
+      {
+        name: "Web Peer",
+        kind: "human",
+        scopes: ["projects:read", "tasks:read", "docs:read", "chat:read"],
+        projectAccess: "all",
+      },
+      { identityGeneration: ownerAppBoot.csrfToken },
+    )) as { collaborator: { id: string; principalId: string } };
+
+    const collabPairing = await bridge.createWebPairing({
+      access: localAccess,
+      displayName: "Eric",
+      collaboratorId: collab.collaborator.id,
+      collaboratorName: "Web Peer",
+      serverUrlOverride: "127.0.0.1",
+    });
+    const collabPairRes = await plainHttpRequest(collabPairing.pairingUrl, {
+      headers: { "user-agent": "Mozilla/5.0 (Linux; Android 14) Chrome/130.0 Mobile Safari/537.36" },
+    });
+    assert.equal(collabPairRes.status, 302);
+    const collabCookie = extractCookiePair(collabPairRes.headers["set-cookie"], "morphz_local_web");
+    assert.ok(collabCookie);
+
+    const collabBoot = await plainHttpRequest(`${restartedBase}/api/platform/bootstrap`, {
+      headers: { cookie: collabCookie! },
+    });
+    assert.equal(collabBoot.status, 200);
+    const collabBootData = collabBoot.json() as {
+      principalId: string;
+      displayName: string;
+      csrfToken: string;
+    };
+    assert.equal(collabBootData.principalId, collab.collaborator.principalId);
+    assert.equal(collabBootData.displayName, "Web Peer");
+
+    // Collaborator allowed web read routes succeed.
+    const collabApps = await plainHttpRequest(`${restartedBase}/api/platform/apps`, {
+      headers: { cookie: collabCookie! },
+    });
+    assert.equal(collabApps.status, 200);
+
+    // Collaborator blocked from owner/terminal/channel/search settings routes.
+    const restartedOrigin = new URL(restartedBase).origin;
+    for (const path of [
+      "/api/platform/api-tokens",
+      "/api/terminals",
+      "/api/platform/channels/accounts",
+      "/api/platform/web-search-settings",
+    ]) {
+      const blocked = await plainHttpRequest(`${restartedBase}${path}`, {
+        headers: { cookie: collabCookie! },
+      });
+      assert.equal(blocked.status, 403, `Expected 403 for collaborator GET ${path}`);
+    }
+    const collabCreateProj = await plainHttpRequest(`${restartedBase}/api/platform/projects`, {
+      method: "POST",
+      headers: {
+        cookie: collabCookie!,
+        origin: restartedOrigin,
+        "content-type": "application/json",
+        "x-morphz-token": collabBootData.csrfToken,
+      },
+      body: JSON.stringify({
+        commandId: "77777777-7777-4777-8777-777777777777",
+        projectId: "collab_web_forbidden",
+        title: "Nope",
+      }),
+    });
+    assert.equal(collabCreateProj.status, 403);
+
+    // 13. Revoking collaborator token immediately yields 401 and clears the browser cookie.
+    const tokenList = (await host.listApiTokensForAccess(localAccess, { limit: 100 })) as
+      | Array<{ id: string; name: string }>
+      | { items: Array<{ id: string; name: string }> };
+    const tokenItems = Array.isArray(tokenList) ? tokenList : tokenList.items;
+    const collabTokenRow = tokenItems.find((t) =>
+      t.name.includes("手机网页 · Android Chrome (Web Peer)"),
+    );
+    assert.ok(collabTokenRow, "Expected persisted web device token labeled with browser and collaborator");
+    await host.revokeApiTokenForAccess(localAccess, collabTokenRow!.id);
+    const afterCollabRevoke = await plainHttpRequest(`${restartedBase}/api/platform/bootstrap`, {
+      headers: { cookie: collabCookie! },
+    });
+    assert.equal(afterCollabRevoke.status, 401);
+    const clearedCollab = Array.isArray(afterCollabRevoke.headers["set-cookie"])
+      ? afterCollabRevoke.headers["set-cookie"].join("; ")
+      : "";
+    assert.match(clearedCollab, /morphz_local_web=;.*Max-Age=0/);
+
+    // 14. POST /api/identity/logout clears cookie cleanly.
+    const logoutRes = await plainHttpRequest(`${restartedBase}/api/identity/logout`, {
+      method: "POST",
+      headers: {
+        cookie: ownerCookie!,
+        origin: restartedOrigin,
+        "content-type": "application/json",
+        "x-morphz-token": afterRestartBootData.csrfToken,
+      },
+      body: "{}",
+    });
+    assert.equal(logoutRes.status, 200);
+    const clearedOwner = Array.isArray(logoutRes.headers["set-cookie"])
+      ? logoutRes.headers["set-cookie"].join("; ")
+      : "";
+    assert.match(clearedOwner, /morphz_local_web=;.*Max-Age=0/);
+
+    // 15. Disabling web stops HTTP listener cleanly.
+    const disabledState = await bridge.setWebEnabled(false);
+    assert.equal(disabledState.webRunning, false);
+    assert.equal(disabledState.webUrl, null);
+    await assert.rejects(() => plainHttpRequest(`${restartedBase}/api/health`));
+  } finally {
+    await bridge.shutdown();
+    await host.close();
+    rmSync(dataDir, { recursive: true, force: true });
+    rmSync(profileDir, { recursive: true, force: true });
+    rmSync(webRoot, { recursive: true, force: true });
+  }
+});
+
+test("web-crypto-polyfill produces RFC 4122 v4 UUIDs and matches Node SHA-256 across inputs and slices", () => {
+  const uuid = randomUuidV4Fallback((bytes) => {
+    for (let i = 0; i < bytes.length; i += 1) bytes[i] = i * 17;
+    return bytes;
+  });
+  assert.match(uuid, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+
+  const enc = new TextEncoder();
+  const samples = [
+    "",
+    "abc",
+    "a".repeat(55),
+    "a".repeat(56),
+    "a".repeat(64),
+    "你好，Morphz 局域网扫码直连！".repeat(20),
+  ];
+  for (const sample of samples) {
+    const input = enc.encode(sample);
+    const actual = Buffer.from(sha256Fallback(input)).toString("hex");
+    const expected = createHash("sha256").update(input).digest("hex");
+    assert.equal(actual, expected);
+  }
+
+  // Subarray with non-zero byteOffset must hash only the visible slice.
+  const full = enc.encode("PREFIX-morphz-lan-http-SUFFIX");
+  const slice = full.subarray(7, 22);
+  assert.equal(
+    Buffer.from(sha256Fallback(slice)).toString("hex"),
+    createHash("sha256").update(slice).digest("hex"),
+  );
 });

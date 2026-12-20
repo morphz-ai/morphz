@@ -1,4 +1,10 @@
-const { randomBytes, randomUUID, timingSafeEqual } = require("node:crypto");
+const {
+  createCipheriv,
+  createDecipheriv,
+  randomBytes,
+  randomUUID,
+  timingSafeEqual,
+} = require("node:crypto");
 const { existsSync, lstatSync, readFileSync, renameSync, writeFileSync } = require("node:fs");
 const http = require("node:http");
 const https = require("node:https");
@@ -11,6 +17,11 @@ const { ensureLocalMobileTlsCertificate } = require("./local-mobile-tls.cjs");
 const CONFIG_FILENAME = "local-mobile-bridge.json";
 const PREFERRED_PORT_START = 48250;
 const PREFERRED_PORT_END = 48270;
+const WEB_PORT_START = 48271;
+const WEB_PORT_END = 48290;
+const WEB_COOKIE_NAME = "morphz_local_web";
+const WEB_COOKIE_KEY_FILENAME = "local-web-cookie.key";
+const WEB_COOKIE_MAX_AGE_SECONDS = 30 * 24 * 3600;
 const PAIRING_TTL_SECONDS = 120;
 const MAX_BAD_ATTEMPTS = 5;
 const UPSTREAM_SOCKET_TIMEOUT_MS = 70_000;
@@ -38,6 +49,13 @@ function readConfigJson(filePath) {
       parsed.port <= 65535
         ? parsed.port
         : null;
+    const webPort =
+      typeof parsed.webPort === "number" &&
+      Number.isInteger(parsed.webPort) &&
+      parsed.webPort >= 1 &&
+      parsed.webPort <= 65535
+        ? parsed.webPort
+        : null;
     const preferredHost =
       typeof parsed.preferredHost === "string" && parsed.preferredHost.trim()
         ? parsed.preferredHost.trim()
@@ -46,6 +64,8 @@ function readConfigJson(filePath) {
       version: 1,
       enabled: parsed.enabled === true,
       port,
+      webEnabled: parsed.webEnabled === true,
+      webPort,
       preferredHost,
     };
   } catch {
@@ -57,6 +77,144 @@ function writePrivateJson(filePath, value) {
   const temp = `${filePath}.${randomUUID()}.tmp`;
   writeFileSync(temp, JSON.stringify(value, null, 2), { mode: 0o600, flag: "wx" });
   renameSync(temp, filePath);
+}
+
+function ensureWebCookieKey(directory) {
+  const keyPath = join(directory, WEB_COOKIE_KEY_FILENAME);
+  if (existsSync(keyPath)) {
+    const info = lstatSync(keyPath, { throwIfNoEntry: false });
+    if (
+      info &&
+      info.isFile() &&
+      !info.isSymbolicLink() &&
+      info.size === 32 &&
+      (process.platform === "win32" || (!(info.mode & 0o077) && info.uid === process.getuid()))
+    ) {
+      const existing = readFileSync(keyPath);
+      if (existing.length === 32) return existing;
+    }
+  }
+  const key = randomBytes(32);
+  const temp = `${keyPath}.${randomUUID()}.tmp`;
+  writeFileSync(temp, key, { mode: 0o600, flag: "wx" });
+  renameSync(temp, keyPath);
+  return key;
+}
+
+function sealWebCookieToken(key, token) {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", key, iv);
+  const ciphertext = Buffer.concat([cipher.update(String(token), "utf8"), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `v1.${Buffer.concat([iv, tag, ciphertext]).toString("base64url")}`;
+}
+
+function unsealWebCookieToken(key, raw) {
+  if (typeof raw !== "string" || !raw.startsWith("v1.")) return null;
+  try {
+    const packed = Buffer.from(raw.slice(3), "base64url");
+    if (packed.length < 29) return null;
+    const iv = packed.subarray(0, 12);
+    const tag = packed.subarray(12, 28);
+    const ciphertext = packed.subarray(28);
+    const decipher = createDecipheriv("aes-256-gcm", key, iv);
+    decipher.setAuthTag(tag);
+    const plain = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString("utf8");
+    return plain || null;
+  } catch {
+    return null;
+  }
+}
+
+function parseCookieHeader(header, name) {
+  if (typeof header !== "string" || !header) return null;
+  const parts = header.split(";");
+  for (const part of parts) {
+    const eq = part.indexOf("=");
+    if (eq === -1) continue;
+    const key = part.slice(0, eq).trim();
+    if (key === name) {
+      return part.slice(eq + 1).trim() || null;
+    }
+  }
+  return null;
+}
+
+function describeBrowserUserAgent(ua) {
+  const text = typeof ua === "string" ? ua : "";
+  if (/iPhone/i.test(text) && /Safari/i.test(text) && !/CriOS|EdgiOS|FxiOS/i.test(text)) {
+    return "iPhone Safari";
+  }
+  if (/iPad/i.test(text) && /Safari/i.test(text) && !/CriOS|EdgiOS|FxiOS/i.test(text)) {
+    return "iPad Safari";
+  }
+  if (/iPhone/i.test(text)) return "iPhone 浏览器";
+  if (/iPad/i.test(text)) return "iPad 浏览器";
+  if (/Android/i.test(text) && /EdgA/i.test(text)) return "Android Edge";
+  if (/Android/i.test(text) && /Firefox/i.test(text)) return "Android Firefox";
+  if (/Android/i.test(text) && /Chrome/i.test(text)) return "Android Chrome";
+  if (/Edg\//i.test(text)) return "Edge";
+  if (/Firefox\//i.test(text)) return "Firefox";
+  if (/Chrome\//i.test(text)) return "Chrome";
+  if (/Safari\//i.test(text)) return "Safari";
+  return "手机浏览器";
+}
+
+function escapeHtml(text) {
+  return String(text)
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+function renderPairingErrorHtml(message) {
+  const safe = escapeHtml(message);
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Morphz 扫码连接</title>
+<style>
+  body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #f6f7f9; color: #16181d; display: flex; min-height: 100vh; align-items: center; justify-content: center; padding: 24px; box-sizing: border-box; }
+  .card { max-width: 380px; width: 100%; background: #fff; border: 1px solid #e5e7eb; border-radius: 16px; padding: 28px 24px; box-shadow: 0 8px 24px rgba(0,0,0,0.06); text-align: center; }
+  h1 { margin: 0 0 10px; font-size: 18px; font-weight: 600; }
+  p { margin: 0; font-size: 14px; line-height: 1.6; color: #525866; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <h1>无法完成连接</h1>
+    <p>${safe}</p>
+  </div>
+</body>
+</html>`;
+}
+
+function sendHtml(res, status, html, extraHeaders = {}) {
+  if (res.headersSent) return;
+  const body = Buffer.from(html, "utf8");
+  res.writeHead(status, {
+    "Content-Type": "text/html; charset=utf-8",
+    "Content-Length": String(body.length),
+    "Cache-Control": "no-store",
+    "Referrer-Policy": "no-referrer",
+    "X-Content-Type-Options": "nosniff",
+    ...extraHeaders,
+  });
+  res.end(body);
+}
+
+function appendSetCookie(existing, value) {
+  if (!existing) return [value];
+  return Array.isArray(existing) ? [...existing, value] : [String(existing), value];
+}
+
+function buildClearedWebCookie() {
+  return `${WEB_COOKIE_NAME}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0`;
 }
 
 function sendJson(res, status, payload) {
@@ -117,31 +275,62 @@ function canListenAnyInterface(port) {
   });
 }
 
-async function pickPort(preferredPort) {
+async function pickPortInRange(preferredPort, rangeStart, rangeEnd) {
   if (Number.isInteger(preferredPort) && preferredPort >= 1 && preferredPort <= 65535) {
     const ok = await canListenAnyInterface(preferredPort);
     if (ok) return ok;
   }
-  for (let p = PREFERRED_PORT_START; p <= PREFERRED_PORT_END; p++) {
+  for (let p = rangeStart; p <= rangeEnd; p++) {
     const ok = await canListenAnyInterface(p);
     if (ok) return ok;
   }
   return await canListenAnyInterface(0);
 }
 
-function formatBridgeServerUrl(host, port) {
-  if (!host || !port) return null;
+function extractHostPart(host) {
+  if (!host) return null;
   const trimmed = String(host).trim();
   if (!trimmed) return null;
   if (/^https?:\/\//iu.test(trimmed)) {
     try {
-      const u = new URL(trimmed);
-      return `https://${u.hostname}:${u.port || port}`;
+      return new URL(trimmed).hostname;
     } catch {
       return null;
     }
   }
-  return `https://${trimmed}:${port}`;
+  return trimmed;
+}
+
+function formatBridgeServerUrl(host, port) {
+  if (!host || !port) return null;
+  const hostname = extractHostPart(host);
+  if (!hostname) return null;
+  const formattedHost = hostname.includes(":") && !hostname.startsWith("[") ? `[${hostname}]` : hostname;
+  if (/^https?:\/\//iu.test(String(host).trim())) {
+    try {
+      const u = new URL(String(host).trim());
+      return `https://${formattedHost}:${u.port || port}`;
+    } catch {
+      return null;
+    }
+  }
+  return `https://${formattedHost}:${port}`;
+}
+
+function formatWebServerUrl(host, port) {
+  if (!host || !port) return null;
+  const hostname = extractHostPart(host);
+  if (!hostname) return null;
+  const formattedHost = hostname.includes(":") && !hostname.startsWith("[") ? `[${hostname}]` : hostname;
+  if (/^https?:\/\//iu.test(String(host).trim())) {
+    try {
+      const u = new URL(String(host).trim());
+      return `http://${formattedHost}:${u.port || port}`;
+    } catch {
+      return null;
+    }
+  }
+  return `http://${formattedHost}:${port}`;
 }
 
 function buildPairingUri({ serverUrl, code, certFingerprint, serverName }) {
@@ -160,26 +349,35 @@ class LocalMobileBridgeManager {
     this.directory = options.directory;
     this.configPath = join(this.directory, CONFIG_FILENAME);
     this.getLocalApiUrl = options.getLocalApiUrl;
+    this.ensureLocalWebProxy = options.ensureLocalWebProxy ?? null;
+    this.closeLocalWebProxy = options.closeLocalWebProxy ?? null;
     this.issueToken = options.issueToken;
     this.onStateChanged = options.onStateChanged ?? (() => {});
     this.serverName = options.serverName ?? (osHostname() || "Morphz Mac");
     this.discoverAddresses = options.discoverAddresses ?? discoverHostAddresses;
     this.preferredPortOverride =
       Number.isInteger(options.preferredPort) ? options.preferredPort : null;
+    this.preferredWebPortOverride =
+      Number.isInteger(options.preferredWebPort) ? options.preferredWebPort : null;
 
     this.config = readConfigJson(this.configPath) ?? {
       version: 1,
       enabled: false, // Default OFF: preserves loopback-only security baseline.
       port: null,
+      webEnabled: false, // Default OFF: LAN HTTP web access is strictly opt-in.
+      webPort: null,
       preferredHost: null,
     };
 
     this.server = null;
     this.listeningPort = null;
+    this.webServer = null;
+    this.webListeningPort = null;
+    this.webCookieKey = null;
     this.tlsCert = null;
     this.lastError = null;
     this.hosts = [];
-    this.tickets = new Map(); // codeHash/id -> single-use ticket
+    this.tickets = new Map(); // ticketId -> single-use ticket (kind: "native" | "web")
     this.badAttempts = 0;
     this._reconcilePromise = null;
     this._refreshHostCache();
@@ -199,6 +397,8 @@ class LocalMobileBridgeManager {
       version: 1,
       enabled: Boolean(this.config.enabled),
       port: this.listeningPort ?? this.config.port ?? null,
+      webEnabled: Boolean(this.config.webEnabled),
+      webPort: this.webListeningPort ?? this.config.webPort ?? null,
       preferredHost: this.config.preferredHost ?? null,
     });
   }
@@ -218,9 +418,33 @@ class LocalMobileBridgeManager {
     }
   }
 
+  _allowedWebHostnames() {
+    const allowed = new Set(["127.0.0.1", "localhost"]);
+    for (const host of this.hosts) {
+      if (host?.address) allowed.add(String(host.address).toLowerCase());
+    }
+    const pref = extractHostPart(this.config.preferredHost);
+    if (pref) allowed.add(pref.toLowerCase());
+    return allowed;
+  }
+
+  _isAllowedWebHostHeader(hostHeader) {
+    if (typeof hostHeader !== "string" || !this.webListeningPort) return false;
+    const expectedPort = String(this.webListeningPort);
+    const trimmed = hostHeader.trim().toLowerCase();
+    const allowed = this._allowedWebHostnames();
+    for (const hostname of allowed) {
+      const formatted = hostname.includes(":") && !hostname.startsWith("[") ? `[${hostname}]` : hostname;
+      if (trimmed === `${formatted}:${expectedPort}`) return true;
+    }
+    return false;
+  }
+
   getState() {
     const selectedHost = this._selectedHost();
     const running = Boolean(this.server && this.listeningPort);
+    const webAvailable = typeof this.ensureLocalWebProxy === "function";
+    const webRunning = Boolean(this.webServer && this.webListeningPort);
     return {
       available: true,
       enabled: Boolean(this.config.enabled),
@@ -229,6 +453,11 @@ class LocalMobileBridgeManager {
       preferredHost: this.config.preferredHost ?? null,
       selectedHost,
       serverUrl: running ? formatBridgeServerUrl(selectedHost, this.listeningPort) : null,
+      webAvailable,
+      webEnabled: Boolean(this.config.webEnabled),
+      webRunning,
+      webListeningPort: this.webListeningPort,
+      webUrl: webRunning ? formatWebServerUrl(selectedHost, this.webListeningPort) : null,
       serverName: this.serverName,
       certFingerprint: this.tlsCert?.certFingerprint ?? null,
       certNotAfter: this.tlsCert?.notAfter ?? null,
@@ -241,13 +470,16 @@ class LocalMobileBridgeManager {
     if (this._reconcilePromise) return this._reconcilePromise;
     this._reconcilePromise = (async () => {
       try {
-        if (!this.config.enabled) {
+        if (this.config.enabled) {
+          await this._ensureServer();
+        } else {
           await this._stopServer();
-          this.lastError = null;
-          this._emit();
-          return this.getState();
         }
-        await this._ensureServer();
+        if (this.config.webEnabled && typeof this.ensureLocalWebProxy === "function") {
+          await this._ensureWebServer();
+        } else {
+          await this._stopWebServer();
+        }
         this.lastError = null;
         this._emit();
         return this.getState();
@@ -265,7 +497,24 @@ class LocalMobileBridgeManager {
   async setEnabled(enabled) {
     this.config.enabled = Boolean(enabled);
     if (!this.config.enabled) {
-      this.tickets.clear();
+      for (const [id, ticket] of this.tickets.entries()) {
+        if (ticket.kind === "native") this.tickets.delete(id);
+      }
+    }
+    this._saveConfig();
+    return this.reconcile();
+  }
+
+  async setWebEnabled(enabled) {
+    const next = Boolean(enabled);
+    if (next && typeof this.ensureLocalWebProxy !== "function") {
+      throw new Error("当前桌面版本暂不支持局域网浏览器访问。");
+    }
+    this.config.webEnabled = next;
+    if (!this.config.webEnabled) {
+      for (const [id, ticket] of this.tickets.entries()) {
+        if (ticket.kind === "web") this.tickets.delete(id);
+      }
     }
     this._saveConfig();
     return this.reconcile();
@@ -311,13 +560,28 @@ class LocalMobileBridgeManager {
     return this.reconcile();
   }
 
+  async ensureWebRunning() {
+    if (typeof this.ensureLocalWebProxy !== "function") {
+      throw new Error("当前桌面版本暂不支持局域网浏览器访问。");
+    }
+    if (!this.config.webEnabled) {
+      this.config.webEnabled = true;
+      this._saveConfig();
+    }
+    return this.reconcile();
+  }
+
   async _ensureServer() {
     this._refreshHostCache();
     const cert = ensureLocalMobileTlsCertificate(this.directory, this._requiredCertIps());
     this.tlsCert = cert;
     if (this.server && this.listeningPort) return;
 
-    const chosenPort = await pickPort(this.preferredPortOverride ?? this.config.port);
+    const chosenPort = await pickPortInRange(
+      this.preferredPortOverride ?? this.config.port,
+      PREFERRED_PORT_START,
+      PREFERRED_PORT_END,
+    );
     if (!chosenPort) {
       throw new Error("无法为手机局域网连接分配监听端口。");
     }
@@ -344,6 +608,42 @@ class LocalMobileBridgeManager {
     this._saveConfig();
   }
 
+  async _ensureWebServer() {
+    this._refreshHostCache();
+    if (!this.webCookieKey) {
+      this.webCookieKey = ensureWebCookieKey(this.directory);
+    }
+    await this.ensureLocalWebProxy();
+    if (this.webServer && this.webListeningPort) return;
+
+    const chosenPort = await pickPortInRange(
+      this.preferredWebPortOverride ?? this.config.webPort,
+      WEB_PORT_START,
+      WEB_PORT_END,
+    );
+    if (!chosenPort) {
+      throw new Error("无法为局域网浏览器访问分配监听端口。");
+    }
+
+    const server = http.createServer((req, res) => {
+      void this._handleWebRequest(req, res);
+    });
+
+    await new Promise((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(chosenPort, "0.0.0.0", () => {
+        server.off("error", reject);
+        resolve();
+      });
+    });
+
+    const addr = server.address();
+    this.webServer = server;
+    this.webListeningPort = addr && typeof addr !== "string" ? addr.port : chosenPort;
+    this.config.webPort = this.webListeningPort;
+    this._saveConfig();
+  }
+
   async _stopServer() {
     const srv = this.server;
     this.server = null;
@@ -355,9 +655,24 @@ class LocalMobileBridgeManager {
     });
   }
 
+  async _stopWebServer() {
+    const srv = this.webServer;
+    this.webServer = null;
+    this.webListeningPort = null;
+    if (srv) {
+      await new Promise((resolve) => {
+        srv.close(() => resolve());
+        setImmediate(() => srv.closeAllConnections?.());
+      });
+    }
+    if (typeof this.closeLocalWebProxy === "function") {
+      await this.closeLocalWebProxy();
+    }
+  }
+
   async shutdown() {
     this.tickets.clear();
-    await this._stopServer();
+    await Promise.all([this._stopServer(), this._stopWebServer()]);
   }
 
   /**
@@ -392,6 +707,7 @@ class LocalMobileBridgeManager {
     this.badAttempts = 0;
     this.tickets.set(ticketId, {
       id: ticketId,
+      kind: "native",
       code,
       expiresAtMs,
       consumed: false,
@@ -415,6 +731,63 @@ class LocalMobileBridgeManager {
       serverUrl,
       serverName: this.serverName,
       certFingerprint: this.tlsCert.certFingerprint,
+      expiresAt,
+      ttlSeconds: boundedTtl,
+      principalId: access.principalId,
+      collaboratorId: collaboratorId || null,
+    };
+  }
+
+  /**
+   * Creates a single-use short-lived LAN HTTP browser pairing URL tied to the EXACT
+   * issuing principal (and optional collaborator). Never embeds any long-lived token.
+   */
+  async createWebPairing({
+    access,
+    displayName = "我",
+    collaboratorId = null,
+    collaboratorName = null,
+    serverUrlOverride = null,
+    ttlSeconds = PAIRING_TTL_SECONDS,
+  }) {
+    if (!access?.principalId || !access?.actantId) {
+      throw new Error("当前身份尚未就绪，无法生成浏览器配对二维码。");
+    }
+    const state = await this.ensureWebRunning();
+    const webUrl =
+      (typeof serverUrlOverride === "string" && serverUrlOverride.trim()
+        ? formatWebServerUrl(serverUrlOverride, state.webListeningPort)
+        : null) ?? state.webUrl;
+    if (!webUrl) {
+      throw new Error("未检测到可用的局域网地址，请先选择或刷新本机 IP。");
+    }
+    this._pruneExpiredTickets();
+    const code = randomBytes(24).toString("base64url");
+    const boundedTtl = Math.max(30, Math.min(300, Math.floor(ttlSeconds)));
+    const expiresAtMs = Date.now() + boundedTtl * 1000;
+    const expiresAt = new Date(expiresAtMs).toISOString();
+    const ticketId = randomUUID();
+    this.badAttempts = 0;
+    this.tickets.set(ticketId, {
+      id: ticketId,
+      kind: "web",
+      code,
+      expiresAtMs,
+      consumed: false,
+      access: {
+        principalId: access.principalId,
+        actantId: access.actantId,
+      },
+      displayName,
+      collaboratorId: collaboratorId || null,
+      collaboratorName: collaboratorName || null,
+    });
+    const pairingUrl = `${webUrl}/pair-web?code=${encodeURIComponent(code)}`;
+    return {
+      pairingUrl,
+      code,
+      webUrl,
+      serverName: this.serverName,
       expiresAt,
       ttlSeconds: boundedTtl,
       principalId: access.principalId,
@@ -493,7 +866,11 @@ class LocalMobileBridgeManager {
 
     let matched = null;
     for (const ticket of this.tickets.values()) {
-      if (!ticket.consumed && constantTimeStringEqual(ticket.code, providedCode)) {
+      if (
+        ticket.kind === "native" &&
+        !ticket.consumed &&
+        constantTimeStringEqual(ticket.code, providedCode)
+      ) {
         matched = ticket;
         break;
       }
@@ -604,11 +981,281 @@ class LocalMobileBridgeManager {
 
     req.pipe(proxyReq);
   }
+
+  async _handleWebRequest(req, res) {
+    try {
+      const hostHeader = typeof req.headers.host === "string" ? req.headers.host.trim() : "";
+      if (!this._isAllowedWebHostHeader(hostHeader)) {
+        sendJson(res, 403, { code: "forbidden", message: "不接受这个局域网 Host 地址。" });
+        return;
+      }
+
+      const rawUrl = req.url || "/";
+      const qIndex = rawUrl.indexOf("?");
+      const pathname = qIndex === -1 ? rawUrl : rawUrl.slice(0, qIndex);
+      const search = qIndex === -1 ? "" : rawUrl.slice(qIndex);
+
+      if (req.method === "GET" && pathname === "/api/health") {
+        sendJson(res, 200, {
+          ok: true,
+          bridge: "morphz-web-local",
+          tls: false,
+          serverName: this.serverName,
+        });
+        return;
+      }
+
+      if (pathname === "/pair-web") {
+        await this._handleWebPairingRedirect(req, res, search);
+        return;
+      }
+
+      const expectedOrigin = `http://${hostHeader}`;
+      const originHeader = typeof req.headers.origin === "string" ? req.headers.origin : "";
+      const secFetchSite =
+        typeof req.headers["sec-fetch-site"] === "string"
+          ? req.headers["sec-fetch-site"]
+          : "";
+      const secFetchMode =
+        typeof req.headers["sec-fetch-mode"] === "string"
+          ? req.headers["sec-fetch-mode"]
+          : "";
+      const isApi = pathname.startsWith("/api/");
+      const isSafeMethod = req.method === "GET" || req.method === "HEAD";
+
+      if (originHeader && originHeader !== expectedOrigin) {
+        sendJson(res, 403, { code: "forbidden", message: "不接受跨站来源请求。" });
+        return;
+      }
+      if (secFetchSite === "cross-site") {
+        const allowCrossSiteNav = !isApi && isSafeMethod && secFetchMode === "navigate";
+        if (!allowCrossSiteNav) {
+          sendJson(res, 403, { code: "forbidden", message: "不接受跨站请求。" });
+          return;
+        }
+      }
+      if (isApi && !isSafeMethod && originHeader !== expectedOrigin) {
+        sendJson(res, 403, { code: "forbidden", message: "写操作必须携带同源 Origin 请求头。" });
+        return;
+      }
+
+      await this._proxyToLocalWeb(req, res, {
+        pathname,
+        hasVerifiedOrigin: originHeader === expectedOrigin,
+      });
+    } catch (err) {
+      if (!res.headersSent) {
+        sendJson(res, 500, {
+          code: "internal",
+          message: err instanceof Error ? err.message : "局域网浏览器网关内部错误。",
+        });
+      }
+    }
+  }
+
+  async _handleWebPairingRedirect(req, res, search) {
+    if (req.method !== "GET") {
+      sendHtml(res, 405, renderPairingErrorHtml("请使用浏览器直接打开扫码链接。"), {
+        Allow: "GET",
+      });
+      return;
+    }
+
+    const purpose = String(req.headers.purpose || "").toLowerCase();
+    const secPurpose = String(req.headers["sec-purpose"] || "").toLowerCase();
+    const xPurpose = String(req.headers["x-purpose"] || "").toLowerCase();
+    if (
+      purpose === "prefetch" ||
+      secPurpose.includes("prefetch") ||
+      xPurpose === "preview"
+    ) {
+      res.writeHead(204, { "Cache-Control": "no-store" });
+      res.end();
+      return;
+    }
+
+    this._pruneExpiredTickets();
+    const params = new URLSearchParams(search);
+    const providedCode = (params.get("code") || "").trim();
+    if (!providedCode || providedCode.length < 16) {
+      sendHtml(res, 401, renderPairingErrorHtml("配对链接无效，请在电脑端重新生成二维码。"));
+      return;
+    }
+
+    if (this.badAttempts >= MAX_BAD_ATTEMPTS) {
+      this.tickets.clear();
+      sendHtml(
+        res,
+        429,
+        renderPairingErrorHtml("错误次数过多，请在电脑端 Morphz 重新生成二维码。"),
+      );
+      return;
+    }
+
+    let matched = null;
+    for (const ticket of this.tickets.values()) {
+      if (
+        ticket.kind === "web" &&
+        !ticket.consumed &&
+        constantTimeStringEqual(ticket.code, providedCode)
+      ) {
+        matched = ticket;
+        break;
+      }
+    }
+
+    if (!matched) {
+      this.badAttempts += 1;
+      if (this.badAttempts >= MAX_BAD_ATTEMPTS) {
+        this.tickets.clear();
+      }
+      sendHtml(
+        res,
+        401,
+        renderPairingErrorHtml("该二维码无效、已使用或已过期，请在电脑端 Morphz 重新生成。"),
+      );
+      return;
+    }
+
+    // Atomically consume BEFORE issuing the durable token (single-use guarantee).
+    matched.consumed = true;
+    this.tickets.delete(matched.id);
+
+    const browserLabel = describeBrowserUserAgent(req.headers["user-agent"]);
+    const tokenLabel = matched.collaboratorName
+      ? `手机网页 · ${browserLabel} (${matched.collaboratorName})`.slice(0, 80)
+      : `手机网页 · ${browserLabel}`.slice(0, 80);
+
+    const issued = await this.issueToken({
+      access: matched.access,
+      collaboratorId: matched.collaboratorId,
+      name: tokenLabel,
+    });
+
+    if (!this.webCookieKey) {
+      this.webCookieKey = ensureWebCookieKey(this.directory);
+    }
+    const sealed = sealWebCookieToken(this.webCookieKey, issued.plaintext);
+    res.writeHead(302, {
+      Location: "/",
+      "Set-Cookie": `${WEB_COOKIE_NAME}=${sealed}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${WEB_COOKIE_MAX_AGE_SECONDS}`,
+      "Cache-Control": "no-store",
+      "Referrer-Policy": "no-referrer",
+      "X-Content-Type-Options": "nosniff",
+    });
+    res.end();
+  }
+
+  async _proxyToLocalWeb(req, res, { pathname, hasVerifiedOrigin }) {
+    if (typeof this.ensureLocalWebProxy !== "function") {
+      sendJson(res, 503, { code: "unavailable", message: "桌面端 Web 服务暂不可用。" });
+      return;
+    }
+    let upstream;
+    try {
+      upstream = await this.ensureLocalWebProxy();
+    } catch {
+      sendJson(res, 503, { code: "unavailable", message: "桌面端本地 Web 服务尚未就绪。" });
+      return;
+    }
+    let upstreamUrl;
+    try {
+      upstreamUrl = new URL(upstream.url);
+    } catch {
+      sendJson(res, 502, { code: "unavailable", message: "桌面端本地 Web 服务地址无效。" });
+      return;
+    }
+
+    const rawCookie = parseCookieHeader(req.headers.cookie, WEB_COOKIE_NAME);
+    const unsealedToken =
+      rawCookie && this.webCookieKey
+        ? unsealWebCookieToken(this.webCookieKey, rawCookie)
+        : null;
+
+    const forwardHeaders = {};
+    for (const [k, v] of Object.entries(req.headers)) {
+      const lower = k.toLowerCase();
+      if (
+        lower === "host" ||
+        lower === "cookie" ||
+        lower === "authorization" ||
+        lower === "origin" ||
+        lower.startsWith("sec-fetch-") ||
+        lower === "x-morphz-local-web-proxy-token" ||
+        lower === "x-morphz-local-web-token" ||
+        lower === "connection" ||
+        lower === "keep-alive"
+      ) {
+        continue;
+      }
+      if (v !== undefined) forwardHeaders[lower] = v;
+    }
+    forwardHeaders.host = upstreamUrl.host;
+    forwardHeaders["x-morphz-local-web-proxy-token"] = upstream.proxyToken;
+    if (unsealedToken) {
+      forwardHeaders["x-morphz-local-web-token"] = unsealedToken;
+    }
+    if (hasVerifiedOrigin) {
+      forwardHeaders.origin = upstreamUrl.origin;
+    }
+
+    const isSse = (req.url || "").includes("/stream");
+    const proxyReq = http.request(
+      {
+        hostname: upstreamUrl.hostname,
+        port: upstreamUrl.port || 80,
+        path: req.url,
+        method: req.method,
+        headers: forwardHeaders,
+        timeout: isSse ? 0 : UPSTREAM_SOCKET_TIMEOUT_MS,
+      },
+      (proxyRes) => {
+        const responseHeaders = { ...proxyRes.headers };
+        const shouldClearCookie =
+          (req.method === "POST" &&
+            pathname === "/api/identity/logout" &&
+            proxyRes.statusCode === 200) ||
+          (proxyRes.statusCode === 401 && Boolean(rawCookie));
+        if (shouldClearCookie) {
+          responseHeaders["set-cookie"] = appendSetCookie(
+            responseHeaders["set-cookie"],
+            buildClearedWebCookie(),
+          );
+        }
+        res.writeHead(proxyRes.statusCode || 502, responseHeaders);
+        if (isSse) {
+          res.flushHeaders?.();
+        }
+        proxyRes.pipe(res);
+      },
+    );
+
+    const cleanup = () => {
+      if (!proxyReq.destroyed) proxyReq.destroy();
+    };
+
+    proxyReq.on("error", () => {
+      if (!res.headersSent) {
+        sendJson(res, 502, { code: "unavailable", message: "无法连接桌面端本地 Web 服务。" });
+      } else if (!res.destroyed) {
+        res.destroy();
+      }
+    });
+
+    req.on("aborted", cleanup);
+    res.on("close", () => {
+      if (!res.writableFinished) cleanup();
+    });
+
+    req.pipe(proxyReq);
+  }
 }
 
 module.exports = {
   LocalMobileBridgeManager,
   PAIRING_TTL_SECONDS,
+  WEB_COOKIE_NAME,
   buildPairingUri,
   formatBridgeServerUrl,
+  formatWebServerUrl,
 };

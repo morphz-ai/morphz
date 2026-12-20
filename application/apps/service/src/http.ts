@@ -451,6 +451,71 @@ function authorizeBearerRoute(
   throw new DomainError("forbidden", "该 API 令牌不支持此请求方法。");
 }
 
+function authorizeCollaboratorWebRoute(
+  method: string,
+  pathname: string,
+  auth: AuthenticatedApiToken,
+): void {
+  const requireAnyScope = (...scopes: OwnerTokenScope[]) => {
+    if (!scopes.some((scope) => hasScope(auth, scope))) {
+      throw new DomainError(
+        "forbidden",
+        `API 令牌缺少 ${scopes.join(" 或 ")} 权限。`,
+      );
+    }
+  };
+  const requireScope = (scope: OwnerTokenScope) => {
+    if (!hasScope(auth, scope))
+      throw new DomainError("forbidden", `API 令牌缺少 ${scope} 权限。`);
+  };
+
+  if (method === "GET") {
+    if (
+      pathname === "/api/platform/workspace/stream" ||
+      pathname === "/api/platform/runtime/stream" ||
+      pathname === "/api/platform/runtime-snapshot" ||
+      pathname === "/api/platform/runtime-navigation"
+    ) {
+      requireAnyScope("projects:read", "chat:read");
+      return;
+    }
+    if (
+      pathname === "/api/platform/apps" ||
+      pathname === "/api/platform/app-views" ||
+      pathname === "/api/composer-preferences" ||
+      pathname === "/api/profile/avatar" ||
+      pathname === "/api/speech/status"
+    ) {
+      return;
+    }
+    if (
+      pathname === "/api/platform/content/deliveries" ||
+      pathname === "/api/platform/content/graph" ||
+      pathname === "/api/platform/content/storage-candidates" ||
+      pathname === "/api/reader/original" ||
+      pathname === "/api/reader/marks"
+    ) {
+      requireScope("docs:read");
+      return;
+    }
+    if (/^\/api\/(assets|attachments)\/[a-f0-9]{64}$/.test(pathname)) {
+      requireAnyScope("chat:read", "docs:read");
+      return;
+    }
+  }
+
+  if (method === "POST") {
+    if (
+      pathname === "/api/composer-preferences" ||
+      pathname === "/api/identity/logout"
+    ) {
+      return;
+    }
+  }
+
+  authorizeBearerRoute(method, pathname, auth);
+}
+
 function isJsonContentType(header: string | undefined): boolean {
   return header?.split(";")[0]?.trim().toLowerCase() === "application/json";
 }
@@ -470,6 +535,9 @@ export function createAppServer(
       token: string;
       internalHosts?: string[];
     };
+    localWebProxyAuth?: {
+      token: string;
+    };
   },
 ) {
   let closing = false;
@@ -485,6 +553,11 @@ export function createAppServer(
     : undefined;
   if (options.cloudProxyAuth && options.identity)
     throw new Error("云代理鉴权与团队成员身份不能同时启用。");
+  if (
+    options.localWebProxyAuth &&
+    (options.bearerOnly || options.cloudProxyAuth)
+  )
+    throw new Error("本地 Web 代理鉴权不能与 bearerOnly 或云代理同时启用。");
   if (options.publicOrigin) {
     const publicURL = new URL(options.publicOrigin);
     if (
@@ -508,7 +581,10 @@ export function createAppServer(
   const streams = new Set<() => void>();
   const browserViewers = new BrowserTabViewers();
   const localTabSocket =
-    !options.bearerOnly && !options.cloudProxyAuth && !options.publicOrigin;
+    !options.bearerOnly &&
+    !options.cloudProxyAuth &&
+    !options.localWebProxyAuth &&
+    !options.publicOrigin;
   const downloads = new SessionFileDownloads();
   const server = createServer(async (req, res) => {
     requestByResponse.set(res, req);
@@ -565,6 +641,24 @@ export function createAppServer(
           json(res, 401, {
             code: "authentication_required",
             message: "请登录后继续操作。",
+          });
+          return;
+        }
+      }
+      if (options.localWebProxyAuth) {
+        const provided = req.headers["x-morphz-local-web-proxy-token"];
+        const headerValue = Array.isArray(provided) ? provided[0] : provided;
+        if (!credentialMatches(headerValue, options.localWebProxyAuth.token)) {
+          json(res, 403, {
+            code: "forbidden",
+            message: "仅允许桌面端本地 Web 代理访问。",
+          });
+          return;
+        }
+        if (req.headers.authorization) {
+          json(res, 403, {
+            code: "forbidden",
+            message: "本地 Web 代理不接受 Authorization 请求头。",
           });
           return;
         }
@@ -639,21 +733,60 @@ export function createAppServer(
         });
         return;
       }
+      let localWebAuth: AuthenticatedApiToken | null = null;
+      let localWebCsrf: string | undefined;
+      if (options.localWebProxyAuth && needsSharedAuth) {
+        const rawLocalWebToken = req.headers["x-morphz-local-web-token"];
+        const localWebToken = Array.isArray(rawLocalWebToken)
+          ? rawLocalWebToken[0]
+          : rawLocalWebToken;
+        if (!localWebToken || !localWebToken.trim()) {
+          json(res, 401, {
+            code: "local_web_pairing_required",
+            message:
+              "请在电脑端 Morphz 的「设置 → 设备 → 连接手机」生成浏览器二维码并扫码登录。",
+          });
+          return;
+        }
+        localWebAuth = await application.authenticateApiToken(
+          localWebToken.trim(),
+        );
+        if (!localWebAuth) {
+          json(res, 401, {
+            code: "local_web_pairing_required",
+            message: "此浏览器会话已失效或已被吊销，请重新扫码连接。",
+          });
+          return;
+        }
+        if (localWebAuth.collaborator) {
+          authorizeCollaboratorWebRoute(
+            req.method ?? "GET",
+            url.pathname,
+            localWebAuth,
+          );
+        }
+        localWebCsrf = createHash("sha256")
+          .update(
+            `${options.localWebProxyAuth.token}:${localWebAuth.tokenId}:csrf`,
+          )
+          .digest("hex");
+      }
       const authentication =
-        needsSharedAuth && !bearerAuth
+        needsSharedAuth && !bearerAuth && !options.localWebProxyAuth
           ? await options.identity?.authenticateShared(req.headers.cookie)
           : undefined;
       let access = authentication?.access ?? localAccess;
       let authContext: SessionAuthContext | undefined;
-      if (bearerAuth) {
-        if (bearerAuth.collaborator) {
+      const tokenAuth = bearerAuth ?? localWebAuth;
+      if (tokenAuth) {
+        if (tokenAuth.collaborator) {
           access = {
-            principalId: bearerAuth.collaborator.principalId,
-            actantId: bearerAuth.collaborator.actantId,
+            principalId: tokenAuth.collaborator.principalId,
+            actantId: tokenAuth.collaborator.actantId,
           };
         } else if (options.identity) {
           const ownerIdentity = options.identity.resolveHumanPrincipal(
-            bearerAuth.ownerPrincipalId,
+            tokenAuth.ownerPrincipalId,
           );
           if (!ownerIdentity) {
             json(res, 401, {
@@ -667,7 +800,7 @@ export function createAppServer(
             actantId: ownerIdentity.actantId,
           };
         } else {
-          if (bearerAuth.ownerPrincipalId !== localAccess.principalId) {
+          if (tokenAuth.ownerPrincipalId !== localAccess.principalId) {
             json(res, 401, {
               code: "authentication_required",
               message: "令牌所属主体与当前单用户工作区不匹配。",
@@ -677,20 +810,21 @@ export function createAppServer(
           access = localAccess;
         }
         authContext = {
-          authMode: "bearer",
-          ...(bearerAuth.collaborator
-            ? { collaborator: bearerAuth.collaborator }
+          authMode: bearerAuth ? "bearer" : "session",
+          ...(tokenAuth.collaborator
+            ? { collaborator: tokenAuth.collaborator }
             : {}),
-          scopes: bearerAuth.scopes,
-          tokenId: bearerAuth.tokenId,
-          tokenPrefix: bearerAuth.tokenPrefix,
+          scopes: tokenAuth.scopes,
+          tokenId: tokenAuth.tokenId,
+          tokenPrefix: tokenAuth.tokenPrefix,
         };
       }
-      const requestToken = cloudProxyCsrf ?? authentication?.csrf ?? token;
+      const requestToken =
+        localWebCsrf ?? cloudProxyCsrf ?? authentication?.csrf ?? token;
       if (
         options.identity &&
         !authentication &&
-        !bearerAuth &&
+        !tokenAuth &&
         needsSharedAuth
       ) {
         json(res, 401, {
@@ -700,7 +834,7 @@ export function createAppServer(
         return;
       }
       const assertIdentity = () => {
-        if (bearerAuth) return;
+        if (tokenAuth) return;
         if (
           options.identity &&
           !options.identity.authenticate(req.headers.cookie)
@@ -1242,6 +1376,9 @@ export function createAppServer(
             : business.platformBootstrap(requestToken);
           json(res, 200, {
             ...bootstrap,
+            ...(tokenAuth?.collaborator
+              ? { displayName: tokenAuth.collaborator.name }
+              : {}),
             capabilities: {
               ...bootstrap.capabilities,
               sessionEvaluationSettings:

@@ -560,6 +560,13 @@ else {
           ? new LocalMobileBridgeManager({
               directory: localDirectory,
               getLocalApiUrl: () => host?.localApiUrl?.() ?? null,
+              ensureLocalWebProxy: () => {
+                if (!host || typeof host.ensureLocalWebProxy !== "function") {
+                  throw new Error("当前桌面版本暂不支持局域网浏览器访问。");
+                }
+                return host.ensureLocalWebProxy(join(__dirname, "../../dist/web"));
+              },
+              closeLocalWebProxy: () => host?.closeLocalWebProxy?.(),
               issueToken: async ({ access, collaboratorId, name }) => {
                 if (!host || typeof host.createApiTokenForAccess !== "function") {
                   throw new Error("当前桌面版本暂不支持签发手机令牌。");
@@ -1589,6 +1596,11 @@ else {
         preferredHost: null,
         selectedHost: null,
         serverUrl: null,
+        webAvailable: false,
+        webEnabled: false,
+        webRunning: false,
+        webListeningPort: null,
+        webUrl: null,
         serverName: "",
         certFingerprint: null,
         certNotAfter: null,
@@ -1612,6 +1624,11 @@ else {
         requireMain(event);
         const { bridge } = requireLocalMobileHost();
         return bridge.setEnabled(Boolean(enabled));
+      });
+      ipcMain.handle("local-mobile:set-web-enabled", async (event, enabled) => {
+        requireMain(event);
+        const { bridge } = requireLocalMobileHost();
+        return bridge.setWebEnabled(Boolean(enabled));
       });
       ipcMain.handle("local-mobile:set-preferred-host", async (event, hostValue) => {
         requireMain(event);
@@ -1644,6 +1661,27 @@ else {
             typeof options?.serverUrl === "string" ? options.serverUrl : null,
         });
       });
+      ipcMain.handle("local-mobile:create-web-pairing", async (event, options) => {
+        requireMain(event);
+        const { bridge } = requireLocalMobileHost();
+        const boot = await application.call("platform.bootstrap");
+        const collaboratorId =
+          typeof options?.collaboratorId === "string" && options.collaboratorId.trim()
+            ? options.collaboratorId.trim()
+            : null;
+        const collaboratorName =
+          typeof options?.collaboratorName === "string" && options.collaboratorName.trim()
+            ? options.collaboratorName.trim()
+            : null;
+        return bridge.createWebPairing({
+          access: { principalId: boot.principalId, actantId: boot.actantId },
+          displayName: boot.displayName || "我",
+          collaboratorId,
+          collaboratorName,
+          serverUrlOverride:
+            typeof options?.serverUrl === "string" ? options.serverUrl : null,
+        });
+      });
       ipcMain.handle("local-mobile:list-devices", async (event) => {
         requireMain(event);
         const { localHost } = requireLocalMobileHost();
@@ -1667,9 +1705,14 @@ else {
         }
         return {
           devices: items
-            .filter((t) => typeof t?.name === "string" && t.name.startsWith("手机 · "))
+            .filter(
+              (t) =>
+                typeof t?.name === "string" &&
+                (t.name.startsWith("手机 · ") || t.name.startsWith("手机网页 · ")),
+            )
             .map((t) => ({
               tokenId: t.id ?? t.token_id,
+              kind: t.name.startsWith("手机网页 · ") ? "web" : "native",
               name: t.name,
               tokenPrefix: t.tokenPrefix ?? t.token_prefix,
               collaboratorId: t.collaboratorId ?? t.collaborator_id ?? null,

@@ -1372,6 +1372,46 @@ function WorkspaceLogin({
       </main>
     );
   }
+  if (client.errorCode === "local_web_pairing_required") {
+    return (
+      <main className="connection-screen">
+        <BrandMark />
+        <h1>需要扫码连接</h1>
+        <p className="connection-status">
+          {client.error ||
+            "请在电脑端 Morphz 的「设置 → 设备 → 连接手机」生成浏览器二维码并扫码登录。"}
+        </p>
+        <div className="flex flex-wrap items-center justify-center gap-2">
+          <Button
+            type="button"
+            variant="primary"
+            disabled={busy}
+            onClick={async () => {
+              setBusy(true);
+              setError("");
+              try {
+                const ok = await client.refresh();
+                if (!ok) {
+                  setError(client.error || t("shell.auth.notRestored"));
+                }
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            {busy
+              ? t("shell.auth.refreshing")
+              : t("shell.auth.refreshConnection")}
+          </Button>
+        </div>
+        {error && (
+          <p className="text-xs text-destructive" role="alert">
+            {error}
+          </p>
+        )}
+      </main>
+    );
+  }
   return (
     <main className="connection-screen">
       <BrandMark />

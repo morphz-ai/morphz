@@ -471,6 +471,7 @@ declare global {
         state(): Promise<DesktopLocalMobileState>;
         onState(callback: (state: DesktopLocalMobileState) => void): () => void;
         setEnabled(enabled: boolean): Promise<DesktopLocalMobileState>;
+        setWebEnabled(enabled: boolean): Promise<DesktopLocalMobileState>;
         setPreferredHost(host: string | null): Promise<DesktopLocalMobileState>;
         refreshHosts(): Promise<DesktopLocalMobileState>;
         createPairing(options?: {
@@ -478,6 +479,11 @@ declare global {
           collaboratorName?: string | null;
           serverUrl?: string | null;
         }): Promise<LocalMobilePairingResult>;
+        createWebPairing(options?: {
+          collaboratorId?: string | null;
+          collaboratorName?: string | null;
+          serverUrl?: string | null;
+        }): Promise<LocalMobileWebPairingResult>;
         listDevices(): Promise<LocalMobileDevicesSnapshot>;
         revokeDevice(tokenId: string): Promise<unknown>;
       };
@@ -493,6 +499,11 @@ export type DesktopLocalMobileState = {
   preferredHost: string | null;
   selectedHost: string | null;
   serverUrl: string | null;
+  webAvailable?: boolean;
+  webEnabled?: boolean;
+  webRunning?: boolean;
+  webListeningPort?: number | null;
+  webUrl?: string | null;
   serverName: string;
   certFingerprint: string | null;
   certNotAfter: string | null;
@@ -512,8 +523,20 @@ export type LocalMobilePairingResult = {
   collaboratorId: string | null;
 };
 
+export type LocalMobileWebPairingResult = {
+  pairingUrl: string;
+  code: string;
+  webUrl: string;
+  serverName: string;
+  expiresAt: string;
+  ttlSeconds: number;
+  principalId: string;
+  collaboratorId: string | null;
+};
+
 export type LocalMobileDeviceSummary = {
   tokenId: string;
+  kind?: "web" | "native";
   name: string;
   tokenPrefix: string;
   collaboratorId: string | null;

@@ -9,7 +9,7 @@ import {
   renameSync,
   unlinkSync,
 } from "node:fs";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { ApplicationRequestError } from "../../packages/core/src/application-api.js";
 import {
@@ -134,6 +134,12 @@ export async function openEmbeddedApplication(
     Awaited<ReturnType<typeof openApplicationDomainsHost>> | undefined;
   let localApiServer: ReturnType<typeof createAppServer> | undefined;
   let localApiUrl: string | null = null;
+  let localWebServer: ReturnType<typeof createAppServer> | undefined;
+  let localWebUrl: string | null = null;
+  let localWebProxyToken: string | null = null;
+  let localWebStartPromise:
+    | Promise<{ url: string; proxyToken: string }>
+    | undefined;
   let collaboratorInvoker: CollaboratorInvoker | undefined;
   const localApiFile = join(directory, "local-api.json");
   const removeOwnedLocalApiFile = () => {
@@ -161,6 +167,19 @@ export async function openEmbeddedApplication(
       setImmediate(() => server.closeIdleConnections());
     });
     removeOwnedLocalApiFile();
+  };
+  const closeLocalWebProxy = async () => {
+    const server = localWebServer;
+    localWebServer = undefined;
+    localWebUrl = null;
+    localWebProxyToken = null;
+    localWebStartPromise = undefined;
+    if (!server) return;
+    server.closeStreams();
+    await new Promise<void>((resolveClose) => {
+      server.close(() => resolveClose());
+      setImmediate(() => server.closeAllConnections?.());
+    });
   };
   try {
     const identity = await loadIdentity(store, directory);
@@ -406,6 +425,54 @@ export async function openEmbeddedApplication(
       }) => runtime?.localFileExecutionNode(access),
       localRuntimeUrl: () => runtime?.runtimeEndpointUrl() ?? null,
       localApiUrl: () => localApiUrl,
+      ensureLocalWebProxy: async (webRoot: string) => {
+        if (!isAbsolute(webRoot)) {
+          throw new Error("本地 Web 静态目录必须是绝对路径。");
+        }
+        if (localWebServer && localWebUrl && localWebProxyToken) {
+          return { url: localWebUrl, proxyToken: localWebProxyToken };
+        }
+        if (localWebStartPromise) return localWebStartPromise;
+        localWebStartPromise = (async () => {
+          const proxyToken = randomBytes(32).toString("hex");
+          const server = createAppServer(store, {
+            port: 0,
+            webRoot,
+            application,
+            identity,
+            localWebProxyAuth: { token: proxyToken },
+          });
+          try {
+            await new Promise<void>((resolveListen, rejectListen) => {
+              server.once("error", rejectListen);
+              server.listen(0, "127.0.0.1", () => {
+                server.off("error", rejectListen);
+                resolveListen();
+              });
+            });
+            const address = server.address();
+            if (!address || typeof address === "string") {
+              throw new Error("无法获取本地 Web 代理监听端口。");
+            }
+            const url = `http://127.0.0.1:${address.port}`;
+            localWebServer = server;
+            localWebUrl = url;
+            localWebProxyToken = proxyToken;
+            return { url, proxyToken };
+          } catch (error) {
+            server.closeStreams();
+            await new Promise<void>((resolveClose) => {
+              server.close(() => resolveClose());
+              setImmediate(() => server.closeAllConnections?.());
+            });
+            throw error;
+          } finally {
+            localWebStartPromise = undefined;
+          }
+        })();
+        return localWebStartPromise;
+      },
+      closeLocalWebProxy,
       createApiTokenForAccess: (
         access: { principalId: string; actantId: string },
         raw: unknown,
@@ -445,6 +512,7 @@ export async function openEmbeddedApplication(
         return (stopping ??= (async () => {
           store.browserControlJournal().tasks.stop();
           connection.close();
+          await closeLocalWebProxy();
           await closeLocalApi();
           readerOcr.close();
           application.speechStreams.close();
@@ -459,6 +527,7 @@ export async function openEmbeddedApplication(
       },
     };
   } catch (error) {
+    await closeLocalWebProxy();
     await closeLocalApi();
     await tools?.close();
     collaboratorInvoker?.dispose();
