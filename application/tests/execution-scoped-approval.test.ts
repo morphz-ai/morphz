@@ -507,3 +507,48 @@ test("ExecutionControls bounds >32 rootsBySession for pendingApprovalCount and s
   assert.ok(preloadedSnap.nextApprovalCursor, "expected continuation cursor for preloaded records path");
   assert.equal(approvalQueries.length, 2);
 });
+
+test("ExecutionControls preserves additionalRoot follow-up approvals alongside rootId", async () => {
+  const followUp = {
+    ...computer(),
+    request: {
+      ...computer().request,
+      approval_id: "followup-approval",
+      root_turn_id: "followup-root",
+      thread_id: "followup-thread",
+    },
+  };
+  const controls = new ExecutionControls(
+    async (path) => {
+      if (path.startsWith("/api/admin/approvals?")) {
+        assert.equal(new URL(path, "http://127.0.0.1").searchParams.get("root_ids"), null);
+        return { approvals: [followUp], has_more: false, next_cursor: null };
+      }
+      return {
+        session_id: "s",
+        context_id: "c",
+        selected_thread_id: null,
+        source_root_id: "primary-root",
+        threads: [],
+        jobs: [],
+        limit: 100,
+        has_more_jobs: false,
+        threads_truncated: false,
+        next_job_cursor: null,
+      };
+    },
+    () => ({
+      sessionId: "s",
+      contextId: "c",
+      principalId: "human",
+      rootId: "primary-root",
+      additionalRoot: (rootId, threadId) =>
+        rootId === "followup-root" && threadId === "followup-thread",
+    }),
+  );
+  const snap = await controls.snapshot({ projectId: "p", artifactId: null }, true);
+  assert.deepEqual(
+    snap.approvals.map((a) => a.request.approval_id),
+    ["followup-approval"],
+  );
+});

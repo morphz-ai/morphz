@@ -238,9 +238,11 @@ export class ExecutionControls {
           key: sessionId,
           sessionId,
           contextId: binding.contextId,
-          roots: binding.rootId
-            ? [binding.rootId]
-            : (binding.rootsBySession?.[sessionId] ?? []),
+          roots: binding.additionalRoot
+            ? []
+            : binding.rootId
+              ? [binding.rootId]
+              : (binding.rootsBySession?.[sessionId] ?? []),
         })),
         cursor: scope.approvalCursor,
         parse: (value) =>
@@ -255,7 +257,7 @@ export class ExecutionControls {
               ...binding,
               sessionId: source.sessionId,
               legacySessionIds: [],
-              ...(roots.length
+              ...(!binding.additionalRoot && roots.length
                 ? { rootsBySession: { [source.sessionId]: [...roots] } }
                 : {}),
             },
@@ -321,7 +323,7 @@ export class ExecutionControls {
           ...binding,
           sessionId: physicalSession,
           legacySessionIds: [],
-          ...(page.roots?.length
+          ...(!binding.additionalRoot && page.roots?.length
             ? { rootsBySession: { [physicalSession]: [...page.roots] } }
             : {}),
         },
@@ -355,9 +357,11 @@ export class ExecutionControls {
           key: sessionId,
           sessionId,
           contextId: binding.contextId,
-          roots: binding.rootId
-            ? [binding.rootId]
-            : (binding.rootsBySession?.[sessionId] ?? []),
+          roots: binding.additionalRoot
+            ? []
+            : binding.rootId
+              ? [binding.rootId]
+              : (binding.rootsBySession?.[sessionId] ?? []),
         })),
         cursor: approvalOnly ? scope.approvalCursor : scope.jobCursor,
         parse: (value) =>
@@ -375,7 +379,7 @@ export class ExecutionControls {
                 ...binding,
                 sessionId: source.sessionId,
                 legacySessionIds: [],
-                ...(roots.length
+                ...(!binding.additionalRoot && roots.length
                   ? { rootsBySession: { [source.sessionId]: [...roots] } }
                   : {}),
               },
@@ -450,7 +454,7 @@ export class ExecutionControls {
                 ...binding,
                 sessionId: source.sessionId,
                 legacySessionIds: [],
-                ...(roots.length
+                ...(!binding.additionalRoot && roots.length
                   ? { rootsBySession: { [source.sessionId]: [...roots] } }
                   : {}),
               },
@@ -470,7 +474,7 @@ export class ExecutionControls {
           ...binding,
           sessionId: physicalSession,
           legacySessionIds: [],
-          ...(explicitRoots
+          ...(!binding.additionalRoot && explicitRoots
             ? { rootsBySession: { [physicalSession]: explicitRoots } }
             : {}),
         });
