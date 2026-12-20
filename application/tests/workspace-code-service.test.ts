@@ -320,3 +320,46 @@ test("listDir and gitStatus keyset pagination never drop mixed-case entries", as
     assert.ok(seenStatus.includes(name), `gitStatus pagination dropped ${name}: ${JSON.stringify(seenStatus)}`);
   }
 });
+
+test("canLightEditFileSlice rejects partial, offset, or truncated slices even when file.editable is true", async () => {
+  const { canLightEditFileSlice } = await import(
+    "../apps/web/src/features/code/CodeWorkspacePane.js"
+  );
+  assert.equal(
+    canLightEditFileSlice({
+      editable: true,
+      hasMoreLines: true,
+      truncated: false,
+      startLine: 1,
+    }),
+    false,
+  );
+  assert.equal(
+    canLightEditFileSlice({
+      editable: true,
+      hasMoreLines: false,
+      truncated: true,
+      startLine: 1,
+    }),
+    false,
+  );
+  assert.equal(
+    canLightEditFileSlice({
+      editable: true,
+      hasMoreLines: false,
+      truncated: false,
+      startLine: 301,
+    }),
+    false,
+  );
+  assert.equal(
+    canLightEditFileSlice({
+      editable: true,
+      hasMoreLines: false,
+      truncated: false,
+      startLine: 1,
+    }),
+    true,
+  );
+  assert.equal(canLightEditFileSlice(null), false);
+});
