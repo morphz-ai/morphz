@@ -5270,7 +5270,7 @@ fn delta_refresh_checks_identity_order_authority_and_actual_late_output() {
     }
     };
     let active = "(session (id s) (principals me) (projection full))";
-    let peer = "(session (id s2) (principals me) (projection full) (last-activity today))";
+    let peer = "(session (id s2) (principals me) (projection full) (last-activity today) (active-objectives a b c))";
     let added = "(session (id s3) (principals me) (projection full))";
     let new_dir = format!("{added} {peer} {active}").replace("today", "now");
     let first = "(observation (ref @e1) (text keep))";
@@ -5351,6 +5351,16 @@ fn delta_refresh_checks_identity_order_authority_and_actual_late_output() {
         Orchestrator::compatible_seed_evaluation(&req, &event, &seed, false).map(|(_, e)| e)
     };
     let canonical = format!("{first} {last}");
+    // Another session's objective update can reorder its IDs by recency.
+    // Keep the seed, but expose the latest ordering in the replacement tail.
+    let reordered = format!("{active} {peer}").replace("a b c", "c a b");
+    let refreshed = check(&canonical, &reordered, &obs, true).unwrap();
+    assert!(refreshed.refreshed_directory);
+    assert!(refreshed
+        .forms
+        .iter()
+        .any(|f| f.to_string() == format!("(session-directory {reordered})")));
+    assert!(check(&canonical, &reordered, &obs, false).is_err());
     let evaluation = check(&canonical, &new_dir, &obs, true).unwrap();
     assert!(evaluation.refreshed_directory);
     // A historical evaluation may be the *only* item naming a short-lived
@@ -5386,6 +5396,12 @@ fn delta_refresh_checks_identity_order_authority_and_actual_late_output() {
         new_dir.replace("me)", "other)"),
         format!("{new_dir} {active}"),
         new_dir.replace("(id s2)", "(id s2) (future-authority new)"),
+        reordered.replace("c a b", "c a b d"),
+        reordered.replace("c a b", "c a"),
+        reordered.replace("c a b", "c a d"),
+        reordered.replace("c a b", "c a b b"),
+        reordered.replace("c a b", "c (a) b"),
+        reordered.replace("(principals me)", "(principals other)"),
     ] {
         assert!(matches!(
             check(&canonical, &dir, &obs, true),
