@@ -75,10 +75,15 @@ impl RequestPermissions {
             if visited.len() >= 64 || !visited.insert(child.id.clone()) {
                 return Err("Invalid request permission ancestry".into());
             }
-            let origin = store
-                .get_thread_activation(origin_id)
-                .await?
-                .ok_or("Missing request permission origin")?;
+            let Some(origin) = store.get_thread_activation(origin_id).await? else {
+                // A native scheduler invocation can create detached work
+                // without a persisted Evaluation. It has no request preset
+                // or leases to inherit. Store errors and mismatches still fail.
+                if child.supervision.is_detached() {
+                    return Ok(Self::default());
+                }
+                return Err("Missing request permission origin".into());
+            };
             if origin.agent_id != activation.agent_id
                 || origin.context_id != activation.context_id
                 || origin.session_id != activation.session_id

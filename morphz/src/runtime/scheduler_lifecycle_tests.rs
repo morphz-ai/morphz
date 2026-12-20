@@ -1273,6 +1273,18 @@ pub(super) async fn detached_restart(postgres: bool) {
         child.supervision,
         ThreadSupervision::detached("durable-origin")
     );
+    // invoke() supplied a causal route but no persisted parent Evaluation.
+    // This must neither block delivery nor mint any request-level authority.
+    let activation = store
+        .get_first_thread_activation_by_root(&child.context_id, &child.root_turn_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let preset =
+        crate::permission::RequestPermissions::resolve(&runtime.inner.context_engine, &activation)
+            .await
+            .unwrap();
+    assert!(preset.mode.is_none() && preset.roots.is_none());
     assert_eq!(child.delivery_status, DeliveryStatus::Delivered);
     assert!(store
         .next_pending_thread_signal(&parent.id)
