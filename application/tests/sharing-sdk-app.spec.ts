@@ -1,5 +1,6 @@
 import { test, expect, type Page, type FrameLocator } from "@playwright/test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { packCognitiveAppDir } from "../apps/cli/src/app-commands.js";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -113,6 +114,11 @@ function seedOwnerBotAndSecretTranscript(dir: string) {
 }
 
 test.beforeAll(async () => {
+  if (!existsSync(PACKAGE_PATH)) {
+    packCognitiveAppDir(resolve(process.cwd(), "apps/sharing-sdk-app"), {
+      outPath: PACKAGE_PATH,
+    });
+  }
   tmpDir = mkdtempSync(join(tmpdir(), "morphz-sharing-e2e-"));
   workspace = new WorkspaceStore(join(tmpDir, "workspace.sqlite"));
   domains = await openApplicationDomainsHost(tmpDir, workspace);
