@@ -588,6 +588,11 @@ pub(in crate::tool) fn terminate_residual_process_group(
 /// runner transport, whose Job Object then terminates every sandbox descendant.
 #[cfg(unix)]
 pub(crate) fn terminate_process_tree(process_group_id: i32) -> Result<bool, String> {
+    if process_group_id <= 1 {
+        return Err(format!(
+            "refusing to terminate invalid process group {process_group_id}"
+        ));
+    }
     match nix::sys::signal::killpg(
         nix::unistd::Pid::from_raw(process_group_id),
         nix::sys::signal::Signal::SIGKILL,
@@ -1927,6 +1932,26 @@ impl Tool for ExecuteCommandTool {
                 })
                 .to_string())
             }
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod process_group_guard_tests {
+    use super::terminate_process_tree;
+
+    #[test]
+    fn terminate_process_tree_rejects_non_positive_and_init_pgids() {
+        // Test pgid <= 1 without sending SIGKILL to self or all user processes.
+        // We assert pgid = 1 fails cleanly with an invalid-pgid guard error
+        // (and 0 / -1 must likewise be rejected before invoking killpg).
+        for bad in [-1, 0, 1] {
+            let err = terminate_process_tree(bad)
+                .expect_err(&format!("expected rejection for unsafe pgid {bad}"));
+            assert!(
+                err.contains("refusing to terminate invalid process group"),
+                "unexpected error for pgid {bad}: {err}"
+            );
         }
     }
 }
