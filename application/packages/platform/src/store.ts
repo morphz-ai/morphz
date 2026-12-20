@@ -16080,7 +16080,7 @@ export class PlatformStore {
               )[0];
               if (!head)
                 throw new PlatformStorageError("not_found", "事项不存在。");
-              await this.assertMember(q, actor, head.project_id);
+              await this.assertMember(q, actor, head.project_id, false);
               if (head.assignee_id === null || ["completed", "cancelled"].includes(head.execution))
                 return { earlier: null, task: null };
               const assignee = await this.capabilities.resolveActant({
