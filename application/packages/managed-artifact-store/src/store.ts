@@ -1952,16 +1952,26 @@ export class ManagedArtifactStore {
       }
       return { purgedArtifacts, skippedArtifacts, removedBlobs, freedBytes };
     });
-    for (const sha256 of txResult.removedBlobs) {
-      if (this.cloudBytes) {
-        await this.cloudBytes.deleteBlob(sha256);
-      } else {
-        const path = this.blobPath(sha256);
-        await unlink(path).catch((error: NodeJS.ErrnoException) => {
-          if (error.code !== "ENOENT") throw error;
-        });
-        syncDirectory(dirname(path));
-      }
+    if (txResult.removedBlobs.length > 0) {
+      await this.transaction(async (q) => {
+        await this.lockBlobMutation(q);
+        for (const sha256 of txResult.removedBlobs) {
+          const rePublished = await q.all(
+            "SELECT 1 AS present FROM blobs WHERE sha256=? LIMIT 1",
+            [sha256],
+          );
+          if (rePublished.length > 0) continue;
+          if (this.cloudBytes) {
+            await this.cloudBytes.deleteBlob(sha256);
+          } else {
+            const path = this.blobPath(sha256);
+            await unlink(path).catch((error: NodeJS.ErrnoException) => {
+              if (error.code !== "ENOENT") throw error;
+            });
+            syncDirectory(dirname(path));
+          }
+        }
+      });
     }
     return txResult;
   }
