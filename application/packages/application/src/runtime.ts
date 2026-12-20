@@ -13988,9 +13988,10 @@ export class RuntimeBridge {
   ): Promise<{
     session_id: string;
     context_id: string;
-    source_context_id: string;
-    source_context_version: number;
+    input_event_id: string;
+    version_digest: string;
     projected_hash: string;
+    observations: number;
     duplicate: boolean;
   }> {
     const raw = await this.request(
@@ -14009,9 +14010,10 @@ export class RuntimeBridge {
       .object({
         session_id: z.string(),
         context_id: z.string(),
-        source_context_id: z.string(),
-        source_context_version: z.number(),
+        input_event_id: z.string(),
+        version_digest: z.string(),
         projected_hash: z.string(),
+        observations: z.number().int().nonnegative(),
         duplicate: z.boolean(),
       })
       .parse(raw);

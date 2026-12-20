@@ -152,9 +152,10 @@ async function createM2AppHarness(options: { rootTmp: string }) {
       return {
         session_id: `rewind_session_${rewindCounter}`,
         context_id: `rewind_ctx_${rewindCounter}`,
-        source_context_id: "ctx-orig",
-        source_context_version: 1,
+        input_event_id: "root-1",
+        version_digest: `sha256:rewind-${rewindCounter}`,
         projected_hash: "h".repeat(64),
+        observations: 2,
         duplicate: false,
       };
     },
@@ -697,4 +698,37 @@ test("M2 Worktree Scheme A lifecycle, concurrent conflict fork, quick->project p
       }),
     (err: unknown) => err instanceof DomainError && err.code === "invalid",
   );
+});
+
+test("RuntimeBridge.rewindSessionCognitiveVersion accepts exact Rust CognitiveRewindReceipt wire shape", async () => {
+  const { RuntimeBridge } = await import("../packages/application/src/runtime.js");
+  const rustReceipt = {
+    context_id: "ctx_rewound_1",
+    session_id: "sess_rewound_1",
+    input_event_id: "evt_input_1",
+    version_digest: "sha256:abc123",
+    projected_hash: "h".repeat(64),
+    observations: 4,
+    duplicate: false,
+  };
+  const fakeBridge = {
+    request: async () => rustReceipt,
+  };
+  const parsed = await RuntimeBridge.prototype.rewindSessionCognitiveVersion.call(
+    fakeBridge as unknown as InstanceType<typeof RuntimeBridge>,
+    "sess_orig",
+    localAccess,
+    {
+      clientMessageId: "msg-1",
+      eventId: "evt_input_1",
+      commandId: "cmd-1",
+    },
+  );
+  assert.equal(parsed.context_id, rustReceipt.context_id);
+  assert.equal(parsed.session_id, rustReceipt.session_id);
+  assert.equal(parsed.input_event_id, rustReceipt.input_event_id);
+  assert.equal(parsed.version_digest, rustReceipt.version_digest);
+  assert.equal(parsed.projected_hash, rustReceipt.projected_hash);
+  assert.equal(parsed.observations, rustReceipt.observations);
+  assert.equal(parsed.duplicate, false);
 });
