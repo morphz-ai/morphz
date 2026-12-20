@@ -215,7 +215,7 @@ test("耗时是发送后实际经过时间，无效／未来时间不伪造等�
   const start = "2026-10-11T00:00:00Z",
     now = Date.parse(start);
   assert.equal(responseElapsed(start, now + 65000), "1 分 05 秒");
-  assert.equal(responseElapsed(start, now + 3600000), "1 小时 0 分");
+  assert.equal(responseElapsed(start, now + 3600000), "1 小时 00 分");
   assert.equal(responseElapsed("invalid", now), null);
   assert.equal(responseElapsed(start, now - 1), null);
 });

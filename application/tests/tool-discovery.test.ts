@@ -80,7 +80,7 @@ test("all folded branches have a discoverable input contract, including defaulte
   assert.deepEqual(p.properties.operations.oneOf[0].required, ["action"]);
   const expected = [
     ["reader", "reader", 8],
-    ["routines","routines",10],
+    ["routines", "routines", 11],
     ["work-tasks", "workTask", 20],
     ["profile", "profile", 3],
     ["applications", "applications", 2],

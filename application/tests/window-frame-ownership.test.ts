@@ -15,7 +15,7 @@ function allCssFiles(dir: string): string[] {
   return out.sort();
 }
 
-test("main.tsx loads the exact 9 ordered layered CSS files and zero legacy CSS files remain", () => {
+test("main.tsx loads the exact 10 ordered layered CSS files and zero legacy CSS files remain", () => {
   const mainTsx = readFileSync(resolve(root, "main.tsx"), "utf8");
   const imports = [...mainTsx.matchAll(/^import "(\.\/[^"]+\.css)";$/gm)].map((m) => m[1]);
   assert.deepEqual(imports, [
@@ -25,12 +25,20 @@ test("main.tsx loads the exact 9 ordered layered CSS files and zero legacy CSS f
     "./styles/reader.css",
     "./styles/script-studio.css",
     "./styles/terminal.css",
+    "./styles/code.css",
     "./styles/exchange.css",
     "./styles/dialogs.css",
     "./styles/shell.css",
   ]);
   assert.deepEqual(allCssFiles(root), [
+    "features/monitor/monitor-inspector.css",
+    "features/monitor/monitor-layout.css",
+    "features/monitor/monitor-pricing.css",
     "styles/app.css",
+    "styles/browser-connector.css",
+    "styles/browser-extension.css",
+    "styles/code.css",
+    "styles/computer-view.css",
     "styles/dialogs.css",
     "styles/exchange.css",
     "styles/markdown.css",
@@ -45,10 +53,14 @@ test("main.tsx loads the exact 9 ordered layered CSS files and zero legacy CSS f
 
 test("macOS Studio shell wraps WorkspaceTopbar and .workspace-body inside .workspace-canvas", () => {
   const shellCss = readFileSync(resolve(root, "styles/shell.css"), "utf8");
+  const computerViewCss = readFileSync(resolve(root, "styles/computer-view.css"), "utf8");
   const viewsCss = readFileSync(resolve(root, "styles/views.css"), "utf8");
   const appTsx = readFileSync(resolve(root, "App.tsx"), "utf8");
   const writingTsx = readFileSync(resolve(root, "features/writing/WritingWorkspace.tsx"), "utf8");
-  assert.ok(shellCss.startsWith("@layer components {"));
+  assert.ok(computerViewCss.startsWith("@layer components {"));
+  assert.ok(
+    shellCss.startsWith('@import "./computer-view.css";\n\n@layer components {'),
+  );
   assert.ok(shellCss.includes(".app .workspace > .workspace-canvas"));
   assert.ok(shellCss.includes(".app .workspace-canvas > .workspace-body"));
   assert.ok(appTsx.includes('className="workspace-canvas"'));

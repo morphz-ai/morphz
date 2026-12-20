@@ -25,6 +25,7 @@ import { RuntimeBridge } from "../packages/application/src/runtime.js";
 import { WorkspaceStore } from "../packages/application/src/store.js";
 import { localAccess, type RecordedInput } from "../packages/core/src/model.js";
 import { runtimeBinaryPath } from "./runtime-path.mjs";
+import { profileFixtureObservationResult } from "../tests/profile-actual-transport-fixture.js";
 
 const binary = runtimeBinaryPath();
 assert.ok(existsSync(binary), "先构建 Morphz Runtime。");
@@ -142,13 +143,21 @@ try {
         messages?: unknown[];
         tools?: Array<{ function?: { name?: string } }>;
       };
-      assert.ok(
-        input.tools?.some((item) => item.function?.name === "context_tx"),
-      );
-      assert.ok(
-        input.tools?.some((item) => item.function?.name === "host_morphz"),
-      );
       const index = modelCalls++;
+      const hasTool = (name: string) =>
+        input.tools?.some((item) => item.function?.name === name) ?? false;
+      assert.ok(hasTool("context_tx"));
+      if (index === 0) {
+        assert.ok(
+          hasTool("morph"),
+          "plain-text input starts in Chat posture offering morph",
+        );
+      } else {
+        assert.ok(
+          hasTool("host_morphz"),
+          "Work posture offers host_morphz after morphing",
+        );
+      }
       providerObservations.push(
         JSON.stringify(
           input.messages
@@ -163,7 +172,15 @@ try {
         ).slice(-3_000),
       );
       let tool: { name: string; args: unknown } | null = null;
-      if (index === 0 || index === 3) {
+      if (index === 0) {
+        tool = {
+          name: "morph",
+          args: {
+            to: "work",
+            reason: "进入工作态以维护公开理解帧并调用 host_morphz 发布。",
+          },
+        };
+      } else if (index === 1 || index === 4) {
         const sessionId = await waitFor(async () => {
           const state = workspace.runtimeState() as {
             deliveries: Array<{ inputId: string; sessionId: string }>;
@@ -171,7 +188,7 @@ try {
           return (
             state.deliveries.find(
               (item) =>
-                item.inputId === (index === 0 ? inputId : correctionInputId),
+                item.inputId === (index === 1 ? inputId : correctionInputId),
             )?.sessionId ?? null
           );
         }, "Runtime Session");
@@ -193,33 +210,26 @@ try {
         tool = {
           name: "context_tx",
           args: {
-            transaction: `(context-tx (base-version ${view.state.version}) (reason "publish public understanding") (${index === 0 ? "create" : "revise"} mw-public-${projectId} (public-summary ${JSON.stringify(index === 0 ? expectedBody : correctedBody)})))`,
+            transaction: `(context-tx (base-version ${view.state.version}) (reason "publish public understanding") (${index === 1 ? "create" : "revise"} mw-public-${projectId} (public-summary ${JSON.stringify(index === 1 ? expectedBody : correctedBody)})))`,
           },
         };
-      } else if (index === 1 || index === 4) {
+      } else if (index === 2 || index === 5) {
         assert.match(JSON.stringify(input.messages), /mw-public-project-/);
         tool = {
           name: "host_morphz",
           args: {
             action: "publish-understanding",
-            frameRevision: index === 1 ? 1 : 2,
-            ...(index === 4 ? { revision: 1 } : {}),
+            frameRevision: index === 2 ? 1 : 2,
+            ...(index === 5 ? { revision: 1 } : {}),
             contentSources: [],
           },
         };
-      } else if (index === 2 || index === 5) {
-        const latest = input.messages
-          ?.filter(
-            (message) =>
-              !!message &&
-              typeof message === "object" &&
-              "role" in message &&
-              message.role === "tool",
-          )
-          .at(-1) as { content: string } | undefined;
-        assert.ok(latest, "模型应收到 Host 保存回执");
-        const envelope = JSON.parse(latest.content) as { result: string };
-        assert.equal((JSON.parse(envelope.result) as { ok: boolean }).ok, true);
+      } else if (index === 3 || index === 6) {
+        const receipt = profileFixtureObservationResult(
+          input as { messages: Array<{ role: string; content: unknown }> },
+          "host_morphz",
+        ) as { ok?: boolean } | undefined;
+        assert.equal(receipt?.ok, true, "模型应收到 Host 保存回执");
       } else {
         throw new Error(`模型调用次数超出预期：${index + 1}`);
       }
@@ -376,8 +386,8 @@ try {
   assert.equal(saved.frameId, `mw-public-${projectId}`);
   assert.equal(saved.frameRevision, 1);
   assert.equal(saved.revision, 1);
-  await waitFor(async () => (modelCalls >= 3 ? true : null), "model receipt");
-  assert.equal(modelCalls, 3);
+  await waitFor(async () => (modelCalls >= 4 ? true : null), "model receipt");
+  assert.equal(modelCalls, 4);
   phase = "publish correction without replacing first version";
   await bridge.as(localAccess, () =>
     bridge!.enqueuePlatformInput({
@@ -407,10 +417,10 @@ try {
   );
   assert.equal(firstVersion?.body, expectedBody);
   await waitFor(
-    async () => (modelCalls >= 6 ? true : null),
+    async () => (modelCalls >= 7 ? true : null),
     "corrected model receipt",
   );
-  assert.equal(modelCalls, 6);
+  assert.equal(modelCalls, 7);
   assert.equal(providerFailure, undefined);
   console.log(
     "PASS: real Runtime context_tx committed two frame revisions; Host published immutable Platform versions and returned both receipts.",

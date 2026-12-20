@@ -85,6 +85,8 @@ test("Host keeps original preference normalization/unknown fields and explicit s
       backdropIntensity: 1,
       sendShortcut: "mod-enter",
       developerMode: false,
+      experimentalApps: false,
+      locale: "zh-CN",
       view: "projects",
       projectId: "first-project",
       artifactId: null,

@@ -37,47 +37,76 @@ const provider = createServer(async (request, response) => {
   for await (const chunk of request) chunks.push(chunk);
   const body = JSON.parse(Buffer.concat(chunks).toString());
   calls++;
-  if (calls > 2) {
+  if (calls > 3) {
     await new Promise((resolve) => response.once("close", resolve));
     return;
   }
-  const first = calls === 1;
-  if (first)
+  const hasTool = (name: string) =>
+    body.tools.some((tool: any) => tool.function?.name === name);
+  if (calls === 1) {
     assert.ok(
-      body.tools.some(
-        (tool: any) => tool.function?.name === "objective_create",
-      ),
-      "current Runtime offers Objective creation",
+      hasTool("morph"),
+      "plain-text input starts in Chat posture offering morph",
     );
-  const result = first
-    ? {
-        message: {
-          role: "assistant",
-          content: "",
-          tool_calls: [
-            {
-              id: randomUUID(),
-              type: "function",
-              function: {
-                name: "objective_create",
-                arguments: JSON.stringify({
-                  stated_objective:
-                    "TEST 隔离目标控制：跨求值保留，用于核验暂停、恢复与删除。不执行外部命令。",
-                  reason:
-                    "隔离控制验收需要让同一目标在多个求值及等待之间保留。",
-                  source_refs: [],
-                }),
+  }
+  if (calls === 2) {
+    assert.ok(
+      hasTool("objective_create"),
+      "current Runtime offers Objective creation after morphing to Work posture",
+    );
+  }
+  const result =
+    calls === 1
+      ? {
+          message: {
+            role: "assistant",
+            content: "",
+            tool_calls: [
+              {
+                id: randomUUID(),
+                type: "function",
+                function: {
+                  name: "morph",
+                  arguments: JSON.stringify({
+                    to: "work",
+                    reason:
+                      "进入工作态以创建跨求值保留的隔离目标并核验暂停、恢复与删除控制。",
+                  }),
+                },
               },
+            ],
+          },
+          finishReason: "tool_calls",
+        }
+      : calls === 2
+        ? {
+            message: {
+              role: "assistant",
+              content: "",
+              tool_calls: [
+                {
+                  id: randomUUID(),
+                  type: "function",
+                  function: {
+                    name: "objective_create",
+                    arguments: JSON.stringify({
+                      stated_objective:
+                        "TEST 隔离目标控制：跨求值保留，用于核验暂停、恢复与删除。不执行外部命令。",
+                      reason:
+                        "隔离控制验收需要让同一目标在多个求值及等待之间保留。",
+                      source_refs: [],
+                    }),
+                  },
+                },
+              ],
             },
-          ],
-        },
-        finishReason: "tool_calls",
-      }
-    : runtimeFixtureFinalReply(body, {
-        content: "TEST 已创建隔离目标。",
-        title: "创建隔离控制验收目标",
-        result: "TEST 目标已创建，未执行外部命令。",
-      });
+            finishReason: "tool_calls",
+          }
+        : runtimeFixtureFinalReply(body, {
+            content: "TEST 已创建隔离目标。",
+            title: "创建隔离控制验收目标",
+            result: "TEST 目标已创建，未执行外部命令。",
+          });
   if (body.stream) {
     response.writeHead(200, { "Content-Type": "text/event-stream" });
     response.end(
