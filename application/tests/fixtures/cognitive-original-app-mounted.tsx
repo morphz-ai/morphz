@@ -240,6 +240,8 @@ const bridge = {
         return ok(entry(p.contentId));
       case "cognitive-apps.read-object":
         return new Promise((resolve) => pending.push({ request, resolve }));
+      case "collaborators.list":
+        return ok([]);
       default:
         unknown.push(request.method);
         return denied("Unexpected fixture method " + request.method, 502);

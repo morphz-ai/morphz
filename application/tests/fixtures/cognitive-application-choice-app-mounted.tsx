@@ -407,7 +407,13 @@ const bridge: Bridge = {
       case "models":
         return ok({
           current: "fixture-model",
-          options: [{ id: "fixture-model", label: "Fixture" }],
+          options: [
+            {
+              id: "fixture-model",
+              label: "Fixture",
+              supported_reasoning_efforts: ["low", "medium", "high", "max"],
+            },
+          ],
         });
       case "session-permissions.read":
         return ok({
@@ -441,6 +447,8 @@ const bridge: Bridge = {
           kind: "note",
           content: { format: "text", text: "原作者 V1 正文" },
         });
+      case "collaborators.list":
+        return ok([]);
       default:
         unknown.push(request.method);
         return denied("Unexpected fixture RPC " + request.method);
