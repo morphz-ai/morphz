@@ -10,6 +10,7 @@ enum Scenario {
     NearLimit,
     Critical,
     FirstCritical,
+    LateCritical,
     Compact,
     Underestimate,
     Late,
@@ -58,6 +59,7 @@ impl Client for PressureClient {
             (2, _, false) => 212_000,
             (2, Scenario::NearLimit, _) => 226_000,
             (2, Scenario::Critical, _) => 229_376,
+            (2, Scenario::LateCritical, _) if compact => 229_376,
             (2, Scenario::Late, _) if compact || text.contains("(level warning)") => 226_000,
             (2, _, _) => 213_000,
             _ => 180_000,
@@ -226,6 +228,19 @@ async fn delta_pressure_falls_back_at_the_reserve_and_records_the_rejected_candi
     let (_, views) = run_pressure_case(Scenario::Critical).await;
     assert_eq!(views.len(), 3);
     assert_eq!(views[2]["new_seed"], true, "{views:?}");
+    assert_eq!(views[2]["delta_reason"], "budget");
+    assert_eq!(views[2]["initial_budget"], "critical");
+    assert_eq!(views[2]["initial_candidate_tokens"], 229_376);
+}
+
+#[tokio::test]
+async fn delta_pressure_never_admits_a_critical_final_body_or_persists_an_unverified_seed() {
+    let (_, views) = run_pressure_case(Scenario::LateCritical).await;
+    assert_eq!(views.len(), 3);
+    assert_eq!(views[2]["delta"], false, "{views:?}");
+    assert_eq!(views[2]["new_seed"], false);
+    assert_eq!(views[2]["encoded"], views[2]["full"]);
+    assert_eq!(views[2]["encoded"], 212_000);
     assert_eq!(views[2]["delta_reason"], "late_budget");
     assert_eq!(views[2]["final_budget"], "critical");
     assert_eq!(views[2]["final_candidate_tokens"], 229_376);

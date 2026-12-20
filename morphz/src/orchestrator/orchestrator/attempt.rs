@@ -2443,14 +2443,33 @@ impl Orchestrator {
                 // with its canonical fallback. Always recheck the final body,
                 // even if receipt validation prevents the compact encoding.
                 let pressure = &context.pressure;
-                let provisional = count.clone()
+                let critical = pressure.hard_limit.saturating_sub(pressure.maintenance_reserve);
+                let mut provisional = count.clone()
                     .filter(|_| pass == 0 && append_execution && established
                         && candidate_messages.len() == 2
                         && structured.prompt_cache_seed_event_id.is_some()
                         && structured.prompt_cache_seed_event_sequence.is_some()
-                        && baseline.is_some_and(|f| f.tokens < pressure.hard_limit.saturating_sub(pressure.maintenance_reserve)))
+                        && baseline.is_some_and(|f| f.tokens < critical))
                     .and_then(|m| comparable_delta_measurement(baseline, m))
                     .filter(|m| m.tokens >= pressure.soft_limit);
+                // If even the compact preview cannot fit, take the ordinary
+                // new-seed path now. A late Full fallback cannot persist an
+                // unverified seed and would pin the next turn to the old one.
+                if provisional.as_ref().is_some_and(|m| m.tokens >= critical) {
+                    provisional = if let Some(preview) = append_execution_message(
+                        &candidate_messages[1], &structured.structured_deltas, active_posture,
+                    ) {
+                        let original = std::mem::replace(&mut candidate_messages[1], preview);
+                        let compact = self.count_encoding_tokens(
+                            &context, &candidate_messages, &tools, &initial_request_policy.model_alias,
+                        ).await;
+                        candidate_messages[1] = original;
+                        compact.and_then(|m| comparable_delta_measurement(baseline, m))
+                            .filter(|m| m.tokens < critical)
+                    } else {
+                        None
+                    };
+                }
                 require_bound_budget = provisional.is_some();
                 if pass == 0 && split_state && !require_bound_budget {
                     if let Some(measured) = self.delta_maintenance_measurement(
