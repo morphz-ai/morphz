@@ -154,7 +154,7 @@ export async function openDocumentSdkFixture() {
       "tsconfig.build.json",
       "README.md",
       "LICENSE",
-      ...["index", "protocol", "domain-wire", "browser", "browser-wire"].map(
+      ...["index", "protocol", "domain-wire", "browser", "browser-wire", "tokens"].map(
         (name) => `src/${name}.ts`,
       ),
     ])
