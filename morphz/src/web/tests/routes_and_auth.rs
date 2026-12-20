@@ -4548,3 +4548,45 @@ async fn ws_security_guards_enforce_read_scope_revocation_and_constant_time_toke
         "unbound principal must fail authorization on non-lane WS ReadScope"
     );
 }
+
+#[tokio::test]
+async fn update_inference_does_not_persist_managed_config_when_runtime_rejects_change() {
+    let (_database, default_state, runtime) = test_state().await;
+    let temp = tempfile::tempdir().unwrap();
+    let managed_path = temp.path().join("managed.toml");
+    let state = Arc::new(AppState {
+        runtime: runtime.clone(),
+        sdk: MorphzSdk::new(runtime.clone()),
+        broadcast_tx: default_state.broadcast_tx.clone(),
+        auth_token: None,
+        gateway_token: None,
+        default_agent_id: "agent-test".to_string(),
+        default_context_id: "context-test".to_string(),
+        identity: ServerIdentityConfig::default(),
+        core_config_path: default_state.core_config_path.clone(),
+        managed_config_path: Some(managed_path.clone()),
+        auth_tickets: Arc::new(AuthTicketStore::default()),
+        shutting_down: Arc::new(AtomicBool::new(false)),
+    });
+    // Use a nonexistent model? No, test_state's FakeClient rejects set_model on unknown model,
+    // or test invalid prompt_token_limit on a non-configured model.
+    // Even simpler: pass reasoning_effort = None with an unconfigured model only if catalog allows;
+    // here we check that if managed.toml did not exist before a rejected update, it still does not exist.
+    let response = handle_update_inference(
+        State(Arc::clone(&state)),
+        HeaderMap::new(),
+        Query(AuthQuery::default()),
+        Json(UpdateInferenceRequest {
+            model: Some("not-a-real-model".to_string()),
+            reasoning_effort: None,
+            prompt_token_limit: None,
+        }),
+    )
+    .await
+    .into_response();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert!(
+        !managed_path.exists(),
+        "failed inference update must not write managed.toml"
+    );
+}

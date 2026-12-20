@@ -1466,15 +1466,8 @@ pub(super) async fn handle_update_inference(
             "cannot determine Morphz managed configuration path; reasoning settings were not changed",
         );
     };
-    if let Err(error) = save_managed_inference_at(
-        managed_config_path,
-        state.runtime.config().llm.provider.as_deref(),
-        model,
-        effort,
-        prompt_token_limit,
-    ) {
-        return error_response(StatusCode::INTERNAL_SERVER_ERROR, error);
-    }
+    let previous_effort = state.runtime.reasoning_effort();
+    let previous_limit = state.runtime.model_context_capacity().prompt_token_limit;
     if model != current_model {
         if let Err(error) = state.runtime.set_model(model).await {
             return error_response(StatusCode::BAD_REQUEST, error.to_string());
@@ -1486,11 +1479,42 @@ pub(super) async fn handle_update_inference(
             .set_model_prompt_token_limit(model, limit)
             .await
         {
+            if model != current_model {
+                let _ = state.runtime.set_model(&current_model).await;
+            }
             return error_response(StatusCode::BAD_REQUEST, error.to_string());
         }
     }
     if let Err(error) = state.runtime.set_reasoning_effort(effort).await {
+        if prompt_token_limit.is_some() {
+            let _ = state
+                .runtime
+                .set_model_prompt_token_limit(model, previous_limit)
+                .await;
+        }
+        if model != current_model {
+            let _ = state.runtime.set_model(&current_model).await;
+        }
         return error_response(StatusCode::NOT_IMPLEMENTED, error.to_string());
+    }
+    if let Err(error) = save_managed_inference_at(
+        managed_config_path,
+        state.runtime.config().llm.provider.as_deref(),
+        model,
+        effort,
+        prompt_token_limit,
+    ) {
+        let _ = state.runtime.set_reasoning_effort(previous_effort).await;
+        if prompt_token_limit.is_some() {
+            let _ = state
+                .runtime
+                .set_model_prompt_token_limit(model, previous_limit)
+                .await;
+        }
+        if model != current_model {
+            let _ = state.runtime.set_model(&current_model).await;
+        }
+        return error_response(StatusCode::INTERNAL_SERVER_ERROR, error);
     }
     Json(json!({
         "model": state.runtime.model(),
