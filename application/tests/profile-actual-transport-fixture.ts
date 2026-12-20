@@ -222,8 +222,18 @@ export function profileFixtureObservationResult(
     visit(section);
     if (observations.length) break;
   }
+  const observationOrder = (node: any) => {
+    const seq = Number(fixtureValue(node, "seq"));
+    if (Number.isFinite(seq)) return seq;
+    const ref = fixtureValue(node, "ref");
+    if (typeof ref === "string") {
+      const m = /^@e(\d+)$/.exec(ref);
+      if (m) return Number(m[1]);
+    }
+    return 0;
+  };
   const latest = observations.sort(
-    (a, b) => Number(fixtureValue(b, "seq")) - Number(fixtureValue(a, "seq")),
+    (a, b) => observationOrder(b) - observationOrder(a),
   )[0];
   const text = fixtureValue(fixtureChild(latest, "content"), "text");
   if (format === "text") return text;
