@@ -2,7 +2,13 @@ import { packCognitiveAuthor } from "./fixtures/cognitive-app-packed-author.js";
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -46,6 +52,7 @@ import {
   parseObjectReadResponse,
 } from "../packages/cognitive-app-sdk/src/domain-wire.js";
 import {
+  parseAnyCognitiveAppDefinition,
   parseCognitiveAppDefinition,
   parseWireJson,
 } from "../packages/cognitive-app-sdk/src/protocol.js";
@@ -102,7 +109,20 @@ async function stopAuthor(child: ChildProcess) {
     clearTimeout(timer);
   }
 }
-async function startAuthor(root: string, db: string, config: string) {
+async function startAuthor(
+  root: string,
+  db: string,
+  config: string,
+  expectedDefinition: {
+    appId: string;
+    version: string;
+    definitionHash: string;
+  } = {
+    appId: definition.id,
+    version: definition.version,
+    definitionHash,
+  },
+) {
   const child = spawn(
     process.execPath,
     [join(root, "service.mjs"), "--db", db, "--config", config, "--port", "0"],
@@ -136,11 +156,7 @@ async function startAuthor(root: string, db: string, config: string) {
           );
           assert.equal(typeof object.serviceId, "string");
           assert.equal(typeof object.dataAuthorityId, "string");
-          assert.deepEqual(object.definition, {
-            appId: definition.id,
-            version: definition.version,
-            definitionHash,
-          });
+          assert.deepEqual(object.definition, expectedDefinition);
           clearTimeout(timer);
           resolve(
             object as {
@@ -266,6 +282,7 @@ async function fixture(backend: "sqlite" | "postgres") {
     { mode: 0o600 },
   );
   const author = await startAuthor(authorRoot, authorDb, config);
+  const extraAuthors: ChildProcess[] = [];
   const control = {
     paths: [] as string[],
     dropNextInvoke: false,
@@ -607,6 +624,99 @@ async function fixture(backend: "sqlite" | "postgres") {
       });
       return route;
     },
+    async installAutonomousTarget() {
+      const autoRoot = join(directory, "autonomous-author");
+      const autoDb = join(directory, "autonomous-author.sqlite");
+      cpSync(authorRoot, autoRoot, { recursive: true });
+      const rawDef = JSON.parse(
+        readFileSync(join(autoRoot, "definition.json"), "utf8"),
+      ) as { operations: Array<Record<string, unknown>>; [key: string]: unknown };
+      const autoDefinition = parseAnyCognitiveAppDefinition({
+        ...rawDef,
+        format: "morphz-cognitive-app/v1.1",
+        id: "example.notes.autonomous",
+        trustTier: "connected",
+        capabilities: [],
+        operations: rawDef.operations.map((op) =>
+          op.id === "notes.create"
+            ? { ...op, authority: "autonomous-allowed" }
+            : op,
+        ),
+      });
+      writeFileSync(
+        join(autoRoot, "definition.json"),
+        JSON.stringify(autoDefinition),
+      );
+      writeFileSync(
+        join(autoRoot, "service.mjs"),
+        readFileSync(join(autoRoot, "service.mjs"), "utf8").replaceAll(
+          "parseCognitiveAppDefinition",
+          "parseAnyCognitiveAppDefinition",
+        ),
+      );
+      const autoAuthor = await startAuthor(autoRoot, autoDb, config, {
+        appId: autoDefinition.id,
+        version: autoDefinition.version,
+        definitionHash: createHash("sha256")
+          .update(canonicalJsonBytes(autoDefinition))
+          .digest("hex"),
+      });
+      extraAuthors.push(autoAuthor.child);
+      const currentBindings = JSON.parse(readFileSync(bindingsFile, "utf8")) as {
+        bindings: Array<Record<string, unknown>>;
+        [key: string]: unknown;
+      };
+      writeFileSync(
+        bindingsFile,
+        JSON.stringify({
+          ...currentBindings,
+          bindings: [
+            ...currentBindings.bindings,
+            {
+              tenantId: f.transport.identity(),
+              principalId: localAccess.principalId,
+              appId: autoDefinition.id,
+              serviceId: autoAuthor.ready.serviceId,
+              dataAuthorityId: autoAuthor.ready.dataAuthorityId,
+              baseUrl: `http://127.0.0.1:${autoAuthor.ready.port}`,
+              credentialEnv: "MORPHZ_APP_COGNITIVE_CREDENTIAL_AGENT_FIXTURE",
+              current: true,
+              approvedLoopback: {
+                host: "127.0.0.1",
+                port: autoAuthor.ready.port,
+              },
+            },
+          ],
+        }),
+        { mode: 0o600 },
+      );
+      await f.withHuman((actor) =>
+        service.install(actor, { definition: autoDefinition }),
+      );
+      await f.withHuman((actor) =>
+        service.grant(actor, {
+          appId: autoDefinition.id,
+          version: autoDefinition.version,
+          expectedRevision: 0,
+          state: "active",
+        }),
+      );
+      const autoConnection = await f.withHuman((actor) =>
+        service.connect(actor, {
+          appId: autoDefinition.id,
+          version: autoDefinition.version,
+          connectionId: "agent-autonomous-notes-connection",
+          expectedRevision: 0,
+          serviceId: autoAuthor.ready.serviceId,
+          dataAuthorityId: autoAuthor.ready.dataAuthorityId,
+        }),
+      );
+      return {
+        appId: autoDefinition.id,
+        version: autoDefinition.version,
+        connectionId: autoConnection.connectionId,
+      };
+    },
     async prepareFixedGeneration() {
       const studio = f.domains.content.studio!,
         productionId = "cognitive-fixed-production",
@@ -698,6 +808,7 @@ async function fixture(backend: "sqlite" | "postgres") {
       await f.domains.unbindRuntime(binding.authority);
       await new Promise<void>((resolve) => proxy.close(() => resolve()));
       await stopAuthor(author.child);
+      for (const extra of extraAuthors) await stopAuthor(extra);
       await f.close();
       rmSync(directory, { recursive: true, force: true });
       if (admin) {
@@ -1477,10 +1588,45 @@ for (const backend of ["sqlite", "postgres"] as const) {
               /固定剧本生成/,
             );
             const route = await f.taskRoute();
-            const task = f.envelope(
+            // Negative security guard: undeclared write (`notes.create` on v1
+            // `example.notes`) defaults to foreground-delegable and must be
+            // denied under background task-run.
+            const deniedTask = f.envelope(
               {
                 action: "invoke",
                 ...f.target,
+                mode: "command",
+                operationId: "notes.create",
+                parameters: {
+                  title: "Denied default write",
+                  markdown: "Must be rejected under task-run",
+                },
+                resources: [],
+              },
+              route,
+            );
+            const deniedResult = parseWireJson(await f.tools.call(deniedTask));
+            assert.ok(
+              deniedResult &&
+                typeof deniedResult === "object" &&
+                !Array.isArray(deniedResult),
+            );
+            assert.equal(
+              (deniedResult as Record<string, unknown>).ok,
+              false,
+              JSON.stringify(deniedResult),
+            );
+            assert.equal(
+              (deniedResult as Record<string, unknown>).code,
+              "forbidden",
+            );
+            // Positive task-run path uses a test-only v1.1 operation explicitly
+            // declared with authority="autonomous-allowed".
+            const autonomousTarget = await f.installAutonomousTarget();
+            const task = f.envelope(
+              {
+                action: "invoke",
+                ...autonomousTarget,
                 mode: "command",
                 operationId: "notes.create",
                 parameters: {
