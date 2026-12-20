@@ -2372,6 +2372,13 @@ export class ChannelRouter {
             const cachedMeta = approval.inputId
               ? this.inputReplyMeta.get(approval.inputId)
               : undefined;
+            const effectiveApproval = await this.options.ownerApproval?.(
+              ownerAccess.principalId,
+            ).catch(() => undefined);
+            const promptText =
+              effectiveApproval === "full_access"
+                ? "Morphz 需要你在客户端确认一项操作授权后继续。"
+                : "Morphz 需要你在客户端确认一项操作授权后继续。当前对话未开启完全访问，确认后任务会自动继续。";
             await this.options.supervisor
               .deliverOutbound({
                 delivery_id: `appr_${randomUUID().slice(0, 12)}`,
@@ -2380,7 +2387,7 @@ export class ChannelRouter {
                 peer_id: liveAccount.ownerPeerId,
                 chat_kind: "dm",
                 mode: "proactive_text",
-                text: "Morphz 需要你在客户端确认一项操作授权后继续。",
+                text: promptText,
                 ...(liveAccount.channel === "wechat"
                   ? { keep_reply_context: true }
                   : {}),

@@ -6295,10 +6295,17 @@ export class ApplicationSession {
   }
   readComposerPreferences() {
     this.active();
-    return sharedComposerPreferencesSchema.parse(
-      this.store.serviceState(`composer-preferences:${this.access.principalId}`)
-        ?? defaultSharedComposerPreferences,
+    const stored = this.store.serviceState(
+      `composer-preferences:${this.access.principalId}`,
     );
+    if (stored != null) return sharedComposerPreferencesSchema.parse(stored);
+    return sharedComposerPreferencesSchema.parse({
+      ...defaultSharedComposerPreferences,
+      sync: {
+        ...defaultSharedComposerPreferences.sync,
+        approval: this.canChooseRequestApproval(),
+      },
+    });
   }
   updateComposerPreferences(raw: unknown) {
     const request = composerPreferencesPatchSchema.parse(raw);

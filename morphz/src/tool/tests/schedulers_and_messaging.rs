@@ -836,6 +836,196 @@ async fn send_message_routes_to_another_session_without_ending_current_evaluatio
 }
 
 #[tokio::test]
+async fn send_message_enforces_principal_boundaries_and_allows_collaborator_to_owner_reports() {
+    let database = TempSqliteDb::new().unwrap();
+    let store = Arc::new(
+        SqliteStore::new(database.path().to_string_lossy().as_ref())
+            .await
+            .unwrap(),
+    );
+    store
+        .ensure_agent(NewAgent {
+            id: "agent-p".to_string(),
+            title: "Agent P".to_string(),
+            root_context_id: "ctx-p".to_string(),
+        })
+        .await
+        .unwrap();
+    store
+        .ensure_context(NewCognitiveContext {
+            id: "ctx-p".to_string(),
+            agent_id: "agent-p".to_string(),
+            title: "ctx-p".to_string(),
+        })
+        .await
+        .unwrap();
+    let service_same_ns = "morphz:service:0123456789abcdef";
+    let service_other_ns = "morphz:service:fedcba9876543210";
+    let owner = "morphz:owner:0123456789abcdef";
+    let collab_a = "morphz:collab:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let collab_b = "morphz:collab:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    let shared_a = "morphz:shared:cccccccccccccccccccccccccccccccc";
+    let shared_b = "morphz:shared:dddddddddddddddddddddddddddddddd";
+    let member_a = "morphz:member:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+    let member_b = "morphz:member:ffffffffffffffffffffffffffffffff";
+    for pid in [
+        owner,
+        service_same_ns,
+        service_other_ns,
+        collab_a,
+        collab_b,
+        shared_a,
+        shared_b,
+        member_a,
+        member_b,
+    ] {
+        store
+            .ensure_principal(NewPrincipal {
+                id: pid.to_string(),
+                provider_id: "test".to_string(),
+                assurance: "verified".to_string(),
+                display_name: None,
+            })
+            .await
+            .unwrap();
+    }
+    for (sid, pid) in [
+        ("sess-owner-desk", owner),
+        ("sess-owner-wechat", owner),
+        ("sess-collab-a", collab_a),
+        ("sess-collab-b", collab_b),
+        ("sess-shared-a", shared_a),
+        ("sess-shared-b", shared_b),
+        ("sess-member-a", member_a),
+        ("sess-member-b", member_b),
+    ] {
+        store
+            .create_session_for_principal(
+                NewSession {
+                    id: sid.to_string(),
+                    agent_id: "agent-p".to_string(),
+                    context_id: "ctx-p".to_string(),
+                    parent_session_id: None,
+                    title: sid.to_string(),
+                    mount_kind: SessionMountKind::ExistingContext,
+                },
+                pid,
+            )
+            .await
+            .unwrap();
+    }
+
+    let bus = Arc::new(InMemoryEventBus::new());
+    let (sender, mut receiver) = tokio::sync::mpsc::channel(8);
+    bus.subscribe(
+        "chat/outbound_message".to_string(),
+        Arc::new(move |event| {
+            let sender = sender.clone();
+            Box::pin(async move { sender.send(event).await.map_err(|error| error.into()) })
+        }),
+    );
+    let tool = SendMessageTool::new(
+        Arc::clone(&bus),
+        Arc::clone(&store) as Arc<dyn SessionStore>,
+    );
+    let run = |source: &str, target: &str, principal: &str, attempt: &str, content: &str| {
+        let args = serde_json::json!({ "session_id": target, "content": content }).to_string();
+        let source = source.to_string();
+        let principal = principal.to_string();
+        let attempt = attempt.to_string();
+        let tool = &tool;
+        async move {
+            CURRENT_SESSION_ID
+                .scope(
+                    source,
+                    CURRENT_CONTEXT_ID.scope(
+                        "ctx-p".to_string(),
+                        CURRENT_ATTEMPT_ID.scope(
+                            attempt,
+                            CURRENT_PRINCIPAL_ID.scope(
+                                Some(principal),
+                                CURRENT_CAUSAL_ROUTE.scope(None, tool.execute(&args)),
+                            ),
+                        ),
+                    ),
+                )
+                .await
+        }
+    };
+
+    // Allowed: same owner across sessions
+    assert!(run("sess-owner-desk", "sess-owner-wechat", owner, "att-1", "hi wechat")
+        .await
+        .is_ok());
+    let ev_owner = receiver.recv().await.unwrap();
+    assert_eq!(ev_owner.payload["session_id"], "sess-owner-wechat");
+
+    // Allowed: collaborator reporting passively to owner twice in one attempt; distinct timeline entry_id
+    assert!(run("sess-collab-a", "sess-owner-wechat", collab_a, "att-c1", "report 1")
+        .await
+        .is_ok());
+    assert!(run("sess-collab-a", "sess-owner-wechat", collab_a, "att-c1", "report 2")
+        .await
+        .is_ok());
+    let ev_c1 = receiver.recv().await.unwrap();
+    let ev_c2 = receiver.recv().await.unwrap();
+    let m1 = crate::memory::session_timeline::classify(&ev_c1, 1).expect("timeline entry 1");
+    let m2 = crate::memory::session_timeline::classify(&ev_c2, 2).expect("timeline entry 2");
+    assert_ne!(m1.entry_id, m2.entry_id);
+    assert_eq!(m1.entry_id, ev_c1.id);
+    assert_eq!(m2.entry_id, ev_c2.id);
+
+    // Allowed: matching-namespace service delivering passive report to owner
+    assert!(run(
+        "sess-owner-desk",
+        "sess-owner-wechat",
+        service_same_ns,
+        "att-s1",
+        "service report"
+    )
+    .await
+    .is_ok());
+    let ev_srv = receiver.recv().await.unwrap();
+    assert_eq!(ev_srv.payload["session_id"], "sess-owner-wechat");
+    assert_eq!(ev_srv.payload["principal_id"], service_same_ns);
+
+    // Denied: cross-namespace service to owner, and same-namespace service to shared session
+    for (srv, target) in [
+        (service_other_ns, "sess-owner-wechat"),
+        (service_same_ns, "sess-shared-a"),
+    ] {
+        let err = run("sess-owner-desk", target, srv, "att-deny", "nope")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("may not deliver a message"), "unexpected err: {err}");
+    }
+
+    // Denied: collaborator to shared/other collaborator/team member
+    for target in ["sess-shared-a", "sess-collab-b", "sess-member-a"] {
+        let err = run("sess-collab-a", target, collab_a, "att-deny", "nope")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("may not deliver a message"), "unexpected err: {err}");
+    }
+    // Denied: shared member to owner or another shared member
+    for target in ["sess-owner-wechat", "sess-shared-b"] {
+        let err = run("sess-shared-a", target, shared_a, "att-deny", "nope")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("may not deliver a message"), "unexpected err: {err}");
+    }
+    // Denied: team member A to team member B
+    let err = run("sess-member-a", "sess-member-b", member_a, "att-deny", "nope")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("may not deliver a message"), "unexpected err: {err}");
+}
+
+#[tokio::test]
 async fn session_signal_commits_one_target_dialogue_turn_and_is_idempotent() {
     let database = TempSqliteDb::new().unwrap();
     let store = Arc::new(

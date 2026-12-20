@@ -147,13 +147,20 @@ pub(crate) fn classify(event: &Event, sequence: i64) -> Option<TimelineMutation>
             root?,
             event.timestamp,
         ),
-        "chat/reply" | "chat/outbound_message" if has_text => (
+        "chat/reply" if has_text => (
             MutationKind::Final,
             "reply",
             attempt_id
                 .map(|attempt| format!("publication:{attempt}"))
                 .unwrap_or_else(|| event.id.clone()),
             root?,
+            event.timestamp,
+        ),
+        "chat/outbound_message" if has_text => (
+            MutationKind::Final,
+            "reply",
+            event.id.clone(),
+            root.unwrap_or(event.id.as_str()),
             event.timestamp,
         ),
         "chat/runtime_error" | "session/io_state" | "runtime/response_protocol_fused"

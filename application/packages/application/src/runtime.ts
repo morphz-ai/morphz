@@ -2659,6 +2659,19 @@ export class RuntimeBridge {
       evaluationOnly: boolean;
       textPath?: string[];
     };
+    const baselineOutboundIds = new Set(
+      baseline
+        .filter((message) => !message.inputId && message.id.startsWith("outbound_"))
+        .map((message) => message.id),
+    );
+    const crossSessionOutbounds = new Set<string>();
+    const rememberCrossSessionOutbound = (eventId: string) => {
+      crossSessionOutbounds.delete(eventId);
+      crossSessionOutbounds.add(eventId);
+      while (crossSessionOutbounds.size > 256) {
+        crossSessionOutbounds.delete(crossSessionOutbounds.values().next().value!);
+      }
+    };
     const roots = new Map<string, Promise<RootRoute | null>>();
     // Baseline and live feed each retain at most 100 messages. Root provenance
     // is a disposable lookup cache, not another growing Session history.
@@ -2808,16 +2821,36 @@ export class RuntimeBridge {
           if (closed) return;
           const candidates = await Promise.all(
             [...baseline, ...value.messages].map(async (raw) => {
+              if (
+                !scope.discussionId &&
+                (baselineOutboundIds.has(raw.id) || crossSessionOutbounds.has(raw.id))
+              ) {
+                return { raw, route: null as RootRoute | null, crossSession: true as const };
+              }
               if (!raw.rootId) return null;
               const route = await rootRoute(raw.rootId);
-              return route ? { raw, route } : null;
+              return route ? { raw, route, crossSession: false as const } : null;
             }),
           );
           if (!canCacheAuth || needsGrantRefresh) await authorize();
           if (closed) return;
-          const visible = candidates.flatMap((candidate) => {
+          const visible = candidates.flatMap(
+            (candidate): ConversationStream["messages"] => {
             if (!candidate) return [];
             const { raw, route } = candidate;
+            if (candidate.crossSession) {
+              return [
+                {
+                  ...raw,
+                  projectId: scope.projectId,
+                  conversationId: scope.conversationId,
+                  artifactId: null,
+                  inputId: null,
+                  rootId: raw.rootId ?? null,
+                },
+              ];
+            }
+            if (!route) return [];
             const source = route.source;
             if (
               (route.evaluationOnly && raw.kind !== "evaluation") ||
@@ -2960,11 +2993,15 @@ export class RuntimeBridge {
       request: (path) =>
         this.request(path, "GET", undefined, access, undefined),
       onEvent: (id, raw) => {
+        if (id !== sessionId) return;
         if (
-          id !== sessionId ||
-          !["chat/user_message", "chat/steering"].includes(raw.topic)
-        )
+          !scope.discussionId &&
+          this.isAuthorizedCrossSessionOutbound(raw, sessionId, access)
+        ) {
+          rememberCrossSessionOutbound(raw.id);
           return;
+        }
+        if (!["chat/user_message", "chat/steering"].includes(raw.topic)) return;
         const event = { ...raw, sequence: raw.sequence ?? 0 };
         const route = parseRoot(event);
         cacheRoot(event.id, Promise.resolve(route));
@@ -9339,10 +9376,33 @@ export class RuntimeBridge {
     return { inputId, root, source, body: source.body };
   }
 
+  private isAuthorizedCrossSessionOutbound(
+    event: Pick<RuntimeEvent, "topic" | "payload">,
+    sessionId: string,
+    access: AccessContext,
+  ): boolean {
+    if (event.topic !== "chat/outbound_message") return false;
+    if (payloadString(event, "session_id") !== sessionId) return false;
+    const sourceSessionId = payloadString(event, "source_session_id");
+    if (!sourceSessionId || sourceSessionId === sessionId) return false;
+    const senderPrincipal = payloadString(event, "principal_id");
+    if (!this.usesTrustedGateway || !senderPrincipal) return true;
+    if (this.runtimePrincipalMatches(access.principalId, senderPrincipal))
+      return true;
+    if (
+      !this.isTeamWorkspace &&
+      access.principalId === localAccess.principalId &&
+      (senderPrincipal.startsWith("morphz:collab:") ||
+        senderPrincipal === this.principalId(MORPHZ_SERVICE_PRINCIPAL))
+    )
+      return true;
+    return false;
+  }
+
   private platformTimelineEntry(
     item: SessionTimelineItem,
     sessionId: string,
-    scope: { projectId: string; conversationId: string },
+    scope: { projectId: string; conversationId: string; discussionId?: string },
     access: AccessContext,
     grant: PlatformReadGrant,
   ): HistoryEntry | null {
@@ -9360,7 +9420,33 @@ export class RuntimeBridge {
       access,
       grant,
     );
-    if (!origin) return null;
+    if (!origin) {
+      if (
+        !scope.discussionId &&
+        item.event.topic === "chat/outbound_message" &&
+        this.isAuthorizedCrossSessionOutbound(item.event, sessionId, access)
+      ) {
+        const text = payloadString(item.event, "text");
+        if (!text?.trim()) return null;
+        return {
+          kind: "message",
+          id: item.event.id,
+          createdAt: item.visible_at,
+          value: {
+            id: item.event.id,
+            projectId: scope.projectId,
+            conversationId: scope.conversationId,
+            artifactId: null,
+            inputId: null,
+            rootId: item.root_turn_id,
+            kind: "reply",
+            text,
+            createdAt: item.visible_at,
+          },
+        };
+      }
+      return null;
+    }
     const { inputId, root, source } = origin;
     if (item.display_kind === "input") {
       const input: PlatformConversationHistory["inputs"][number] = {

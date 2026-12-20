@@ -348,7 +348,10 @@ export class LiveConversationProjection {
         : {}),
       // A recoverable protocol rejection is diagnostic, not the attempt's
       // final publication. It must not replace already-public streamed words.
+      // Cross-session outbound messages share the sender's attempt_id, so they
+      // must keep their unique Event id instead of colliding on publicationKey.
       ...(e.topic !== "runtime/response_protocol_error" &&
+      e.topic !== "chat/outbound_message" &&
       typeof (e.payload.publication_key ?? e.payload.attempt_id) === "string"
         ? {
             publicationKey: (e.payload.publication_key ??

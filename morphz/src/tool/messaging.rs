@@ -31,7 +31,7 @@ impl Tool for SendMessageTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: self.name().to_string(),
-            description: "Send a passive message to another Session of the same Agent (does not end current Evaluation or wake target; never target active Session).".to_string(),
+            description: "Send a passive user-visible message or status report to another authorized Session of the same Agent (same Principal, or Collaborator reporting to Owner; does not end current Evaluation or wake target; never target active Session).".to_string(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
@@ -91,6 +91,45 @@ impl Tool for SendMessageTool {
         if target.status == SessionStatus::Archived {
             return Err("Target Session is archived and cannot receive new messages".into());
         }
+        let initiating_principal_id = CURRENT_PRINCIPAL_ID.try_with(Clone::clone).ok().flatten();
+        if let Some(sender_principal) = initiating_principal_id.as_deref() {
+            let same_principal = self
+                .sessions
+                .verify_session_principal(&target.id, sender_principal)
+                .await?;
+            let allowed = if same_principal {
+                true
+            } else if sender_principal.starts_with("morphz:collab:") {
+                let target_principals = self.sessions.list_session_principals(&target.id).await?;
+                !target_principals.is_empty()
+                    && target_principals.iter().all(|p| {
+                        p.principal_id.starts_with("morphz:owner:")
+                            || matches!(
+                                p.principal_id.as_str(),
+                                "host-local-operator" | "principal-default"
+                            )
+                    })
+            } else if let Some(service_ns) = sender_principal.strip_prefix("morphz:service:") {
+                let owner_principal = format!("morphz:owner:{service_ns}");
+                let target_principals = self.sessions.list_session_principals(&target.id).await?;
+                !target_principals.is_empty()
+                    && target_principals.iter().all(|p| {
+                        p.principal_id == owner_principal
+                            || matches!(
+                                p.principal_id.as_str(),
+                                "host-local-operator" | "principal-default"
+                            )
+                    })
+            } else {
+                false
+            };
+            if !allowed {
+                return Err(format!(
+                    "Principal '{sender_principal}' may not deliver a message to target Session '{target_session_id}'"
+                )
+                .into());
+            }
+        }
 
         let digest =
             sha256_hex(format!("{attempt_id}\0{target_session_id}\0{}", args.content).as_bytes());
@@ -113,7 +152,6 @@ impl Tool for SendMessageTool {
             ("text".to_string(), serde_json::json!(args.content)),
         ]);
         let causal_route = CURRENT_CAUSAL_ROUTE.try_with(Clone::clone).ok().flatten();
-        let initiating_principal_id = CURRENT_PRINCIPAL_ID.try_with(Clone::clone).ok().flatten();
         if let Some(principal_id) = &initiating_principal_id {
             payload.insert("principal_id".to_string(), serde_json::json!(principal_id));
         }
@@ -181,7 +219,7 @@ impl Tool for SessionSignalTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: self.name().to_string(),
-            description: "Send an internal coordination signal to wake a DialogueTurn in another Session of the same Agent (does not end current Evaluation).".to_string(),
+            description: "Send an internal coordination signal to wake a DialogueTurn in another Session bound to the same Principal of the same Agent (use send_message for passive cross-principal reports to Owner; does not end current Evaluation).".to_string(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
