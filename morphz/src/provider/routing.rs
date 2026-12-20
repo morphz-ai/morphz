@@ -1749,8 +1749,12 @@ impl RoutedClient {
                 .map(|_| manager.credential_revision())
         });
         let cache_key = format!(
-            "{}:{}:{}",
-            binding.provider_instance_id, binding.auth_account_id, binding.physical_model
+            "{}:{}:{}:{}:{}",
+            binding.provider_instance_id,
+            binding.auth_account_id,
+            binding.physical_model,
+            binding.route_id,
+            binding.route_revision,
         );
         let provider = catalog
             .provider_instances
@@ -5304,5 +5308,64 @@ mod tests {
             "expected blank env credential rejection, got: {err}"
         );
         let _ = SecretScopeKind::Runtime;
+    }
+
+    #[tokio::test]
+    async fn protocol_client_cache_isolates_distinct_routes_for_same_physical_model() {
+        let mut app = routed_config();
+        app.model_routes.insert(
+            "coding-secondary".to_string(),
+            ModelRouteConfig {
+                aliases: vec!["coding-secondary".to_string()],
+                candidates: vec![ModelRouteCandidateConfig {
+                    provider: "direct".to_string(),
+                    model: "physical-model-alpha".to_string(),
+                    account: Some("account-a".to_string()),
+                    ..ModelRouteCandidateConfig::default()
+                }],
+                ..ModelRouteConfig::default()
+            },
+        );
+        app.model_routes
+            .get_mut("coding-primary")
+            .unwrap()
+            .candidates[0]
+            .account = Some("account-a".to_string());
+        let client = RoutedClient::new(&app, "coding".to_string()).unwrap();
+        let req = ModelRequestContext {
+            context_id: "ctx-1".to_string(),
+            session_id: "sess-1".to_string(),
+            attempt_id: "att-1".to_string(),
+            objective_id: None,
+            required_capabilities: Vec::new(),
+        };
+        let binding_a = client
+            .bind_model_attempt_for_alias("coding".to_string(), &req)
+            .await
+            .unwrap();
+        let binding_b = client
+            .bind_model_attempt_for_alias("coding-secondary".to_string(), &req)
+            .await
+            .unwrap();
+        assert_eq!(
+            binding_a.provider_instance_id,
+            binding_b.provider_instance_id
+        );
+        assert_eq!(binding_a.auth_account_id, binding_b.auth_account_id);
+        assert_eq!(binding_a.physical_model, binding_b.physical_model);
+        assert_ne!(binding_a.route_id, binding_b.route_id);
+
+        let proto_a1 = client.protocol_client(&binding_a).await.unwrap();
+        let proto_a2 = client.protocol_client(&binding_a).await.unwrap();
+        let proto_b = client.protocol_client(&binding_b).await.unwrap();
+
+        assert!(
+            Arc::ptr_eq(&proto_a1, &proto_a2),
+            "same route and revision should reuse cached ProtocolClient"
+        );
+        assert!(
+            !Arc::ptr_eq(&proto_a1, &proto_b),
+            "distinct routes sharing physical model must not share a cached ProtocolClient"
+        );
     }
 }
