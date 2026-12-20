@@ -147,7 +147,13 @@ impl SessionVisibility {
 /// old row by id, including its projection, principals and all future fields.
 /// The caller emits the entire current directory in the replacement tail.
 pub(super) fn directory_extends(base: &SExpr, view: &SExpr, active: &str) -> bool {
-    fn rows(tree: &SExpr) -> Option<HashMap<&str, Vec<&SExpr>>> {
+    #[derive(PartialEq)]
+    enum Field<'a> {
+        Exact(&'a SExpr),
+        Objectives(BTreeSet<&'a str>),
+    }
+
+    fn rows(tree: &SExpr) -> Option<HashMap<&str, Vec<Field<'_>>>> {
         let SExpr::List(items) = named_form(tree, "session-directory")? else {
             return None;
         };
@@ -169,8 +175,30 @@ pub(super) fn directory_extends(base: &SExpr, view: &SExpr, active: &str) -> boo
                 if !keys.insert(key) {
                     return None;
                 }
-                if !matches!(key, "last-activity" | "active-activations") {
-                    stable.push(field);
+                match key {
+                    "last-activity" | "active-activations" => {}
+                    // Updating a sibling's objective may reorder the same IDs.
+                    // Compare membership only here. The replacement directory
+                    // still carries the current order, never a sorted copy.
+                    "active-objectives" => {
+                        let SExpr::List(values) = field else {
+                            return None;
+                        };
+                        let mut ids = BTreeSet::new();
+                        for value in &values[1..] {
+                            let SExpr::Atom(id) = value else {
+                                return None;
+                            };
+                            if id.is_empty() || !ids.insert(id.as_str()) {
+                                return None;
+                            }
+                        }
+                        if ids.is_empty() {
+                            return None;
+                        }
+                        stable.push(Field::Objectives(ids));
+                    }
+                    _ => stable.push(Field::Exact(field)),
                 }
             }
             if id.is_empty()
