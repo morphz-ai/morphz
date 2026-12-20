@@ -188,12 +188,12 @@ On macOS, Rust's fast `unpacked` debug-info mode leaves `*.rcgu.o` files beside 
 They make iterative linking faster, but frequent test and feature combinations can accumulate
 hundreds of gigabytes because Cargo does not impose a target-directory size limit.
 
-Use one configuration for development and tests (`line-tables-only` debug information,
-incremental enabled). Do not add per-command `CARGO_PROFILE_DEV_DEBUG` /
-`CARGO_PROFILE_TEST_DEBUG` overrides. For full variable inspection use an explicitly named
-diagnostic profile rather than multiplying daily-cache variants.
-The workspace bounds build concurrency to two jobs in `.cargo/config.toml`, including
-ordinary direct Cargo invocations; an operator may explicitly override `CARGO_BUILD_JOBS`.
+Use one configuration for development and tests (`debug = 0` with `-O2` for external
+dependencies, incremental enabled, configured in `Cargo.toml`). Do not add per-command
+`CARGO_PROFILE_DEV_DEBUG` / `CARGO_PROFILE_TEST_DEBUG` overrides. For full variable inspection use
+an explicitly named diagnostic profile rather than multiplying daily-cache variants.
+The workspace defaults local build concurrency to eight jobs in `.cargo/config.toml` (CI workflows
+set `CARGO_BUILD_JOBS=2` explicitly); an operator may explicitly override `CARGO_BUILD_JOBS`.
 
 The canonical development/test entrypoint forwards arguments and exit status to Cargo and
 performs bounded post-build collection at most once daily:
