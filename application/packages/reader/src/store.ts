@@ -2878,11 +2878,6 @@ export class ReaderStore {
         : { readingSourceId: action.readingSourceId }),
     });
     return this.transaction(async (q) => {
-      if (this.backend.kind === "postgres")
-        await q.all(
-          "SELECT pg_advisory_xact_lock(hashtextextended(? || ':' || ? || ':' || ?, 0)) AS locked",
-          [request.tenantId, readingSourceId, request.principalId],
-        );
       const markRows =
         "markId" in action
           ? await q.all<Row>(
@@ -2904,6 +2899,11 @@ export class ReaderStore {
         readingSourceId,
         original,
       );
+      if (this.backend.kind === "postgres")
+        await q.all(
+          "SELECT pg_advisory_xact_lock(hashtextextended(? || ':' || ? || ':' || ?, 0)) AS locked",
+          [request.tenantId, readingSourceId, request.principalId],
+        );
       const receipts = await q.all<Row>(
         "SELECT request_hash,result_ref,result_revision FROM reader_command_receipts WHERE tenant_id=? AND command_id=?",
         [request.tenantId, request.commandId],
