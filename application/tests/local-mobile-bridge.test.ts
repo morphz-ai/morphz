@@ -106,10 +106,26 @@ test("LocalMobileBridgeManager pairs over pinned HTTPS, enforces principal-faith
   const dataDir = mkdtempSync(join(tmpdir(), "morphz-mobile-data-"));
   const profileDir = mkdtempSync(join(tmpdir(), "morphz-mobile-prof-"));
   const host = await openEmbeddedApplication(dataDir, profileDir);
+  const pairedEvents: Array<{
+    kind: string;
+    tokenId: string;
+    deviceName: string;
+    collaboratorName: string | null;
+    pairedAt: string;
+  }> = [];
   const bridge = new LocalMobileBridgeManager({
     directory: dataDir,
     preferredPort: 0,
     getLocalApiUrl: () => host.localApiUrl(),
+    onPaired: (event: {
+      kind: string;
+      tokenId: string;
+      deviceName: string;
+      collaboratorName: string | null;
+      pairedAt: string;
+    }) => {
+      pairedEvents.push(event);
+    },
     discoverAddresses: () => [
       {
         address: "127.0.0.1",
@@ -171,6 +187,11 @@ test("LocalMobileBridgeManager pairs over pinned HTTPS, enforces principal-faith
     const exchanged = exchange.json() as { token: string; tokenId: string; authMode: string; principalId: string };
     assert.equal(exchanged.authMode, "bearer");
     assert.ok(exchanged.token.startsWith("mz_pat_"));
+    assert.equal(pairedEvents.length, 1);
+    assert.equal(pairedEvents[0]!.kind, "native");
+    assert.equal(pairedEvents[0]!.tokenId, exchanged.tokenId);
+    assert.equal(pairedEvents[0]!.deviceName, "手机 · TestPhone");
+    assert.equal(pairedEvents[0]!.collaboratorName, null);
 
     // 6. Replaying the same pairing code must fail (single-use).
     const replay = await pinnedHttpsRequest(`${baseUrl}/api/mobile-pair/exchange`, fp, {
@@ -343,6 +364,13 @@ test("LocalMobileBridgeManager LAN HTTP Web access pairs with single-use cookie,
   writeFileSync(join(webRoot, "index.html"), "<!doctype html><html><body>Morphz Web OK</body></html>");
 
   const host = await openEmbeddedApplication(dataDir, profileDir);
+  const pairedEvents: Array<{
+    kind: string;
+    tokenId: string;
+    deviceName: string;
+    collaboratorName: string | null;
+    pairedAt: string;
+  }> = [];
   const makeBridge = () =>
     new LocalMobileBridgeManager({
       directory: dataDir,
@@ -351,6 +379,15 @@ test("LocalMobileBridgeManager LAN HTTP Web access pairs with single-use cookie,
       getLocalApiUrl: () => host.localApiUrl(),
       ensureLocalWebProxy: () => host.ensureLocalWebProxy(webRoot),
       closeLocalWebProxy: () => host.closeLocalWebProxy(),
+      onPaired: (event: {
+        kind: string;
+        tokenId: string;
+        deviceName: string;
+        collaboratorName: string | null;
+        pairedAt: string;
+      }) => {
+        pairedEvents.push(event);
+      },
       discoverAddresses: () => [
         {
           address: "127.0.0.1",
@@ -466,6 +503,14 @@ test("LocalMobileBridgeManager LAN HTTP Web access pairs with single-use cookie,
     assert.ok(setCookieLines.some((l) => /HttpOnly/i.test(l) && /SameSite=Strict/i.test(l)));
     const ownerCookie = extractCookiePair(pairRes.headers["set-cookie"], "morphz_local_web");
     assert.ok(ownerCookie);
+    assert.ok(
+      pairedEvents.some(
+        (e) =>
+          e.kind === "web" &&
+          e.deviceName === "手机网页 · iPhone Safari" &&
+          e.collaboratorName === null,
+      ),
+    );
 
     // 9. Replaying the same ticket fails with 401.
     const replayRes = await plainHttpRequest(webPairing.pairingUrl);
@@ -573,6 +618,14 @@ test("LocalMobileBridgeManager LAN HTTP Web access pairs with single-use cookie,
     assert.equal(collabPairRes.status, 302);
     const collabCookie = extractCookiePair(collabPairRes.headers["set-cookie"], "morphz_local_web");
     assert.ok(collabCookie);
+    assert.ok(
+      pairedEvents.some(
+        (e) =>
+          e.kind === "web" &&
+          e.deviceName === "手机网页 · Android Chrome (Web Peer)" &&
+          e.collaboratorName === "Web Peer",
+      ),
+    );
 
     const collabBoot = await plainHttpRequest(`${restartedBase}/api/platform/bootstrap`, {
       headers: { cookie: collabCookie! },

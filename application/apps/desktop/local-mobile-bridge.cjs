@@ -353,6 +353,7 @@ class LocalMobileBridgeManager {
     this.closeLocalWebProxy = options.closeLocalWebProxy ?? null;
     this.issueToken = options.issueToken;
     this.onStateChanged = options.onStateChanged ?? (() => {});
+    this.onPaired = options.onPaired ?? (() => {});
     this.serverName = options.serverName ?? (osHostname() || "Morphz Mac");
     this.discoverAddresses = options.discoverAddresses ?? discoverHostAddresses;
     this.preferredPortOverride =
@@ -406,6 +407,12 @@ class LocalMobileBridgeManager {
   _emit() {
     try {
       this.onStateChanged(this.getState());
+    } catch {}
+  }
+
+  _emitPaired(payload) {
+    try {
+      this.onPaired(payload);
     } catch {}
   }
 
@@ -899,9 +906,18 @@ class LocalMobileBridgeManager {
       name: tokenLabel,
     });
 
+    const tokenId = issued.token.id ?? issued.token.token_id;
+    this._emitPaired({
+      kind: "native",
+      tokenId,
+      deviceName: tokenLabel,
+      collaboratorName: matched.collaboratorName ?? null,
+      pairedAt: new Date().toISOString(),
+    });
+
     sendJson(res, 200, {
       token: issued.plaintext,
-      tokenId: issued.token.id ?? issued.token.token_id,
+      tokenId,
       tokenPrefix: issued.token.tokenPrefix ?? issued.token.token_prefix,
       principalId: matched.collaboratorId
         ? (issued.collaboratorPrincipalId ?? matched.access.principalId)
@@ -1130,6 +1146,14 @@ class LocalMobileBridgeManager {
       access: matched.access,
       collaboratorId: matched.collaboratorId,
       name: tokenLabel,
+    });
+
+    this._emitPaired({
+      kind: "web",
+      tokenId: issued.token.id ?? issued.token.token_id,
+      deviceName: tokenLabel,
+      collaboratorName: matched.collaboratorName ?? null,
+      pairedAt: new Date().toISOString(),
     });
 
     if (!this.webCookieKey) {

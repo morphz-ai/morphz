@@ -9,6 +9,7 @@ import {
   Settings,
   ShieldCheck,
   SlidersHorizontal,
+  Smartphone,
   UserRound,
   Wrench,
   type LucideIcon,
@@ -24,6 +25,7 @@ export type CanonicalSettingsSection =
   | "models"
   | "capabilities"
   | "channels"
+  | "mobile"
   | "devices"
   | "cloud"
   | "storage"
@@ -56,6 +58,7 @@ export type SettingsNavItem = {
     | "settings.dialog.nav.models"
     | "settings.dialog.nav.capabilities"
     | "settings.dialog.nav.channels"
+    | "settings.dialog.nav.mobile"
     | "settings.dialog.nav.devices"
     | "settings.dialog.nav.cloud"
     | "settings.dialog.nav.storage"
@@ -86,6 +89,7 @@ export const ALL_SETTINGS_NAV_ITEMS: readonly SettingsNavItem[] = [
   { id: "models", group: "identity", labelKey: "settings.dialog.nav.models", icon: Cpu },
   { id: "capabilities", group: "identity", labelKey: "settings.dialog.nav.capabilities", icon: Wrench },
   { id: "channels", group: "connections", labelKey: "settings.dialog.nav.channels", icon: MessageSquare },
+  { id: "mobile", group: "connections", labelKey: "settings.dialog.nav.mobile", icon: Smartphone },
   { id: "devices", group: "connections", labelKey: "settings.dialog.nav.devices", icon: Laptop },
   { id: "cloud", group: "connections", labelKey: "settings.dialog.nav.cloud", icon: Cloud },
   { id: "storage", group: "system", labelKey: "settings.dialog.nav.storage", icon: HardDrive },
@@ -116,6 +120,7 @@ export function resolveSettingsTarget(
     case "models":
     case "capabilities":
     case "channels":
+    case "mobile":
     case "devices":
     case "cloud":
     case "storage":
@@ -321,6 +326,14 @@ export function buildSettingsSearchEntries(options: {
     t("settings.search.channels.title"),
     t("settings.search.channels.desc"),
     t("settings.search.channels.keywords"),
+  );
+  push(
+    "mobile-main",
+    "mobile",
+    t("settings.search.mobile.title"),
+    t("settings.search.mobile.desc"),
+    t("settings.search.mobile.keywords"),
+    "settings-card-mobile-pairing",
   );
   push(
     "devices-main",

@@ -335,6 +335,12 @@ contextBridge.exposeInMainWorld(
             return () =>
               ipcRenderer.removeListener("local-mobile:changed", receive);
           },
+          onPaired: (callback) => {
+            const receive = (_event, payload) => callback(payload);
+            ipcRenderer.on("local-mobile:paired", receive);
+            return () =>
+              ipcRenderer.removeListener("local-mobile:paired", receive);
+          },
           setEnabled: (enabled) =>
             ipcRenderer.invoke("local-mobile:set-enabled", enabled),
           setWebEnabled: (enabled) =>

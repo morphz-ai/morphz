@@ -539,6 +539,13 @@ else {
           window.webContents.send("local-mobile:changed", snapshot);
         } catch {}
       };
+      const pushLocalMobilePaired = (payload) => {
+        if (!window || window.isDestroyed()) return;
+        try {
+          if (!trustedMainURL(window.webContents.getURL(), uiURL)) return;
+          window.webContents.send("local-mobile:paired", payload);
+        } catch {}
+      };
 
       cloudEdgeManager = new CloudEdgeManager({
         session: cloudSession,
@@ -587,6 +594,7 @@ else {
                 return { ...issued, collaboratorPrincipalId };
               },
               onStateChanged: (snapshot) => pushLocalMobileState(snapshot),
+              onPaired: (payload) => pushLocalMobilePaired(payload),
             })
           : null;
       managedRuntime = new ManagedRuntimeManager({

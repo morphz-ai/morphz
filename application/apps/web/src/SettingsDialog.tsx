@@ -20,6 +20,7 @@ import { CloudWorkspaceSettings } from "./CloudWorkspaceSettings.js";
 import { ExecutionNodesSettings } from "./features/settings/ExecutionNodesSettings.js";
 import { PrincipalAuthoritySettings } from "./features/settings/PrincipalAuthoritySettings.js";
 import { StorageCleanupPanel } from "./features/settings/StorageCleanupPanel.js";
+import { MobilePairingSettings } from "./features/settings/MobilePairingSettings.js";
 import {
   SettingsGroup,
   SettingsInlineBanner,
@@ -136,6 +137,10 @@ export function SettingsDialog({
     typeof window !== "undefined" &&
     Boolean(window.morphzDesktop?.localEdge) &&
     Boolean(client.boot?.capabilities.runtime);
+  const hasLocalMobile =
+    !isCloudWorkspace &&
+    typeof window !== "undefined" &&
+    Boolean(window.morphzDesktop?.localMobile);
   const canManageDevices = hasLocalEdge || hasDesktopCloud || isCloudWorkspace;
   const canShowCloud = hasDesktopCloud || isCloudWorkspace;
   const hasOnboarding = Boolean(onPreviewWelcome || onStartTour);
@@ -150,6 +155,8 @@ export function SettingsDialog({
             return Boolean(client.boot?.capabilities.modelSettings);
           case "capabilities":
             return hasCapabilities;
+          case "mobile":
+            return hasLocalMobile;
           case "devices":
             return canManageDevices;
           case "cloud":
@@ -162,6 +169,7 @@ export function SettingsDialog({
       profile,
       client.boot?.capabilities.modelSettings,
       hasCapabilities,
+      hasLocalMobile,
       canManageDevices,
       canShowCloud,
     ],
@@ -189,6 +197,7 @@ export function SettingsDialog({
   const [devicesBusy, setDevicesBusy] = useState(false);
   const [notificationBusy, setNotificationBusy] = useState(false);
   const [channelsBusy, setChannelsBusy] = useState(false);
+  const [mobileBusy, setMobileBusy] = useState(false);
   const [cloudBusy, setCloudBusy] = useState(false);
   const [webSearchBusy, setWebSearchBusy] = useState(false);
   const [storageBusy, setStorageBusy] = useState(false);
@@ -201,6 +210,7 @@ export function SettingsDialog({
     devicesBusy ||
     notificationBusy ||
     channelsBusy ||
+    mobileBusy ||
     cloudBusy ||
     webSearchBusy ||
     storageBusy;
@@ -977,6 +987,14 @@ export function SettingsDialog({
                   onClose();
                   onStartChannelOnboarding?.(options);
                 }}
+              />
+            </div>
+          )}
+          {hasLocalMobile && visited.includes("mobile") && (
+            <div hidden={active !== "mobile"}>
+              <MobilePairingSettings
+                active={active === "mobile"}
+                onBusy={setMobileBusy}
               />
             </div>
           )}

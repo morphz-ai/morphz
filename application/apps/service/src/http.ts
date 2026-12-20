@@ -866,7 +866,8 @@ export function createAppServer(
           return;
         }
         const path = browserEdgeProxyPath(url, req.method);
-        if (!path || !options.runtime) {
+        const activeRuntime = options.runtime ?? application.options.runtime;
+        if (!path || !activeRuntime) {
           json(res, 404, { message: "浏览器执行节点不可用。" });
           return;
         }
@@ -876,7 +877,7 @@ export function createAppServer(
         await pipeBrowserEdge(
           req,
           res,
-          (init) => options.runtime!.forwardBrowserEdge(path, init),
+          (init) => activeRuntime.forwardBrowserEdge(path, init),
           assertIdentity,
           streams,
           browserViewers,

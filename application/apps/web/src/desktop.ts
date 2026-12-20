@@ -474,6 +474,7 @@ declare global {
       localMobile?: {
         state(): Promise<DesktopLocalMobileState>;
         onState(callback: (state: DesktopLocalMobileState) => void): () => void;
+        onPaired?(callback: (event: LocalMobilePairedEvent) => void): () => void;
         setEnabled(enabled: boolean): Promise<DesktopLocalMobileState>;
         setWebEnabled(enabled: boolean): Promise<DesktopLocalMobileState>;
         setPreferredHost(host: string | null): Promise<DesktopLocalMobileState>;
@@ -536,6 +537,14 @@ export type LocalMobileWebPairingResult = {
   ttlSeconds: number;
   principalId: string;
   collaboratorId: string | null;
+};
+
+export type LocalMobilePairedEvent = {
+  kind: "web" | "native";
+  tokenId: string;
+  deviceName: string;
+  collaboratorName: string | null;
+  pairedAt: string;
 };
 
 export type LocalMobileDeviceSummary = {
