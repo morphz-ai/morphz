@@ -685,7 +685,7 @@ export async function mountStartupButterflyEngine(
     const ensureDarkSky = () => {
       if (!darkSky) darkSky = createCosmosStarfield(scene, currentRatio);
       if (!nightSky) {
-        nightSky = createNightSky(scene, renderer);
+        nightSky = createNightSky(scene);
         nightSky.setAspect(curAspect);
       }
       return { darkSky, nightSky };
@@ -1222,7 +1222,7 @@ export async function mountStartupButterflyEngine(
       darkSky = createCosmosStarfield(scene, currentRatio);
     }
     if (!nightSky) {
-      nightSky = createNightSky(scene, renderer);
+      nightSky = createNightSky(scene);
       nightSky.setAspect(curAspect);
     }
     return { darkSky, nightSky };
