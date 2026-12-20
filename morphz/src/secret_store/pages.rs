@@ -244,7 +244,8 @@ impl HostEnvFileSecretBackend {
             .map_err(|e| e.to_string())?;
         let mut reader = std::io::BufReader::new(file);
         let mut names = Vec::new();
-        let mut budget = 64 * 1024usize;
+        const ALIAS_PAGE_BUDGET_BYTES: usize = 64 * 1024;
+        let mut budget = ALIAS_PAGE_BUDGET_BYTES;
         while budget > 0 && names.len() < limit {
             let mut line = zeroize::Zeroizing::new(Vec::new());
             let count = (&mut reader)
@@ -252,6 +253,17 @@ impl HostEnvFileSecretBackend {
                 .read_until(b'\n', &mut line)
                 .map_err(|e| e.to_string())?;
             if count == 0 {
+                break;
+            }
+            if !key.discard_line
+                && line.last() != Some(&b'\n')
+                && !line.contains(&b'=')
+                && count == budget
+                && budget < ALIAS_PAGE_BUDGET_BYTES
+            {
+                // The page byte budget expired before '=' on a line that started
+                // at a clean line boundary; leave key.offset at that line start
+                // so the next page reads the full alias without losing it.
                 break;
             }
             budget -= count;
@@ -334,4 +346,41 @@ pub(super) fn recent_audit_tail(
         return Err("recent Secret audit snapshot exceeds its byte budget".into());
     }
     Ok(records)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn alias_crossing_64kib_page_boundary_before_equals_is_not_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".env");
+        // Put FIRST_KEY plus padding so SECOND_BOUNDARY_KEY starts right before the 64 KiB boundary
+        // and its '=' sign crosses past byte 65536.
+        let mut content = String::from("FIRST_KEY=");
+        while content.len() < (64 * 1024) - 8 {
+            content.push('x');
+        }
+        content.push('\n');
+        content.push_str("SECOND_BOUNDARY_KEY=value2\nTHIRD_KEY=value3\n");
+        std::fs::write(&path, &content).unwrap();
+
+        let backend = HostEnvFileSecretBackend::new(&path);
+        let mut seen = Vec::new();
+        let mut cursor = None;
+        for _ in 0..10 {
+            let page = backend.read_alias_page(cursor.as_deref(), 50).unwrap();
+            seen.extend(page.names);
+            if !page.has_more {
+                break;
+            }
+            cursor = page.next_cursor;
+        }
+        assert_eq!(
+            seen,
+            vec!["FIRST_KEY", "SECOND_BOUNDARY_KEY", "THIRD_KEY"],
+            "alias crossing the 64 KiB page budget before '=' must not be silently dropped"
+        );
+    }
 }
