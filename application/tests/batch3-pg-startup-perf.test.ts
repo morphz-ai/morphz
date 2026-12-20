@@ -276,8 +276,8 @@ test("PlatformStore PostgreSQL directRead 绕过事务仅发单次查询，覆�
     assert.equal(calls.length, 1);
     assert.equal(changes.projectIds[0], "proj_1");
     assert.equal(changes.contentRefs[0]?.objectId, "doc_1");
-    assert.equal(calls[0]!.values.length, 31);
-    assert.ok(calls[0]!.sql.includes("$31"));
+    assert.equal(calls[0]!.values.length, 32);
+    assert.ok(calls[0]!.sql.includes("$32"));
 
     calls.length = 0;
     const overview = await store.getProjectOverview(alice, "proj_1");

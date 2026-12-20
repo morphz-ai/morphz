@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { t } from "../apps/web/src/i18n/index.js";
 import { stripTypeScriptTypes } from "node:module";
 import test from "node:test";
 import { API } from "typescript/unstable/sync";
@@ -473,23 +474,27 @@ function clientPublicationContracts() {
         },
         setBoot: (value: unknown) => void,
       ) => (entries: ScriptLibraryEntry[]) => void,
-      commit: new Function(
-        "version",
-        "epoch",
-        "conversationHistory",
-        "requestedScope",
-        "readCatalogCache",
-        "catalogCache",
-        "readCatalogValue",
-        "refresh",
-        "readArtifacts = undefined",
-        "current = { current: undefined }",
-        "historyUnavailable = false",
-        'navigation = { historyVersion: "coherent" }',
-        "finalNavigation = navigation",
-        "RequestError",
-        commit + "\nreturn true;",
-      ) as (
+      commit: ((...args: unknown[]) =>
+        (
+          new Function(
+            "t",
+            "version",
+            "epoch",
+            "conversationHistory",
+            "requestedScope",
+            "readCatalogCache",
+            "catalogCache",
+            "readCatalogValue",
+            "refresh",
+            "readArtifacts = undefined",
+            "current = { current: undefined }",
+            "historyUnavailable = false",
+            'navigation = { historyVersion: "coherent" }',
+            "finalNavigation = navigation",
+            "RequestError",
+            commit + "\nreturn true;",
+          ) as (...a: unknown[]) => boolean
+        )(t, ...args)) as (
         version: number,
         epoch: { current: number },
         history: { isSelectionCurrent: (scope: unknown) => boolean },

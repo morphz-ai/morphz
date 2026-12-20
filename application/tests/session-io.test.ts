@@ -157,6 +157,7 @@ test("read-input resolves only the actual invocation scope, never a model-select
       id: f.projectId,
       title: "Agent 正式领域测试",
       revision: 1,
+      contextMode: "shared",
     });
     assert.deepEqual(
       result.input,

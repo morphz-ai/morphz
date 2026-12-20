@@ -7,6 +7,7 @@ import { API } from "typescript/unstable/sync";
 import { createVirtualFileSystem } from "typescript/unstable/fs";
 import { isFunctionDeclaration, type Node } from "typescript/unstable/ast";
 import { transformWithOxc } from "vite";
+import { t } from "../apps/web/src/i18n/index.js";
 
 // Run the actual finite importImage function with controlled upload/command/UI
 // ports. These tests do not mount App, authorize a server write, upload bytes,
@@ -169,6 +170,7 @@ async function fixture(
   };
   const ports = {
     Error,
+    t,
     origin: { isActive: () => active },
     navigationGeneration,
     navigation: {

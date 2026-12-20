@@ -121,13 +121,7 @@ test("Agent 原件的创建归属不被 Human 编辑、改名、撤销覆盖；�
       const history = calls.filter(
         (call) => call.method === "objects.versions",
       );
-      assert.equal(history.length, artifact.revision === 1 ? 0 : 1);
-      if (history[0])
-        assert.deepEqual(history[0].params, {
-          contentId: value.id,
-          beforeRevision: 2,
-          limit: 1,
-        });
+      assert.equal(history.length, 0);
       assert.equal(
         calls.filter((call) => call.method === "objects.read").length,
         1,
@@ -290,14 +284,14 @@ test("创建信息读取复核实际项目授权；撤权后不返回旧作者�
     const allowed = await readContentArtifact(visitor.client, entry);
     assert.equal(allowed!.createdBy.actantId, f.agentAccess.actantId);
     calls.length = 0;
-    revokeOnRead = true;
+    await members(false);
     await assert.rejects(readContentArtifact(visitor.client, entry), {
       status: 404,
       code: "not_found",
     });
     assert.deepEqual(
       calls.map((call) => call.method),
-      ["objects.read", "objects.versions"],
+      ["objects.read"],
     );
     assert.deepEqual(await visitor.client.contentByIds([entry.id]), []);
     await assert.rejects(

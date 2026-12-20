@@ -190,10 +190,15 @@ test("RuntimeProfileClient.identity 在 30s TTL 内合并并发与连续查询�
       assert.equal(item.agentId, "agent-1");
     }
 
-    const cached = await client.identity(localAccess, () => {}, "agent-1");
+    const cached = await client.identity(localAccess);
     assert.equal(cached.agentId, "agent-1");
-    assert.equal(statusHits, 1, "TTL 内连续调用应命中缓存");
+    assert.equal(statusHits, 1, "TTL 内无 expectedAgentId 的连续调用应命中缓存");
     assert.equal(selfHits, 1);
+
+    const verified = await client.identity(localAccess, () => {}, "agent-1");
+    assert.equal(verified.agentId, "agent-1");
+    assert.equal(statusHits, 2, "带 expectedAgentId 的 Host 核验必须实时复查 /api/admin/status");
+    assert.equal(selfHits, 2);
 
     await assert.rejects(
       () => client.identity(localAccess, () => {}, "wrong-agent"),
