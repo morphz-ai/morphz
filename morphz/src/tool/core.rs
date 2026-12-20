@@ -456,6 +456,19 @@ pub trait Tool: Send + Sync {
     ) -> Result<Option<ApprovalRequirement>, Box<dyn std::error::Error + Send + Sync>> {
         Ok(None)
     }
+    /// Whether this tool needs per-route projection on the request-local
+    /// ToolDefinition copy before sending Work tools to the model.
+    fn has_route_definition_projection(&self) -> bool {
+        false
+    }
+    /// Project route-scoped availability onto a cloned ToolDefinition copy.
+    /// Must preserve `definition.name` and Registry-injected parameters.
+    async fn project_definition_for_route(
+        &self,
+        _route: &ToolExecutionJobContext,
+        _definition: &mut ToolDefinition,
+    ) {
+    }
     async fn execute(
         &self,
         arguments: &str,

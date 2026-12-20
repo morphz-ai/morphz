@@ -232,6 +232,56 @@ mod delta_fallback_tests {
 }
 
 impl Orchestrator {
+    async fn project_route_tool_definitions(
+        &self,
+        tools: &mut [crate::llm::ToolDefinition],
+        context_id: &str,
+        session_id: &str,
+        thread: &crate::memory::ThreadRecord,
+        activation_id: &str,
+    ) {
+        let has_projection = tools.iter().any(|definition| {
+            self.registry
+                .get(&definition.name)
+                .is_some_and(|tool| tool.has_route_definition_projection())
+        });
+        if !has_projection {
+            return;
+        }
+        let route = crate::tool::ToolExecutionJobContext {
+            parent_job_id: format!("tool-projection:{activation_id}"),
+            activation_id: activation_id.to_string(),
+            thread_id: thread.id.clone(),
+            agent_id: thread.agent_id.clone(),
+            context_id: context_id.to_string(),
+            session_id: session_id.to_string(),
+            initiating_principal_id: thread.initiating_principal_id.clone(),
+            target_id: crate::execution_target::DEFAULT_EXECUTION_TARGET_ID.to_string(),
+            tool_call_id: "tool-projection".to_string(),
+        };
+        let host_delegation_store = self
+            .context_engine
+            .session_store()
+            .map(|store| (store, self.orchestrator_config.max_delegation_depth));
+        crate::host_tools::CURRENT_HOST_DELEGATION_STORE
+            .scope(host_delegation_store, async {
+                for definition in tools.iter_mut() {
+                    let Some(tool) = self.registry.get(&definition.name) else {
+                        continue;
+                    };
+                    if !tool.has_route_definition_projection() {
+                        continue;
+                    }
+                    let original_name = definition.name.clone();
+                    tool.project_definition_for_route(&route, definition).await;
+                    if definition.name != original_name {
+                        definition.name = original_name;
+                    }
+                }
+            })
+            .await;
+    }
+
     pub(in crate::orchestrator::orchestrator) fn run_attempt<'a>(
         &'a self,
         session_id: &'a str,
@@ -1600,6 +1650,18 @@ impl Orchestrator {
         // Pressure measurement and Provider requests use the same stable route
         // contract. Critical/final phases narrow execution admission below,
         // never the schema bytes measured here or offered to the Provider.
+        let mut work_tools_route_projected = false;
+        if active_posture == SessionPosture::Work {
+            self.project_route_tool_definitions(
+                &mut stable_work_tools,
+                &context_id,
+                session_id,
+                &thread,
+                &activation.id,
+            )
+            .await;
+            work_tools_route_projected = true;
+        }
         let measurement_tools = if active_posture == SessionPosture::Chat {
             stable_chat_tools.clone()
         } else {
@@ -3801,6 +3863,17 @@ impl Orchestrator {
                     morph_count,
                 )
                 .await;
+                if !work_tools_route_projected {
+                    self.project_route_tool_definitions(
+                        &mut stable_work_tools,
+                        &context_id,
+                        session_id,
+                        &thread,
+                        &activation.id,
+                    )
+                    .await;
+                    work_tools_route_projected = true;
+                }
                 tools = stable_work_tools.clone();
                 allowed_tool_names = work_allowed_tools
                     .iter()

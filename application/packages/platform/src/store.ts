@@ -5966,6 +5966,25 @@ export class PlatformStore {
     return credentials.open(owner, saved.sealed_key);
   }
 
+  /** Bounded, indexed lookup of enabled web search providers without reading secrets. */
+  async enabledWebSearchProvidersForInvocation(
+    access: PlatformActor,
+  ): Promise<WebSearchProvider[]> {
+    const actor = await this.authorize(access);
+    if (actor.kind !== "agent" || !actor.initiatingHumanActantId)
+      throw new PlatformStorageError("forbidden", "网页搜索缺少已验证的发起人。");
+    const rows = await this.transaction(async (q) => {
+      await this.assertMember(q, actor, actor.scopeProjectId!, false);
+      return q.all<{ provider: WebSearchProvider }>(
+        "SELECT provider FROM web_search_settings WHERE tenant_id=? AND principal_id=? AND provider IN (?,?,?) AND enabled=1 AND sealed_key IS NOT NULL LIMIT 3",
+        [actor.tenantId, actor.principalId, ...webSearchProviders],
+      );
+    }, "read");
+    await this.authorize(access);
+    const enabled = new Set(rows.map((row) => row.provider));
+    return webSearchProviders.filter((provider) => enabled.has(provider));
+  }
+
   /** Prove the two required memberships without materializing the roster. */
   async allowsRuntimeProject(
     access: PlatformActor,

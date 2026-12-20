@@ -32,6 +32,15 @@ export class WebSearch {
     );
   }
 
+  async enabledSources(
+    actor: PlatformActor,
+  ): Promise<`host:${WebSearchProvider}`[]> {
+    const providers =
+      await this.platform.enabledWebSearchProvidersForInvocation(actor);
+    if (!this.credentials.available) return [];
+    return providers.map((provider) => `host:${provider}` as const);
+  }
+
   async search(
     actor: PlatformActor,
     provider: WebSearchProvider,

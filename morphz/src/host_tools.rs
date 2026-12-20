@@ -197,6 +197,52 @@ impl SearchSource for HostSearchSource {
         &self.namespace
     }
 
+    fn discovery_group(&self) -> Option<&str> {
+        Some(self.transport.name())
+    }
+
+    async fn list_enabled_sources(
+        &self,
+        route: &ToolExecutionJobContext,
+    ) -> Result<Option<Vec<String>>, Error> {
+        if route.initiating_principal_id.is_none()
+            || route.session_id.is_empty()
+            || route.thread_id.is_empty()
+        {
+            return Ok(Some(Vec::new()));
+        }
+        if !(self
+            .transport
+            .registration
+            .allows_context(&route.context_id)
+            || self.transport.allows_delegated_origin(route).await?)
+        {
+            return Ok(Some(Vec::new()));
+        }
+        let bytes = self
+            .transport
+            .request(
+                route,
+                json!({"action":"native-search-sources","sources":{"protocol":1}}),
+            )
+            .await
+            .map_err(|_| "SEARCH_SOURCE_UNAVAILABLE: search Host did not return enabled sources")?;
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct EnabledSourcesReply {
+            protocol: u32,
+            sources: Vec<String>,
+        }
+        let reply: EnabledSourcesReply = serde_json::from_slice(&bytes)
+            .map_err(|_| "SEARCH_UPSTREAM_INVALID: Host returned invalid enabled search sources")?;
+        if reply.protocol != 1 || reply.sources.len() > 16 {
+            return Err(
+                "SEARCH_UPSTREAM_INVALID: Host returned invalid enabled search sources".into(),
+            );
+        }
+        Ok(Some(reply.sources))
+    }
+
     async fn search(
         &self,
         route: &ToolExecutionJobContext,
@@ -683,7 +729,10 @@ impl Tool for HostTool {
         if !arguments.is_object() {
             return Err("host tool arguments must be an object".into());
         }
-        if arguments.get("action").and_then(Value::as_str) == Some("native-search") {
+        if matches!(
+            arguments.get("action").and_then(Value::as_str),
+            Some("native-search" | "native-search-sources")
+        ) {
             return Err(
                 "SEARCH_FORBIDDEN: registered search must use the native search tool".into(),
             );
@@ -997,16 +1046,92 @@ mod tests {
             target_id: "target-default".into(),
             tool_call_id: "call".into(),
         };
-        for name in ["read", "search"] {
-            let args = json!({"action": format!("native-{name}")}).to_string();
+        for (action, expected_tool) in [
+            ("native-read", "read"),
+            ("native-search", "search"),
+            ("native-search-sources", "search"),
+        ] {
+            let args = json!({"action": action}).to_string();
             let error = CURRENT_EXECUTION_JOB
                 .scope(Some(route.clone()), tool.execute(&args))
                 .await
                 .unwrap_err();
             assert!(error
                 .to_string()
-                .contains(&format!("must use the native {name} tool")));
+                .contains(&format!("must use the native {expected_tool} tool")));
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn host_search_source_lists_enabled_sources_over_ipc_and_checks_context() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let directory = tempfile::Builder::new()
+            .prefix("morphz-ipc-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let root = fs::canonicalize(directory.path()).unwrap();
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+        let path = root.join("host.sock");
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let size = socket.read_u32().await.unwrap() as usize;
+            let mut bytes = vec![0; size];
+            socket.read_exact(&mut bytes).await.unwrap();
+            let request: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(
+                request["request"]["arguments"],
+                json!({"action":"native-search-sources","sources":{"protocol":1}})
+            );
+            let reply = serde_json::to_vec(&json!({
+                "protocol": 1,
+                "ok": true,
+                "value": { "protocol": 1, "sources": ["host:deepseek"] }
+            }))
+            .unwrap();
+            socket.write_u32(reply.len() as u32).await.unwrap();
+            socket.write_all(&reply).await.unwrap();
+            socket.shutdown().await.unwrap();
+        });
+        let mut reg = registration();
+        reg.endpoint.clear();
+        reg.ipc_path = Some(path.to_string_lossy().into());
+        let source = HostSearchSource {
+            namespace: "host:deepseek".into(),
+            transport: HostTool {
+                permissions: None,
+                registration: reg,
+                client: reqwest::Client::new(),
+                owner: Some(fs::metadata(&root).unwrap().uid()),
+            },
+        };
+        assert_eq!(source.discovery_group(), Some("host_work"));
+        let allowed_route = ToolExecutionJobContext {
+            parent_job_id: "job-1".into(),
+            activation_id: "act-1".into(),
+            thread_id: "thread-1".into(),
+            agent_id: "agent-1".into(),
+            context_id: "work-context".into(),
+            session_id: "session-1".into(),
+            initiating_principal_id: Some("user-1".into()),
+            target_id: "target-default".into(),
+            tool_call_id: "call-1".into(),
+        };
+        assert_eq!(
+            source.list_enabled_sources(&allowed_route).await.unwrap(),
+            Some(vec!["host:deepseek".to_string()])
+        );
+        server.await.unwrap();
+
+        // Cross-context route returns empty without contacting the socket (which is now closed).
+        let mut denied_route = allowed_route;
+        denied_route.context_id = "foreign-context".into();
+        assert_eq!(
+            source.list_enabled_sources(&denied_route).await.unwrap(),
+            Some(vec![])
+        );
     }
 
     #[cfg(unix)]

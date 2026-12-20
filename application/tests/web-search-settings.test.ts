@@ -189,6 +189,20 @@ for (const backend of ["sqlite", "postgres"] as const) {
           (await source.search(agent, "deepseek", "query", 3)).status,
           "disabled",
         );
+        assert.deepEqual(
+          await second.enabledWebSearchProvidersForInvocation(agent),
+          [],
+        );
+        await assert.rejects(
+          second.enabledWebSearchProvidersForInvocation(
+            token("agent:tenant-a:bob"),
+          ),
+          /无权访问/,
+        );
+        await assert.rejects(
+          second.enabledWebSearchProvidersForInvocation(alice),
+          /发起人/,
+        );
         await assert.rejects(
           source.search(token("agent:tenant-a:bob"), "deepseek", "query", 3),
           /无权访问/,
@@ -278,6 +292,17 @@ for (const backend of ["sqlite", "postgres"] as const) {
           (await source.search(agent, "deepseek", "query", 3)).status,
           "ok",
         );
+        assert.deepEqual(
+          await second.enabledWebSearchProvidersForInvocation(agent),
+          ["deepseek"],
+        );
+        assert.deepEqual(await source.enabledSources(agent), ["host:deepseek"]);
+        await assert.rejects(
+          second.enabledWebSearchProvidersForInvocation(
+            token("agent:tenant-b:alice"),
+          ),
+          /无权访问/,
+        );
         assert.deepEqual(calls, [
           { provider: "deepseek", key: fakeKey, query: "query", limit: 3 },
         ]);
@@ -318,6 +343,13 @@ for (const backend of ["sqlite", "postgres"] as const) {
               plan.rows.map((row) => row["QUERY PLAN"]).join("\n"),
               /Index Scan using web_search_settings_pkey/,
             );
+            const listSql =
+              "SELECT provider FROM web_search_settings WHERE tenant_id='tenant-a' AND principal_id='alice' AND provider IN ('exa','firecrawl','deepseek') AND enabled=1 AND sealed_key IS NOT NULL LIMIT 3";
+            const listPlan = await conn.query("EXPLAIN " + listSql);
+            assert.match(
+              listPlan.rows.map((row) => row["QUERY PLAN"]).join("\n"),
+              /Index Scan using web_search_settings_pkey/,
+            );
             const { rows } = await conn.query(sql);
             assert.ok(
               rows[0].sealed_key && !rows[0].sealed_key.includes(fakeKey),
@@ -350,6 +382,14 @@ for (const backend of ["sqlite", "postgres"] as const) {
               JSON.stringify(sqlite.prepare("EXPLAIN QUERY PLAN " + sql).all()),
               /SEARCH web_search_settings USING INDEX/,
             );
+            const listSql =
+              "SELECT provider FROM web_search_settings WHERE tenant_id='tenant-a' AND principal_id='alice' AND provider IN ('exa','firecrawl','deepseek') AND enabled=1 AND sealed_key IS NOT NULL LIMIT 3";
+            assert.match(
+              JSON.stringify(
+                sqlite.prepare("EXPLAIN QUERY PLAN " + listSql).all(),
+              ),
+              /SEARCH web_search_settings USING INDEX/,
+            );
             const row = sqlite.prepare(sql).get();
             assert.ok(
               typeof row?.sealed_key === "string" &&
@@ -376,6 +416,10 @@ for (const backend of ["sqlite", "postgres"] as const) {
         assert.equal(
           (await source.search(agent, "deepseek", "query", 3)).status,
           "disabled",
+        );
+        assert.deepEqual(
+          await second.enabledWebSearchProvidersForInvocation(agent),
+          [],
         );
         assert.ok((await second.readWebSearchSettings(alice))[2]!.hasApiKey);
         await primary.updateWebSearchSettings(
@@ -404,6 +448,10 @@ for (const backend of ["sqlite", "postgres"] as const) {
         assert.equal(
           (await source.search(agent, "deepseek", "query", 3)).status,
           "disabled",
+        );
+        assert.deepEqual(
+          await second.enabledWebSearchProvidersForInvocation(agent),
+          [],
         );
         assert.equal(calls.length, 1);
       } finally {
@@ -668,6 +716,15 @@ test("the actual Host callback consumes only the author of a Runtime-verified in
       },
     },
   };
+  const listRequest = {
+    protocol: 1,
+    tool: "host_morphz",
+    invocation,
+    arguments: {
+      action: "native-search-sources",
+      sources: { protocol: 1 },
+    },
+  };
   try {
     await domains.work.authority.withSession(
       localAccess,
@@ -682,6 +739,10 @@ test("the actual Host callback consumes only the author of a Runtime-verified in
     const human = new Application(workspace, {
       webSearch: domains.webSearch,
     }).session(localAccess);
+    assert.deepEqual(await tools.call(listRequest), {
+      protocol: 1,
+      sources: [],
+    });
     assert.deepEqual(await tools.call(request), {
       protocol: 1,
       source: "host:deepseek",
@@ -689,6 +750,10 @@ test("the actual Host callback consumes only the author of a Runtime-verified in
       hits: [],
     });
     await human.updateWebSearchSettings(newKey());
+    assert.deepEqual(await tools.call(listRequest), {
+      protocol: 1,
+      sources: [],
+    });
     await human.updateWebSearchSettings({
       action: "toggle",
       provider: "deepseek",
@@ -696,6 +761,16 @@ test("the actual Host callback consumes only the author of a Runtime-verified in
       enabled: true,
       commandId: randomUUID(),
     });
+    assert.deepEqual(await tools.call(listRequest), {
+      protocol: 1,
+      sources: ["host:deepseek"],
+    });
+    await assert.rejects(async () =>
+      tools.call({
+        ...listRequest,
+        invocation: { ...invocation, context_id: "foreign-context" },
+      }),
+    );
     await assert.rejects(async () =>
       tools.call({
         ...request,
@@ -703,6 +778,7 @@ test("the actual Host callback consumes only the author of a Runtime-verified in
       }),
     );
     author = "unverified-human";
+    await assert.rejects(async () => tools.call(listRequest), /身份已失效/);
     await assert.rejects(async () => tools.call(request), /身份已失效/);
     assert.deepEqual(outbound, []);
     author = localAccess.actantId;
@@ -718,6 +794,10 @@ test("the actual Host callback consumes only the author of a Runtime-verified in
       expectedRevision: 2,
       enabled: false,
       commandId: randomUUID(),
+    });
+    assert.deepEqual(await tools.call(listRequest), {
+      protocol: 1,
+      sources: [],
     });
     assert.deepEqual(await tools.call(request), {
       protocol: 1,

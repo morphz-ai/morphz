@@ -414,3 +414,52 @@ test("Host tool dispatch passes only a validated source request to the Platform 
   });
   await assert.rejects(async () => disabled.call(envelope), /未启用/);
 });
+
+test("native-search-sources envelope validates strictly and returns only enabled sources", async () => {
+  const sourcesEnvelope = {
+    protocol: 1,
+    tool: "host_morphz",
+    invocation,
+    arguments: {
+      action: "native-search-sources",
+      sources: { protocol: 1 },
+    },
+  };
+  let calls = 0;
+  const tools = new AgentTools({
+    token: "fixture-host-control-token",
+    async resolveScope() {
+      throw new Error("web search sources uses its own verified input authority");
+    },
+    async webSearchSources(route) {
+      assert.deepEqual(route, invocation);
+      calls++;
+      return ["host:deepseek"];
+    },
+  });
+  assert.deepEqual(await tools.call(sourcesEnvelope), {
+    protocol: 1,
+    sources: ["host:deepseek"],
+  });
+  assert.equal(calls, 1);
+  await assert.rejects(async () =>
+    tools.call({
+      ...sourcesEnvelope,
+      arguments: {
+        ...sourcesEnvelope.arguments,
+        sources: { protocol: 1, extra: true },
+      },
+    }),
+  );
+  assert.equal(calls, 1);
+  const unconfigured = new AgentTools({
+    token: "fixture-host-control-token",
+    async resolveScope() {
+      throw new Error("unconfigured sources do not look up the route");
+    },
+  });
+  assert.deepEqual(await unconfigured.call(sourcesEnvelope), {
+    protocol: 1,
+    sources: [],
+  });
+});

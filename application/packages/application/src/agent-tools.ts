@@ -709,6 +709,19 @@ const nativeWebSearchEnvelope = z
       .strict(),
   })
   .strict();
+const nativeWebSearchSourcesEnvelope = z
+  .object({
+    protocol: z.literal(1),
+    tool: z.literal(objectToolName),
+    invocation: invocationSchema,
+    arguments: z
+      .object({
+        action: z.literal("native-search-sources"),
+        sources: z.object({ protocol: z.literal(1) }).strict(),
+      })
+      .strict(),
+  })
+  .strict();
 const nativeReadEnvelope = z
   .object({
     protocol: z.literal(1),
@@ -1159,6 +1172,9 @@ export type AgentToolOptions = {
     query: string,
     limit: number,
   ) => Promise<WebSearchReply>;
+  webSearchSources?: (
+    route: HostInvocation,
+  ) => Promise<`host:${WebSearchProvider}`[]>;
 };
 
 /** Runtime routing and protocol validation only; all business data belongs to
@@ -1209,6 +1225,10 @@ export class AgentTools {
       return this.callNativeRead(nativeReadEnvelope.parse(raw));
     if (action === "native-search")
       return this.callNativeSearch(nativeWebSearchEnvelope.parse(raw));
+    if (action === "native-search-sources")
+      return this.callNativeSearchSources(
+        nativeWebSearchSourcesEnvelope.parse(raw),
+      );
     const operations =
       action === "operations"
         ? ownData(argumentsValue, "operations", true)
@@ -1291,6 +1311,20 @@ export class AgentTools {
     if (!search) throw new DomainError("forbidden", "当前宿主未启用公网搜索。");
     const { source, query, limit } = envelope.arguments.search;
     return search(envelope.invocation, source, query, limit);
+  }
+  private async callNativeSearchSources(
+    envelope: z.infer<typeof nativeWebSearchSourcesEnvelope>,
+  ) {
+    const sources = this.options.webSearchSources;
+    if (!sources)
+      return {
+        protocol: 1 as const,
+        sources: [] as `host:${WebSearchProvider}`[],
+      };
+    return {
+      protocol: 1 as const,
+      sources: await sources(envelope.invocation),
+    };
   }
   private async callNativeRead(envelope: z.infer<typeof nativeReadEnvelope>) {
     const source = this.options.platformAgent;
@@ -1719,6 +1753,21 @@ export function runtimeAgentTools(
                 scope.delegatedOriginContextId,
               );
               return webSearch.search(actor, provider, query, limit);
+            },
+            "web-search",
+          )
+      : undefined,
+    webSearchSources: webSearch
+      ? (route) =>
+          platformDomain.authority.withInvocation(
+            route,
+            async (actor, scope) => {
+              await runtime.verifyPlatformToolContext(
+                route,
+                scope.projectId,
+                scope.delegatedOriginContextId,
+              );
+              return webSearch.enabledSources(actor);
             },
             "web-search",
           )

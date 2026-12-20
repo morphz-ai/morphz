@@ -1,6 +1,9 @@
 //! Registered, read-only search sources. The Runtime owns invocation and
 //! budgets, not the provider, its endpoint, or the browser it may use.
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    sync::Arc,
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -104,6 +107,19 @@ pub struct SearchSourceReply {
 #[async_trait::async_trait]
 pub trait SearchSource: Send + Sync {
     fn namespace(&self) -> &str;
+    /// Shared discovery group when multiple sources share one Host transport
+    /// so Runtime queries enabled sources at most once per group.
+    fn discovery_group(&self) -> Option<&str> {
+        None
+    }
+    /// Returns the currently enabled namespaces for `route`, or `None` when
+    /// this source has no dynamic Host availability check (always enabled).
+    async fn list_enabled_sources(
+        &self,
+        _route: &ToolExecutionJobContext,
+    ) -> Result<Option<Vec<String>>, SearchError> {
+        Ok(None)
+    }
     async fn search(
         &self,
         route: &ToolExecutionJobContext,
@@ -141,17 +157,93 @@ impl Sources {
             .as_ref())
     }
 
-    pub(super) fn help(&self) -> String {
-        let sources = self.0.keys().cloned().collect::<Vec<_>>().join(", ");
+    pub(crate) async fn enabled_namespaces(
+        &self,
+        route: Option<&ToolExecutionJobContext>,
+    ) -> Vec<String> {
+        if self.0.is_empty() {
+            return Vec::new();
+        }
+        let mut group_cache: HashMap<&str, Option<HashSet<String>>> = HashMap::new();
+        let mut enabled = Vec::new();
+        for (namespace, source) in &self.0 {
+            let Some(route) = route else {
+                if source.discovery_group().is_none() {
+                    enabled.push(namespace.clone());
+                }
+                continue;
+            };
+            if let Some(group) = source.discovery_group() {
+                let entry = match group_cache.get(group) {
+                    Some(cached) => cached,
+                    None => {
+                        let resolved = match source.list_enabled_sources(route).await {
+                            Ok(Some(list)) => Some(
+                                list.into_iter()
+                                    .filter(|name| self.0.contains_key(name))
+                                    .collect::<HashSet<_>>(),
+                            ),
+                            Ok(None) => None,
+                            Err(error) => {
+                                tracing::debug!(
+                                    group,
+                                    error = %error,
+                                    "failed to query enabled search sources; failing closed"
+                                );
+                                Some(HashSet::new())
+                            }
+                        };
+                        group_cache.entry(group).or_insert(resolved)
+                    }
+                };
+                match entry {
+                    None => enabled.push(namespace.clone()),
+                    Some(set) if set.contains(namespace) => enabled.push(namespace.clone()),
+                    Some(_) => {}
+                }
+            } else {
+                match source.list_enabled_sources(route).await {
+                    Ok(None) => enabled.push(namespace.clone()),
+                    Ok(Some(list)) => {
+                        if list.iter().any(|name| name == namespace) {
+                            enabled.push(namespace.clone());
+                        }
+                    }
+                    Err(error) => {
+                        tracing::debug!(
+                            source = %namespace,
+                            error = %error,
+                            "failed to query enabled search source; failing closed"
+                        );
+                    }
+                }
+            }
+        }
+        enabled
+    }
+
+    pub(super) fn help_for(&self, enabled: &[String]) -> String {
+        if enabled.is_empty() {
+            return "search --help (native call: {\"help\":true}, alone)\n\
+                Workspace: {\"query\":\"text\",\"paths\":[\".\"],\"max_matches\":20}. \
+                Literal UTF-8 file search on the selected execution node. Optional glob, context_lines, case_sensitive, include_hidden.\n\
+                Enabled public sources: (none)"
+                .to_string();
+        }
+        let sources = enabled.join(", ");
         format!(
             "search --help (native call: {{\"help\":true}}, alone)\n\
              Workspace: {{\"query\":\"text\",\"paths\":[\".\"],\"max_matches\":20}}. \
              Literal UTF-8 file search on the selected execution node. Optional glob, context_lines, case_sensitive, include_hidden.\n\
-             Public web: {{\"source\":\"<registered id>\",\"query\":\"public search terms\",\"limit\":5}}. \
+             Public web: {{\"source\":\"<enabled id>\",\"query\":\"public search terms\",\"limit\":5}}. \
              Only the query is sent; do not include private data. Hits are top results, not verified content. Open a hit with read({{\"ref\":hit.ref}}).\n\
-             Registered public sources (subject to Host settings): {}",
-            if sources.is_empty() { "(none)" } else { &sources }
+             Enabled public sources: {sources}"
         )
+    }
+
+    #[cfg(test)]
+    pub(super) fn help(&self) -> String {
+        self.help_for(&[])
     }
 
     pub(super) async fn search(
@@ -172,6 +264,94 @@ impl Sources {
             )
             .await?;
         render_page(&args.source, args.limit, result)
+    }
+}
+
+/// Projects the route-enabled public search sources onto a cloned `search`
+/// ToolDefinition in place, preserving Registry-injected `target` and native
+/// carrier metadata properties.
+pub(crate) fn project_search_definition(
+    definition: &mut crate::llm::ToolDefinition,
+    enabled: &[String],
+) {
+    if enabled.is_empty() {
+        definition.description =
+            "Bounded literal text search across UTF-8 workspace files (prefer over exec rg/grep)."
+                .to_string();
+        if let Some(properties) = definition
+            .parameters
+            .get_mut("properties")
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            if let Some(help) = properties
+                .get_mut("help")
+                .and_then(serde_json::Value::as_object_mut)
+            {
+                help.insert(
+                    "description".into(),
+                    serde_json::json!("Usage; call with help alone"),
+                );
+            }
+            if let Some(query) = properties
+                .get_mut("query")
+                .and_then(serde_json::Value::as_object_mut)
+            {
+                query.insert(
+                    "description".into(),
+                    serde_json::json!("Literal workspace text (not regex)"),
+                );
+            }
+            properties.remove("source");
+            properties.remove("limit");
+        }
+        return;
+    }
+    let list = enabled.join(", ");
+    definition.description = format!(
+        "Find literal text in workspace files or search an enabled public source ({list})."
+    );
+    if let Some(properties) = definition
+        .parameters
+        .get_mut("properties")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        if let Some(help) = properties
+            .get_mut("help")
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            help.insert(
+                "description".into(),
+                serde_json::json!("Usage and enabled public sources; call with help alone"),
+            );
+        }
+        if let Some(query) = properties
+            .get_mut("query")
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            query.insert(
+                "description".into(),
+                serde_json::json!(
+                    "Literal workspace text, or non-private keywords for the selected public source"
+                ),
+            );
+        }
+        properties.insert(
+            "source".into(),
+            serde_json::json!({
+                "type": "string",
+                "enum": enabled,
+                "description": "Enabled public source for a web query; omit for workspace paths"
+            }),
+        );
+        properties.insert(
+            "limit".into(),
+            serde_json::json!({
+                "type": "integer",
+                "minimum": 1,
+                "maximum": MAX_HITS,
+                "default": 5
+            }),
+        );
     }
 }
 
@@ -358,5 +538,155 @@ mod tests {
             ),
         )
         .is_err());
+    }
+
+    struct StubSource {
+        namespace: &'static str,
+        group: Option<&'static str>,
+        calls: Arc<std::sync::atomic::AtomicUsize>,
+        reply: Result<Option<Vec<String>>, &'static str>,
+    }
+
+    #[async_trait::async_trait]
+    impl SearchSource for StubSource {
+        fn namespace(&self) -> &str {
+            self.namespace
+        }
+        fn discovery_group(&self) -> Option<&str> {
+            self.group
+        }
+        async fn list_enabled_sources(
+            &self,
+            _route: &ToolExecutionJobContext,
+        ) -> Result<Option<Vec<String>>, SearchError> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            match &self.reply {
+                Ok(value) => Ok(value.clone()),
+                Err(message) => Err((*message).into()),
+            }
+        }
+        async fn search(
+            &self,
+            _route: &ToolExecutionJobContext,
+            _request: SearchSourceRequest,
+        ) -> Result<SearchSourceReply, SearchError> {
+            unreachable!("not used in discovery tests")
+        }
+    }
+
+    fn test_route() -> ToolExecutionJobContext {
+        ToolExecutionJobContext {
+            parent_job_id: "job-1".into(),
+            activation_id: "act-1".into(),
+            thread_id: "thread-1".into(),
+            agent_id: "agent-1".into(),
+            context_id: "ctx-1".into(),
+            session_id: "session-1".into(),
+            initiating_principal_id: Some("user-1".into()),
+            target_id: "target-default".into(),
+            tool_call_id: "call-1".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn enabled_namespaces_deduplicates_group_intersects_and_fails_closed() {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let sources = Sources::new(vec![
+            Arc::new(StubSource {
+                namespace: "host:exa",
+                group: Some("host_morphz"),
+                calls: Arc::clone(&calls),
+                reply: Ok(Some(vec![
+                    "host:deepseek".into(),
+                    "host:unregistered".into(),
+                ])),
+            }),
+            Arc::new(StubSource {
+                namespace: "host:firecrawl",
+                group: Some("host_morphz"),
+                calls: Arc::clone(&calls),
+                reply: Ok(Some(vec!["host:deepseek".into()])),
+            }),
+            Arc::new(StubSource {
+                namespace: "host:deepseek",
+                group: Some("host_morphz"),
+                calls: Arc::clone(&calls),
+                reply: Ok(Some(vec!["host:deepseek".into()])),
+            }),
+            Arc::new(StubSource {
+                namespace: "host:static",
+                group: None,
+                calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                reply: Ok(None),
+            }),
+        ])
+        .unwrap();
+
+        let enabled = sources.enabled_namespaces(Some(&test_route())).await;
+        assert_eq!(enabled, vec!["host:deepseek", "host:static"]);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        // Without a route, dynamic sources fail closed while static sources remain visible.
+        assert_eq!(sources.enabled_namespaces(None).await, vec!["host:static"]);
+
+        // On discovery error, fail closed to empty for that group.
+        let failing_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let failing = Sources::new(vec![Arc::new(StubSource {
+            namespace: "host:exa",
+            group: Some("host_morphz"),
+            calls: Arc::clone(&failing_calls),
+            reply: Err("transport down"),
+        })])
+        .unwrap();
+        assert!(failing.enabled_namespaces(Some(&test_route())).await.is_empty());
+        assert_eq!(failing_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn help_and_definition_projection_hide_disabled_sources_and_preserve_injected_fields() {
+        let sources = Sources::default();
+        let empty_help = sources.help_for(&[]);
+        assert!(empty_help.contains("Enabled public sources: (none)"));
+        assert!(!empty_help.contains("host:exa"));
+
+        let partial_help = sources.help_for(&["host:deepseek".into()]);
+        assert!(partial_help.contains("Enabled public sources: host:deepseek"));
+        assert!(!partial_help.contains("host:exa"));
+        assert!(!partial_help.contains("host:firecrawl"));
+
+        let mut def = crate::llm::ToolDefinition {
+            name: "search".into(),
+            description: "initial".into(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "help": { "type": "boolean", "description": "old" },
+                    "query": { "type": "string", "description": "old" },
+                    "paths": { "type": "array" },
+                    "source": { "type": "string", "description": "old" },
+                    "limit": { "type": "integer" },
+                    "target": { "type": "string", "description": "Target ID" },
+                    "_morphz_step": { "type": "object", "description": "Display metadata" }
+                }
+            }),
+        };
+
+        project_search_definition(&mut def, &["host:deepseek".into()]);
+        assert!(def.description.contains("host:deepseek"));
+        assert!(!def.description.contains("host:exa"));
+        assert_eq!(
+            def.parameters["properties"]["source"]["enum"],
+            serde_json::json!(["host:deepseek"])
+        );
+        assert!(def.parameters["properties"].get("limit").is_some());
+        assert!(def.parameters["properties"].get("target").is_some());
+        assert!(def.parameters["properties"].get("_morphz_step").is_some());
+
+        project_search_definition(&mut def, &[]);
+        assert!(!def.description.contains("host:"));
+        assert!(def.parameters["properties"].get("source").is_none());
+        assert!(def.parameters["properties"].get("limit").is_none());
+        assert!(def.parameters["properties"].get("target").is_some());
+        assert!(def.parameters["properties"].get("_morphz_step").is_some());
     }
 }

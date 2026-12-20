@@ -1415,6 +1415,42 @@ impl SearchTool {
         self
     }
 
+    async fn current_help_route(&self) -> Option<super::ToolExecutionJobContext> {
+        if let Some(route) = super::CURRENT_EXECUTION_JOB
+            .try_with(Clone::clone)
+            .ok()
+            .flatten()
+        {
+            return Some(route);
+        }
+        let session_id = super::CURRENT_SESSION_ID.try_with(Clone::clone).ok()?;
+        let context_id = super::CURRENT_CONTEXT_ID.try_with(Clone::clone).ok()?;
+        let principal_id = super::CURRENT_PRINCIPAL_ID
+            .try_with(Clone::clone)
+            .ok()
+            .flatten()?;
+        let causal = super::CURRENT_CAUSAL_ROUTE
+            .try_with(Clone::clone)
+            .ok()
+            .flatten()?;
+        let (store, _) = crate::host_tools::CURRENT_HOST_DELEGATION_STORE
+            .try_with(Clone::clone)
+            .ok()
+            .flatten()?;
+        let session = store.get_session(&session_id).await.ok().flatten()?;
+        Some(super::ToolExecutionJobContext {
+            parent_job_id: "search-help".to_string(),
+            activation_id: causal.activation_id,
+            thread_id: causal.thread_id,
+            agent_id: session.agent_id,
+            context_id,
+            session_id,
+            initiating_principal_id: Some(principal_id),
+            target_id: crate::execution_target::DEFAULT_EXECUTION_TARGET_ID.to_string(),
+            tool_call_id: "search-help".to_string(),
+        })
+    }
+
     fn public_search_approval(
         &self,
         source: &str,
@@ -1547,6 +1583,19 @@ impl Tool for SearchTool {
         definition
     }
 
+    fn has_route_definition_projection(&self) -> bool {
+        !self.sources.is_empty()
+    }
+
+    async fn project_definition_for_route(
+        &self,
+        route: &super::ToolExecutionJobContext,
+        definition: &mut ToolDefinition,
+    ) {
+        let enabled = self.sources.enabled_namespaces(Some(route)).await;
+        super::resource_search::project_search_definition(definition, &enabled);
+    }
+
     fn approval_requirement(
         &self,
         arguments: &str,
@@ -1616,7 +1665,9 @@ impl Tool for SearchTool {
         arguments: &str,
     ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
         if super::resource_read::help::is_request(arguments) {
-            return Ok(self.sources.help());
+            let route = self.current_help_route().await;
+            let enabled = self.sources.enabled_namespaces(route.as_ref()).await;
+            return Ok(self.sources.help_for(&enabled));
         }
         if let Some(args) = super::resource_search::SourceArgs::parse(arguments)? {
             let route = super::CURRENT_EXECUTION_JOB
