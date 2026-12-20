@@ -83,6 +83,26 @@ export function targetFileLink(value: string): TargetFileLink | null {
   }
 }
 
+/** Runtime-owned session attachment references (`morphz://attachment/<event_id>/<attachment_id>`). */
+export function attachmentLink(value: string): string | null {
+  const trimmed = value.trim();
+  const match =
+    /^morphz:\/\/attachment\/([A-Za-z0-9._-]{1,255})\/([A-Za-z0-9._-]{1,255})$/.exec(
+      trimmed,
+    );
+  if (!match) return null;
+  const [, eventId, attachmentId] = match;
+  if (
+    eventId === "." ||
+    eventId === ".." ||
+    attachmentId === "." ||
+    attachmentId === ".."
+  ) {
+    return null;
+  }
+  return trimmed;
+}
+
 /** A local absolute address, not an application-relative URL or remote share.
  * Main independently validates the real filesystem target at the click. */
 export function localFileLink(value: string): string | null {
@@ -175,6 +195,8 @@ export function literalResourceLink(value: string): string | null {
   if (contentId.test(value)) return `morphz://content/${value}`;
   if (parseResourceAddress(value) || contentLink(value)) return value;
   if (targetFileLink(value)) return value;
+  const attachment = attachmentLink(value);
+  if (attachment) return attachment;
   if (/^\/(?!\/)/.test(value) || /^[A-Za-z]:[\\/]/.test(value)) {
     const href =
       (/^[A-Za-z]:/.test(value) ? "file:///" : "file://") +
@@ -190,7 +212,7 @@ export function literalResourceLink(value: string): string | null {
 }
 
 const textResourcePattern =
-  /https?:\/\/[^\s<>()[\]{}"'`，。；：！？、（）【】《》「」『』“”‘’]+|(?<![A-Za-z0-9_\/-])content_[a-f0-9]{40}(?![A-Za-z0-9_-])|(?<![A-Za-z0-9_.:\/@<\\-])morphz:\/\/(?:content|task|project|conversation)\/[^\s<>()[\]{}"'`，。；：！？、（）【】《》「」『』“”‘’]+|(?<![A-Za-z0-9_.:\/@<\\-])morphz:\/\/file\/[A-Za-z0-9._-]{1,200}\?path=[^\s<>()[\]{}"'`，。；：！？、（）【】《》「」『』“”‘’]+|(?<![A-Za-z0-9_.:\/@<\\-])\/(?!\/)(?:[^\s<>()[\]{}"'`，。；：！？、（）【】《》「」『』“”‘’\/]+\/)+[^\s<>()[\]{}"'`，。；：！？、（）【】《》「」『』“”‘’\/.][^\s<>()[\]{}"'`，。；：！？、（）【】《》「」『』“”‘’\/]*\.[A-Za-z0-9]{1,12}(?![A-Za-z0-9_\/-])|(?<![A-Za-z0-9_.:\/@<\\-])[A-Za-z]:(?:[\\\/][^\s<>()[\]{}"'`，。；：！？、（）【】《》「」『』“”‘’\\\/]+)+\.[A-Za-z0-9]{1,12}(?![A-Za-z0-9_\\\/-])/g;
+  /https?:\/\/[^\s<>()[\]{}"'`，。；：！？、（）【】《》「」『』“”‘’]+|(?<![A-Za-z0-9_\/-])content_[a-f0-9]{40}(?![A-Za-z0-9_-])|(?<![A-Za-z0-9_.:\/@<\\-])morphz:\/\/(?:content|task|project|conversation)\/[^\s<>()[\]{}"'`，。；：！？、（）【】《》「」『』“”‘’]+|(?<![A-Za-z0-9_.:\/@<\\-])morphz:\/\/file\/[A-Za-z0-9._-]{1,200}\?path=[^\s<>()[\]{}"'`，。；：！？、（）【】《》「」『』“”‘’]+|(?<![A-Za-z0-9_.:\/@<\\-])morphz:\/\/attachment\/[A-Za-z0-9._-]{1,255}\/[A-Za-z0-9._-]{1,255}|(?<![A-Za-z0-9_.:\/@<\\-])\/(?!\/)(?:[^\s<>()[\]{}"'`，。；：！？、（）【】《》「」『』“”‘’\/]+\/)+[^\s<>()[\]{}"'`，。；：！？、（）【】《》「」『』“”‘’\/.][^\s<>()[\]{}"'`，。；：！？、（）【】《》「」『』“”‘’\/]*\.[A-Za-z0-9]{1,12}(?![A-Za-z0-9_\/-])|(?<![A-Za-z0-9_.:\/@<\\-])[A-Za-z]:(?:[\\\/][^\s<>()[\]{}"'`，。；：！？、（）【】《》「」『』“”‘’\\\/]+)+\.[A-Za-z0-9]{1,12}(?![A-Za-z0-9_\\\/-])/g;
 
 /** Use the mature Markdown AST. Only semantic IDs and safe plain-text file
  * paths in prose are decorated; URLs, ratios, fences and arbitrary code remain copyable. */
@@ -244,7 +266,7 @@ export const contentReferenceLinks: Plugin<[], Root> = function () {
           href = `morphz://content/${raw}`;
         } else if (raw.startsWith("morphz://")) {
           raw = raw.replace(/[.:!?~]+$/u, "");
-          href = parseResourceAddress(raw) || targetFileLink(raw) ? raw : null;
+          href = parseResourceAddress(raw) || targetFileLink(raw) || attachmentLink(raw) ? raw : null;
         } else {
           href = literalResourceLink(raw);
         }

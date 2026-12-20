@@ -132,6 +132,15 @@ pub(crate) async fn context_attachment_metadata(
     // Tool results publish the same URI scheme as messages, but only their
     // private event metadata identifies the stored bytes. Never trust the
     // public references in tool text or forward them via context-only loads.
+    attachment_metadata_in_event(&event, session_id, principal_id, attachment_id)
+}
+
+pub(crate) fn attachment_metadata_in_event(
+    event: &crate::event::Event,
+    session_id: Option<&str>,
+    principal_id: Option<&str>,
+    attachment_id: &str,
+) -> Result<Value, ModelInputError> {
     let field = if event.event_type == crate::event::TYPE_TOOL_OUTPUT {
         if event.actor != "System-Executor"
             || event.topic != "chat/tool_output"
@@ -160,7 +169,10 @@ pub(crate) async fn context_attachment_metadata(
         })
         .cloned()
         .ok_or_else(|| {
-            format!("attachment '{attachment_id}' does not exist on event '{event_id}'")
+            format!(
+                "attachment '{attachment_id}' does not exist on event '{}'",
+                event.id
+            )
         })?;
     Ok(item)
 }
@@ -1968,6 +1980,49 @@ pub(crate) async fn read_stored_attachment_with_budget(
         );
     }
     read_stored_attachment(configured_root, metadata).await
+}
+
+pub(crate) fn resolve_stored_attachment_path(
+    configured_root: &Path,
+    metadata: &Value,
+) -> Result<(String, String, String, u64, PathBuf), ModelInputError> {
+    let root = std::fs::canonicalize(absolute_root(configured_root)?)?;
+    let name = metadata
+        .get("name")
+        .and_then(Value::as_str)
+        .ok_or("model input attachment is missing name")?;
+    let media_type = metadata
+        .get("media_type")
+        .and_then(Value::as_str)
+        .unwrap_or("application/octet-stream");
+    let expected_digest = metadata
+        .get("sha256")
+        .and_then(Value::as_str)
+        .filter(|value| value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or("model input attachment is missing a valid sha256")?;
+    let expected_size = metadata
+        .get("size_bytes")
+        .and_then(Value::as_u64)
+        .ok_or("model input attachment is missing a valid size_bytes")?;
+    let storage_path = metadata
+        .get("storage_path")
+        .and_then(Value::as_str)
+        .ok_or("model input attachment is missing storage_path")?;
+    let path = std::fs::canonicalize(storage_path)?;
+    if !path.starts_with(&root) {
+        return Err(format!(
+            "model input attachment '{}' is outside the Artifact Store; read rejected",
+            path.display()
+        )
+        .into());
+    }
+    Ok((
+        name.to_string(),
+        media_type.to_string(),
+        expected_digest.to_ascii_lowercase(),
+        expected_size,
+        path,
+    ))
 }
 
 async fn read_stored_attachment_from_root(

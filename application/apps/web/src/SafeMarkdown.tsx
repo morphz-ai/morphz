@@ -33,6 +33,7 @@ import { preserveMarkdownLineBreaks } from "./markdown-line-breaks.js";
 import { markdownMathRehypePlugins } from "./markdown-math-rehype.js";
 import { omitRepeatedDocumentTitle } from "./document-presentation.js";
 import {
+  attachmentLink,
   contentLink,
   localFileLink,
   relativeFileLink,
@@ -377,6 +378,7 @@ function Link({
   const actions = useResourceActions();
   const legacy = contentLink(href);
   const target = parseResourceAddress(href) ?? (legacy && { kind: "content" as const, ...legacy });
+  const attachmentUri = attachmentLink(href);
   const targetFile = targetFileLink(href);
   const path = localFileLink(href);
   const relative = relativeFileLink(href);
@@ -411,8 +413,8 @@ function Link({
       }
       else {
         const identity = applicationIdentity();
-        const requestedPath = targetFile?.path ?? path ?? relative!;
-        const explicitTargetId = targetFile?.targetId;
+        const requestedPath = attachmentUri ?? targetFile?.path ?? path ?? relative!;
+        const explicitTargetId = attachmentUri ? undefined : targetFile?.targetId;
         const choice = contextMenu
           ? await fileLinkMenu(
               resourceScope
@@ -427,6 +429,15 @@ function Link({
         )
           return;
         const reveal = choice === "reveal";
+        if (attachmentUri) {
+          if (!resourceScope || !openRemoteFile)
+            throw new Error(t("conversation.markdown.missingSource"));
+          await openRemoteFile({
+            path: attachmentUri,
+            intent: choice,
+          });
+          return;
+        }
         // Even an absolute path can be remote. Use the same session route
         // for the menu and its action. A standalone native path bridge has
         // no session resolver and handles only unqualified local paths.
@@ -619,12 +630,12 @@ function Link({
       setBusy(false);
     }
   };
-  if (target || targetFile || path || relative)
+  if (target || attachmentUri || targetFile || path || relative)
     return (
       <>
         <Button
           unstyled
-          className={`inline-object-link${targetFile || path || relative ? " markdown-file-link" : ""}`}
+          className={`inline-object-link${attachmentUri || targetFile || path || relative ? " markdown-file-link" : ""}`}
           aria-busy={busy || undefined}
           disabled={busy}
           title={
@@ -636,6 +647,15 @@ function Link({
                 : t("conversation.markdown.openResource", {
                     kind: resourceNames[target.kind],
                   })
+              : attachmentUri
+                ? resourceScope &&
+                  (typeof window === "undefined" || !window.morphzDesktop)
+                  ? t("conversation.markdown.previewOrDownload", {
+                      path: attachmentUri,
+                    })
+                  : t("conversation.markdown.openFile", {
+                      path: attachmentUri,
+                    })
               : targetFile
                 ? resourceScope &&
                   (typeof window === "undefined" || !window.morphzDesktop)
@@ -711,6 +731,7 @@ function SessionImage({
   alt: altProp,
   requestedPath,
   targetId,
+  isAttachment = false,
   resourceScope,
   openRemoteFile,
   streaming,
@@ -718,6 +739,7 @@ function SessionImage({
   alt?: string;
   requestedPath: string;
   targetId?: string;
+  isAttachment?: boolean;
   resourceScope: MarkdownResourceScope;
   openRemoteFile?: OpenLinkedFile;
   streaming: boolean;
@@ -727,6 +749,9 @@ function SessionImage({
   const hostRef = useRef<HTMLSpanElement>(null);
   const [visible, setVisible] = useState(false);
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
+  const [nonBitmapFile, setNonBitmapFile] = useState<{ name: string } | null>(
+    null,
+  );
   const [error, setError] = useState<string | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
 
@@ -739,6 +764,7 @@ function SessionImage({
 
   useEffect(() => {
     setBlobUrl(null);
+    setNonBitmapFile(null);
     setError(null);
   }, [
     scopeProjectId,
@@ -749,6 +775,7 @@ function SessionImage({
     browserPrincipalId,
     requestedPath,
     targetId,
+    isAttachment,
   ]);
 
   useEffect(() => {
@@ -845,6 +872,12 @@ function SessionImage({
         }
         const mime = baseImageMime(file.mediaType);
         if (!SAFE_INLINE_IMAGE_MEDIA_TYPES.has(mime)) {
+          if (isAttachment) {
+            setBlobUrl(null);
+            setError(null);
+            setNonBitmapFile({ name: file.name });
+            return;
+          }
           throw new Error(t("conversation.markdown.bitmapOnly"));
         }
         const blob =
@@ -890,6 +923,7 @@ function SessionImage({
     browserPrincipalId,
     requestedPath,
     targetId,
+    isAttachment,
   ]);
 
   if (blobUrl) {
@@ -925,6 +959,31 @@ function SessionImage({
       >
         {img}
       </Button>
+    );
+  }
+
+  if (nonBitmapFile) {
+    if (openRemoteFile) {
+      return (
+        <Button
+          unstyled
+          className="inline-object-link markdown-file-link"
+          title={nonBitmapFile.name}
+          onClick={() =>
+            void openRemoteFile({
+              path: requestedPath,
+              intent: "open",
+            })
+          }
+        >
+          {t("conversation.markdown.viewImageText", { alt })}
+        </Button>
+      );
+    }
+    return (
+      <span className="muted" title={nonBitmapFile.name}>
+        {t("conversation.markdown.viewImageText", { alt })}
+      </span>
     );
   }
 
@@ -1021,6 +1080,19 @@ function Picture({
       </Button>
     );
   if (resourceScope) {
+    const attachmentUri = attachmentLink(src);
+    if (attachmentUri) {
+      return (
+        <SessionImage
+          alt={alt}
+          requestedPath={attachmentUri}
+          isAttachment
+          resourceScope={resourceScope}
+          openRemoteFile={openRemoteFile}
+          streaming={streaming}
+        />
+      );
+    }
     const targetFile = targetFileLink(src);
     const localPath = localFileLink(src);
     const relativePath = relativeFileLink(src);
@@ -1161,6 +1233,7 @@ export function SafeMarkdown({
       if (!native) setLoadingPath(path);
       if (
         !browserTarget &&
+        !attachmentLink(path) &&
         intent === "open" &&
         !resourceScope.threadId &&
         !resourceScope.rootTurnId &&
@@ -1268,6 +1341,7 @@ export function SafeMarkdown({
               : null
           }
           targets={
+            attachmentLink(activeRequest?.path ?? "") ||
             resourceScope?.threadId ||
             resourceScope?.rootTurnId ||
             activeRequest?.intent !== "open"
@@ -1351,7 +1425,10 @@ const MarkdownBody = memo(function MarkdownBody({
         objectLink(url) ||
         /^\/api\/assets\/[a-zA-Z0-9_-]+$/.test(url) ||
         ((key === "href" || key === "src") &&
-          (targetFileLink(url) || localFileLink(url) || relativeFileLink(url)))
+          (attachmentLink(url) ||
+            targetFileLink(url) ||
+            localFileLink(url) ||
+            relativeFileLink(url)))
           ? url
           : ""
       }

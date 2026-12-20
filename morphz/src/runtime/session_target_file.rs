@@ -1012,6 +1012,163 @@ impl MorphzRuntime {
         .await
     }
 
+    async fn deliver_session_attachment(
+        &self,
+        principal_id: &str,
+        session: &crate::memory::SessionRecord,
+        clean_uri: &str,
+        request: &SessionTargetFileRead,
+        mode: FileDeliveryMode,
+    ) -> Result<SessionTargetFileDelivery, SdkError> {
+        if crate::model_input::parse_attachment_uri(clean_uri).is_none() {
+            return Err(SdkError::new(
+                SdkErrorCode::InvalidArgument,
+                "会话附件地址格式无效。",
+            ));
+        }
+        if request.target_id.is_some() {
+            return Err(SdkError::new(
+                SdkErrorCode::InvalidArgument,
+                "会话附件不支持指定执行节点。",
+            ));
+        }
+        if mode == FileDeliveryMode::LocationOnly {
+            return Err(SdkError::new(
+                SdkErrorCode::Conflict,
+                "附件保存在会话存储中，请直接预览或下载。",
+            ));
+        }
+        let metadata = crate::model_input::context_attachment_metadata(
+            self.inner.store.as_ref(),
+            &session.context_id,
+            Some(&session.id),
+            Some(principal_id),
+            clean_uri,
+        )
+        .await
+        .map_err(|error| {
+            let message = error.to_string();
+            if message.starts_with("READ_FORBIDDEN:") {
+                SdkError::new(SdkErrorCode::Forbidden, "当前用户无权访问该会话附件。")
+            } else {
+                SdkError::new(SdkErrorCode::NotFound, "未找到该会话附件。")
+            }
+        })?;
+        let expected_sha256 = metadata
+            .get("sha256")
+            .and_then(serde_json::Value::as_str)
+            .filter(|value| value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()))
+            .ok_or_else(|| SdkError::new(SdkErrorCode::Conflict, "会话附件缺少有效校验摘要。"))?
+            .to_ascii_lowercase();
+        let expected_size = metadata
+            .get("size_bytes")
+            .and_then(serde_json::Value::as_u64)
+            .ok_or_else(|| SdkError::new(SdkErrorCode::Conflict, "会话附件缺少有效大小信息。"))?;
+        let max_bytes = request
+            .max_bytes
+            .unwrap_or(MAX_SESSION_TARGET_FILE_BYTES)
+            .clamp(1, MAX_SESSION_TARGET_FILE_BYTES);
+        let artifact_root = PathBuf::from(&self.inner.config.background_task.artifact_dir);
+        let delivery = match mode {
+            FileDeliveryMode::Buffered => {
+                if expected_size > max_bytes {
+                    return Err(SdkError::new(
+                        SdkErrorCode::ResourceExhausted,
+                        "文件超过单次传输上限（32 MiB）。",
+                    ));
+                }
+                let loaded = crate::model_input::read_stored_attachment_with_budget(
+                    &artifact_root,
+                    &metadata,
+                    max_bytes as usize,
+                )
+                .await
+                .map_err(|error| {
+                    let msg = error.to_string();
+                    if msg.contains("No such file") || msg.contains("not found") {
+                        SdkError::new(SdkErrorCode::NotFound, "会话附件文件已不存在。")
+                    } else {
+                        SdkError::new(SdkErrorCode::Conflict, "会话附件校验失败，请重试。")
+                    }
+                })?;
+                SessionTargetFileDelivery::Bytes(SessionTargetFileBytes {
+                    name: loaded.name,
+                    resolved_path: clean_uri.to_string(),
+                    media_type: loaded.media_type,
+                    sha256: expected_sha256,
+                    size_bytes: loaded.data.len(),
+                    target_id: "runtime-attachment".to_string(),
+                    target_name: "会话附件".to_string(),
+                    bytes: loaded.data,
+                })
+            }
+            FileDeliveryMode::Stream => {
+                if request.max_bytes.is_some_and(|max| expected_size > max) {
+                    return Err(SdkError::new(
+                        SdkErrorCode::ResourceExhausted,
+                        "文件超过请求指定的字节预算。",
+                    ));
+                }
+                let uri = clean_uri.to_string();
+                let metadata_clone = metadata.clone();
+                let sha256_copy = expected_sha256.clone();
+                tokio::task::spawn_blocking(move || {
+                    let (name, media_type, resolved_sha256, resolved_size, path) =
+                        crate::model_input::resolve_stored_attachment_path(
+                            &artifact_root,
+                            &metadata_clone,
+                        )
+                        .map_err(|error| {
+                            let msg = error.to_string();
+                            if msg.contains("No such file") || msg.contains("not found") {
+                                SdkError::new(SdkErrorCode::NotFound, "会话附件文件已不存在。")
+                            } else {
+                                SdkError::new(SdkErrorCode::Conflict, "会话附件校验失败，请重试。")
+                            }
+                        })?;
+                    if resolved_sha256 != sha256_copy || resolved_size != expected_size {
+                        return Err(SdkError::new(
+                            SdkErrorCode::Conflict,
+                            "会话附件元数据不一致，请重试。",
+                        ));
+                    }
+                    let (file, meta) = open_regular_file(&path)?;
+                    if meta.len() != expected_size {
+                        return Err(SdkError::new(
+                            SdkErrorCode::Conflict,
+                            "会话附件长度不匹配，请重试。",
+                        ));
+                    }
+                    let size_bytes = usize::try_from(expected_size).map_err(internal_error)?;
+                    Ok(SessionTargetFileDelivery::Stream(SessionTargetFileBytes {
+                        name,
+                        resolved_path: uri,
+                        media_type,
+                        sha256: resolved_sha256,
+                        size_bytes,
+                        target_id: "runtime-attachment".to_string(),
+                        target_name: "会话附件".to_string(),
+                        bytes: file,
+                    }))
+                })
+                .await
+                .map_err(|error| internal_error(error.to_string()))??
+            }
+            FileDeliveryMode::LocationOnly => unreachable!(),
+        };
+        if !self
+            .verify_session_principal(&session.id, principal_id)
+            .await
+            .map_err(internal_error)?
+        {
+            return Err(SdkError::new(
+                SdkErrorCode::Forbidden,
+                "当前用户无权访问该会话附件。",
+            ));
+        }
+        Ok(delivery)
+    }
+
     pub(crate) async fn deliver_session_target_file(
         &self,
         principal_id: &str,
@@ -1023,6 +1180,27 @@ impl MorphzRuntime {
         let stream = mode == FileDeliveryMode::Stream;
         let budget = request.max_bytes;
         let local_open_target_id = file_scope_id(local_open_target_id)?;
+        let trimmed_path = request.path.trim();
+        if trimmed_path.starts_with(crate::model_input::ATTACHMENT_URI_PREFIX) {
+            let session = self
+                .get_session(session_id)
+                .await
+                .map_err(internal_error)?
+                .ok_or_else(|| SdkError::new(SdkErrorCode::NotFound, "对话不存在。"))?;
+            if !self
+                .verify_session_principal(session_id, principal_id)
+                .await
+                .map_err(internal_error)?
+            {
+                return Err(SdkError::new(
+                    SdkErrorCode::Forbidden,
+                    "当前用户无权访问该对话的文件。",
+                ));
+            }
+            return self
+                .deliver_session_attachment(principal_id, &session, trimmed_path, &request, mode)
+                .await;
+        }
         let clean_path = validate_requested_path(&request.path)?;
         let max_bytes = request
             .max_bytes

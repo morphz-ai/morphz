@@ -8,6 +8,7 @@ import {
   parseResourceAddress, readReference, resourceAddress,
 } from "../packages/core/src/resource-address.js";
 import {
+  attachmentLink,
   contentLink,
   localFileLink,
   literalResourceLink,
@@ -331,4 +332,58 @@ test("session workspace Markdown images use controlled placeholders when resourc
   assert.doesNotMatch(unscopedHtml, /<img|markdown-file-link|markdown-session-image/);
   assert.match(unscopedHtml, /未绑定相对图（图片不可用）/);
   assert.match(unscopedHtml, /未绑定本地图（图片不可用）/);
+});
+
+test("morphz://attachment links parse strictly and render as controlled inline images or clickable attachment links", () => {
+  const validUri =
+    "morphz://attachment/output_work_1/attachment_9599919171161f63";
+  assert.equal(attachmentLink(validUri), validUri);
+  assert.equal(literalResourceLink(validUri), validUri);
+  for (const invalid of [
+    "morphz://attachment/../secret",
+    "morphz://attachment/evt/..",
+    "morphz://attachment/evt",
+    "morphz://attachment/evt/a/b",
+    "morphz://attachment/evt/id?x=1",
+    "morphz://attachment/evt/id#frag",
+    "morphz://file/target-default?path=a.png",
+  ]) {
+    assert.equal(attachmentLink(invalid), null, invalid);
+  }
+
+  const scopedHtml = renderToStaticMarkup(
+    createElement(SafeMarkdown, {
+      children: [
+        `![标志实验](${validUri})`,
+        `[下载附件](${validUri})`,
+        `查看 \`${validUri}\` 原图`,
+      ].join("\n\n"),
+      state: initialWorkspace(),
+      onOpen: () => {},
+      resourceScope: {
+        projectId: "proj-1",
+        conversationId: "conv-1",
+        threadId: "thread-1",
+        rootTurnId: "turn-1",
+      },
+    }),
+  );
+  assert.match(
+    scopedHtml,
+    /class="markdown-session-image-placeholder"[^>]*data-session-image="morphz:\/\/attachment\/output_work_1\/attachment_9599919171161f63"[^>]*>标志实验</,
+  );
+  assert.match(
+    scopedHtml,
+    /class="inline-object-link markdown-file-link"[^>]*>下载附件</,
+  );
+  assert.match(
+    scopedHtml,
+    /class="inline-object-link markdown-file-link"[^>]*><code>morphz:\/\/attachment\/output_work_1\/attachment_9599919171161f63<\/code>/,
+  );
+  assert.doesNotMatch(scopedHtml, /图片不可用/);
+  assert.doesNotMatch(scopedHtml, /<img/);
+
+  const unscopedHtml = render(`![标志实验](${validUri})`);
+  assert.match(unscopedHtml, /标志实验（图片不可用）/);
+  assert.doesNotMatch(unscopedHtml, /<img|markdown-session-image/);
 });

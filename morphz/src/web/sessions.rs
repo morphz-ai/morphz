@@ -1999,10 +1999,10 @@ pub(super) async fn handle_get_session_event_attachment(
         }
         None
     };
-    let session = if let Some(issued) = ticket_auth {
+    let (session, reader_principal_id) = if let Some(issued) = ticket_auth {
         if issued.is_operator {
             match state.runtime.get_session(&session_id).await {
-                Ok(Some(session)) => session,
+                Ok(Some(session)) => (session, state.sdk.default_principal().principal_id),
                 Ok(None) => return error_response(StatusCode::NOT_FOUND, "session not found"),
                 Err(error) => {
                     return error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
@@ -2017,15 +2017,35 @@ pub(super) async fn handle_get_session_event_attachment(
                 .get_session(&principal.principal_id, &session_id)
                 .await
             {
-                Ok(session) => session,
+                Ok(session) => (session, principal.principal_id),
                 Err(error) => return sdk_error_response(error),
             }
         }
+    } else if is_operator_authorized(&state, &headers) && query.principal_id.is_none() {
+        match state.runtime.get_session(&session_id).await {
+            Ok(Some(session)) => (session, state.sdk.default_principal().principal_id),
+            Ok(None) => {
+                return error_response(
+                    StatusCode::NOT_FOUND,
+                    format!("Session '{session_id}' does not exist"),
+                )
+            }
+            Err(error) => {
+                return error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
+            }
+        }
     } else {
-        match authorize_session_read(&state, &headers, query.principal_id.as_deref(), &session_id)
+        let principal =
+            match request_read_principal(&state, &headers, query.principal_id.as_deref()) {
+                Ok(principal) => principal,
+                Err(error) => return sdk_error_response(error),
+            };
+        match state
+            .sdk
+            .get_session(&principal.principal_id, &session_id)
             .await
         {
-            Ok(session) => session,
+            Ok(session) => (session, principal.principal_id),
             Err(error) => return sdk_error_response(error),
         }
     };
@@ -2034,7 +2054,7 @@ pub(super) async fn handle_get_session_event_attachment(
         .query_events(QueryFilter {
             event_id: Some(event_id),
             context_id: Some(session.context_id),
-            session_id: Some(session.id),
+            session_id: Some(session.id.clone()),
             latest_k: Some(1),
             ..QueryFilter::default()
         })
@@ -2048,21 +2068,21 @@ pub(super) async fn handle_get_session_event_attachment(
         },
         Err(error) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
     };
-    let attachment = event
-        .payload
-        .get("attachments")
-        .and_then(serde_json::Value::as_array)
-        .and_then(|attachments| {
-            attachments.iter().find(|attachment| {
-                attachment.get("id").and_then(serde_json::Value::as_str)
-                    == Some(attachment_id.as_str())
-            })
-        });
-    let Some(attachment) = attachment else {
-        return error_response(
-            StatusCode::NOT_FOUND,
-            "attachment does not exist in the Event",
-        );
+    let attachment = match crate::model_input::attachment_metadata_in_event(
+        &event,
+        Some(&session.id),
+        Some(&reader_principal_id),
+        &attachment_id,
+    ) {
+        Ok(attachment) => attachment,
+        Err(error) => {
+            let message = error.to_string();
+            return if message.starts_with("READ_FORBIDDEN:") {
+                error_response(StatusCode::FORBIDDEN, message)
+            } else {
+                error_response(StatusCode::NOT_FOUND, "attachment does not exist in the Event")
+            };
+        }
     };
     let media_type = attachment
         .get("media_type")
@@ -2081,7 +2101,7 @@ pub(super) async fn handle_get_session_event_attachment(
     }
     let loaded = match crate::model_input::read_stored_attachment(
         &state.runtime.config().background_task.artifact_dir,
-        attachment,
+        &attachment,
     )
     .await
     {

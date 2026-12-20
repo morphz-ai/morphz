@@ -1724,6 +1724,318 @@ async fn handle_read_session_target_file_returns_binary_and_encoded_headers() {
 }
 
 #[tokio::test]
+async fn handle_read_session_target_file_serves_authorized_session_attachments() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path().join("workspace");
+    let stages = dir.path().join("stages");
+    std::fs::create_dir_all(&ws).unwrap();
+    std::fs::create_dir_all(&stages).unwrap();
+
+    let mut config = AppConfig::default();
+    config.llm.provider = Some("fixture-provider".to_string());
+    config.llm.model = "fixture-model".to_string();
+    config.llm.models.push("fixture-model".to_string());
+    config.permissions.workspace_root = ws.to_string_lossy().into_owned();
+    config.permissions.mode = PermissionMode::AutoReview;
+    config.execution_targets.local_enabled = true;
+    config.background_task.artifact_dir = stages.to_string_lossy().into_owned();
+
+    let store = Arc::new(
+        SqliteStore::new(dir.path().join("db.sqlite").to_str().unwrap())
+            .await
+            .unwrap(),
+    );
+    let runtime = MorphzRuntime::builder(config, Arc::new(ReplyClient::default()))
+        .store(
+            "attachment-file-test",
+            Arc::clone(&store) as Arc<dyn crate::memory::RuntimeStore>,
+        )
+        .build()
+        .await
+        .unwrap();
+    runtime.start().await.unwrap();
+    let principal_id = runtime.identity().principal_id.clone();
+    let session = runtime
+        .ensure_session(NewSession {
+            id: "session-http-attachment-read".into(),
+            agent_id: runtime.identity().agent_id.clone(),
+            context_id: runtime.identity().context_id.clone(),
+            parent_session_id: None,
+            title: "HTTP Session Attachment".into(),
+            mount_kind: SessionMountKind::ExistingContext,
+        })
+        .await
+        .unwrap();
+    let other_session = runtime
+        .ensure_session(NewSession {
+            id: "session-http-attachment-other".into(),
+            agent_id: runtime.identity().agent_id.clone(),
+            context_id: runtime.identity().context_id.clone(),
+            parent_session_id: None,
+            title: "Other Session".into(),
+            mount_kind: SessionMountKind::ExistingContext,
+        })
+        .await
+        .unwrap();
+
+    // Persist a tool_output model_attachment inside artifact_dir.
+    let tool_bytes = b"\x89PNG\r\n\x1a\nfake-tool-image";
+    let tool_sha = format!("{:x}", Sha256::digest(tool_bytes));
+    let tool_dir = stages.join("tool-inputs").join("ctx");
+    std::fs::create_dir_all(&tool_dir).unwrap();
+    let tool_path = tool_dir.join(&tool_sha);
+    std::fs::write(&tool_path, tool_bytes).unwrap();
+    let tool_event_id = "output_tool_att_test";
+    let tool_att_id = format!("attachment_{tool_sha}");
+    let tool_uri = format!("morphz://attachment/{tool_event_id}/{tool_att_id}");
+    use crate::memory::EventStore as _;
+    use crate::memory::SessionDirectoryStore as _;
+    store
+        .append(Event::new(
+            tool_event_id.into(),
+            "System-Executor".into(),
+            crate::event::TYPE_TOOL_OUTPUT.into(),
+            "chat/tool_output".into(),
+            serde_json::from_value(json!({
+                "context_id": runtime.identity().context_id,
+                "session_id": session.id(),
+                "principal_id": principal_id,
+                "tool_status": "success",
+                "model_attachments": [{
+                    "id": tool_att_id,
+                    "name": "标志 预览.png",
+                    "media_type": "image/png",
+                    "sha256": tool_sha,
+                    "size_bytes": tool_bytes.len(),
+                    "storage_path": tool_path.to_string_lossy(),
+                }],
+            }))
+            .unwrap(),
+        ))
+        .await
+        .unwrap();
+
+    // Persist a user message attachment inside artifact_dir.
+    let user_bytes = b"user-attachment-bytes";
+    let user_sha = format!("{:x}", Sha256::digest(user_bytes));
+    let user_path = tool_dir.join(&user_sha);
+    std::fs::write(&user_path, user_bytes).unwrap();
+    let user_event_id = "msg_user_att_test";
+    let user_att_id = format!("attachment_{user_sha}");
+    let user_uri = format!("morphz://attachment/{user_event_id}/{user_att_id}");
+    store
+        .append(Event::new(
+            user_event_id.into(),
+            "Session-Client".into(),
+            "session_message".into(),
+            "chat/user_message".into(),
+            serde_json::from_value(json!({
+                "context_id": runtime.identity().context_id,
+                "session_id": session.id(),
+                "principal_id": principal_id,
+                "attachments": [{
+                    "id": user_att_id,
+                    "name": "notes.txt",
+                    "media_type": "text/plain",
+                    "sha256": user_sha,
+                    "size_bytes": user_bytes.len(),
+                    "storage_path": user_path.to_string_lossy(),
+                }],
+            }))
+            .unwrap(),
+        ))
+        .await
+        .unwrap();
+
+    let (broadcast_tx, _) = broadcast::channel(16);
+    let gateway_token = api_id("att-file-gateway");
+    let state = Arc::new(AppState {
+        runtime: runtime.clone(),
+        sdk: MorphzSdk::new(runtime.clone()),
+        broadcast_tx,
+        auth_token: Some(api_id("att-file-operator")),
+        gateway_token: Some(gateway_token.clone()),
+        default_agent_id: runtime.identity().agent_id.clone(),
+        default_context_id: runtime.identity().context_id.clone(),
+        identity: ServerIdentityConfig {
+            mode: ServerIdentityMode::TrustedGateway,
+            provider_id: "att-file-fixture".into(),
+            service_token_env: "MORPHZ_API_TOKEN".into(),
+        },
+        core_config_path: None,
+        managed_config_path: None,
+        auth_tickets: Arc::new(AuthTicketStore::default()),
+        shutting_down: Arc::new(AtomicBool::new(false)),
+    });
+    let router = Router::new()
+        .route(
+            "/api/sessions/:session_id/target-file/read",
+            post(handle_read_session_target_file),
+        )
+        .route(
+            "/api/sessions/:session_id/events/:event_id/attachments/:attachment_id",
+            axum::routing::get(handle_get_session_event_attachment),
+        )
+        .with_state(state);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let _guard = AbortFixtureTasks(vec![server.abort_handle()]);
+    let client = reqwest::Client::new();
+    let url = format!(
+        "http://{address}/api/sessions/{}/target-file/read",
+        session.id()
+    );
+
+    // Buffered read of tool_output model_attachments.
+    let resp = client
+        .post(&url)
+        .header("authorization", format!("Bearer {gateway_token}"))
+        .header("x-morphz-principal", &principal_id)
+        .json(&json!({ "path": tool_uri }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.headers()["x-morphz-file-target-id"], "runtime-attachment");
+    assert_eq!(resp.headers()["x-morphz-file-media-type"], "image%2Fpng");
+    assert_eq!(resp.headers()["x-morphz-file-sha256"], tool_sha);
+    assert_eq!(
+        resp.headers()["x-morphz-file-name"],
+        "%E6%A0%87%E5%BF%97%20%E9%A2%84%E8%A7%88.png"
+    );
+    assert_eq!(resp.bytes().await.unwrap().as_ref(), tool_bytes);
+
+    // Stream read of user message attachment.
+    let stream = client
+        .post(&url)
+        .header("authorization", format!("Bearer {gateway_token}"))
+        .header("x-morphz-principal", &principal_id)
+        .header("x-morphz-file-delivery", "stream")
+        .json(&json!({ "path": user_uri }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stream.status(), StatusCode::OK);
+    assert_eq!(stream.headers()["x-morphz-file-target-id"], "runtime-attachment");
+    assert_eq!(stream.headers()["x-morphz-file-sha256"], user_sha);
+    assert_eq!(stream.bytes().await.unwrap().as_ref(), user_bytes);
+
+    // LocationOnly rejected with 409 Conflict.
+    let loc = client
+        .post(&url)
+        .header("authorization", format!("Bearer {gateway_token}"))
+        .header("x-morphz-principal", &principal_id)
+        .header("x-morphz-file-delivery", "location")
+        .json(&json!({ "path": tool_uri }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(loc.status(), StatusCode::CONFLICT);
+
+    // Explicit target_id rejected with 400.
+    let bad_target = client
+        .post(&url)
+        .header("authorization", format!("Bearer {gateway_token}"))
+        .header("x-morphz-principal", &principal_id)
+        .json(&json!({ "path": tool_uri, "target_id": "target-default" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_target.status(), StatusCode::BAD_REQUEST);
+
+    // Malformed URI with traversal rejected with 400.
+    let bad_uri = client
+        .post(&url)
+        .header("authorization", format!("Bearer {gateway_token}"))
+        .header("x-morphz-principal", &principal_id)
+        .json(&json!({ "path": "morphz://attachment/../secret" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_uri.status(), StatusCode::BAD_REQUEST);
+
+    // Cross-session read rejected with 404.
+    let cross_session = client
+        .post(format!(
+            "http://{address}/api/sessions/{}/target-file/read",
+            other_session.id()
+        ))
+        .header("authorization", format!("Bearer {gateway_token}"))
+        .header("x-morphz-principal", &principal_id)
+        .json(&json!({ "path": tool_uri }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cross_session.status(), StatusCode::NOT_FOUND);
+
+    // Cross-principal read rejected with 403.
+    let other_principal = "morphz:other:1111111111111111";
+    runtime
+        .ensure_principal(crate::identity::PrincipalAssertion {
+            principal_id: other_principal.into(),
+            provider_id: "att-file-fixture".into(),
+            assurance: "gateway".into(),
+            display_name: Some("Other".into()),
+        })
+        .await
+        .unwrap();
+    store
+        .bind_session_principal(session.id(), other_principal)
+        .await
+        .unwrap();
+    let cross_principal = client
+        .post(&url)
+        .header("authorization", format!("Bearer {gateway_token}"))
+        .header("x-morphz-principal", other_principal)
+        .json(&json!({ "path": tool_uri }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cross_principal.status(), StatusCode::FORBIDDEN);
+
+    // Event attachment endpoint also serves authorized tool_output model_attachments
+    // and enforces principal + session isolation.
+    let att_ok = client
+        .get(format!(
+            "http://{address}/api/sessions/{}/events/{tool_event_id}/attachments/{tool_att_id}",
+            session.id()
+        ))
+        .header("authorization", format!("Bearer {gateway_token}"))
+        .header("x-morphz-principal", &principal_id)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(att_ok.status(), StatusCode::OK);
+    assert_eq!(att_ok.headers()["content-type"], "image/png");
+    assert_eq!(att_ok.bytes().await.unwrap().as_ref(), tool_bytes);
+
+    let att_forbidden = client
+        .get(format!(
+            "http://{address}/api/sessions/{}/events/{tool_event_id}/attachments/{tool_att_id}",
+            session.id()
+        ))
+        .header("authorization", format!("Bearer {gateway_token}"))
+        .header("x-morphz-principal", other_principal)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(att_forbidden.status(), StatusCode::FORBIDDEN);
+
+    let att_cross_session = client
+        .get(format!(
+            "http://{address}/api/sessions/{}/events/{tool_event_id}/attachments/{tool_att_id}",
+            other_session.id()
+        ))
+        .header("authorization", format!("Bearer {gateway_token}"))
+        .header("x-morphz-principal", &principal_id)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(att_cross_session.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
 async fn upload_edge_artifact_rejects_payload_exceeding_channel_max_size_bytes() {
     use crate::artifact::{
         execution_arguments_from_transfer_request, ArtifactOrigin, ArtifactOriginKind,
