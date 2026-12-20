@@ -203,9 +203,13 @@ const provider = createServer(async (req, res) => {
             /STAGE script-(discussion|intent|prepare|create|review|revise|delivery)/g,
           ),
         ].at(-1)?.[1]
-      : scenario.startsWith("chat") && tools.includes("harness_select")
-        ? "select"
-        : "relay";
+      : scenario.startsWith("chat") &&
+          tools.includes("morph") &&
+          !tools.includes("harness_select")
+        ? "morph"
+        : scenario.startsWith("chat") && tools.includes("harness_select")
+          ? "select"
+          : "relay";
     assert.ok(stage, "A provider request must identify its actual Yao stage");
     assert.notEqual(
       stage,
@@ -230,9 +234,11 @@ const provider = createServer(async (req, res) => {
       );
     }
     const requestId =
-      stage === "select"
-        ? `select-${selectionStep}`
-        : /\(origin-turn ([^)]+)\)/.exec(current)?.[1];
+      stage === "morph"
+        ? "morph-0"
+        : stage === "select"
+          ? `select-${selectionStep}`
+          : /\(origin-turn ([^)]+)\)/.exec(current)?.[1];
     assert.ok(
       requestId,
       "Model request must carry its persisted root identity",
@@ -259,7 +265,7 @@ const provider = createServer(async (req, res) => {
       providerCalls <= 100,
       "Bounded synthetic workflows, including a malformed model value",
     );
-    if (stage !== "select") {
+    if (stage !== "select" && stage !== "morph") {
       assert.ok(context.includes("morphz.script-studio"));
       assert.ok(
         context.includes("script-studio/scene-and-screen"),
@@ -407,6 +413,11 @@ const provider = createServer(async (req, res) => {
         }),
       );
     }
+    if (stage === "morph")
+      return call("morph", {
+        to: "work",
+        reason: "进入工作态以选择并执行剧本工作室 Harness。",
+      });
     if (stage === "select") {
       const step = selectionStep++;
       if (step === 0)
@@ -689,13 +700,28 @@ try {
     `[llm]\nmodel="test-model"\nreasoning_effort="low"\n[orchestrator]\nresponse_annotations="on"\ncontext_soft_token_limit=1500000\ncontext_hard_token_limit=2000000\n[accounts.stub]\nauth_adapter="credential"\ncredential_ref="stub"\nprovider="stub"\n[services.stub]\nadapter="protocol-compatible"\nprotocol="openai-chat"\nbase_url="http://127.0.0.1:${providerPort}/v1"\naccounts=["stub"]\n[models.test-model]\n[[models.test-model.targets]]\nservice="stub"\naccount="stub"\nphysical_model="test-model"\ncapabilities=["tools"]\n[credentials.stub]\nsource="env"\nname="MORPHZ_APP_TEST_KEY"\n[permissions]\nworkspace_root=${JSON.stringify(runtimeDirectory)}\n[background_task]\nartifact_dir=${JSON.stringify(join(runtimeDirectory, "artifacts"))}\n`,
     { mode: 0o600 },
   );
-  // Only the test provider and Runtime API may use TCP. The actual embedded application must use Unix IPC.
+  // Allow Unix IPC and at most one loopback ephemeral bearerOnly local API server.
+  let loopbackLocalApiListeners = 0;
   Server.prototype.listen = function (this: Server, ...args: unknown[]) {
-    assert.equal(
-      typeof args[0],
-      "string",
-      "Embedded application must not open a TCP server",
-    );
+    if (typeof args[0] !== "string") {
+      const first = args[0] as { port?: unknown; host?: unknown } | unknown;
+      const port =
+        typeof first === "object" && first !== null
+          ? (first as { port?: unknown }).port
+          : first;
+      const host =
+        typeof first === "object" && first !== null
+          ? (first as { host?: unknown }).host
+          : args[1];
+      assert.ok(
+        port === 0 && host === "127.0.0.1" && loopbackLocalApiListeners === 0,
+        "Embedded application may only open one loopback ephemeral local API server",
+      );
+      loopbackLocalApiListeners++;
+      this.once("close", () => {
+        loopbackLocalApiListeners = Math.max(0, loopbackLocalApiListeners - 1);
+      });
+    }
     return originalListen.apply(
       this,
       args as Parameters<typeof originalListen>,
@@ -706,6 +732,12 @@ try {
     workDirectory,
     join(directory, "profile"),
   );
+  const localApi = JSON.parse(
+    readFileSync(join(workDirectory, "local-api.json"), "utf8"),
+  ) as { url: string };
+  assert.match(localApi.url, /^http:\/\/127\.0\.0\.1:\d+$/);
+  const unauthorizedLocalApi = await fetch(`${localApi.url}/api/workspace`);
+  assert.equal(unauthorizedLocalApi.status, 401);
   assert.ok(host.manifestPath);
   manifest = JSON.parse(readFileSync(host.manifestPath, "utf8"));
   assert.ok(manifest?.tools[0]?.ipc_path);
@@ -1322,6 +1354,7 @@ try {
         name: "chat",
         passes: null,
         expected: [
+          "morph",
           "select",
           "select",
           "select",
@@ -1341,6 +1374,7 @@ try {
         name: "chat-create",
         passes: null,
         expected: [
+          "morph",
           "select",
           "select",
           "select",

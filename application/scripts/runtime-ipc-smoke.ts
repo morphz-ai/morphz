@@ -32,6 +32,7 @@ import { emptyInteractive } from "../packages/core/src/interactive.js";
 import { readingInputFormat } from "../packages/application/src/session-io.js";
 import { runtimeFixtureFinalReply } from "./runtime-fixture-reply.js";
 import { retainFixtureFailure } from "./runtime-fixture-evidence.js";
+import { profileFixtureObservationResult } from "../tests/profile-actual-transport-fixture.js";
 
 const binary = runtimeBinaryPath();
 assert.ok(existsSync(binary), "Build the compatible Runtime binary first.");
@@ -47,17 +48,17 @@ mkdirSync(workDirectory, { mode: 0o700 });
 let providerCalls = 0;
 let tableRequest: object, bookRequest: object;
 let readsVerified = false;
-function latestRead(input: { messages: { role: string; content: string }[] }) {
-  const message = input.messages.filter((m) => m.role === "tool").at(-1);
-  assert.ok(message);
-  const envelope = JSON.parse(message.content);
-  const result = JSON.parse(envelope.result);
+function latestRead(input: { messages: Array<{ role: string; content: unknown }> }) {
+  const result = profileFixtureObservationResult(input, "read") as
+    | { kind?: string; [key: string]: unknown }
+    | undefined;
+  assert.ok(result, "Expected a read observation result from Runtime");
   assert.equal(
     result.kind,
     "resource_read",
     JSON.stringify(result).slice(0, 160),
   );
-  return result;
+  return result as any;
 }
 const provider = createServer(async (req, res) => {
   try {
@@ -180,12 +181,23 @@ writeFileSync(
   { mode: 0o600 },
 );
 const originalListen = Server.prototype.listen;
+let loopbackLocalApiListeners = 0;
 Server.prototype.listen = function (...args: any[]) {
-  assert.equal(
-    typeof args[0],
-    "string",
-    "The embedded application must not open a TCP server",
-  );
+  if (typeof args[0] !== "string") {
+    const first = args[0];
+    const port =
+      typeof first === "object" && first !== null ? first.port : first;
+    const host =
+      typeof first === "object" && first !== null ? first.host : args[1];
+    assert.ok(
+      port === 0 && host === "127.0.0.1" && loopbackLocalApiListeners === 0,
+      "The embedded application may only open one loopback ephemeral local API server",
+    );
+    loopbackLocalApiListeners++;
+    this.once("close", () => {
+      loopbackLocalApiListeners = Math.max(0, loopbackLocalApiListeners - 1);
+    });
+  }
   return originalListen.apply(this, args as Parameters<typeof originalListen>);
 } as typeof originalListen;
 process.env.MORPHZ_APP_ENV_FILE = "";
@@ -231,6 +243,12 @@ try {
     workDirectory,
     join(directory, "profile"),
   );
+  const localApi = JSON.parse(
+    readFileSync(join(workDirectory, "local-api.json"), "utf8"),
+  ) as { url: string };
+  assert.match(localApi.url, /^http:\/\/127\.0\.0\.1:\d+$/);
+  const unauthorizedLocalApi = await fetch(`${localApi.url}/api/workspace`);
+  assert.equal(unauthorizedLocalApi.status, 401);
   assert.ok(host.manifestPath);
   manifest = JSON.parse(readFileSync(host.manifestPath, "utf8"));
   assert.ok(manifest!.tools[0]!.ipc_path);
