@@ -25,6 +25,7 @@ const eventSchema = z.object({
 type Connection = {
   socket?: WebSocket;
   ioAbort?: AbortController;
+  ioPrefixes?: Map<string, { sequence: number; text: string; rootTurnId: string }>;
   ioReady: boolean;
   projection: LiveConversationProjection;
   cursor: number;
@@ -33,6 +34,14 @@ type Connection = {
   retryAt: number;
   loading?: Promise<void>;
 };
+const TERMINAL_IO_TOPICS = new Set([
+  "chat/assistant_reply",
+  "chat/assistant_call",
+  "plan/infer_result",
+  "runtime/thread_result",
+  "runtime/root_cancelled",
+  "runtime/thread_cancelled",
+]);
 /** Read-only, per-authorized-conversation observer. Credentials never reach the renderer.
  * Session IO owns complete draft prefixes and deltas. WebSocket carries work
  * and durable facts; durable pagination repairs gaps without replaying work. */
@@ -214,6 +223,14 @@ export class ConversationFeed {
     )
       return;
     this.options.onEvent?.(id, event);
+    if (c.ioPrefixes && TERMINAL_IO_TOPICS.has(event.topic)) {
+      const rootTurnId = event.payload.root_turn_id;
+      if (typeof rootTurnId === "string" && rootTurnId) {
+        for (const [outputId, entry] of c.ioPrefixes) {
+          if (entry.rootTurnId === rootTurnId) c.ioPrefixes.delete(outputId);
+        }
+      }
+    }
     c.projection.consume(event);
     this.notify();
   }
@@ -323,7 +340,11 @@ export class ConversationFeed {
     void this.readIo(id, c, controller);
   }
   private async readIo(id: string, c: Connection, controller: AbortController) {
-    const prefixes = new Map<string, { sequence: number; text: string }>();
+    const prefixes = new Map<
+      string,
+      { sequence: number; text: string; rootTurnId: string }
+    >();
+    c.ioPrefixes = prefixes;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       await this.options.authorize();
@@ -405,9 +426,17 @@ export class ConversationFeed {
         }
         if (Buffer.byteLength(text) > 256 * 1024)
           throw new Error("IO draft exceeds bounds");
-        if (!previous && prefixes.size >= 64)
-          throw new Error("IO draft count exceeds bounds");
-        prefixes.set(draft.output_id, { sequence: draft.delta_seq, text });
+        if (draft.type === "output.aborted") {
+          prefixes.delete(draft.output_id);
+        } else {
+          if (!previous && prefixes.size >= 64)
+            throw new Error("IO draft count exceeds bounds");
+          prefixes.set(draft.output_id, {
+            sequence: draft.delta_seq,
+            text,
+            rootTurnId: draft.root_turn_id,
+          });
+        }
         c.projection.consumeIoDraft(draft, text);
         this.notify();
       }
@@ -417,6 +446,7 @@ export class ConversationFeed {
     } finally {
       clearTimeout(timer);
       controller.abort();
+      if (c.ioPrefixes === prefixes) c.ioPrefixes = undefined;
       if (this.active(id, c) && c.ioAbort === controller) {
         c.ioAbort = undefined;
         c.ioReady = false;
