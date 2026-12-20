@@ -1444,6 +1444,7 @@ export class ApplicationSession {
       headContents,
       contentCounts,
       taskOrder,
+      collaborators,
       concurrentScoped,
     ] = await Promise.all([
       this.listPlatformAppViews(),
@@ -1454,6 +1455,9 @@ export class ApplicationSession {
       this.listPlatformContent({ limit: 50 }),
       this.listPlatformContentCounts({}),
       this.getPlatformTaskOrder({}),
+      this.listCollaborators({ status: "active", limit: 100 }).catch(
+        () => undefined,
+      ),
       canReadDefaultConcurrently
         ? readScopedStartup(defaultScope)
         : Promise.resolve(undefined),
@@ -1551,6 +1555,7 @@ export class ApplicationSession {
         contentCounts,
         taskOrder,
         uiPackages,
+        ...(collaborators !== undefined ? { collaborators } : {}),
         ...(cognitiveApps !== undefined ? { cognitiveApps } : {}),
         ...(models !== undefined ? { models } : {}),
         ...(profile !== undefined ? { profile } : {}),

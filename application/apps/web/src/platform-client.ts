@@ -644,6 +644,7 @@ const platformStartupSchema = z.object({
   contentCounts: z.array(platformContentCountSchema),
   taskOrder: taskOrderSchema,
   uiPackages: z.array(uiPackageSummarySchema).max(100),
+  collaborators: z.array(collaboratorViewSchema).max(100).optional(),
   cognitiveApps: z.unknown().optional(),
   historyScope: z.object({ projectId: id, conversationId: id }).optional(),
   history: z.unknown().optional(),
@@ -667,6 +668,7 @@ type PlatformStartupPrefill = {
   contentCounts?: PlatformContentCount[];
   taskOrder?: z.infer<typeof taskOrderSchema>;
   uiPackages?: UiPackageSummary[];
+  collaborators?: CollaboratorView[];
   cognitiveApps?: unknown;
   historyScope?: { projectId: string; conversationId: string };
   history?: PlatformHistory;
@@ -891,6 +893,9 @@ export class PlatformClient {
             contentCounts: data.contentCounts,
             taskOrder: data.taskOrder,
             uiPackages: data.uiPackages,
+            ...(data.collaborators !== undefined
+              ? { collaborators: data.collaborators }
+              : {}),
             ...(data.cognitiveApps !== undefined
               ? { cognitiveApps: data.cognitiveApps }
               : {}),
@@ -1328,6 +1333,11 @@ export class PlatformClient {
   }
 
   async listActiveCollaborators(signal?: AbortSignal): Promise<CollaboratorView[]> {
+    if (this.startupPrefill?.collaborators) {
+      const prefilled = this.startupPrefill.collaborators;
+      this.startupPrefill.collaborators = undefined;
+      return prefilled;
+    }
     return z
       .array(collaboratorViewSchema)
       .parse(
