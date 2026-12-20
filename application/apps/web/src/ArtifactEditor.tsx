@@ -468,6 +468,7 @@ export function ArtifactEditor({
   }, [dirty]);
   function update(value: Draft | null) {
     setDraft(value);
+    setError("");
     if (!value) {
       setShowValidation(false);
       setPendingInteractiveCell(null);
@@ -565,6 +566,7 @@ export function ArtifactEditor({
       !dirty ||
       saving ||
       conflict ||
+      error ||
       !client.online ||
       !draft.title.trim()
     ) {
@@ -574,7 +576,7 @@ export function ArtifactEditor({
       void save({ stayEditing: true });
     }, 650);
     return () => window.clearTimeout(timer);
-  }, [autosaveEnabled, draft, dirty, saving, conflict, client.online]);
+  }, [autosaveEnabled, draft, dirty, saving, conflict, error, client.online]);
   const canRestoreOld =
     !!old &&
     !draft &&
