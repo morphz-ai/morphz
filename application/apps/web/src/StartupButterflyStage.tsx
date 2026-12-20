@@ -102,6 +102,7 @@ const splashPresenceMap = new Map<number, SplashPresenceEntry>();
 const splashListeners = new Set<() => void>();
 let cachedLatestPresence: SplashPresenceEntry | null = null;
 let splashOverlayActiveState = false;
+let splashPhaseState: "idle" | "visible" | "exiting" = "idle";
 let foregroundButterflyClaimCount = 0;
 const splashOverlayActiveListeners = new Set<() => void>();
 
@@ -117,6 +118,16 @@ function publishSplashOverlayActive(next: boolean) {
   for (const listener of splashOverlayActiveListeners) {
     listener();
   }
+}
+
+function publishSplashPhase(next: "idle" | "visible" | "exiting") {
+  splashPhaseState = next;
+  publishSplashOverlayActive(next !== "idle");
+}
+
+/** Reports whether the startup butterfly splash is actively flying in the foreground. */
+export function isStartupSplashFlying(): boolean {
+  return splashPhaseState === "visible";
 }
 
 /** Coordinates fullscreen foreground WebGL owners (welcome/tour) so ambient backdrop pauses cleanly. */
@@ -248,6 +259,7 @@ export function StartupSplashOverlay({
   );
   const active = Boolean(presence);
   const [phase, setPhase] = useState<"idle" | "visible" | "exiting">("idle");
+  const [sessionId, setSessionId] = useState(0);
   const [admitted3D, setAdmitted3D] = useState<number | null>(null);
   const shownAtRef = useRef(0);
   const readyAtRef = useRef(0);
@@ -271,7 +283,7 @@ export function StartupSplashOverlay({
   // A slow wake can still use 3D. A fast bootstrap never starts WebGL for
   // an overlay that is already on its way out.
   const deferredOwner =
-    presence?.defer3D && presence.enable3D ? presence.id : null;
+    presence?.defer3D && presence.enable3D ? sessionId : null;
   useEffect(() => {
     if (ready || phase !== "visible" || deferredOwner === null ||
         admitted3D === deferredOwner || prefersReducedMotion()) return;
@@ -294,10 +306,13 @@ export function StartupSplashOverlay({
     // surface (and its input shield) mounted until passive effects run.
     if (!active && !ready && phase !== "idle") {
       visualReadyAtRef.current = 0;
+      setAdmitted3D(null);
       setPhase("idle");
     } else if (active && phase === "idle" && effectiveDelayMs <= 0) {
       shownAtRef.current = performance.now();
       visualReadyAtRef.current = 0;
+      setAdmitted3D(null);
+      setSessionId((n) => n + 1);
       setPhase("visible");
     }
   }, [active, ready, phase, effectiveDelayMs]);
@@ -309,6 +324,8 @@ export function StartupSplashOverlay({
         const timer = window.setTimeout(() => {
           shownAtRef.current = performance.now();
           visualReadyAtRef.current = 0;
+          setAdmitted3D(null);
+          setSessionId((n) => n + 1);
           setPhase("visible");
         }, effectiveDelayMs);
         return () => window.clearTimeout(timer);
@@ -331,7 +348,7 @@ export function StartupSplashOverlay({
       const now = performance.now();
       const meta = lastMetaRef.current;
       const showingFlight =
-        meta.enable3D && (!meta.defer3D || admitted3D === meta.id);
+        meta.enable3D && (!meta.defer3D || admitted3D === sessionId);
       // Give an already-present flight a bounded chance to paint. A
       // lightweight Web hero must never make ready data wait for 3D.
       const ordinaryExitAt = shownAtRef.current + minVisibleMs;
@@ -364,15 +381,16 @@ export function StartupSplashOverlay({
       : exitMs;
     const exitTimer = window.setTimeout(() => {
       visualReadyAtRef.current = 0;
+      setAdmitted3D(null);
       setPhase("idle");
     }, effectiveExitMs);
     return () => window.clearTimeout(exitTimer);
-  }, [active, ready, phase, effectiveDelayMs, minVisibleMs, exitMs, admitted3D, visualReadyTick]);
+  }, [active, ready, phase, effectiveDelayMs, minVisibleMs, exitMs, admitted3D, sessionId, visualReadyTick]);
 
   useLayoutEffect(() => {
-    publishSplashOverlayActive(phase !== "idle");
+    publishSplashPhase(phase);
     return () => {
-      publishSplashOverlayActive(false);
+      publishSplashPhase("idle");
     };
   }, [phase]);
 
@@ -400,11 +418,11 @@ export function StartupSplashOverlay({
             ? t("common_a.startup.loadingWorkspace")
             : displayMeta.statusText
         }
-        key={displayMeta.id}
+        key={sessionId}
         frozen={phase === "exiting"}
         enable3D={
           displayMeta.enable3D &&
-          (!displayMeta.defer3D || admitted3D === displayMeta.id)
+          (!displayMeta.defer3D || admitted3D === sessionId)
         }
         theme={resolvedTheme}
         onFlightPaint={() => {

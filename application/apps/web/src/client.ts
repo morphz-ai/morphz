@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { startTransition, useCallback, useEffect, useRef, useState } from "react";
+import { isStartupSplashFlying } from "./StartupButterflyStage.js";
 import type { CollaboratorView } from "../../../packages/core/src/collaborators.js";
 import { interactiveRowEdits } from "../../../packages/core/src/interactive.js";
 import { migrateContentLocalState } from "./content-local-migration.js";
@@ -1626,26 +1627,35 @@ export function useWorkspace() {
                 current.current = shellSnapshot;
                 platform.current = source;
                 hydrateStartupCaches(source, shellSnapshot);
-                setContentCatalog(shell.catalog.contents);
-                setContentCounts(shell.catalog.contentCounts);
-                setCognitiveAppCatalog(shell.catalog.cognitiveApps);
-                setCollaborators(shell.catalog.collaborators ?? []);
-                setTaskCounts(shell.catalog.taskCounts);
-                setTasksLoaded(shell.catalog.tasksLoaded);
-                setTasksHasMore(Boolean(shell.catalog.tasksHasMore));
-                tasksCursorRef.current = shell.catalog.tasksCursor ?? null;
-                setContentCatalogVersion(navigation.catalogVersion);
-                setBoot(shellSnapshot);
-                setAuthenticationRequired(false);
-                setOnline(true);
-                setError("");
-                setErrorCode("");
+                const commitHydration = (fn: () => void) => {
+                  if (isStartupSplashFlying()) {
+                    startTransition(fn);
+                  } else {
+                    fn();
+                  }
+                };
                 const sameBootedSession =
                   bootedIdentityRef.current ===
                   `${source.boot.centerId}:${source.boot.principalId}:${source.boot.csrfToken}`;
-                if (!sameBootedSession) {
-                  setInitialHistoryPending(true);
-                }
+                commitHydration(() => {
+                  setContentCatalog(shell.catalog.contents);
+                  setContentCounts(shell.catalog.contentCounts);
+                  setCognitiveAppCatalog(shell.catalog.cognitiveApps);
+                  setCollaborators(shell.catalog.collaborators ?? []);
+                  setTaskCounts(shell.catalog.taskCounts);
+                  setTasksLoaded(shell.catalog.tasksLoaded);
+                  setTasksHasMore(Boolean(shell.catalog.tasksHasMore));
+                  tasksCursorRef.current = shell.catalog.tasksCursor ?? null;
+                  setContentCatalogVersion(navigation.catalogVersion);
+                  setBoot(shellSnapshot);
+                  setAuthenticationRequired(false);
+                  setOnline(true);
+                  setError("");
+                  setErrorCode("");
+                  if (!sameBootedSession) {
+                    setInitialHistoryPending(true);
+                  }
+                });
               }
             : undefined,
         );
@@ -1862,6 +1872,7 @@ export function useWorkspace() {
           ...snapshot,
           workspace: { ...snapshot.workspace, revision: 0 },
         });
+        const wasBooted = Boolean(bootedIdentityRef.current);
         if (serialized !== snapshotText.current) {
           const value = bootSchema.parse(snapshot);
           if (version !== epoch.current) return false;
@@ -1907,7 +1918,11 @@ export function useWorkspace() {
               );
             publishHistoryScope(resolvedScope);
             bootedIdentityRef.current = `${value.centerId}:${value.principalId}:${value.csrfToken}`;
-            setBoot(value);
+            if (!wasBooted && isStartupSplashFlying()) {
+              startTransition(() => setBoot(value));
+            } else {
+              setBoot(value);
+            }
             executionApprovalReader.pruneCommitted(
               startedApprovalReconcileVersion,
               value.csrfToken,
@@ -1918,22 +1933,31 @@ export function useWorkspace() {
           navigationCacheKey.current = historyUnavailable ? "" : navigationKey;
           publishHistoryScope(resolvedScope);
         }
-        if (
-          navigation.activityPage &&
-          version === epoch.current &&
-          !controller.signal.aborted
-        )
-          setActivityPage(navigation.activityPage);
-        setHistoryError(
-          historyUnavailable && resolvedScope
-            ? { ...resolvedScope, message: runtime.error! }
-            : null,
-        );
-        setAuthenticationRequired(false);
-        setOnline(true);
-        setError("");
-        setErrorCode("");
-        setInitialHistoryPending(false);
+        const commitFinalBoot = (fn: () => void) => {
+          if (!wasBooted && isStartupSplashFlying()) {
+            startTransition(fn);
+          } else {
+            fn();
+          }
+        };
+        commitFinalBoot(() => {
+          if (
+            navigation.activityPage &&
+            version === epoch.current &&
+            !controller.signal.aborted
+          )
+            setActivityPage(navigation.activityPage);
+          setHistoryError(
+            historyUnavailable && resolvedScope
+              ? { ...resolvedScope, message: runtime.error! }
+              : null,
+          );
+          setAuthenticationRequired(false);
+          setOnline(true);
+          setError("");
+          setErrorCode("");
+          setInitialHistoryPending(false);
+        });
         return true;
       } catch (e) {
         if (version !== epoch.current) return false;

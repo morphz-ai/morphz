@@ -29,7 +29,19 @@ function loadCachedImage(url: string): Promise<HTMLImageElement> {
     img.crossOrigin = "anonymous";
     img.decoding = "async";
     (img as HTMLImageElement & { fetchPriority?: string }).fetchPriority = "high";
-    img.onload = () => resolve(img);
+    img.onload = () => {
+      if (
+        (typeof document === "undefined" || !document.hidden) &&
+        typeof img.decode === "function"
+      ) {
+        void Promise.race([
+          img.decode().catch(() => {}),
+          new Promise<void>((r) => setTimeout(r, 150)),
+        ]).then(() => resolve(img));
+        return;
+      }
+      resolve(img);
+    };
     img.onerror = () => {
       meadowImageCache.delete(url);
       reject(new Error(`Failed to load meadow texture: ${url}`));

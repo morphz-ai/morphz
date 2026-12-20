@@ -197,18 +197,7 @@ if (typeof window !== "undefined") {
   const reducedMotion =
     document.documentElement?.dataset?.appMotion === "reduce" ||
     window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches === true;
-  let desktopCloudHint = false;
-  if (win.morphzDesktop) {
-    try {
-      desktopCloudHint =
-        win.localStorage?.getItem("morphz:desktop-cloud-mode-hint") === "cloud";
-    } catch {}
-  }
-  const shouldWarmButterfly =
-    !reducedMotion &&
-    (!win.morphzDesktop ||
-      Boolean(win.morphzDesktop?.cloud?.initialWelcomePending) ||
-      desktopCloudHint);
+  const shouldWarmButterfly = !reducedMotion;
   if (shouldWarmButterfly) {
     void import("./startup-butterfly-engine.js")
       .then((mod) =>

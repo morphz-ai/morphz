@@ -3084,7 +3084,7 @@
     pointer-events: none;
     user-select: none;
     white-space: nowrap;
-    will-change: opacity, transform, filter;
+    will-change: opacity, transform;
     animation: startup-brand-focus 900ms cubic-bezier(0.16, 1, 0.3, 1) both;
   }
 
@@ -3113,12 +3113,10 @@
   @keyframes startup-brand-focus {
     from {
       opacity: 0;
-      filter: blur(14px);
       transform: translate(-50%, calc(-50% + 8px)) scale(0.95);
     }
     to {
       opacity: 1;
-      filter: blur(0);
       transform: translate(-50%, -50%) scale(1);
     }
   }

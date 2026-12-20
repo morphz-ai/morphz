@@ -35,9 +35,22 @@ function loadCachedWingImage(url: string): Promise<HTMLImageElement> {
     const img = new Image();
     img.crossOrigin = "anonymous";
     img.decoding = "async";
-    // texImage2D accepts a loaded image. Waiting for decode() here also
-    // waits for a browser decode scheduler that may stall in hidden windows.
-    img.onload = () => resolve(img);
+    // Pre-decode off the main thread in visible windows so texImage2D never
+    // stalls the first painted frame; hidden windows skip decode() because
+    // background decode schedulers can hang indefinitely.
+    img.onload = () => {
+      if (
+        (typeof document === "undefined" || !document.hidden) &&
+        typeof img.decode === "function"
+      ) {
+        void Promise.race([
+          img.decode().catch(() => {}),
+          new Promise<void>((r) => setTimeout(r, 150)),
+        ]).then(() => resolve(img));
+        return;
+      }
+      resolve(img);
+    };
     img.onerror = () => {
       wingImageCache.delete(url);
       reject(new Error(`Failed to load wing texture: ${url}`));
@@ -304,6 +317,18 @@ function createCosmosStarfield(
       float core = smoothstep(1.0, 0.2, r); float disc = smoothstep(1.0, 0.82, r) * (0.55 + 0.45 * smoothstep(0.35, 0.92, r));
       float a = mix(disc, core, smoothstep(0.35, 0.9, vSharp)); gl_FragColor = vec4(vec3(0.72, 0.84, 1.0) * a * vA, 1.0); }`;
 
+  // Compute the exact shaft axis constants once instead of mounting dead meshes.
+  const shaftMatrix = new THREE.Matrix4().compose(
+    new THREE.Vector3(-2.2, 4.5, -9),
+    new THREE.Quaternion().setFromEuler(new THREE.Euler(0.25, 0, 0.62)),
+    new THREE.Vector3(1, 1, 1),
+  );
+  const shaftOrigin = new THREE.Vector3(0, 13, 0).applyMatrix4(shaftMatrix);
+  const shaftDir = new THREE.Vector3(0, -13, 0)
+    .applyMatrix4(shaftMatrix)
+    .sub(shaftOrigin)
+    .normalize();
+
   const dustGeo = new THREE.BufferGeometry();
   const dustP = new Float32Array(1500 * 3);
   const dustR = new Float32Array(1500 * 4);
@@ -326,8 +351,8 @@ function createCosmosStarfield(
       uFocus: { value: 4 },
       uBright: { value: 1 },
       uPr: { value: pr },
-      uSO: { value: new THREE.Vector3() },
-      uSD: { value: new THREE.Vector3() },
+      uSO: { value: shaftOrigin },
+      uSD: { value: shaftDir },
     },
   });
   const dustPts = new THREE.Points(dustGeo, dustMat);
@@ -381,231 +406,87 @@ function createCosmosStarfield(
   starPts.renderOrder = -3;
   scene.add(starPts);
 
-  const shaftMat = new THREE.ShaderMaterial({
-    transparent: true,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending,
-    side: THREE.DoubleSide,
-    uniforms: {
-      uTime: { value: 0 },
-      uA: { value: 0 },
-      uTint: { value: new THREE.Vector3(0.55, 0.75, 1.0) },
-    },
-    vertexShader: `varying vec2 vUv; varying vec3 vN; varying vec3 vV; void main() { vUv = uv; vec4 w = modelMatrix * vec4(position, 1.0); vN = normalize(mat3(modelMatrix) * normal); vV = normalize(cameraPosition - w.xyz); gl_Position = projectionMatrix * viewMatrix * w; }`,
-    fragmentShader: `uniform float uTime, uA; uniform vec3 uTint; varying vec2 vUv; varying vec3 vN; varying vec3 vV;
-      void main() { float f = abs(dot(normalize(vN), normalize(vV))); float edge = pow(f, 2.5);
-        float len = smoothstep(0.0, 0.45, vUv.y) * (1.0 - smoothstep(0.82, 1.0, vUv.y));
-        float flick = 0.85 + 0.15 * sin(vUv.y * 18.0 + uTime * 0.9) * sin(vUv.x * 30.0 - uTime * 0.6);
-        gl_FragColor = vec4(uTint * edge * len * flick * uA, 1.0); }`,
-  });
-  const shaft = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.12, 2.3, 26, 64, 1, true),
-    shaftMat,
-  );
-  shaft.position.set(-2.2, 4.5, -9);
-  shaft.rotation.set(0.25, 0, 0.62);
-  shaft.renderOrder = -1;
-  scene.add(shaft);
-
-  const shaftTop = new THREE.Vector3();
-  const shaftBot = new THREE.Vector3();
-  const syncShaftUniforms = () => {
-    shaft.updateMatrixWorld();
-    shaftTop.set(0, 13, 0).applyMatrix4(shaft.matrixWorld);
-    shaftBot.set(0, -13, 0).applyMatrix4(shaft.matrixWorld);
-    dustMat.uniforms.uSO!.value.copy(shaftTop);
-    dustMat.uniforms.uSD!.value.copy(shaftBot.sub(shaftTop).normalize());
-    daylightMotesMat.uniforms.uSO!.value.copy(dustMat.uniforms.uSO!.value);
-    daylightMotesMat.uniforms.uSD!.value.copy(dustMat.uniforms.uSD!.value);
-  };
-
-  const daylightGeo = new THREE.PlaneGeometry(2, 2);
-  const daylightMat = new THREE.ShaderMaterial({
-    depthTest: false,
-    depthWrite: false,
-    transparent: false,
-    uniforms: {
-      uTime: { value: 0 },
-      uAspect: { value: 16 / 9 },
-    },
-    vertexShader: `
-      varying vec2 vUv;
-      void main() {
-        vUv = uv;
-        gl_Position = vec4(position.xy, 0.9999, 1.0);
-      }`,
-    fragmentShader: `
-      uniform float uTime;
-      uniform float uAspect;
-      varying vec2 vUv;
-      void main() {
-        float diag = clamp(vUv.x * 0.44 + (1.0 - vUv.y) * 0.56, 0.0, 1.0);
-        vec3 baseTop = vec3(0.960, 0.978, 0.998);
-        vec3 baseMid = vec3(0.876, 0.918, 0.970);
-        vec3 baseBot = vec3(0.810, 0.866, 0.942);
-        vec3 col = mix(baseTop, baseMid, smoothstep(0.0, 0.55, diag));
-        col = mix(col, baseBot, smoothstep(0.45, 1.0, diag));
-
-        vec2 sc = vec2(max(uAspect, 0.5), 1.0);
-        vec2 origin = vec2(0.28 + 0.03 * sin(uTime * 0.22), 0.78 + 0.018 * cos(uTime * 0.19));
-        vec2 p = (vUv - origin) * sc;
-        vec2 dir = normalize(vec2(0.60, -0.80));
-        float along = dot(p, dir);
-        float dist = length(p - dir * along);
-
-        float beam = exp(-dist * dist * 3.4) * smoothstep(-0.38, 0.42, along) * (1.0 - smoothstep(1.02, 1.85, along));
-        float wideHalo = exp(-dist * dist * 0.92) * smoothstep(-0.55, 0.35, along);
-        float caustic = 0.5 + 0.5 * sin(dist * 10.5 - along * 2.2 + uTime * 0.38) * cos(dist * 6.0 + along * 1.4 - uTime * 0.25);
-
-        vec2 c1 = (vUv - vec2(0.14 + 0.03 * sin(uTime * 0.16), 0.84)) * sc;
-        float poolTopLeft = exp(-dot(c1, c1) * 1.55);
-        vec2 c2 = (vUv - vec2(0.84, 0.18 + 0.03 * cos(uTime * 0.18))) * sc;
-        float poolBotRight = exp(-dot(c2, c2) * 1.35);
-        vec2 c3 = (vUv - vec2(0.54 + 0.04 * cos(uTime * 0.14), 0.50 + 0.03 * sin(uTime * 0.17))) * sc;
-        float poolCenter = exp(-dot(c3, c3) * 1.15);
-
-        col = mix(col, vec3(0.735, 0.885, 0.992), poolTopLeft * 0.52);
-        col = mix(col, vec3(0.768, 0.832, 0.968), poolBotRight * 0.54);
-        col = mix(col, vec3(0.955, 0.980, 1.0), poolCenter * 0.34);
-        col = mix(col, vec3(0.665, 0.845, 0.988), wideHalo * (0.36 + 0.12 * caustic));
-        col = mix(col, vec3(1.0, 0.998, 0.992), clamp(beam * (0.68 + 0.16 * caustic), 0.0, 0.84));
-
-        gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
-      }`,
-  });
-  const daylightBackdrop = new THREE.Mesh(daylightGeo, daylightMat);
-  daylightBackdrop.frustumCulled = false;
-  daylightBackdrop.renderOrder = -4;
-  daylightBackdrop.visible = false;
-  scene.add(daylightBackdrop);
-
-  const daylightMotesGeo = new THREE.BufferGeometry();
-  const daylightMoteCount = 320;
-  const dmP = new Float32Array(daylightMoteCount * 3);
-  const dmR = new Float32Array(daylightMoteCount * 4);
-  for (let i = 0; i < daylightMoteCount; i++) {
-    dmP[i * 3] = (rnd() - 0.5) * 18;
-    dmP[i * 3 + 1] = (rnd() - 0.5) * 11;
-    dmP[i * 3 + 2] = -14 + rnd() * 15.5;
-    dmR.set([rnd(), rnd(), rnd(), rnd()], i * 4);
-  }
-  daylightMotesGeo.setAttribute("position", new THREE.BufferAttribute(dmP, 3));
-  daylightMotesGeo.setAttribute("aR", new THREE.BufferAttribute(dmR, 4));
-  const daylightMotesMat = new THREE.ShaderMaterial({
-    transparent: true,
-    depthWrite: false,
-    blending: THREE.NormalBlending,
-    uniforms: {
-      uTime: { value: 0 },
-      uFocus: { value: 4 },
-      uPr: { value: pr },
-      uSO: { value: new THREE.Vector3() },
-      uSD: { value: new THREE.Vector3() },
-    },
-    vertexShader: `
-      attribute vec4 aR;
-      uniform float uTime, uFocus, uPr;
-      uniform vec3 uSO, uSD;
-      varying float vA;
-      varying float vLit;
-      void main() {
-        vec3 p = position;
-        p.y = mod(p.y + uTime * 0.032 * (0.45 + aR.z) + 5.5, 11.0) - 5.5;
-        p.x += sin(uTime * 0.28 + aR.y * 6.283) * 0.09;
-        vec4 mv = modelViewMatrix * vec4(p, 1.0);
-        float depth = -mv.z;
-        float sz = aR.x * aR.x;
-        float base = (1.1 + sz * 3.4) * (5.0 / max(depth, 0.4));
-        float coc = clamp(abs(depth - uFocus) / max(depth, 0.7), 0.0, 1.5) * 9.0;
-        vec3 w = (modelMatrix * vec4(p, 1.0)).xyz;
-        vec3 rel = w - uSO;
-        float along = dot(rel, uSD);
-        float dist = length(rel - uSD * along);
-        float lit = exp(-dist * dist / (0.65 + 0.09 * max(along, 0.0)));
-        float size = base + coc;
-        gl_PointSize = size * uPr;
-        float sharp = base / size;
-        vLit = lit;
-        vA = (0.06 + 0.14 * aR.w + 0.16 * lit) * clamp(sharp * 1.4, 0.18, 1.0) * smoothstep(0.6, 1.8, depth);
-        gl_Position = projectionMatrix * mv;
-      }`,
-    fragmentShader: `
-      varying float vA;
-      varying float vLit;
-      void main() {
-        float r = length(gl_PointCoord - 0.5) * 2.0;
-        if (r > 1.0) discard;
-        float soft = smoothstep(1.0, 0.18, r);
-        vec3 tint = mix(vec3(0.56, 0.76, 0.95), vec3(1.0, 0.996, 0.985), clamp(vLit * 1.2, 0.0, 1.0));
-        gl_FragColor = vec4(tint, clamp(soft * vA, 0.0, 0.30));
-      }`,
-  });
-  const daylightMotes = new THREE.Points(daylightMotesGeo, daylightMotesMat);
-  daylightMotes.frustumCulled = false;
-  daylightMotes.renderOrder = -2;
-  daylightMotes.visible = false;
-  scene.add(daylightMotes);
-
-  syncShaftUniforms();
-
   return {
-    rnd,
     dustPts,
     dustGeo,
     dustMat,
     starPts,
     starGeo,
     starMat,
-    shaft,
-    shaftMat,
-    daylightBackdrop,
-    daylightGeo,
-    daylightMat,
-    daylightMotes,
-    daylightMotesGeo,
-    daylightMotesMat,
-    syncShaftUniforms,
-  };
-}
-
-function createButterflyEnvScene(): {
-  scene: THREE.Scene;
-  dispose: () => void;
-} {
-  const envScene = new THREE.Scene();
-  const panelGeo = new THREE.BoxGeometry(1, 1, 1);
-  panelGeo.deleteAttribute("uv");
-
-  const materials: THREE.MeshBasicMaterial[] = [];
-  const addPanel = (
-    color: THREE.ColorRepresentation,
-    intensity: number,
-    position: [number, number, number],
-    scale: [number, number, number],
-  ) => {
-    const mat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color(color).multiplyScalar(intensity),
-    });
-    materials.push(mat);
-    const mesh = new THREE.Mesh(panelGeo, mat);
-    mesh.position.set(...position);
-    mesh.scale.set(...scale);
-    envScene.add(mesh);
-  };
-
-  // Key, fill, and back softbox panels for eye/antenna PMREM reflections without PBR shader overhead.
-  addPanel(0xe6f4ff, 6.0, [-10, 12, 8], [4, 4, 0.2]);
-  addPanel(0x9ec5ff, 3.2, [10, 6, 10], [4.5, 4.5, 0.2]);
-  addPanel(0xdff2ff, 4.0, [0, 14, -10], [5, 0.2, 5]);
-
-  return {
-    scene: envScene,
-    dispose: () => {
-      panelGeo.dispose();
-      for (const m of materials) m.dispose();
+    dispose() {
+      dustPts.removeFromParent();
+      starPts.removeFromParent();
+      dustGeo.dispose();
+      dustMat.dispose();
+      starGeo.dispose();
+      starMat.dispose();
     },
   };
 }
+
+interface WingGeometryArrays {
+  pos: Float32Array;
+  uvs: Float32Array;
+  nrm: Float32Array;
+  idx: Uint16Array | Uint32Array;
+}
+
+const WING_N = 360;
+const WING_S = 0.0105;
+const wingToW = (x: number, y: number): [number, number] => [
+  (x - 48) * WING_S,
+  -(y - 50) * WING_S,
+];
+
+function computeWingGeometryArrays(
+  path: string,
+  anchor: [number, number],
+): WingGeometryArrays {
+  const A = prep(path, WING_N, anchor);
+  const pos = new Float32Array(A.length * 3);
+  const uvs = new Float32Array(A.length * 2);
+  const nrm = new Float32Array(A.length * 3);
+  const c2: THREE.Vector2[] = [];
+  for (let i = 0; i < A.length; i++) {
+    const [x, y] = A[i]!;
+    const w = wingToW(x, y);
+    const rd = clamp((48 - x) / 44);
+    pos[i * 3] = w[0];
+    pos[i * 3 + 1] = w[1];
+    pos[i * 3 + 2] =
+      -0.032 * rd * rd +
+      0.006 * Math.sin(Math.PI * clamp((y - 20) / 66));
+    uvs[i * 2] = x / 96;
+    uvs[i * 2 + 1] = 1 - y / 96;
+    nrm[i * 3 + 2] = 1;
+    c2.push(new THREE.Vector2(x, y));
+  }
+  const faces = THREE.ShapeUtils.triangulateShape(c2, []);
+  const idx = A.length > 65535 ? new Uint32Array(faces.length * 3) : new Uint16Array(faces.length * 3);
+  for (let i = 0; i < faces.length; i++) {
+    const f = faces[i]!;
+    idx[i * 3] = f[0]!;
+    idx[i * 3 + 1] = f[1]!;
+    idx[i * 3 + 2] = f[2]!;
+  }
+  return { pos, uvs, nrm, idx };
+}
+
+let cachedForeWingArrays: WingGeometryArrays | null = null;
+let cachedHindWingArrays: WingGeometryArrays | null = null;
+
+function createWingBufferGeometry(data: WingGeometryArrays): THREE.BufferGeometry {
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.BufferAttribute(data.pos.slice(), 3));
+  geo.setAttribute("uv", new THREE.BufferAttribute(data.uvs.slice(), 2));
+  geo.setAttribute("normal", new THREE.BufferAttribute(data.nrm.slice(), 3));
+  geo.setIndex(new THREE.BufferAttribute(data.idx.slice(), 1));
+  geo.computeVertexNormals();
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+const KEY_LIGHT_DIR = new THREE.Vector3(-2, 3, 3).normalize();
 
 export async function mountStartupButterflyEngine(
   options: MountStartupButterflyOptions,
@@ -675,6 +556,9 @@ export async function mountStartupButterflyEngine(
   // that must also receive workspace data and retire the opening curtain.
   // Accelerated graphics, the tour, and the selected backdrop are unchanged.
   const softwareSplash = mode === "splash" && usesSoftwareWebGL(renderer.getContext());
+  // Disable synchronous shader/program info-log queries that stall the main
+  // thread waiting on ANGLE Metal / mobile GPU shader compilers.
+  renderer.debug.checkShaderErrors = false;
   renderer.setPixelRatio(pr);
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.0;
@@ -693,56 +577,95 @@ export async function mountStartupButterflyEngine(
   scene.background = new THREE.Color(0x000000);
   const camera = new THREE.PerspectiveCamera(34, 16 / 9, 0.05, 80);
 
-  const rt = new THREE.WebGLRenderTarget(800, 600, {
-    type: THREE.HalfFloatType,
-    samples: 0,
-  });
-  const composer = new EffectComposer(renderer, rt);
-  composer.setPixelRatio(pr);
-  composer.addPass(new RenderPass(scene, camera));
-  const bloom = new UnrealBloomPass(
-    new THREE.Vector2(800, 600),
-    0.55,
-    0.32,
-    0.86,
-  );
-  composer.addPass(bloom);
-  const outputPass = new OutputPass();
-  composer.addPass(outputPass);
+  let composer: EffectComposer | null = null;
+  let bloom: UnrealBloomPass | null = null;
+  let outputPass: OutputPass | null = null;
+  let composerPixelRatio = pr;
+  let currentVw = 800;
+  let currentVh = 600;
+  let currentRatio = pr;
+
+  const syncComposerSize = (w: number, h: number, ratio: number) => {
+    if (!composer || !bloom) return;
+    if (composerPixelRatio !== ratio) {
+      composerPixelRatio = ratio;
+      composer.setPixelRatio(ratio);
+    }
+    composer.setSize(w, h);
+    bloom.setSize(
+      Math.max(16, Math.round(w * ratio * 0.5)),
+      Math.max(16, Math.round(h * ratio * 0.5)),
+    );
+  };
+
+  const ensureDarkComposer = () => {
+    if (composer) return { composer, bloom: bloom! };
+    const rt = new THREE.WebGLRenderTarget(currentVw, currentVh, {
+      type: THREE.HalfFloatType,
+      samples: 0,
+    });
+    const nextComposer = new EffectComposer(renderer, rt);
+    nextComposer.setPixelRatio(currentRatio);
+    nextComposer.addPass(new RenderPass(scene, camera));
+    const nextBloom = new UnrealBloomPass(
+      new THREE.Vector2(
+        Math.max(16, Math.round(currentVw * currentRatio * 0.5)),
+        Math.max(16, Math.round(currentVh * currentRatio * 0.5)),
+      ),
+      0.55,
+      0.32,
+      0.86,
+    );
+    nextComposer.addPass(nextBloom);
+    const nextOutputPass = new OutputPass();
+    nextComposer.addPass(nextOutputPass);
+    composer = nextComposer;
+    bloom = nextBloom;
+    outputPass = nextOutputPass;
+    composerPixelRatio = currentRatio;
+    syncComposerSize(currentVw, currentVh, currentRatio);
+    return { composer: nextComposer, bloom: nextBloom };
+  };
+
   const disposeRenderer = () => {
     // EffectComposer owns its two buffers and copy pass, not the added
     // passes. Keeping a retired backdrop's bloom buffers alive competes
     // with the next mode on small GPUs and software renderers.
-    outputPass.dispose();
-    bloom.dispose();
-    composer.dispose();
+    outputPass?.dispose();
+    bloom?.dispose();
+    composer?.dispose();
     renderer.dispose();
-    if (!canvas.isConnected) renderer.forceContextLoss();
+    if (!canvas.isConnected) {
+      window.setTimeout(() => {
+        try {
+          if (!canvas.isConnected) renderer.forceContextLoss();
+        } catch {}
+      }, 0);
+    }
   };
 
   if (isSceneryOnly) {
-    const {
-      dustPts,
-      dustGeo,
-      dustMat,
-      starPts,
-      starGeo,
-      starMat,
-      shaft,
-      shaftMat,
-      daylightBackdrop,
-      daylightGeo,
-      daylightMat,
-      daylightMotes,
-      daylightMotesGeo,
-      daylightMotesMat,
-      syncShaftUniforms,
-    } = createCosmosStarfield(scene, pr);
-    daylightBackdrop.visible = false;
-    daylightMotes.visible = false;
+    let darkSky: ReturnType<typeof createCosmosStarfield> | null = null;
+    let nightSky: ReturnType<typeof createNightSky> | null = null;
+    let flowerMeadow: ReturnType<typeof createSunlitFlowerMeadow> | null = null;
+    let curAspect = 16 / 9;
 
-    const nightSky = createNightSky(scene);
-    const flowerMeadow = createSunlitFlowerMeadow(scene, pr, { compact: true });
+    const ensureDarkSky = () => {
+      if (!darkSky) darkSky = createCosmosStarfield(scene, currentRatio);
+      if (!nightSky) {
+        nightSky = createNightSky(scene, renderer);
+        nightSky.setAspect(curAspect);
+      }
+      return { darkSky, nightSky };
+    };
+    const ensureFlowerMeadow = () => {
+      if (!flowerMeadow) {
+        flowerMeadow = createSunlitFlowerMeadow(scene, currentRatio, { compact: true });
+        flowerMeadow.setAspect(curAspect);
+      }
+      return flowerMeadow;
+    };
+
     const darkBgColor = new THREE.Color(0x000000);
     const lightBgColor = new THREE.Color(0xf3f6fa);
     let activeTheme: "dark" | "light" =
@@ -750,13 +673,21 @@ export async function mountStartupButterflyEngine(
     const applyTheme = () => {
       const isLight = activeTheme === "light";
       scene.background = isLight ? lightBgColor : darkBgColor;
-      dustPts.visible = !isLight;
-      starPts.visible = !isLight;
-      shaft.visible = false;
-      nightSky.setVisible(!isLight);
-      flowerMeadow.setVisible(isLight);
       if (isLight) {
-        void flowerMeadow.upgradeTextures();
+        if (darkSky) {
+          darkSky.dustPts.visible = false;
+          darkSky.starPts.visible = false;
+        }
+        nightSky?.setVisible(false);
+        const meadow = ensureFlowerMeadow();
+        meadow.setVisible(true);
+        void meadow.upgradeTextures();
+      } else {
+        flowerMeadow?.setVisible(false);
+        const sky = ensureDarkSky();
+        sky.darkSky.dustPts.visible = true;
+        sky.darkSky.starPts.visible = true;
+        sky.nightSky.setVisible(true);
       }
     };
     applyTheme();
@@ -764,18 +695,28 @@ export async function mountStartupButterflyEngine(
     const finalPosBase = new THREE.Vector3(0, 0.22, 3.25);
     const finalLook = new THREE.Vector3(0, 0.2, 0);
     const camPos = new THREE.Vector3();
+    let hasMeasured = false;
+    let lastMeasuredW = 0;
+    let lastMeasuredH = 0;
 
     const measureAndResize = () => {
       const rect = container.getBoundingClientRect();
       const vw = Math.max(280, Math.round(rect.width || window.innerWidth || 800));
       const vh = Math.max(280, Math.round(rect.height || window.innerHeight || 600));
+      if (hasMeasured && vw === lastMeasuredW && vh === lastMeasuredH) return;
+      hasMeasured = true;
+      lastMeasuredW = vw;
+      lastMeasuredH = vh;
+      currentVw = vw;
+      currentVh = vh;
+      currentRatio = pr;
       renderer.setSize(vw, vh, false);
-      composer.setSize(vw, vh);
-      const aspect = vw / Math.max(1, vh);
-      nightSky.setAspect(aspect);
-      flowerMeadow.setAspect(aspect);
-      camera.aspect = aspect;
-      camera.fov = aspect >= 1.1 ? 34 : clamp(34 / Math.pow(aspect / 1.1, 0.48), 34, 54);
+      syncComposerSize(vw, vh, pr);
+      curAspect = vw / Math.max(1, vh);
+      nightSky?.setAspect(curAspect);
+      flowerMeadow?.setAspect(curAspect);
+      camera.aspect = curAspect;
+      camera.fov = curAspect >= 1.1 ? 34 : clamp(34 / Math.pow(curAspect / 1.1, 0.48), 34, 54);
       camera.clearViewOffset();
       camera.updateProjectionMatrix();
     };
@@ -819,9 +760,8 @@ export async function mountStartupButterflyEngine(
       camera.lookAt(finalLook);
       camera.updateMatrixWorld();
 
-      syncShaftUniforms();
       if (activeTheme === "light") {
-        flowerMeadow.update(
+        ensureFlowerMeadow().update(
           worldTime,
           camera,
           true,
@@ -830,19 +770,19 @@ export async function mountStartupButterflyEngine(
         renderer.toneMappingExposure = 0.88 + 0.14 * seg(fadeElapsed, 0.0, 0.65, p3io);
         renderer.render(scene, camera);
       } else {
+        const sky = ensureDarkSky();
         const starBoost = Math.pow(backdropIntensity, 0.7);
-        shaftMat.uniforms.uTime!.value = worldTime;
-        shaftMat.uniforms.uA!.value = 0.028 * sstep(0.05, 1.0, worldTime);
-        dustMat.uniforms.uTime!.value = worldTime;
-        dustMat.uniforms.uFocus!.value = camera.position.distanceTo(finalLook);
-        dustMat.uniforms.uBright!.value = 0.58 * sstep(0, 0.8, worldTime) * starBoost;
-        starMat.uniforms.uTime!.value = worldTime;
-        starMat.uniforms.uBright!.value = 0.78 * sstep(0.05, 0.8, worldTime) * starBoost;
+        sky.darkSky.dustMat.uniforms.uTime!.value = worldTime;
+        sky.darkSky.dustMat.uniforms.uFocus!.value = camera.position.distanceTo(finalLook);
+        sky.darkSky.dustMat.uniforms.uBright!.value = 0.58 * sstep(0, 0.8, worldTime) * starBoost;
+        sky.darkSky.starMat.uniforms.uTime!.value = worldTime;
+        sky.darkSky.starMat.uniforms.uBright!.value = 0.78 * sstep(0.05, 0.8, worldTime) * starBoost;
 
-        bloom.strength = 0.36;
+        const darkComposer = ensureDarkComposer();
+        darkComposer.bloom.strength = 0.36;
         renderer.toneMappingExposure = 0.16 + 0.7 * seg(fadeElapsed, 0.0, 0.9, p3io);
-        nightSky.update(worldTime, camera, true, backdropIntensity);
-        composer.render();
+        sky.nightSky.update(worldTime, camera, true, backdropIntensity);
+        darkComposer.composer.render();
       }
 
       if (!firstFrameNotified && document.hidden) {
@@ -970,18 +910,9 @@ export async function mountStartupButterflyEngine(
         document.removeEventListener("visibilitychange", onVisibility);
         window.removeEventListener("blur", onWindowBlur);
         window.removeEventListener("focus", onWindowFocus);
-        dustGeo.dispose();
-        dustMat.dispose();
-        starGeo.dispose();
-        starMat.dispose();
-        shaft.geometry.dispose();
-        shaftMat.dispose();
-        daylightGeo.dispose();
-        daylightMat.dispose();
-        daylightMotesGeo.dispose();
-        daylightMotesMat.dispose();
-        nightSky.dispose();
-        flowerMeadow.dispose();
+        darkSky?.dispose();
+        nightSky?.dispose();
+        flowerMeadow?.dispose();
         disposeRenderer();
       },
     };
@@ -990,7 +921,7 @@ export async function mountStartupButterflyEngine(
   const buildWingTexture = (img: HTMLImageElement): THREE.Texture => {
     const tex = new THREE.Texture(img);
     tex.colorSpace = THREE.SRGBColorSpace;
-    tex.anisotropy = 8;
+    tex.anisotropy = 4;
     tex.needsUpdate = true;
     return tex;
   };
@@ -998,33 +929,20 @@ export async function mountStartupButterflyEngine(
   const foreTex = buildWingTexture(foreImg);
   const hindTex = buildWingTexture(hindImg);
 
-  const pmrem = new THREE.PMREMGenerator(renderer);
-  const envRig = createButterflyEnvScene();
-  // The tiny reflections on the eyes and antennae do not need a 256px
-  // cube face on a software CPU. PMREM submission is synchronous.
-  const envTarget = pmrem.fromScene(envRig.scene, 0.04, 0.1, 100,
-    softwareSplash ? { size: 64 } : undefined);
-  const envTex = envTarget.texture;
-  envRig.dispose();
-
   if (disposed || !shouldStart()) {
     canvas.removeEventListener("webglcontextlost", onContextLost);
     foreTex.dispose();
     hindTex.dispose();
-    pmrem.dispose();
-    envTarget.dispose();
     disposeRenderer();
     return null;
   }
 
-  const N = 360;
-  const S = 0.0105;
-  const foreA = prep(FORE, N, [46.4, 44]);
-  const hindA = prep(HIND, N, [46.4, 51.5]);
-  const toW = (x: number, y: number): [number, number] => [
-    (x - 48) * S,
-    -(y - 50) * S,
-  ];
+  if (!cachedForeWingArrays) {
+    cachedForeWingArrays = computeWingGeometryArrays(FORE, [46.4, 44]);
+  }
+  if (!cachedHindWingArrays) {
+    cachedHindWingArrays = computeWingGeometryArrays(HIND, [46.4, 51.5]);
+  }
 
   const wingVS = `
     varying vec2 vUv; varying vec3 vW; varying vec3 vN;
@@ -1090,38 +1008,6 @@ export async function mountStartupButterflyEngine(
       },
     });
 
-  const makeWingGeo = (A: Array<[number, number]>) => {
-    const geo = new THREE.BufferGeometry();
-    const pos = new Float32Array(A.length * 3);
-    const uvs = new Float32Array(A.length * 2);
-    const nrm = new Float32Array(A.length * 3);
-    const c2: THREE.Vector2[] = [];
-    for (let i = 0; i < A.length; i++) {
-      const [x, y] = A[i]!;
-      const w = toW(x, y);
-      const rd = clamp((48 - x) / 44);
-      pos[i * 3] = w[0];
-      pos[i * 3 + 1] = w[1];
-      pos[i * 3 + 2] =
-        -0.032 * rd * rd +
-        0.006 * Math.sin(Math.PI * clamp((y - 20) / 66));
-      uvs[i * 2] = x / 96;
-      uvs[i * 2 + 1] = 1 - y / 96;
-      nrm[i * 3 + 2] = 1;
-      c2.push(new THREE.Vector2(x, y));
-    }
-    geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
-    geo.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
-    geo.setAttribute("normal", new THREE.BufferAttribute(nrm, 3));
-    const faces = THREE.ShapeUtils.triangulateShape(c2, []);
-    const idx: number[] = [];
-    faces.forEach((f) => idx.push(f[0]!, f[1]!, f[2]!));
-    geo.setIndex(idx);
-    geo.computeVertexNormals();
-    geo.computeBoundingSphere();
-    return geo;
-  };
-
   const bfly = new THREE.Group();
   scene.add(bfly);
   const wingMats = [
@@ -1130,8 +1016,8 @@ export async function mountStartupButterflyEngine(
     mkWingMat(foreTex),
     mkWingMat(hindTex),
   ];
-  const foreGeo = makeWingGeo(foreA);
-  const hindGeo = makeWingGeo(hindA);
+  const foreGeo = createWingBufferGeometry(cachedForeWingArrays!);
+  const hindGeo = createWingBufferGeometry(cachedHindWingArrays!);
   const fLMesh = new THREE.Mesh(foreGeo, wingMats[0]);
   const hLMesh = new THREE.Mesh(hindGeo, wingMats[1]);
   const fRMesh = new THREE.Mesh(foreGeo, wingMats[2]);
@@ -1160,7 +1046,7 @@ export async function mountStartupButterflyEngine(
       vec4 w = modelMatrix * vec4(p, 1.0); vN = normalize(mat3(modelMatrix) * normal); vV = normalize(cameraPosition - w.xyz); gl_Position = projectionMatrix * viewMatrix * w; }`;
   const furFS = `uniform float uK, uO, uRoot; uniform vec3 uKey; varying vec3 vP; varying vec3 vN; varying vec3 vV;
     float hash(vec3 p){ return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
-    void main(){ vec3 c = floor(vP * 1500.0); float n = hash(c); if (uK > 0.0 && n < uK * 0.97) discard; if (hash(c + 7.0) > uO) discard;
+    void main(){ vec3 c = floor(vP * 1500.0); float n = hash(c); if (uK > 0.0 && n < uK * 0.90) discard; if (hash(c + 7.0) > uO) discard;
       vec3 N = normalize(vN); float lam = clamp(dot(N, normalize(uKey)) * 0.5 + 0.5, 0.0, 1.0); float rim = pow(1.0 - clamp(abs(dot(N, normalize(vV))), 0.0, 1.0), 2.0);
       vec3 col = mix(vec3(0.006, 0.005, 0.004), vec3(0.075, 0.052, 0.036), uK * (0.5 + 0.5 * n)) * (0.25 + 0.95 * lam) + rim * vec3(0.09, 0.075, 0.065) * (0.25 + uK);
       gl_FragColor = vec4(col * uRoot, uO);
@@ -1169,23 +1055,24 @@ export async function mountStartupButterflyEngine(
     }`;
 
   const furMats: THREE.ShaderMaterial[] = [];
+  const FUR_SHELLS = 5;
   const furry = (
     geo: THREE.BufferGeometry,
     pos: THREE.Vector3,
     scl: THREE.Vector3,
     len: number,
   ) => {
-    for (let i = 0; i <= 12; i++) {
+    for (let i = 0; i <= FUR_SHELLS; i++) {
       const m = new THREE.ShaderMaterial({
         vertexShader: furVS,
         fragmentShader: furFS,
         transparent: true,
         uniforms: {
-          uK: { value: i / 12 },
+          uK: { value: i / FUR_SHELLS },
           uLen: { value: len },
           uO: { value: 1 },
           uRoot: { value: 1 },
-          uKey: { value: new THREE.Vector3(-0.4, 0.8, 0.6) },
+          uKey: { value: KEY_LIGHT_DIR },
         },
       });
       furMats.push(m);
@@ -1230,13 +1117,47 @@ export async function mountStartupButterflyEngine(
     0.005,
   );
 
-  const eyeMat = new THREE.MeshPhysicalMaterial({
-    color: 0x0a0806,
-    roughness: 0.25,
-    clearcoat: 1,
-    envMap: envTex,
-    envMapIntensity: 0.6,
+  const simpleBodyVS = `
+    varying vec3 vN;
+    varying vec3 vV;
+    void main() {
+      vec4 w = modelMatrix * vec4(position, 1.0);
+      vN = normalize(mat3(modelMatrix) * normal);
+      vV = normalize(cameraPosition - w.xyz);
+      gl_Position = projectionMatrix * viewMatrix * w;
+    }`;
+  // Analytical clearcoat highlights matching the original 3 softbox panels
+  // without compiling heavy PBR uber-shaders or baking a synchronous PMREM cube.
+  const eyeMat = new THREE.ShaderMaterial({
+    vertexShader: simpleBodyVS,
+    fragmentShader: `
+      uniform float uOpacity;
+      varying vec3 vN;
+      varying vec3 vV;
+      void main() {
+        vec3 N = normalize(vN);
+        vec3 V = normalize(vV);
+        vec3 R = reflect(-V, N);
+        float ndotv = clamp(dot(N, V), 0.0, 1.0);
+        float fresnel = pow(1.0 - ndotv, 4.0);
+        vec3 L1 = normalize(vec3(-10.0, 12.0, 8.0));
+        vec3 L2 = normalize(vec3(10.0, 6.0, 10.0));
+        vec3 L3 = normalize(vec3(0.0, 14.0, -10.0));
+        float spec1 = pow(clamp(dot(R, L1), 0.0, 1.0), 48.0);
+        float spec2 = pow(clamp(dot(R, L2), 0.0, 1.0), 32.0);
+        float spec3 = pow(clamp(dot(R, L3), 0.0, 1.0), 28.0);
+        float hemi = 0.5 + 0.5 * N.y;
+        vec3 col = vec3(0.008, 0.006, 0.005) * (0.4 + 0.8 * hemi);
+        col += vec3(0.90, 0.96, 1.0) * spec1 * 1.15;
+        col += vec3(0.62, 0.77, 1.0) * spec2 * 0.55;
+        col += vec3(0.87, 0.95, 1.0) * spec3 * 0.45;
+        col += vec3(0.55, 0.72, 0.95) * fresnel * 0.28;
+        gl_FragColor = vec4(col, uOpacity);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }`,
     transparent: true,
+    uniforms: { uOpacity: { value: 1 } },
   });
   const eyeGeo = new THREE.SphereGeometry(0.0075, 16, 12);
   for (const sx of [-1, 1]) {
@@ -1244,12 +1165,29 @@ export async function mountStartupButterflyEngine(
     e.position.set(sx * 0.0095, 0.088, 0.011);
     body.add(e);
   }
-  const antMat = new THREE.MeshStandardMaterial({
-    color: 0x120d0a,
-    roughness: 0.6,
-    envMap: envTex,
-    envMapIntensity: 0.4,
+  const antMat = new THREE.ShaderMaterial({
+    vertexShader: simpleBodyVS,
+    fragmentShader: `
+      uniform float uOpacity;
+      uniform vec3 uKey;
+      varying vec3 vN;
+      varying vec3 vV;
+      void main() {
+        vec3 N = normalize(vN);
+        vec3 V = normalize(vV);
+        float diff = clamp(dot(N, normalize(uKey)) * 0.5 + 0.5, 0.0, 1.0);
+        vec3 H = normalize(normalize(uKey) + V);
+        float spec = pow(clamp(dot(N, H), 0.0, 1.0), 12.0);
+        vec3 col = vec3(0.014, 0.010, 0.008) * (0.35 + 1.1 * diff) + vec3(0.24, 0.30, 0.38) * spec * 0.25;
+        gl_FragColor = vec4(col, uOpacity);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }`,
     transparent: true,
+    uniforms: {
+      uOpacity: { value: 1 },
+      uKey: { value: KEY_LIGHT_DIR },
+    },
   });
   const antGeos: THREE.BufferGeometry[] = [];
   const knobGeo = new THREE.SphereGeometry(0.0042, 12, 8);
@@ -1271,35 +1209,26 @@ export async function mountStartupButterflyEngine(
     body.add(k);
   }
 
-  scene.add(new THREE.HemisphereLight(0x8fb4ff, 0x05060a, 0.6));
-  const key = new THREE.DirectionalLight(0xdff2ff, 1.4);
-  key.position.set(-2, 3, 3);
-  scene.add(key);
+  let darkSky: ReturnType<typeof createCosmosStarfield> | null = null;
+  let nightSky: ReturnType<typeof createNightSky> | null = null;
+  let flowerMeadow: ReturnType<typeof createSunlitFlowerMeadow> | null = null;
+  let curAspect = 16 / 9;
 
-  const {
-    rnd,
-    dustPts,
-    dustGeo,
-    dustMat,
-    starPts,
-    starGeo,
-    starMat,
-    shaft,
-    shaftMat,
-    daylightBackdrop,
-    daylightGeo,
-    daylightMat,
-    daylightMotes,
-    daylightMotesGeo,
-    daylightMotesMat,
-    syncShaftUniforms,
-  } = createCosmosStarfield(scene, pr);
-  daylightBackdrop.visible = false;
-  daylightMotes.visible = false;
-  const nightSky = isTour ? null : createNightSky(scene);
-  const flowerMeadow = isTour
-    ? null
-    : createSunlitFlowerMeadow(scene, pr, { compact: isAmbient });
+  const ensureDarkSky = () => {
+    if (!darkSky) darkSky = createCosmosStarfield(scene, currentRatio);
+    if (!nightSky) {
+      nightSky = createNightSky(scene, renderer);
+      nightSky.setAspect(curAspect);
+    }
+    return { darkSky, nightSky };
+  };
+  const ensureFlowerMeadow = () => {
+    if (!flowerMeadow) {
+      flowerMeadow = createSunlitFlowerMeadow(scene, currentRatio, { compact: isAmbient });
+      flowerMeadow.setAspect(curAspect);
+    }
+    return flowerMeadow;
+  };
   // Start directly at F0 - 0.1 so loading screen begins mid-flight instead of a slow macro pause
   const T_START = 1.65;
   const F0 = 1.75;
@@ -1325,10 +1254,6 @@ export async function mountStartupButterflyEngine(
       x < 0.86 ? (x * 0.93) / 0.86 : 0.93 + 0.07 * p3o((x - 0.86) / 0.14);
     return lerp(y, p3io(y), 0.35);
   };
-  const posAt = (tv: number) =>
-    tv <= F0
-      ? P0.clone().add(new THREE.Vector3(0, 0.006 * Math.sin(tv * 2.3), 0))
-      : arrivalPath.getPointAt(clamp(flightU(tv), 0, 1));
 
   const sched: Array<[string, number, number]> = [];
   {
@@ -1374,50 +1299,6 @@ export async function mountStartupButterflyEngine(
     }
     return wingAngleCore(tv);
   }
-
-  const arrPollenGeo = new THREE.BufferGeometry();
-  const arrA = new Float32Array(260 * 3);
-  const arrB = new Float32Array(260 * 4);
-  for (let i = 0; i < 260; i++) {
-    const tb = F0 + 0.15 + (i / 260) * 3.0;
-    const p = posAt(tb);
-    arrA.set(
-      [
-        p.x + (rnd() - 0.5) * 0.18,
-        p.y - 0.05 + (rnd() - 0.5) * 0.1,
-        p.z + (rnd() - 0.5) * 0.12,
-      ],
-      i * 3,
-    );
-    arrB.set([tb, rnd() - 0.5, rnd() - 0.5, rnd()], i * 4);
-  }
-  arrPollenGeo.setAttribute(
-    "position",
-    new THREE.BufferAttribute(new Float32Array(260 * 3), 3),
-  );
-  arrPollenGeo.setAttribute("aA", new THREE.BufferAttribute(arrA, 3));
-  arrPollenGeo.setAttribute("aB", new THREE.BufferAttribute(arrB, 4));
-  const arrPollenMat = new THREE.ShaderMaterial({
-    transparent: true,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending,
-    uniforms: { uTime: { value: 0 }, uPr: { value: pr } },
-    vertexShader: `
-      attribute vec3 aA; attribute vec4 aB; uniform float uTime, uPr; varying float vA;
-      void main() {
-        float age = uTime - aB.x;
-        vec3 p = aA + vec3(aB.y * age * 0.12, -0.08 * age - 0.05 * age * age, aB.z * age * 0.1);
-        vA = step(0.0, age) * smoothstep(0.0, 0.12, age) * (1.0 - smoothstep(0.5, 1.6, age));
-        vec4 mv = modelViewMatrix * vec4(p, 1.0);
-        gl_PointSize = max(1.25, uPr) * (2.2 + aB.w * 3.0) * (4.0 / max(-mv.z, 0.3));
-        gl_Position = projectionMatrix * mv;
-      }`,
-    fragmentShader: `varying float vA; void main() { float r = length(gl_PointCoord - 0.5) * 2.0; if (r > 1.0) discard; float a = smoothstep(1.0, 0.0, r); gl_FragColor = vec4(vec3(0.75, 0.95, 1.0) * a * vA * 1.6, 1.0); }`,
-  });
-  const arrPollenPts = new THREE.Points(arrPollenGeo, arrPollenMat);
-  arrPollenPts.frustumCulled = false;
-  arrPollenPts.renderOrder = 4;
-  scene.add(arrPollenPts);
 
   const MAX_SCROLL_POLLEN = 120;
   const spPos = new Float32Array(MAX_SCROLL_POLLEN * 3);
@@ -1538,31 +1419,58 @@ export async function mountStartupButterflyEngine(
 
   const safeMinWorld = new THREE.Vector3();
   const safeMaxWorld = new THREE.Vector3();
-  let composerPixelRatio = pr;
+  let hasMeasured = false;
+  let lastMeasuredW = 0;
+  let lastMeasuredH = 0;
+  let lastMeasuredLeft = 0;
+  let lastMeasuredTop = 0;
 
   const measureAndResize = () => {
     const rect = container.getBoundingClientRect();
-    vw = Math.max(280, Math.round(rect.width || window.innerWidth || 800));
-    vh = Math.max(280, Math.round(rect.height || window.innerHeight || 600));
-    stageLeft = rect.left;
-    stageTop = rect.top;
+    const nextVw = Math.max(280, Math.round(rect.width || window.innerWidth || 800));
+    const nextVh = Math.max(280, Math.round(rect.height || window.innerHeight || 600));
+    const nextLeft = rect.left;
+    const nextTop = rect.top;
+    if (
+      hasMeasured &&
+      nextVw === lastMeasuredW &&
+      nextVh === lastMeasuredH &&
+      nextLeft === lastMeasuredLeft &&
+      nextTop === lastMeasuredTop
+    ) {
+      return;
+    }
+    hasMeasured = true;
+    lastMeasuredW = nextVw;
+    lastMeasuredH = nextVh;
+    lastMeasuredLeft = nextLeft;
+    lastMeasuredTop = nextTop;
+    vw = nextVw;
+    vh = nextVh;
+    stageLeft = nextLeft;
+    stageTop = nextTop;
+    currentVw = vw;
+    currentVh = vh;
 
     if (softwareSplash) {
       const ratio = Math.min(pr, Math.sqrt(SOFTWARE_SPLASH_PIXEL_BUDGET / (vw * vh)));
+      currentRatio = ratio;
       renderer.setDrawingBufferSize(vw, vh, ratio);
-      if (composerPixelRatio !== ratio) {
-        composerPixelRatio = ratio;
-        composer.setPixelRatio(ratio);
+      syncComposerSize(vw, vh, ratio);
+      spMat.uniforms.uPr!.value = ratio;
+      if (darkSky) {
+        darkSky.dustMat.uniforms.uPr!.value = ratio;
+        darkSky.starMat.uniforms.uPr!.value = ratio;
       }
-      for (const material of [dustMat, starMat, daylightMotesMat, arrPollenMat, spMat])
-        material.uniforms.uPr!.value = ratio;
       flowerMeadow?.setPixelRatio(ratio);
     } else {
+      currentRatio = pr;
       renderer.setSize(vw, vh, false);
+      syncComposerSize(vw, vh, pr);
     }
-    composer.setSize(vw, vh);
 
     const aspect = vw / Math.max(1, vh);
+    curAspect = aspect;
     nightSky?.setAspect(aspect);
     flowerMeadow?.setAspect(aspect);
     fov = aspect >= 1.1 ? 34 : clamp(34 / Math.pow(aspect / 1.1, 0.48), 34, 54);
@@ -1662,11 +1570,11 @@ export async function mountStartupButterflyEngine(
     if (isTour) {
       const isLight = activeTheme === "light";
       scene.background = null;
-      dustPts.visible = false;
-      starPts.visible = false;
-      shaft.visible = false;
+      if (darkSky) {
+        darkSky.dustPts.visible = false;
+        darkSky.starPts.visible = false;
+      }
       spPts.visible = true;
-      arrPollenPts.visible = false;
       nightSky?.setVisible(false);
       flowerMeadow?.setVisible(false);
       (spMat.uniforms.uTourColor!.value as THREE.Vector3).set(
@@ -1678,15 +1586,22 @@ export async function mountStartupButterflyEngine(
     }
     const isLight = activeTheme === "light";
     scene.background = isLight ? lightBgColor : darkBgColor;
-    dustPts.visible = !isLight;
-    starPts.visible = !isLight;
-    shaft.visible = false;
     spPts.visible = !isLight;
-    arrPollenPts.visible = false;
-    nightSky?.setVisible(!isLight);
-    flowerMeadow?.setVisible(isLight);
-    if (isLight && flowerMeadow) {
-      void flowerMeadow.upgradeTextures();
+    if (isLight) {
+      if (darkSky) {
+        darkSky.dustPts.visible = false;
+        darkSky.starPts.visible = false;
+      }
+      nightSky?.setVisible(false);
+      const meadow = ensureFlowerMeadow();
+      meadow.setVisible(true);
+      void meadow.upgradeTextures();
+    } else {
+      flowerMeadow?.setVisible(false);
+      const sky = ensureDarkSky();
+      sky.darkSky.dustPts.visible = true;
+      sky.darkSky.starPts.visible = true;
+      sky.nightSky.setVisible(true);
     }
   };
   applyTheme();
@@ -1909,6 +1824,17 @@ export async function mountStartupButterflyEngine(
   );
   const m4 = new THREE.Matrix4();
   const perchEuler = new THREE.Euler();
+  const tmpMacroPosRaw = new THREE.Vector3();
+  const tmpMacroLookRaw = new THREE.Vector3();
+  const tmpMacroLook = new THREE.Vector3();
+  const tmpMacroPos = new THREE.Vector3();
+  const tmpFollowPos = new THREE.Vector3();
+  const tmpCamPos = new THREE.Vector3();
+  const tmpCamLook = new THREE.Vector3();
+  const tmpFp = new THREE.Vector3();
+  const tmpP0 = new THREE.Vector3();
+  const tmpP1 = new THREE.Vector3();
+  const tmpTargetQuat = new THREE.Quaternion();
 
   const drawFrame = (now: number, forceSingleFrame: boolean) => {
     if (!forceSingleFrame && firstFrameNotified && now - lastRenderNow < minFrameMs) {
@@ -1938,7 +1864,12 @@ export async function mountStartupButterflyEngine(
     if (t < T_SETTLE) {
       t = Math.min(T_SETTLE, t + dt);
 
-      const fp = posAt(t);
+      if (t <= F0) {
+        tmpFp.copy(P0);
+        tmpFp.y += 0.006 * Math.sin(t * 2.3);
+      } else {
+        arrivalPath.getPointAt(clamp(flightU(t), 0, 1), tmpFp);
+      }
       const u = clamp(flightU(t), 0, 1);
       const aRaw = wingAngleOpening(t);
       const ahRaw = wingAngleOpening(t - 0.035) * 0.92;
@@ -1946,48 +1877,44 @@ export async function mountStartupButterflyEngine(
         t > F0 && t < 5.05
           ? Math.sin(aRaw * 2.2) * 0.02 * (1 - seg(t, 4.75, 5.05, p3io))
           : 0;
-      bfly.position.copy(fp);
+      bfly.position.copy(tmpFp);
       bfly.position.y += bob;
 
-      const macroPosRaw = P0.clone().add(
-        new THREE.Vector3(
-          lerp(-0.5, -0.33, seg(t, 0, 1.7, p3io)),
-          lerp(0.2, 0.1, seg(t, 0, 1.7, p3io)),
-          lerp(0.3, 0.46, seg(t, 0, 1.7, p3io)),
-        ),
+      const kIntro = seg(t, 0, 1.7, p3io);
+      tmpMacroPosRaw.set(
+        P0.x + lerp(-0.5, -0.33, kIntro),
+        P0.y + lerp(0.2, 0.1, kIntro),
+        P0.z + lerp(0.3, 0.46, kIntro),
       );
-      const macroLookRaw = P0.clone().add(
-        new THREE.Vector3(
-          lerp(-0.44, -0.28, seg(t, 0, 1.7, p3io)),
-          lerp(0.17, 0.08, seg(t, 0, 1.7, p3io)),
-          0.02,
-        ),
+      tmpMacroLookRaw.set(
+        P0.x + lerp(-0.44, -0.28, kIntro),
+        P0.y + lerp(0.17, 0.08, kIntro),
+        P0.z + 0.02,
       );
-      const macroLook = macroLookRaw.clone().lerp(P0, 0.25);
-      tmpA.copy(macroPosRaw).sub(macroLookRaw).normalize();
-      const macroPos = macroLook
-        .clone()
-        .addScaledVector(tmpA, lerp(dMacro, dMacro * 1.18, seg(t, 0, 1.7, p3io)));
+      tmpMacroLook.copy(tmpMacroLookRaw).lerp(P0, 0.25);
+      tmpA.copy(tmpMacroPosRaw).sub(tmpMacroLookRaw).normalize();
+      tmpMacroPos
+        .copy(tmpMacroLook)
+        .addScaledVector(tmpA, lerp(dMacro, dMacro * 1.18, kIntro));
 
       tmpA.set(0.22, 0.08, 1.55).normalize();
-      const followPos = fp.clone().addScaledVector(tmpA, dFollow);
+      tmpFollowPos.copy(tmpFp).addScaledVector(tmpA, dFollow);
 
       const kPull = seg(t, 1.65, 2.75, expoO);
       const kFinal = seg(t, 2.6, 5.5, p3io);
-      const camPos = macroPos
-        .clone()
-        .lerp(followPos, kPull)
+      tmpCamPos
+        .copy(tmpMacroPos)
+        .lerp(tmpFollowPos, kPull)
         .lerp(finalPosBase, kFinal);
-      const camLook = macroLook.clone().lerp(fp, kPull).lerp(finalLook, kFinal);
-      camPos.x += Math.sin(t * 0.9) * 0.01;
-      camPos.y += Math.sin(t * 1.3 + 1) * 0.007;
-      camera.position.copy(camPos);
-      camera.lookAt(camLook);
+      tmpCamLook.copy(tmpMacroLook).lerp(tmpFp, kPull).lerp(finalLook, kFinal);
+      tmpCamPos.x += Math.sin(t * 0.9) * 0.01;
+      tmpCamPos.y += Math.sin(t * 1.3 + 1) * 0.007;
+      camera.position.copy(tmpCamPos);
+      camera.lookAt(tmpCamLook);
 
       const kLand = seg(t, 3.8, 5.35, p3io);
       const worldShiftY = (originPerch.y - 0.2) * kLand;
       bfly.position.y += worldShiftY;
-      arrPollenPts.position.y = worldShiftY;
 
       const activeOffsetY = lerp(skyCenterOffsetY, 0, kLand);
       if (Math.abs(activeOffsetY) > 0.25) {
@@ -2003,14 +1930,14 @@ export async function mountStartupButterflyEngine(
 
       m4.lookAt(camera.position, bfly.position, camera.up);
       qLook.setFromRotationMatrix(m4);
-      const p0 = fp.clone().project(camera);
-      const p1 = arrivalPath.getPointAt(Math.min(1, u + 0.01)).project(camera);
-      let roll = Math.atan2(p1.y - p0.y, (p1.x - p0.x) * 1.78) - Math.PI / 2;
+      tmpP0.copy(tmpFp).project(camera);
+      arrivalPath.getPointAt(Math.min(1, u + 0.01), tmpP1).project(camera);
+      let roll = Math.atan2(tmpP1.y - tmpP0.y, (tmpP1.x - tmpP0.x) * 1.78) - Math.PI / 2;
       roll = ((roll + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
       roll = clamp(roll, -0.75, 0.75) * (1 - seg(t, 4.0, 4.9, p3io));
-      qRoll.setFromAxisAngle(new THREE.Vector3(0, 0, 1), roll);
+      qRoll.setFromAxisAngle(axisZ, roll);
       qPitch.setFromAxisAngle(
-        new THREE.Vector3(1, 0, 0),
+        axisX,
         lerp(0.42, 0.0, seg(t, 3.6, 5.0, p3io)),
       );
       qFlight.copy(qLook).multiply(qRoll).multiply(qPitch);
@@ -2356,9 +2283,9 @@ export async function mountStartupButterflyEngine(
       const bank = clamp(-compVel.x * 0.38, -0.62, 0.62);
       const climbPitch = clamp(0.2 + compVel.y * 0.14, -0.06, 0.46);
       const flyYaw = clamp(compVel.x * 0.18, -0.28, 0.28);
-      qRoll.setFromAxisAngle(new THREE.Vector3(0, 0, 1), bank);
-      qPitch.setFromAxisAngle(new THREE.Vector3(1, 0, 0), climbPitch);
-      qYaw.setFromAxisAngle(new THREE.Vector3(0, 1, 0), flyYaw);
+      qRoll.setFromAxisAngle(axisZ, bank);
+      qPitch.setFromAxisAngle(axisX, climbPitch);
+      qYaw.setFromAxisAngle(axisY, flyYaw);
       qFlight.copy(qLook).multiply(qRoll).multiply(qYaw).multiply(qPitch);
 
       const breathPitch = 0.025 * Math.cos((perchCycleT / 6.4) * Math.PI * 2);
@@ -2372,10 +2299,10 @@ export async function mountStartupButterflyEngine(
       qRoll.setFromEuler(perchEuler);
       qPerch.copy(qLook).multiply(qRoll);
 
-      const targetQuat = qPerch
-        .clone()
+      tmpTargetQuat
+        .copy(qPerch)
         .slerp(qFlight, clamp(flightMix * 1.15, 0, 1));
-      compQuat.slerp(targetQuat, 1 - Math.exp(-dt * 6.5));
+      compQuat.slerp(tmpTargetQuat, 1 - Math.exp(-dt * 6.5));
       bfly.quaternion.copy(compQuat);
 
       if (flightMix > 0.28) {
@@ -2436,34 +2363,11 @@ export async function mountStartupButterflyEngine(
 
     for (const fm of furMats) {
       fm.uniforms.uO!.value = 1;
-      fm.uniforms.uKey!.value.copy(key.position).normalize();
+      fm.uniforms.uKey!.value.copy(KEY_LIGHT_DIR);
     }
-    eyeMat.opacity = 1;
-    antMat.opacity = 1;
+    eyeMat.uniforms.uOpacity!.value = 1;
+    antMat.uniforms.uOpacity!.value = 1;
     bfly.visible = true;
-
-    syncShaftUniforms();
-    shaftMat.uniforms.uTime!.value = worldTime;
-    shaftMat.uniforms.uA!.value = isAmbient
-      ? 0.028 * sstep(0.05, 1.0, worldTime)
-      : 0.045 * (0.45 + 0.55 * sstep(0.0, 0.35, worldTime));
-
-    const mainStarBoost = isAmbient ? Math.pow(backdropIntensity, 0.7) : 1;
-    dustMat.uniforms.uTime!.value = worldTime;
-    dustMat.uniforms.uFocus!.value = camera.position.distanceTo(bfly.position);
-    dustMat.uniforms.uBright!.value =
-      (isAmbient
-        ? 0.58 * sstep(0, 0.8, worldTime)
-        : 0.9 * (0.45 + 0.55 * sstep(0.0, 0.35, worldTime))) * mainStarBoost;
-
-    starMat.uniforms.uTime!.value = worldTime;
-    starMat.uniforms.uBright!.value =
-      (isAmbient
-        ? 0.78 * sstep(0.05, 0.8, worldTime)
-        : 1.0 * (0.55 + 0.45 * sstep(0.0, 0.35, worldTime))) * mainStarBoost;
-
-    arrPollenMat.uniforms.uTime!.value = Math.min(t, T_SETTLE + 1.5);
-    arrPollenPts.visible = false;
 
     const effectiveEmitRate = isLightScene
       ? 0
@@ -2479,10 +2383,12 @@ export async function mountStartupButterflyEngine(
         emitScrollPollen(Math.random() < 0.5 ? wingTipL : wingTipR, 1);
       }
     }
+    let pollenActive = false;
     for (let i = 0; i < MAX_SCROLL_POLLEN; i++) {
       const life = spLife[i]!;
       const maxL = spMax[i]!;
       if (life < maxL) {
+        pollenActive = true;
         const nl = life + dt;
         spLife[i] = nl;
         spPos[i * 3]! += spVel[i * 3]! * dt;
@@ -2494,26 +2400,44 @@ export async function mountStartupButterflyEngine(
         spAlpha[i] = 0;
       }
     }
-    spPosBuf.needsUpdate = true;
-    spAlphaBuf.needsUpdate = true;
-    spSizeBuf.needsUpdate = true;
+    if (pollenActive || effectiveEmitRate > 0) {
+      spPosBuf.needsUpdate = true;
+      spAlphaBuf.needsUpdate = true;
+      spSizeBuf.needsUpdate = true;
+    }
 
     if (isTour) {
       renderer.toneMappingExposure = 1.0;
       renderer.render(scene, camera);
     } else if (isLightScene) {
-      flowerMeadow?.update(worldTime, camera, isAmbient, isAmbient ? backdropIntensity : 1);
+      ensureFlowerMeadow().update(worldTime, camera, isAmbient, isAmbient ? backdropIntensity : 1);
       renderer.toneMappingExposure = isAmbient
         ? 0.88 + 0.14 * seg(fadeElapsed, 0.0, 0.65, p3io)
         : 0.94 + 0.08 * seg(worldTime, 0.0, 0.28, p3io);
       renderer.render(scene, camera);
     } else {
-      bloom.strength = isAmbient ? 0.36 : 0.55;
+      const sky = ensureDarkSky();
+      const mainStarBoost = isAmbient ? Math.pow(backdropIntensity, 0.7) : 1;
+      sky.darkSky.dustMat.uniforms.uTime!.value = worldTime;
+      sky.darkSky.dustMat.uniforms.uFocus!.value = camera.position.distanceTo(bfly.position);
+      sky.darkSky.dustMat.uniforms.uBright!.value =
+        (isAmbient
+          ? 0.58 * sstep(0, 0.8, worldTime)
+          : 0.9 * (0.45 + 0.55 * sstep(0.0, 0.35, worldTime))) * mainStarBoost;
+
+      sky.darkSky.starMat.uniforms.uTime!.value = worldTime;
+      sky.darkSky.starMat.uniforms.uBright!.value =
+        (isAmbient
+          ? 0.78 * sstep(0.05, 0.8, worldTime)
+          : 1.0 * (0.55 + 0.45 * sstep(0.0, 0.35, worldTime))) * mainStarBoost;
+
+      const darkComposer = ensureDarkComposer();
+      darkComposer.bloom.strength = isAmbient ? 0.36 : 0.55;
       renderer.toneMappingExposure = isAmbient
         ? 0.16 + 0.7 * seg(fadeElapsed, 0.0, 0.9, p3io)
         : 0.78 + 0.22 * seg(worldTime, 0.0, 0.28, p3io);
-      nightSky?.update(worldTime, camera, isAmbient, isAmbient ? backdropIntensity : 1);
-      composer.render();
+      sky.nightSky.update(worldTime, camera, isAmbient, isAmbient ? backdropIntensity : 1);
+      darkComposer.composer.render();
     }
 
     if (!firstFrameNotified && document.hidden) {
@@ -2717,28 +2641,15 @@ export async function mountStartupButterflyEngine(
       eyeGeo.dispose();
       knobGeo.dispose();
       for (const ag of antGeos) ag.dispose();
-      dustGeo.dispose();
-      dustMat.dispose();
-      starGeo.dispose();
-      starMat.dispose();
-      shaft.geometry.dispose();
-      shaftMat.dispose();
-      daylightGeo.dispose();
-      daylightMat.dispose();
-      daylightMotesGeo.dispose();
-      daylightMotesMat.dispose();
+      darkSky?.dispose();
       nightSky?.dispose();
       flowerMeadow?.dispose();
-      arrPollenGeo.dispose();
-      arrPollenMat.dispose();
       spGeo.dispose();
       spMat.dispose();
       eyeMat.dispose();
       antMat.dispose();
       for (const m of wingMats) m.dispose();
       for (const m of furMats) m.dispose();
-      pmrem.dispose();
-      envTarget.dispose();
       disposeRenderer();
     },
   };
