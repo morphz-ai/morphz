@@ -831,12 +831,24 @@ export async function revokeSharedInvitationTx(
     throw new SharedAgentStoreError("not_found", "未找到该邀请码。");
   }
   if (existing.status === "pending") {
-    await q.change(
+    const changed = await q.change(
       `UPDATE shared_invitations SET status = 'revoked', updated_at = ?
-       WHERE tenant_id = ? AND invitation_id = ?`,
-      [params.now, params.tenantId, params.invitationId],
+       WHERE tenant_id = ? AND owner_principal_id = ? AND invitation_id = ? AND status = 'pending'`,
+      [params.now, params.tenantId, params.ownerPrincipalId, params.invitationId],
     );
-    return mapInvitationRow({ ...existing, status: "revoked", updated_at: params.now });
+    if (changed === 1) {
+      return mapInvitationRow({ ...existing, status: "revoked", updated_at: params.now });
+    }
+    const refreshed = await q.all<SharedInvitationRow>(
+      `SELECT invitation_id, member_id, channel, account_id, code_hint, status,
+              expires_at, claimed_at, created_at, updated_at
+       FROM shared_invitations
+       WHERE tenant_id = ? AND owner_principal_id = ? AND invitation_id = ?`,
+      [params.tenantId, params.ownerPrincipalId, params.invitationId],
+    );
+    if (refreshed[0]) {
+      return mapInvitationRow(refreshed[0]);
+    }
   }
   return mapInvitationRow(existing);
 }
@@ -1015,12 +1027,13 @@ export async function claimSharedInvitationByCodeTx(
   const codeHash = hashCode(params.claimCode);
   const rows = await q.all<{
     invitation_id: string;
+    owner_principal_id: string;
     member_id: string;
     channel: SharedInvitationChannel;
     account_id: string | null;
     expires_at: string;
   }>(
-    `SELECT invitation_id, member_id, channel, account_id, expires_at
+    `SELECT invitation_id, owner_principal_id, member_id, channel, account_id, expires_at
      FROM shared_invitations
      WHERE tenant_id = ? AND code_hash = ? AND status = 'pending'
      ORDER BY created_at DESC LIMIT 1`,
@@ -1031,7 +1044,7 @@ export async function claimSharedInvitationByCodeTx(
   if (invite.expires_at <= params.now) {
     await q.change(
       `UPDATE shared_invitations SET status = 'expired', updated_at = ?
-       WHERE tenant_id = ? AND invitation_id = ?`,
+       WHERE tenant_id = ? AND invitation_id = ? AND status = 'pending'`,
       [params.now, params.tenantId, invite.invitation_id],
     );
     return null;
@@ -1039,8 +1052,34 @@ export async function claimSharedInvitationByCodeTx(
   if (invite.channel !== "any" && invite.channel !== params.channel) return null;
   if (invite.account_id && invite.account_id !== params.accountId) return null;
 
+  const accountOwnerRows = await q.all<{ account_id: string }>(
+    `SELECT account_id FROM channel_accounts
+     WHERE tenant_id = ? AND account_id = ? AND owner_principal_id = ?
+       AND deleted_at IS NULL
+     LIMIT 1`,
+    [params.tenantId, params.accountId, invite.owner_principal_id],
+  );
+  if (accountOwnerRows.length === 0) return null;
+
   const member = await getSharedMemberRowTx(q, params.tenantId, invite.member_id);
   if (!member || member.status !== "active") return null;
+
+  // Atomically claim the pending invitation before creating identities or bindings.
+  const claimed = await q.change(
+    `UPDATE shared_invitations
+     SET status = 'claimed', claimed_at = ?, claimed_peer_id = ?,
+         claimed_account_id = ?, updated_at = ?
+     WHERE tenant_id = ? AND invitation_id = ? AND status = 'pending'`,
+    [
+      params.now,
+      params.peerId,
+      params.accountId,
+      params.now,
+      params.tenantId,
+      invite.invitation_id,
+    ],
+  );
+  if (claimed !== 1) return null;
 
   const identityId = await params.upsertIdentity({
     tenantId: params.tenantId,
@@ -1102,19 +1141,5 @@ export async function claimSharedInvitationByCodeTx(
     );
   }
 
-  await q.change(
-    `UPDATE shared_invitations
-     SET status = 'claimed', claimed_at = ?, claimed_peer_id = ?,
-         claimed_account_id = ?, updated_at = ?
-     WHERE tenant_id = ? AND invitation_id = ?`,
-    [
-      params.now,
-      params.peerId,
-      params.accountId,
-      params.now,
-      params.tenantId,
-      invite.invitation_id,
-    ],
-  );
   return { member, bindingId, invitationId: invite.invitation_id };
 }
