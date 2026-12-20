@@ -1191,29 +1191,17 @@ fn canonicalize_existing(path: &Path, kind: &str) -> Result<PathBuf, PermissionE
 }
 
 fn resolve_existing_or_parent(path: &Path) -> Result<PathBuf, PermissionError> {
-    if path.exists() {
-        return std::fs::canonicalize(path).map_err(|error| {
-            format!("failed to resolve path '{}': {error}", path.display()).into()
-        });
+    let resolved = crate::sandbox::resolve_denied_path(path, "candidate")
+        .map_err(|error| PermissionError::from(error.to_string()))?;
+    if path
+        .components()
+        .any(|component| matches!(component, std::path::Component::ParentDir))
+        && resolved != path
+    {
+        return crate::sandbox::resolve_denied_path(&resolved, "candidate")
+            .map_err(|error| PermissionError::from(error.to_string()));
     }
-    let mut current = path.parent().unwrap_or_else(|| Path::new("."));
-    loop {
-        if current.exists() {
-            return std::fs::canonicalize(current).map_err(|error| {
-                format!(
-                    "failed to resolve path ancestor '{}': {error}",
-                    current.display()
-                )
-                .into()
-            });
-        }
-        current = current.parent().ok_or_else(|| {
-            format!(
-                "path '{}' has no resolvable ancestor directory",
-                path.display()
-            )
-        })?;
-    }
+    Ok(resolved)
 }
 
 fn path_matches_pattern(candidate: &Path, resolved: &Path, pattern: &str) -> bool {
@@ -1240,6 +1228,7 @@ fn path_matches_pattern(candidate: &Path, resolved: &Path, pattern: &str) -> boo
             _ => true,
         };
     }
+    let is_relative_pattern = !Path::new(pattern).is_absolute();
     let Ok(pattern) = Pattern::new(pattern) else {
         return true;
     };
@@ -1251,12 +1240,25 @@ fn path_matches_pattern(candidate: &Path, resolved: &Path, pattern: &str) -> boo
     [candidate, resolved].into_iter().any(|path| {
         let normalized = path.to_string_lossy().replace('\\', "/");
         let without_root = normalized.trim_start_matches('/');
-        pattern.matches_with(&normalized, options)
+        if pattern.matches_with(&normalized, options)
             || pattern.matches_with(without_root, options)
             || path
                 .file_name()
                 .and_then(|name| name.to_str())
                 .is_some_and(|name| pattern.matches_with(name, options))
+        {
+            return true;
+        }
+        if is_relative_pattern {
+            let mut rest = without_root;
+            while let Some((_, suffix)) = rest.split_once('/') {
+                if pattern.matches_with(suffix, options) {
+                    return true;
+                }
+                rest = suffix;
+            }
+        }
+        false
     })
 }
 
@@ -2028,5 +2030,46 @@ mod tests {
             )
             .unwrap();
         assert!(req.is_none());
+    }
+
+    #[test]
+    fn missing_parent_traversal_dangling_symlink_and_multi_segment_relative_globs_are_enforced() {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = root.path().join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let outside = root.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+
+        let mut config = PermissionConfig::default();
+        config.workspace_root = workspace.to_string_lossy().into_owned();
+        config.protected_paths.push("secrets/*".to_string());
+        let mut profile = PermissionProfile::from_config(&config).unwrap();
+        profile.workspace_boundary = true;
+
+        // 1. Non-existent intermediate directory followed by .. must not collapse to workspace.
+        let escape = profile.resolve_candidate("missing/../../outside/escape.txt");
+        assert!(
+            escape.is_err(),
+            "expected workspace boundary rejection for missing/../.. escape, got: {escape:?}"
+        );
+
+        // 2. Dangling symlink inside workspace must be rejected instead of falling back to parent.
+        #[cfg(unix)]
+        {
+            let link = workspace.join("dangling");
+            std::os::unix::fs::symlink(outside.join("future_target.txt"), &link).unwrap();
+            let dangling = profile.resolve_candidate("dangling");
+            assert!(
+                dangling.is_err(),
+                "expected dangling symlink rejection, got: {dangling:?}"
+            );
+        }
+
+        // 3. Multi-segment relative glob like `secrets/*` must match nested targets.
+        let secret = profile.resolve_candidate("secrets/api.key").unwrap();
+        assert!(
+            secret.protected,
+            "expected secrets/api.key to match relative protected_paths glob 'secrets/*'"
+        );
     }
 }
