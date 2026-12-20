@@ -11,7 +11,8 @@ let originalDocument;
 const documentReads = [];
 let rawReads = 0;
 let legacyReads = 0;
-let tcpAttempts = 0;
+let loopbackLocalApiListeners = 0;
+let forbiddenTcpAttempts = 0;
 // Record the actual production startup lifecycle even if the main process
 // exits before Playwright can inspect it. This fixture owns no quit policy.
 const { app, BrowserWindow } = require("electron");
@@ -92,7 +93,13 @@ globalThis.__cognitiveDocumentNativeFixture = {
     };
   },
   report() {
-    return { documentReads, rawReads, legacyReads, tcpAttempts };
+    return {
+      documentReads,
+      rawReads,
+      legacyReads,
+      loopbackLocalApiListeners,
+      forbiddenTcpAttempts,
+    };
   },
   retire() {
     if (connection) connection.cognitiveAppDocumentResource = originalDocument;
@@ -105,6 +112,21 @@ require("./production-desktop-entry.cjs");
 const { Server } = require("node:net");
 const guardedListen = Server.prototype.listen;
 Server.prototype.listen = function (...args) {
-  if (typeof args[0] !== "string") tcpAttempts++;
+  if (typeof args[0] !== "string") {
+    const first = args[0];
+    const port =
+      typeof first === "object" && first !== null ? first.port : first;
+    const host =
+      typeof first === "object" && first !== null ? first.host : args[1];
+    if (
+      port === 0 &&
+      host === "127.0.0.1" &&
+      loopbackLocalApiListeners === 0
+    ) {
+      loopbackLocalApiListeners++;
+    } else {
+      forbiddenTcpAttempts++;
+    }
+  }
   return guardedListen.apply(this, args);
 };

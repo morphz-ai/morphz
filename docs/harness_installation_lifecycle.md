@@ -44,7 +44,7 @@ durable references before mounting work.
 ### Live installation (operator control plane)
 
 Installing a Harness into a running Runtime must not require a restart. The
-operator uses `POST /api/runtime/harnesses` with `{source, artifact_hash?}`;
+operator uses `POST /api/admin/harnesses` with `{source, artifact_hash?}`;
 `source` is compact, loadable Yao, bounded to 1 MiB after JSON decoding. A
 directory package can be normalized with `HarnessPackage::loadable_source()`;
 the server never reads a client-supplied filesystem path. The optional hash is

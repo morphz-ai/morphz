@@ -960,7 +960,7 @@ trusted_gateway 模式下该值必须是 Gateway 服务令牌，而不是 Dashbo
    纯文本 body {"text":"...","client_message_id":"..."}；
    图片放进 attachments：
    [{"name":"image.png","media_type":"image/png","data_base64":"..."}]。
-   最多 8 个附件，单个解码后 20 MiB、合计 40 MiB；也允许 text="" 的纯附件消息。
+   默认单次导入最多 128 个附件，单个解码后 128 MiB、合计 256 MiB（由 `[model_input]` 配置，Provider 物理请求上限仍可能更严格）；也允许 text="" 的纯附件消息。
    202/200 仅表示已接受；网络失败必须复用同一个 client_message_id 重试。
 4. 先订阅 /ws?session_id={id}，再用一次有界 Event History 读取闭合初始缺口；
    重连从已接受的 cursor 补缺。健康空闲不轮询；更早消息仅按需读取。

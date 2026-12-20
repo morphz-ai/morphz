@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -223,4 +224,142 @@ test("WorkspaceCodeService enforces directory boundaries, pagination, SHA-256 CA
   const plainWt = await service.listWorktrees(plainGrant);
   assert.equal(plainWt.isGitRepo, false);
   assert.deepEqual(plainWt.worktrees, []);
+});
+
+test("restoreSnapshot preserves regular files larger than MAX_SNAPSHOT_FILE_BYTES", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "morphz-code-large-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const repoDir = join(root, "repo");
+  mkdirSync(repoDir, { recursive: true });
+  execFileSync("git", ["init", "-b", "main"], { cwd: repoDir });
+  execFileSync("git", ["config", "user.email", "test@morphz.local"], { cwd: repoDir });
+  execFileSync("git", ["config", "user.name", "Morphz Test"], { cwd: repoDir });
+  writeFileSync(join(repoDir, "small.txt"), "v1\n", "utf8");
+  execFileSync("git", ["add", "."], { cwd: repoDir });
+  execFileSync("git", ["commit", "-m", "initial"], { cwd: repoDir });
+
+  // Create a regular file exceeding the 5 MiB shadow-snapshot limit.
+  const largePath = join(repoDir, "large-asset.bin");
+  const largeBytes = Buffer.alloc(5 * 1024 * 1024 + 1024, 0x42);
+  writeFileSync(largePath, largeBytes);
+
+  const service = new WorkspaceCodeService();
+  const snap = await service.captureShadowSnapshot(repoDir, "refs/morphz/checkpoints/pre-large");
+  assert.equal(snap.isGitRepo, true);
+
+  writeFileSync(join(repoDir, "small.txt"), "v2\n", "utf8");
+  writeFileSync(join(repoDir, "temp-small.txt"), "delete-me\n", "utf8");
+
+  await service.restoreSnapshot(
+    repoDir,
+    "refs/morphz/checkpoints/pre-large",
+    "refs/morphz/rewind-backups/backup-large",
+  );
+
+  assert.equal(readFileSync(join(repoDir, "small.txt"), "utf8"), "v1\n");
+  assert.equal(existsSync(join(repoDir, "temp-small.txt")), false);
+  assert.equal(
+    existsSync(largePath),
+    true,
+    "restoreSnapshot must not delete >5 MiB files skipped by captureShadowSnapshot",
+  );
+});
+
+test("listDir and gitStatus keyset pagination never drop mixed-case entries", async (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "morphz-code-cursor-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const repoDir = join(root, "repo");
+  mkdirSync(repoDir, { recursive: true });
+  git(repoDir, "init", "-b", "main");
+  writeFileSync(join(repoDir, "init.txt"), "0\n", "utf8");
+  git(repoDir, "add", ".");
+  git(repoDir, "commit", "-m", "initial");
+
+  for (const name of ["a.ts", "B.ts", "c.ts", "D.ts"]) {
+    writeFileSync(join(repoDir, name), `export const x = "${name}";\n`, "utf8");
+  }
+
+  const localFiles = new LocalFiles(
+    join(root, "grants.json"),
+    "11111111-1111-4111-8111-111111111111",
+  );
+  const grantRef = localFiles.authorizeProjectDirectory(
+    repoDir,
+    "proj-cursor",
+    localAccess,
+  );
+  const grant = localFiles.resolveWorkspaceDirectoryGrant(
+    grantRef.grantId,
+    "proj-cursor",
+    undefined,
+    localAccess,
+  );
+  const service = new WorkspaceCodeService();
+
+  const seenDir: string[] = [];
+  let cursor: string | undefined;
+  for (let i = 0; i < 20; i++) {
+    const page = await service.listDir(grant, { relativePath: "", limit: 1, cursor });
+    seenDir.push(...page.entries.map((e) => e.name));
+    if (!page.hasMore || !page.nextCursor) break;
+    cursor = page.nextCursor;
+  }
+  for (const name of ["a.ts", "B.ts", "c.ts", "D.ts"]) {
+    assert.ok(seenDir.includes(name), `listDir pagination dropped ${name}: ${JSON.stringify(seenDir)}`);
+  }
+
+  const seenStatus: string[] = [];
+  let statusCursor: string | undefined;
+  for (let i = 0; i < 20; i++) {
+    const page = await service.gitStatus(grant, { limit: 1, cursor: statusCursor });
+    seenStatus.push(...page.entries.map((e) => e.path));
+    if (!page.hasMore || !page.nextCursor) break;
+    statusCursor = page.nextCursor;
+  }
+  for (const name of ["a.ts", "B.ts", "c.ts", "D.ts"]) {
+    assert.ok(seenStatus.includes(name), `gitStatus pagination dropped ${name}: ${JSON.stringify(seenStatus)}`);
+  }
+});
+
+test("canLightEditFileSlice rejects partial, offset, or truncated slices even when file.editable is true", async () => {
+  const { canLightEditFileSlice } = await import(
+    "../apps/web/src/features/code/CodeWorkspacePane.js"
+  );
+  assert.equal(
+    canLightEditFileSlice({
+      editable: true,
+      hasMoreLines: true,
+      truncated: false,
+      startLine: 1,
+    }),
+    false,
+  );
+  assert.equal(
+    canLightEditFileSlice({
+      editable: true,
+      hasMoreLines: false,
+      truncated: true,
+      startLine: 1,
+    }),
+    false,
+  );
+  assert.equal(
+    canLightEditFileSlice({
+      editable: true,
+      hasMoreLines: false,
+      truncated: false,
+      startLine: 301,
+    }),
+    false,
+  );
+  assert.equal(
+    canLightEditFileSlice({
+      editable: true,
+      hasMoreLines: false,
+      truncated: false,
+      startLine: 1,
+    }),
+    true,
+  );
+  assert.equal(canLightEditFileSlice(null), false);
 });

@@ -29,9 +29,21 @@ if (process.platform === "darwin") {
   };
 }
 const listen = Server.prototype.listen;
+let loopbackLocalApiListeners = 0;
 Server.prototype.listen = function (...args) {
-  if (typeof args[0] !== "string")
-    throw new Error("Desktop must not open a TCP application listener");
+  if (typeof args[0] === "string") return listen.apply(this, args);
+  const first = args[0];
+  const port =
+    typeof first === "object" && first !== null ? first.port : first;
+  const host =
+    typeof first === "object" && first !== null ? first.host : args[1];
+  const allowedLocalApi =
+    port === 0 && host === "127.0.0.1" && loopbackLocalApiListeners === 0;
+  if (!allowedLocalApi)
+    throw new Error(
+      "Desktop must not open a non-loopback, fixed-port, or secondary TCP application listener",
+    );
+  loopbackLocalApiListeners++;
   return listen.apply(this, args);
 };
 // Test-only one-shot transport failure. It targets a real renderer app-view

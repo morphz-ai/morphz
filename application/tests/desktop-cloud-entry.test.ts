@@ -81,9 +81,10 @@ function fixtureSource(): string {
 import React, { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { DesktopCloudMenu } from "/src/DesktopCloudMenu.tsx";
-import { CloudWorkspaceSettings } from "/src/CloudWorkspaceSettings.tsx";
+import { SettingsDialog } from "/src/SettingsDialog.tsx";
 import { ProfileMenu } from "/src/ProfileMenu.tsx";
 import { useShowDesktopCloudEntry } from "/src/desktop-cloud-entry.ts";
+import { interfacePreferences } from "/src/interface-preferences.ts";
 ${currentAppCSSImports()}
 
 const calls = [];
@@ -259,6 +260,10 @@ window.morphzDesktop = {
     },
     listEdgeLocalLeases: async () => [],
     revokeEdgeLocalLease: async () => [],
+    listAgents: async (_cursor, accountId) => {
+      calls.push(["listAgents", accountId ?? null]);
+      return { agents: [], defaultAgentId: null };
+    },
     onState: (fn) => {
       listeners.add(fn);
       return () => listeners.delete(fn);
@@ -274,9 +279,30 @@ window.__desktopCloudTest = {
   openedSettingsCount: () => openedSettingsCount,
 };
 
+const mockSettingsClient = {
+  online: true,
+  workspaceConnection: "connected",
+  boot: {
+    capabilities: {
+      teamAuthentication: false,
+      modelSettings: false,
+      cloudWorkspaceProjection: false,
+      webSearchSettings: false,
+      runtime: false,
+    },
+  },
+  domainChangeRevisions: { notifications: 0 },
+  workspaceChangeRevision: 0,
+  refresh: async () => {},
+};
+
 function Fixture() {
   const [cloudState, setCloudState] = React.useState(currentState);
   const [showEntry, setShowEntry] = useShowDesktopCloudEntry();
+  const [settingsSection, setSettingsSection] = React.useState(null);
+  const [prefs, setPrefs] = React.useState(() =>
+    interfacePreferences({ appearance: "dark" }),
+  );
   React.useEffect(() => window.morphzDesktop.cloud.onState(setCloudState), []);
   return (
     <div
@@ -292,14 +318,37 @@ function Fixture() {
             onOpenSettings={() => {
               openedSettingsCount += 1;
               calls.push(["openSettings"]);
+              setSettingsSection("cloud");
             }}
             onHide={() => setShowEntry(false)}
           />
         )}
+        <button
+          type="button"
+          data-testid="open-general-settings"
+          onClick={() => setSettingsSection("general")}
+        >
+          打开通用设置
+        </button>
+        <button
+          type="button"
+          data-testid="open-cloud-settings"
+          onClick={() => setSettingsSection("cloud")}
+        >
+          打开云端设置
+        </button>
       </div>
-      <div className="settings-content" style={{ maxWidth: 680, marginTop: 24 }}>
-        <CloudWorkspaceSettings />
-      </div>
+      {settingsSection && (
+        <SettingsDialog
+          client={mockSettingsClient}
+          initialSection={settingsSection}
+          prefs={prefs}
+          onPreference={(update) =>
+            setPrefs((prev) => interfacePreferences({ ...prev, ...update }))
+          }
+          onClose={() => setSettingsSection(null)}
+        />
+      )}
       <div data-testid="web-profile-menu" style={{ marginTop: 24, width: 220 }}>
         <ProfileMenu
           name="测试用户"
@@ -356,7 +405,9 @@ test(
         optimizeDeps: {
           entries: [
             resolve("apps/web/src/DesktopCloudMenu.tsx"),
+            resolve("apps/web/src/SettingsDialog.tsx"),
             resolve("apps/web/src/CloudWorkspaceSettings.tsx"),
+            resolve("apps/web/src/features/settings/ExecutionNodesSettings.tsx"),
             resolve("apps/web/src/ProfileMenu.tsx"),
           ],
           include: [
@@ -439,7 +490,7 @@ test(
       await menu.getByRole("button", { name: "取消" }).click();
       await expect(menu.getByText("Morphz 云端")).toBeVisible();
 
-      // 3. Hide from topbar via signed-out popover, then restore via Settings switch.
+      // 3. Hide from topbar via signed-out popover, then restore via SettingsDialog General tab switch.
       await menu.getByRole("button", { name: "在顶栏隐藏此入口" }).click();
       await expect(trigger).toHaveCount(0);
       assert.equal(
@@ -450,12 +501,15 @@ test(
         "false",
       );
 
+      await page.getByTestId("open-general-settings").click();
       const settingsSwitch = page.getByRole("switch", {
         name: "在侧边栏顶部显示云端入口",
       });
       await expect(settingsSwitch).not.toBeChecked();
       await settingsSwitch.click();
       await expect(settingsSwitch).toBeChecked();
+      await page.getByRole("button", { name: "关闭设置" }).click();
+      await expect(page.locator(".settings-content")).toHaveCount(0);
       await expect(trigger).toBeVisible();
 
       // 4. Signed-in cloud mode: active trigger + switcher options + 0 duplicate switch calls when already selected.
@@ -664,17 +718,37 @@ test(
       await menu.getByRole("radio", { name: /@work/ }).click();
       await expect(trigger).toHaveAttribute("aria-label", "当前：@work");
 
-      // In CloudWorkspaceSettings, inspect @shafreeck without switching workspace, toggle edge, then logout @shafreeck.
+      // In SettingsDialog Cloud tab (CloudWorkspaceSettings), inspect @shafreeck without switching workspace,
+      // logout @shafreeck while @work stays active, then verify Devices tab (ExecutionNodesSettings) loads
+      // active @work nodes and toggles edge auto-connect.
+      await page.getByTestId("open-cloud-settings").click();
       const settingsPanel = page.locator(".settings-content");
-      await expect(settingsPanel.getByText("账号配置 · @work")).toBeVisible();
-      await settingsPanel.getByRole("button", { name: /^@shafreeck/ }).click();
-      await expect(settingsPanel.getByText("账号配置 · @shafreeck")).toBeVisible();
-      await expect(settingsPanel.getByText("Personal Mac")).toBeVisible();
-
-      await settingsPanel.getByRole("switch", { name: "自动连接当前电脑" }).click();
-      await settingsPanel.getByRole("button", { name: "退出 @shafreeck" }).click();
-      await expect(settingsPanel.getByText("账号配置 · @work")).toBeVisible();
+      const shafreeckSelect = settingsPanel.getByRole("button", {
+        name: /^@shafreeck/,
+      });
+      const workSelect = settingsPanel.getByRole("button", {
+        name: /^@work/,
+      });
+      await expect(workSelect).toHaveAttribute("aria-pressed", "true");
+      await shafreeckSelect.click();
+      await expect(shafreeckSelect).toHaveAttribute("aria-pressed", "true");
       await expect(trigger).toHaveAttribute("aria-label", "当前：@work");
+
+      await settingsPanel.getByRole("button", { name: "退出 @shafreeck" }).click();
+      await expect(shafreeckSelect).toHaveCount(0);
+      await expect(workSelect).toHaveAttribute("aria-pressed", "true");
+      await expect(trigger).toHaveAttribute("aria-label", "当前：@work");
+
+      await page
+        .locator(".settings-navigation")
+        .getByRole("button", { name: "执行节点" })
+        .click();
+      await expect(settingsPanel.getByText("Work Mac")).toBeVisible();
+      await settingsPanel
+        .getByRole("switch", { name: "自动连接当前电脑" })
+        .click();
+      await page.getByRole("button", { name: "关闭设置" }).click();
+      await expect(page.locator(".settings-content")).toHaveCount(0);
 
       const postMultiCalls = await page.evaluate(
         () =>
@@ -692,13 +766,20 @@ test(
       assert.ok(
         postMultiCalls.some(
           ([name, arg1, arg2]) =>
-            name === "setEdgeEnabled" && arg1 === false && arg2 === "u-418483",
+            name === "setEdgeEnabled" && arg1 === false && arg2 === "u-900",
         ),
       );
       assert.ok(
         postMultiCalls.some(
           ([name, arg]) => name === "logout" && arg === "u-418483",
         ),
+      );
+      const listAgentsCount = postMultiCalls.filter(
+        ([name]) => name === "listAgents",
+      ).length;
+      assert.ok(
+        listAgentsCount >= 1 && listAgentsCount <= 20,
+        `listAgents must stay bounded on popover/settings opens, got ${listAgentsCount}`,
       );
 
       // 4d. Multi-account popover hover-revealed logout with inline cancel + confirm.
@@ -855,7 +936,11 @@ test(
         });
       });
       await expect(trigger).toHaveCount(0);
+      await page.getByTestId("open-general-settings").click();
+      await expect(page.locator(".settings-content")).toBeVisible();
       await expect(settingsSwitch).toHaveCount(0);
+      await page.getByRole("button", { name: "关闭设置" }).click();
+      await expect(page.locator(".settings-content")).toHaveCount(0);
 
       // 6. ProfileMenu without onHome renders no "官网" / "返回官网" item.
       await page

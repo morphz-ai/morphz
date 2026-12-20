@@ -136,11 +136,12 @@ pub async fn create_context_long_run_eval(
     let session_id = format!("long-run-{id}");
     let context_id = format!("context-{id}");
     // Metadata v3 adds objective chronology/residency/freshness fields to every
-    // observation. Keep the fixture's intended round progression as
-    // normal -> notice -> warning instead of accidentally jumping to critical.
-    let soft_token_limit = 7_000;
-    let hard_token_limit = 10_000;
-    let maintenance_reserve_tokens = 1_700;
+    // observation. ContextEngine derives soft_token_limit = ceil(80% * hard)
+    // and maintenance_reserve_tokens = hard / 8, so align the manifest budget
+    // with that canonical ratio to keep the round progression normal -> notice -> warning.
+    let soft_token_limit = 7_680;
+    let hard_token_limit = 9_600;
+    let maintenance_reserve_tokens = 1_200;
     let observation_preview_chars = 900;
     let expected_markers = vec![
         "HELIOS-9".to_string(),

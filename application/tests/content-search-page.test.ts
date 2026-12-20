@@ -65,7 +65,7 @@ test("实际领域搜索分页归并：首屏外正文可达，三种排序和�
     ids.push((await f.createAgent("\uE000 私用标题", query)).contentId);
     ids.push((await f.createAgent("\u{1F600} 表情标题", query)).contentId);
     const imported = await f.import(query);
-    assert.ok(!ids.includes(imported.contentId));
+    ids.push(imported.contentId);
     const expected: PlatformContent[] = [];
     for (let offset = 0; offset < ids.length; offset += 50)
       expected.push(
@@ -110,7 +110,7 @@ test("实际领域搜索分页归并：首屏外正文可达，三种排序和�
         sorted.map((item) => item.id),
       );
       assert.equal(new Set(actual.map((item) => item.id)).size, ids.length);
-      assert.equal(matches.length, 57);
+      assert.equal(matches.length, 58);
       assert.ok(pages.every((page) => (page.limit ?? 50) <= 51));
       assert.ok(
         pages.every((page) => page.query === query || !!page.contentIds),

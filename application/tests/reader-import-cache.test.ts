@@ -105,7 +105,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
             await admin!.query(
               sql
                 .replace(
-                  /\b(reader_import_cache|reading_sources|book_revisions|book_sections|book_text_chunks|reader_book_events|reader_schema_version|marks_by_section_user)\b/g,
+                  /\b(reader_import_cache|reading_sources|book_revisions|book_sections|book_text_chunks|reader_search_chunks|reader_book_events|reader_schema_version|marks_by_section_user)\b/g,
                   `"${schemas.reader}".$1`,
                 )
                 .replaceAll("?", () => `$${++index}`),

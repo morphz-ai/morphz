@@ -2,7 +2,7 @@
 version: 1
 slug: "apps-web-src-reader-tsx"
 primary_target: "apps/web/src/Reader.tsx"
-related_targets: ["apps/web/src/reader.css","apps/web/src/reader-pagination.ts","apps/web/src/reader-dom.ts"]
+related_targets: ["apps/web/src/styles/reader.css","apps/web/src/reader-pagination.ts","apps/web/src/reader-dom.ts"]
 ---
 
 # EPUB reading

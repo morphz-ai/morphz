@@ -110,7 +110,10 @@ class ServiceLoop:
         ready = [endpoints[descriptor] for descriptor, _events in poller.poll(int(timeout * 1000))]
         for endpoint in ready:
             if endpoint in self.listeners:
-                connection, _ = endpoint.accept()
+                try:
+                    connection, _ = endpoint.accept()
+                except OSError:
+                    continue
                 connection.setblocking(False)
                 if len(self.connections) >= 64:
                     connection.close()

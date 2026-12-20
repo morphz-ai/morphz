@@ -53,5 +53,39 @@ class StartupReceiptTests(unittest.TestCase):
             os.fstat(writer)
 
 
+class ServiceLoopResilienceTests(unittest.TestCase):
+    def test_transient_accept_oserror_does_not_crash_service_loop(self):
+        from unittest.mock import patch
+        import server
+
+        class FakeListener:
+            def fileno(self):
+                return 42
+
+            def accept(self):
+                raise BlockingIOError("peer vanished before accept")
+
+        loop = server.ServiceLoop.__new__(server.ServiceLoop)
+        loop.registration = SimpleNamespace(
+            collect_exited=lambda: None,
+            leases=SimpleNamespace(records={}),
+        )
+        listener = FakeListener()
+        loop.listeners = {listener: None}
+        loop.connections = {}
+        loop.paths = {}
+
+        class FakePoller:
+            def register(self, _fd, _events):
+                pass
+
+            def poll(self, _timeout_ms):
+                return [(42, 1)]
+
+        with patch.object(server.select, "poll", return_value=FakePoller()):
+            loop.step(timeout=0)
+        self.assertEqual(loop.connections, {})
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -5,7 +5,7 @@ migrations. Keep lockfiles and bundled licenses synchronized.
 
 | Advisory | Workspace | Remediation |
 | --- | --- | --- |
-| GHSA-g3hv-75wg-m249 | dashboard, website | unchanged official minimatch 11.0.1 matcher, one CommonJS export adapter for installed legacy lint plugins; see [minimatch/PATCH.md](minimatch/PATCH.md) |
+| GHSA-g3hv-75wg-m249 | dashboard, website | upstream patched `minimatch@11.0.10` override (`website` also pins `minimatch@^3` to `3.1.5`), replacing the retired local `11.0.1+morphz.1` adapter in [minimatch/PATCH.md](minimatch/PATCH.md) |
 | GHSA-wq5f-xc86-pv6w | website | miniflare's sharp upgraded to 0.35.5 |
 | GHSA-68fv-2mgg-jv7q | application, dashboard, website | source-map-js upgraded to 1.2.2 |
 | GHSA-rj75-hqrm-r3gf | dashboard | postcss-selector-parser upgraded to 7.1.6 |

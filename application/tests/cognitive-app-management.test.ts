@@ -173,7 +173,7 @@ const rejected = (code: string, commandId?: string) => (error: unknown) => {
   return true;
 };
 
-test("Cognitive management constructs inertly and exposes only the five Human management operations", async () => {
+test("Cognitive management constructs inertly and exposes only the six Human management operations", async () => {
   const h = harness();
   assert.equal(h.calls.length, 0);
   assert.deepEqual(Object.keys(h.owner.operations).sort(), [
@@ -182,6 +182,7 @@ test("Cognitive management constructs inertly and exposes only the five Human ma
     "describeRegistered",
     "grant",
     "install",
+    "uninstall",
   ]);
   await assert.rejects(
     h.owner.operations.grant(grant),

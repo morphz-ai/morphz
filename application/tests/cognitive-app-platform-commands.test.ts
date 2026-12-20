@@ -22,13 +22,15 @@ const now = "2026-10-05T00:00:00.000Z";
 const human = { credential: "alice" };
 const agent = { credential: "agent" };
 const definition = {
-  format: "morphz-cognitive-app/v1",
+  format: "morphz-cognitive-app/v1.1",
   protocol: "morphz-domain/v1",
   id: "example.notes",
   version: "1.0.0",
   title: "Notes",
   description: "Actual independent notes",
   icon: "book",
+  trustTier: "connected",
+  capabilities: [],
   harness: null,
   ui: null,
   operations: [
@@ -45,6 +47,14 @@ const definition = {
       description: "Write exact baseline",
       effect: "write",
       scope: "objects",
+    },
+    {
+      id: "autonomous-project-write",
+      title: "Autonomous Project Write",
+      description: "Project write explicitly allowed for background task-run",
+      effect: "write",
+      scope: "project",
+      authority: "autonomous-allowed",
     },
     {
       id: "execute-note",
@@ -522,9 +532,22 @@ for (const backend of ["sqlite", "postgres"] as const) {
         });
         h.callbackDepths.length = 0;
         h.checkCallbackDepth = true;
+        // Undeclared write defaults to foreground-only and is denied under task-run.
+        await assert.rejects(
+          () =>
+            h.store.admitCognitiveAppCommand(
+              { credential: "scheduled" },
+              command(`denied-default-${suffix}`),
+            ),
+          denied("forbidden"),
+        );
+        const autonomousCommand = (id: string) => ({
+          ...command(id),
+          operationId: "autonomous-project-write",
+        });
         const result = await h.store.admitCognitiveAppCommand(
           { credential: "scheduled" },
-          command(`scheduled-${suffix}`),
+          autonomousCommand(`scheduled-${suffix}`),
         );
         assert.deepEqual(result.command.actor.source, {
           kind: "task-run",
@@ -534,7 +557,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
         });
         const sent = await h.store.dispatchCognitiveAppCommand(
           { credential: "scheduled" },
-          { ...command(`scheduled-${suffix}`), expectedCommandRevision: 1 },
+          { ...autonomousCommand(`scheduled-${suffix}`), expectedCommandRevision: 1 },
         );
         assert.equal(sent!.command.state, "dispatching");
         h.identities.set("scheduled", {
@@ -545,7 +568,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
           () =>
             h.store.admitCognitiveAppCommand(
               { credential: "scheduled" },
-              command(`spoofed-${suffix}`),
+              autonomousCommand(`spoofed-${suffix}`),
             ),
           denied("forbidden"),
         );

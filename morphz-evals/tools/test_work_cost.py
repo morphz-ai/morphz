@@ -669,5 +669,42 @@ class ImageProbeTests(unittest.TestCase):
         self.assertEqual(results["text_only"], {**q, "input": items[::2]})
 
 
+class MatrixCliFormattingTests(unittest.TestCase):
+    def test_main_formats_none_hit_and_unavailable_period_without_crashing(self):
+        import io
+        from contextlib import redirect_stdout
+        import work_cost_matrix
+
+        sample = {
+            "has_baseline": False,
+            "cells": {
+                "zero-cell": {
+                    "all": {
+                        "requests": 1,
+                        "input": 0,
+                        "cached": 0,
+                        "hit": None,
+                        "zero": 1,
+                        "output": 0,
+                        "cost": 0.0,
+                    },
+                    "after_first": None,
+                }
+            },
+            "comparisons": {},
+            "failures": [],
+        }
+        buf = io.StringIO()
+        with (
+            patch.object(work_cost_matrix, "matrix", return_value=sample),
+            patch("sys.argv", ["work_cost_matrix.py", "--recheck", "--out", "/tmp/unused"]),
+            redirect_stdout(buf),
+        ):
+            work_cost_matrix.main()
+        output = buf.getvalue()
+        self.assertIn("hit=n/a", output)
+        self.assertIn("zero-cell after_first unavailable", output)
+
+
 if __name__ == "__main__":
     unittest.main()

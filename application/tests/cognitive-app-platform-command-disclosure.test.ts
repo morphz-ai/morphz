@@ -23,13 +23,15 @@ const now = "2026-10-05T00:00:00.000Z";
 const human = { credential: "alice" };
 const agent = { credential: "agent" };
 const definition = {
-  format: "morphz-cognitive-app/v1",
+  format: "morphz-cognitive-app/v1.1",
   protocol: "morphz-domain/v1",
   id: "example.notes",
   version: "1.0.0",
   title: "Notes",
   description: "Actual independent notes",
   icon: "book",
+  trustTier: "connected",
+  capabilities: [],
   harness: null,
   ui: null,
   operations: [
@@ -60,6 +62,14 @@ const definition = {
       description: "Project operation",
       effect: "write",
       scope: "project",
+    },
+    {
+      id: "project-autonomous-write",
+      title: "Autonomous project step",
+      description: "Explicitly autonomous-allowed test fixture write",
+      effect: "write",
+      scope: "project",
+      authority: "autonomous-allowed",
     },
   ].map((operation) => ({
     ...operation,
@@ -580,9 +590,21 @@ for (const backend of ["sqlite", "postgres"] as const) {
           ...h.identities.get("agent")!,
           runtimeTaskRun,
         });
+        // Undeclared write operations default to foreground-delegable and must
+        // remain forbidden for background autonomous task-runs.
+        await assert.rejects(
+          h.store.admitCognitiveAppCommand(
+            { credential: "scheduled" },
+            command("command-denied-default-write"),
+          ),
+          denied("forbidden"),
+        );
         const admitted = await h.store.admitCognitiveAppCommand(
           { credential: "scheduled" },
-          command(),
+          {
+            ...command(),
+            operationId: "project-autonomous-write",
+          },
         );
         await h.store.changeCognitiveAppGrant(human, {
           appId: definition.id,

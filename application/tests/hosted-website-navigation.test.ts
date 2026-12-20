@@ -129,14 +129,14 @@ test("logoutHostedWebWorkspace 发送同源 POST /auth/logout 并仅在成功时
   }
 });
 
-test("shell.css 仅在 Mac 桌面端为红绿灯保留 47px 顶部间距，Web 端默认 8px", () => {
+test("shell.css 仅在 Mac 桌面端为红绿灯保留 47px 顶部间距，Web 端默认 4px", () => {
   const shellCss = readFileSync(
     resolve(process.cwd(), "apps/web/src/styles/shell.css"),
     "utf8",
   );
   assert.match(
     shellCss,
-    /\.sidebar-header\s*\{[^}]*margin-top:\s*8px;/s,
+    /\.sidebar-header\s*\{[^}]*margin-top:\s*4px;/s,
   );
   assert.match(
     shellCss,

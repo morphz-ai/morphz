@@ -1524,13 +1524,16 @@ impl EdgeNodeActivity {
             if *shutdown.borrow() {
                 return false;
             }
+            let notified = self.idle_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
             let active_terminals = runtime.active_terminal_count();
             if self.in_flight_count() == 0 && active_terminals == 0 {
                 return true;
             }
             if active_terminals > 0 {
                 tokio::select! {
-                    _ = self.idle_notify.notified() => {}
+                    _ = &mut notified => {}
                     _ = tokio::time::sleep(Duration::from_millis(500)) => {}
                     changed = shutdown.changed() => {
                         if changed.is_err() || *shutdown.borrow() {
@@ -1540,7 +1543,7 @@ impl EdgeNodeActivity {
                 }
             } else {
                 tokio::select! {
-                    _ = self.idle_notify.notified() => {}
+                    _ = &mut notified => {}
                     changed = shutdown.changed() => {
                         if changed.is_err() || *shutdown.borrow() {
                             return false;
@@ -7187,5 +7190,33 @@ mod tests {
             1,
             "only secret_env should require approval"
         );
+    }
+
+    #[tokio::test]
+    async fn wait_until_idle_does_not_miss_concurrent_notify() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut cfg = crate::config::AppConfig::default();
+        cfg.permissions.workspace_root = temp.path().to_string_lossy().into_owned();
+        let runtime = MorphzRuntime::builder(cfg, Arc::new(crate::edge_app::EdgeOfflineClient))
+            .database_path(temp.path().join("idle.db").to_string_lossy())
+            .build()
+            .await
+            .unwrap();
+        let activity = Arc::new(EdgeNodeActivity::default());
+        let (_tx, mut shutdown) = tokio::sync::watch::channel(false);
+        let guard = activity.begin_job();
+        let waiter_activity = Arc::clone(&activity);
+        let waiter = tokio::spawn(async move {
+            waiter_activity
+                .wait_until_idle(&runtime, &mut shutdown)
+                .await
+        });
+        tokio::task::yield_now().await;
+        drop(guard);
+        let idle = tokio::time::timeout(Duration::from_secs(2), waiter)
+            .await
+            .expect("wait_until_idle should wake promptly when last job finishes")
+            .unwrap();
+        assert!(idle);
     }
 }

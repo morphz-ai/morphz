@@ -462,18 +462,21 @@ test("object annotations preserve complete read, abort and five-dependency recip
       changed(feature, before!, after!),
       /complete original annotation two states effect five dependencies abort and stable writer/,
     );
-  const reader = objectAnnotationsFixed.reader.raw;
-  const changedReader = changed(
-    reader,
-    "for (let page = 0; page < 100; page++)",
-    "for (let page = 0; page < 101; page++)",
-  );
+  const listFnStart = objectOwner.indexOf("async function listObjectAnnotations(");
+  assert.ok(listFnStart >= 0, "listObjectAnnotations exists in objectOwner");
+  const listPageLoop = "for (let page = 0; page < 100; page++)";
+  const listLoopAt = objectOwner.indexOf(listPageLoop, listFnStart);
+  assert.ok(listLoopAt >= 0, "listObjectAnnotations page bound exists");
+  const changedObjectOwner =
+    objectOwner.slice(0, listLoopAt) +
+    "for (let page = 0; page < 101; page++)" +
+    objectOwner.slice(listLoopAt + listPageLoop.length);
   rejected(
     app,
     feature,
     /complete original authorized annotation Client reader identity pagination and bounds/,
     client,
-    changed(objectOwner, reader, changedReader),
+    changedObjectOwner,
   );
   const wake = currentWorkspaceInvalidations[0]!;
   const changedWake = changed(

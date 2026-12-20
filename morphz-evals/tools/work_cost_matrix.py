@@ -186,10 +186,14 @@ def main():
         )
     for name, periods in result["cells"].items():
         for period, v in periods.items():
+            if v is None:
+                print(name, period, "unavailable")
+                continue
+            hit = "n/a" if v["hit"] is None else f"{v['hit']:.2%}"
             print(
                 name,
                 period,
-                f"calls={v['requests']} input={v['input']} cached={v['cached']} hit={v['hit']:.2%} zero={v['zero']} output={v['output']} cost={v['cost']:.2f}",
+                f"calls={v['requests']} input={v['input']} cached={v['cached']} hit={hit} zero={v['zero']} output={v['output']} cost={v['cost']:.2f}",
             )
     for key, diff in result["comparisons"].items():
         a, b = diff["all"]["cost"]

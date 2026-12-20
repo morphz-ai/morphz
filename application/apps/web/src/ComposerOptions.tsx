@@ -102,9 +102,12 @@ export function ComposerOptions({
     if (triggerDisabled) setOpen(false);
   }, [triggerDisabled]);
 
+  const onOpenChangeRef = useRef(onOpenChange);
+  onOpenChangeRef.current = onOpenChange;
+
   useLayoutEffect(() => {
-    onOpenChange?.(open);
-  }, [open, onOpenChange]);
+    onOpenChangeRef.current?.(open);
+  }, [open]);
 
   useLayoutEffect(() => {
     const element = panel.current!;
@@ -271,7 +274,21 @@ export function ComposerOptions({
       event.stopPropagation();
       closeToTrigger();
     };
+    const onDocumentEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      // When a control inside the open popover unmounts (e.g. inline logout),
+      // focus can transiently drop to body before rAF focus restoration runs.
+      if (
+        event.target === document.body ||
+        event.target === document.documentElement
+      ) {
+        event.preventDefault();
+        event.stopPropagation();
+        closeToTrigger();
+      }
+    };
     element.addEventListener("keydown", escape);
+    document.addEventListener("keydown", onDocumentEscape);
     document.addEventListener("pointerdown", onPointerDown, true);
     document.addEventListener("focusin", onFocusIn);
     document.addEventListener("mouseup", clearPointerInside, true);
@@ -284,6 +301,7 @@ export function ComposerOptions({
       delete element.dataset.mobileSheet;
       element.hidePopover();
       element.removeEventListener("keydown", escape);
+      document.removeEventListener("keydown", onDocumentEscape);
       resize.disconnect();
       document.removeEventListener("pointerdown", onPointerDown, true);
       document.removeEventListener("focusin", onFocusIn);

@@ -846,43 +846,46 @@ pub(in crate::orchestrator::orchestrator) async fn finish_claimed_physical_job(
             .into());
         }
 
+        let mut candidate = output.clone();
         let outcome = if current.cancel_requested_at.is_some() {
             let reason = current.cancel_reason.clone().unwrap_or_else(|| {
                 "Runtime requested cancellation of this physical Action".to_string()
             });
-            let prior = output
+            let prior = candidate
                 .payload
                 .get("text")
                 .and_then(|value| value.as_str())
                 .unwrap_or_default()
                 .to_string();
-            output
+            candidate
                 .payload
                 .insert("tool_status".to_string(), json!("cancelled"));
             for key in ["process_status", "task_status", "execution"] {
-                if output.payload.contains_key(key) {
-                    output.payload.insert(key.to_string(), json!("cancelled"));
+                if candidate.payload.contains_key(key) {
+                    candidate
+                        .payload
+                        .insert(key.to_string(), json!("cancelled"));
                 }
             }
-            output.payload.insert(
+            candidate.payload.insert(
                 "text".to_string(),
                 json!(format!(
                     "Physical Action cancelled: {reason}\n--- Observed output ---\n{prior}"
                 )),
             );
-            let exit_code = output
+            let exit_code = candidate
                 .payload
                 .get("exit_code")
                 .and_then(|value| value.as_i64())
                 .and_then(|value| i32::try_from(value).ok());
             JobOutcome::Cancelled {
-                result_event_id: Some(output.id.clone()),
+                result_event_id: Some(candidate.id.clone()),
                 result_refs: Vec::new(),
                 reason: Some(reason),
                 exit_code,
             }
         } else {
-            execution_job_outcome(output)
+            execution_job_outcome(&candidate)
         };
         match manager
             .finish_with_event(
@@ -890,12 +893,15 @@ pub(in crate::orchestrator::orchestrator) async fn finish_claimed_physical_job(
                 current.revision,
                 Some(&claimed.claim_token),
                 outcome,
-                output,
+                &candidate,
                 standalone_signal,
             )
             .await?
         {
-            JobReceipt::Applied { .. } | JobReceipt::Existing { .. } => return Ok(()),
+            JobReceipt::Applied { .. } | JobReceipt::Existing { .. } => {
+                *output = candidate;
+                return Ok(());
+            }
             JobReceipt::Conflict { .. } => continue,
             JobReceipt::Rejected { current, .. }
                 if !current.status.is_terminal() && current.cancel_requested_at.is_some() =>

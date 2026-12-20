@@ -26,5 +26,5 @@ cards declare Apache-2.0:
 - https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec
 
 The exact download origin, sizes and SHA-256 values are pinned in
-`application/packages/application/src/reader-ocr.ts`. Changing a model or SDK
+`application/packages/application/src/reader-ocr-models.ts`. Changing a model or SDK
 version requires a fresh provenance/license check, not just a matching name.

@@ -225,6 +225,7 @@ function shellContract(text: string) {
       "lucide-react",
       "../SidebarToggle.js",
       "../components/ui/index.js",
+      "../i18n/index.js",
     ]);
     const primitive = source.statements
       .filter(isImportDeclaration)

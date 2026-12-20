@@ -128,7 +128,7 @@ Cancellation is idempotent: an unknown or already-finished Assignment returns `c
 - `POST /api/experimental/cognitive-coordination/projection`
 - `POST /api/experimental/cognitive-coordination/evaluate`
 - `POST /api/experimental/cognitive-coordination/cancel`
-- `GET /api/experimental/cognitive-coordination/status` (operator-authenticated Dashboard surface)
+- `GET /api/admin/experimental/cognitive-coordination/status` (operator-authenticated Dashboard surface)
 
 Identity probing returns a self-signed public envelope. The four stateful protocol endpoints use
 authenticated envelopes. The status endpoint uses normal

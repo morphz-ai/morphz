@@ -809,7 +809,29 @@ pub(in crate::tool) fn select_file_lines(
     let total = lines.len();
     let start = args.start_line.unwrap_or(1);
     let end = args.end_line.unwrap_or(total).min(total);
-    if start == 0 || (total > 0 && start > total) || end < start {
+    if total == 0 {
+        if start == 0
+            || (args.start_line.is_some() && start > 1)
+            || args.end_line == Some(0)
+        {
+            return Err(format!(
+                "invalid line range: start_line={}, end_line={}, file has 0 lines",
+                start, end
+            )
+            .into());
+        }
+        if let Some(query) = args.query.as_deref() {
+            let query = query.trim();
+            if query.is_empty() {
+                return Err("query must not be empty".into());
+            }
+            return Ok(format!(
+                "[query={query:?}, matches=0, shown=0, lines=0..0, total-lines=0]\n"
+            ));
+        }
+        return Ok("[lines=0..0, total-lines=0]\n".to_string());
+    }
+    if start == 0 || start > total || end < start {
         return Err(format!(
             "invalid line range: start_line={}, end_line={}, file has {} lines",
             start, end, total
@@ -1751,5 +1773,29 @@ impl Tool for SearchTool {
             "truncated": truncated,
             "matches": results,
         }))?)
+    }
+}
+
+#[cfg(test)]
+mod select_file_lines_empty_tests {
+    use super::{parse_file_read_args, select_file_lines};
+
+    #[test]
+    fn select_file_lines_handles_empty_file_with_query_or_start_line_one() {
+        let query_args = parse_file_read_args(r#"{"path":"empty.txt","query":"needle"}"#).unwrap();
+        let query_res = select_file_lines("", &query_args)
+            .expect("empty file query should succeed instead of invalid line range");
+        assert_eq!(
+            query_res,
+            "[query=\"needle\", matches=0, shown=0, lines=0..0, total-lines=0]\n"
+        );
+
+        let range_args = parse_file_read_args(r#"{"path":"empty.txt","start_line":1}"#).unwrap();
+        let range_res = select_file_lines("", &range_args)
+            .expect("empty file start_line=1 should succeed");
+        assert_eq!(range_res, "[lines=0..0, total-lines=0]\n");
+
+        let invalid_start = parse_file_read_args(r#"{"path":"empty.txt","start_line":2}"#).unwrap();
+        assert!(select_file_lines("", &invalid_start).is_err());
     }
 }

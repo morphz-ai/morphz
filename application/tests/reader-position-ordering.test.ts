@@ -11,9 +11,11 @@ const source = readFileSync(
   new URL("../apps/web/src/Reader.tsx", import.meta.url),
   "utf8",
 );
-const effectStart = source.indexOf(
-  "  useEffect(() => {\n    if (!active) return;\n    const abort = new AbortController();\n",
+const effectAnchor = source.indexOf(
+  "    // Reconciliation and saves share one order.",
 );
+const effectStart =
+  effectAnchor >= 0 ? source.lastIndexOf("  useEffect(() => {", effectAnchor) : -1;
 const effectEnd = source.indexOf("  }, [", effectStart);
 const saveStart = source.indexOf("  function savePosition(");
 const saveEnd = source.indexOf("  function flushPosition()", saveStart);
@@ -76,6 +78,14 @@ function fixture(initialRevision = 7) {
     Error,
     RequestError: ApplicationRequestError,
     active: true,
+    retry: 0,
+    readerScope: null,
+    bookCacheKey: "book:1",
+    readerBookCache: { state: new Map() },
+    t: (key: string, params?: { message?: string }) =>
+      key === "reader.error.progressSaveFailed" && params?.message
+        ? `阅读进度未保存：${params.message}`
+        : (params?.message ?? key),
     artifact: { id: "book" },
     version: { revision: 1 },
     owner: "human",

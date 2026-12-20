@@ -16,9 +16,9 @@
 
 Morphz Desktop 构建于 **Vite 8 + React 19 + Tailwind CSS v4 (`@tailwindcss/postcss`) + 自研 `@layer components` 原语体系**。
 
-### 1.1 10 个核心样式文件与固定加载顺序
+### 1.1 11 个核心样式文件与固定加载顺序
 
-[`main.tsx`](apps/web/src/main.tsx) 必须严格按以下 **9 个业务入口** 顺序引入 CSS（`tokens.css` 由 `app.css` 首行之后通过 `@import "./tokens.css";` 注入，共 10 个核心样式文件）：
+[`main.tsx`](apps/web/src/main.tsx) 必须严格按以下 **10 个业务入口** 顺序引入 CSS（`tokens.css` 由 `app.css` 首行之后通过 `@import "./tokens.css";` 注入，共 11 个核心样式文件；另 `shell.css` 首行通过 `@import "./computer-view.css";` 引入同样位于 `@layer components` 内的桌面视图样式）：
 
 1. [`app.css`](apps/web/src/styles/app.css) — `@import "tailwindcss";`、`@import "./tokens.css";`、`@source "../";`、`@theme inline` 映射、`@layer base` 基础重置
 2. [`views.css`](apps/web/src/styles/views.css) — `@layer components` 工作区视图、表单、任务、设置、消息共享与分段控件样式
@@ -26,9 +26,10 @@ Morphz Desktop 构建于 **Vite 8 + React 19 + Tailwind CSS v4 (`@tailwindcss/po
 4. [`reader.css`](apps/web/src/styles/reader.css) — `@layer components` 阅读器、PDF 查看器、查找条与划线浮层
 5. [`script-studio.css`](apps/web/src/styles/script-studio.css) — `@layer components` 剧本工作室布局、导航与分集页签
 6. [`terminal.css`](apps/web/src/styles/terminal.css) — `@layer components` 内置终端页签与视口容器
-7. [`exchange.css`](apps/web/src/styles/exchange.css) — `@layer components` 底部 Composer、选项浮层、权限确认与容量条
-8. [`dialogs.css`](apps/web/src/styles/dialogs.css) — `@layer components` 对话框尺寸档位、页脚对齐、控件高度与移动端适配
-9. [`shell.css`](apps/web/src/styles/shell.css) — `@layer components` 窗口壳层、侧栏、悬浮画布、顶栏与右栏
+7. [`code.css`](apps/web/src/styles/code.css) — `@layer components` Code 编程工作区、变更审阅与 Worktree 布局
+8. [`exchange.css`](apps/web/src/styles/exchange.css) — `@layer components` 底部 Composer、选项浮层、权限确认与容量条
+9. [`dialogs.css`](apps/web/src/styles/dialogs.css) — `@layer components` 对话框尺寸档位、页脚对齐、控件高度与移动端适配
+10. [`shell.css`](apps/web/src/styles/shell.css) — `@layer components` 窗口壳层、侧栏、悬浮画布、顶栏与右栏
 
 ### 1.2 分层与 Tailwind v4 规则
 
@@ -90,7 +91,7 @@ Morphz Desktop 构建于 **Vite 8 + React 19 + Tailwind CSS v4 (`@tailwindcss/po
   - `data-accent="iris"`（鸢尾紫）
   - `data-accent="coral"`（珊瑚红）
   - `data-accent="mono"`（单色石墨）
-- **5 类系统与无障碍降级属性**：
+- **6 类系统与无障碍降级属性**：
   1. `data-appearance="light" | "dark"` 与 `light-dark(...)`
   2. `data-window-active="false"`（失焦窗口选中态降噪）
   3. `data-reduced-transparency="true"` / `@media (prefers-reduced-transparency: reduce)`（关闭模糊改用不透明表面）
@@ -158,8 +159,8 @@ Morphz Desktop 构建于 **Vite 8 + React 19 + Tailwind CSS v4 (`@tailwindcss/po
 
 以下文件受专门的 ownership / boundary / SHA 回归测试保护，重构时不得破坏其 DOM 结构、属性透传、图标角色绑定或 CSS 类名契约：
 
-- 窗口顶栏与壳层：[`WorkspaceTopbar.tsx`](apps/web/src/WorkspaceTopbar.tsx)、[`ExecutionSidebar.tsx`](apps/web/src/ExecutionSidebar.tsx)、[`SidebarToggle.tsx`](apps/web/src/SidebarToggle.tsx)、[`ExchangePanel.tsx`](apps/web/src/ExchangePanel.tsx)
-- 模态框基础设施：[`StudioDialog.tsx`](apps/web/src/StudioDialog.tsx)、[`CreateDialog.tsx`](apps/web/src/CreateDialog.tsx)、[`useModal.ts`](apps/web/src/useModal.ts)、[`local-preferences.ts`](apps/web/src/local-preferences.ts)
+- 窗口顶栏与壳层：[`WorkspaceTopbar.tsx`](apps/web/src/shell/WorkspaceTopbar.tsx)、[`ExecutionSidebar.tsx`](apps/web/src/ExecutionSidebar.tsx)、[`SidebarToggle.tsx`](apps/web/src/SidebarToggle.tsx)、[`ExchangePanel.tsx`](apps/web/src/ExchangePanel.tsx)
+- 模态框基础设施：[`StudioDialog.tsx`](apps/web/src/features/script/StudioDialog.tsx)、[`CreateDialog.tsx`](apps/web/src/features/creation/CreateDialog.tsx)、[`useModal.ts`](apps/web/src/useModal.ts)、[`local-preferences.ts`](apps/web/src/local-preferences.ts)
 - 宿主、通知与图标边界：[`BrowserHost.tsx`](apps/web/src/BrowserHost.tsx)、[`ProfileEditor.tsx`](apps/web/src/ProfileEditor.tsx)、[`Notifications.tsx`](apps/web/src/Notifications.tsx)、[`ComposerToolButtons.tsx`](apps/web/src/ComposerToolButtons.tsx)、[`ExecutionStatusIcon.tsx`](apps/web/src/ExecutionStatusIcon.tsx)、[`RunningActivityIcon.tsx`](apps/web/src/RunningActivityIcon.tsx)、[`ObjectIcon.tsx`](apps/web/src/ui/ObjectIcon.tsx)
 - 浮层与特殊语义色保护：[`popover.tsx`](apps/web/src/components/ui/popover.tsx) 仅导出 `PopoverSurface`（禁止耦合 `MenuSurface`/`MenuItem`）；[`views.css`](apps/web/src/styles/views.css) 中录音指示色 `light-dark(#ae3535, #ee8d8d)` 不可修改；[`exchange.css`](apps/web/src/styles/exchange.css) 保留 `.theme-menu` 与 `.workspace-options-menu` 类名归属。
 
@@ -168,11 +169,11 @@ Morphz Desktop 构建于 **Vite 8 + React 19 + Tailwind CSS v4 (`@tailwindcss/po
 ## 6. 治理护栏与核心校验命令
 
 ```bash
-cd /Users/shafreeck/Codes/Morphz/application
+cd application
 
 # 1. 构建与静态质量检测
 npm run build
-npx impeccable detect --json apps/web/src/styles/views.css apps/web/src/styles/shell.css apps/web/src/styles/exchange.css apps/web/src/styles/reader.css apps/web/src/styles/script-studio.css apps/web/src/styles/terminal.css apps/web/src/styles/dialogs.css
+npx impeccable detect --json apps/web/src/styles/views.css apps/web/src/styles/shell.css apps/web/src/styles/exchange.css apps/web/src/styles/reader.css apps/web/src/styles/script-studio.css apps/web/src/styles/terminal.css apps/web/src/styles/code.css apps/web/src/styles/dialogs.css
 
 # 2. 控件归属与设计系统治理测试
 node --import tsx --test tests/control-role-ownership.test.ts tests/design-system-governance.test.ts

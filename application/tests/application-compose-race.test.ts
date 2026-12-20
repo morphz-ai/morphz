@@ -218,8 +218,17 @@ test(
             });
           });
         await page.goto(url);
+        assert.equal(await page.locator(".application-pane").count(), 2);
+        assert.equal(
+          await page.locator(".application-pane:not([hidden])").count(),
+          1,
+        );
+        assert.equal(
+          await page.locator(".application-pane[hidden]").count(),
+          1,
+        );
         const frame = page.frameLocator(
-          'iframe[title="Compose fixture应用界面"]',
+          '.application-pane:not([hidden]) iframe[title="Compose fixture应用界面"]',
         );
         await expect
           .poll(
@@ -547,50 +556,110 @@ test(
         }
       },
     );
-    for (const action of ["unmount", "workspace"])
-      await context.test(
-        `真实 ${action} 后旧 iframe 的迟到读取不能提交`,
-        async () => {
-          const { page, frame, errors } = await fixture();
-          try {
-            await run(page, "hold");
-            // A detached opaque frame cannot receive an ACK. Handle destruction
-            // while independently asserting no consumer callback ran.
-            const response = frame
-              .locator("body")
-              .evaluate(() =>
-                (window as any).request({
-                  method: "compose",
-                  artifactId: "artifact",
-                  text: "已卸载应用文字",
-                }),
-              )
-              .then(
-                () => ({ detached: false }),
-                () => ({ detached: true }),
-              );
-            await page.waitForFunction(
-              () => (window as any).composeFixture.report().held,
+    await context.test(
+      "真实 unmount 后旧 iframe 的迟到读取不能提交",
+      async () => {
+        const { page, frame, errors } = await fixture();
+        try {
+          await run(page, "hold");
+          // A detached opaque frame cannot receive an ACK. Handle destruction
+          // while independently asserting no consumer callback ran.
+          const response = frame
+            .locator("body")
+            .evaluate(() =>
+              (window as any).request({
+                method: "compose",
+                artifactId: "artifact",
+                text: "已卸载应用文字",
+              }),
+            )
+            .then(
+              () => ({ detached: false }),
+              () => ({ detached: true }),
             );
-            await run(page, action);
-            await page.waitForFunction(
-              () => (window as any).composeFixture.report().sequence === 1,
-            );
-            assert.equal((await response).detached, true);
-            await run(page, "release");
-            await page.waitForFunction(
-              () => (window as any).composeFixture.report().resolvedReads === 1,
-            );
-            const actual = await report(page);
-            assert.equal(actual.callbacks.length, 0);
-            assert.equal(actual.body, "读取前正文");
-            assert.equal(actual.model, "old-route");
-            assert.equal(actual.effort, "low");
-            assert.deepEqual(errors, []);
-          } finally {
-            await page.close();
-          }
-        },
-      );
+          await page.waitForFunction(
+            () => (window as any).composeFixture.report().held,
+          );
+          await run(page, "unmount");
+          await page.waitForFunction(
+            () => (window as any).composeFixture.report().sequence === 1,
+          );
+          assert.equal((await response).detached, true);
+          await run(page, "release");
+          await page.waitForFunction(
+            () => (window as any).composeFixture.report().resolvedReads === 1,
+          );
+          const actual = await report(page);
+          assert.equal(actual.callbacks.length, 0);
+          assert.equal(actual.body, "读取前正文");
+          assert.equal(actual.model, "old-route");
+          assert.equal(actual.effort, "low");
+          assert.deepEqual(errors, []);
+        } finally {
+          await page.close();
+        }
+      },
+    );
+    await context.test(
+      "真实 workspace 切换后旧 iframe 隐藏保活且迟到读取不得跨区提交",
+      async () => {
+        const { page, errors } = await fixture();
+        try {
+          const oldPaneHandle = await page
+            .locator(".application-pane:not([hidden])")
+            .elementHandle();
+          const otherPaneHandle = await page
+            .locator(".application-pane[hidden]")
+            .elementHandle();
+          assert.ok(oldPaneHandle);
+          assert.ok(otherPaneHandle);
+          const oldIframeHandle = await oldPaneHandle.$(
+            'iframe[title="Compose fixture应用界面"]',
+          );
+          assert.ok(oldIframeHandle);
+          const oldFrame = await oldIframeHandle.contentFrame();
+          assert.ok(oldFrame);
+          await run(page, "hold");
+          const response = oldFrame.evaluate(() =>
+            (window as any).request({
+              method: "compose",
+              artifactId: "artifact",
+              text: "跨工作区延迟文字",
+            }),
+          ) as Promise<{ error?: string }>;
+          response.catch(() => undefined);
+          await page.waitForFunction(
+            () => (window as any).composeFixture.report().held,
+          );
+          await run(page, "workspace");
+          await page.waitForFunction(
+            () => (window as any).composeFixture.report().sequence === 1,
+          );
+          assert.equal(oldFrame.isDetached(), false);
+          assert.equal(
+            await oldPaneHandle.evaluate((el) => el.hasAttribute("hidden")),
+            true,
+          );
+          assert.equal(
+            await otherPaneHandle.evaluate((el) => el.hasAttribute("hidden")),
+            false,
+          );
+          await run(page, "release");
+          const reply = await response;
+          assert.match(reply.error ?? "", /激活|范围|身份|切换/);
+          await page.waitForFunction(
+            () => (window as any).composeFixture.report().resolvedReads === 1,
+          );
+          const actual = await report(page);
+          assert.equal(actual.callbacks.length, 0);
+          assert.equal(actual.body, "读取前正文");
+          assert.equal(actual.model, "old-route");
+          assert.equal(actual.effort, "low");
+          assert.deepEqual(errors, []);
+        } finally {
+          await page.close();
+        }
+      },
+    );
   },
 );

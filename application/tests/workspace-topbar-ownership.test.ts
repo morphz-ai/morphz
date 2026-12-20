@@ -7,7 +7,16 @@ const root = resolve("apps/web/src");
 
 test("workspace topbar and inspector header align cleanly without tab overlap", () => {
   const shellCss = readFileSync(resolve(root, "styles/shell.css"), "utf8");
-  assert.ok(shellCss.startsWith("@layer components {"));
+  const computerViewCss = readFileSync(
+    resolve(root, "styles/computer-view.css"),
+    "utf8",
+  );
+  assert.ok(computerViewCss.startsWith("@layer components {"));
+  assert.ok(
+    shellCss
+      .replace(/^@import "\.\/computer-view\.css";\s*/, "")
+      .startsWith("@layer components {"),
+  );
   assert.ok(shellCss.includes(".app .workspace-canvas > .topbar"));
   assert.ok(shellCss.includes(".app .workspace > .workspace-inspector"));
   assert.ok(shellCss.includes(".app .workspace-inspector > .inspector-header"));

@@ -36,6 +36,7 @@ test("all registered input contracts use the canonical Host tool without retired
   assert.deepEqual(
     current.map((format) => format.version),
     [
+      "18",
       "17",
       "16",
       "15",
@@ -55,7 +56,7 @@ test("all registered input contracts use the canonical Host tool without retired
   );
   for (const format of current) {
     assert.equal(format.publisher, "Morphz application");
-    assert.match(format.contract, /host_morphz/);
+    assert.match(format.contract, /host_morphz|host:morphz-objects/);
     assert.doesNotMatch(JSON.stringify(format), /morphz[ _-]?work(?![a-z])/i);
   }
 });

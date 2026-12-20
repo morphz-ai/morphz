@@ -329,6 +329,15 @@ test("all 7290 direct-tool icon/pressed/disabled/reserved/group/unread/key/title
   assert.equal(comparisons, 7290);
 });
 test("stable component type, original id/nullish keys, handlers and object/callback refs pass through without wrapping", () => {
+  const captureRender = <T,>(fn: () => T): T => {
+    let captured!: T;
+    function Capture() {
+      captured = fn();
+      return null;
+    }
+    render(createElement(Capture));
+    return captured;
+  };
   for (const id of [
     "history-size",
     "history-visibility",
@@ -337,16 +346,20 @@ test("stable component type, original id/nullish keys, handlers and object/callb
     undefined,
   ]) {
     const onSelect = () => {};
-    const first = ComposerToolButtons({
-      options: [{ id, label: "旧标签", iconId: "pin", onSelect }],
-      unread: false,
-    })[0]!;
-    const next = ComposerToolButtons({
-      options: [
-        { id, label: "新标签", iconId: "pin", pressed: true, onSelect },
-      ],
-      unread: true,
-    })[0]!;
+    const first = captureRender(() =>
+      ComposerToolButtons({
+        options: [{ id, label: "旧标签", iconId: "pin", onSelect }],
+        unread: false,
+      }),
+    )[0]!;
+    const next = captureRender(() =>
+      ComposerToolButtons({
+        options: [
+          { id, label: "新标签", iconId: "pin", pressed: true, onSelect },
+        ],
+        unread: true,
+      }),
+    )[0]!;
     assert.equal(first.type, IconButton);
     assert.equal(next.type, IconButton);
     assert.equal(first.key, id ?? "旧标签");
@@ -357,8 +370,9 @@ test("stable component type, original id/nullish keys, handlers and object/callb
   for (const side of ["left", "right"] as const)
     for (const expanded of [false, true])
       assert.equal(
-        SidebarToggle({ side, expanded, controls: "sidebar", onClick: noop })
-          .type,
+        captureRender(() =>
+          SidebarToggle({ side, expanded, controls: "sidebar", onClick: noop }),
+        ).type,
         IconButton,
       );
   const object = createRef<HTMLButtonElement>();

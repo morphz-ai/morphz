@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -760,5 +760,104 @@ test("spawned antigravity-ui-bridge.mjs stays alive while local-api.json is abse
     }
     await new Promise<void>((resolve) => server.close(() => resolve()));
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("dispatchToAntigravityUi never returns a stale prior-turn reply on unchanged timeout, error turn, or abort", async () => {
+  const output = mkdtempSync(join(tmpdir(), "morphz-bridge-stale-"));
+  const row = (step_index: number, type: string, status: string, content: string) =>
+    JSON.stringify({ step_index, type, status, content }) + "\n";
+  try {
+    for (const scenario of ["unchanged", "new-error", "new-reply"] as const) {
+      const dir = join(output, scenario, ".system_generated", "logs");
+      mkdirSync(dir, { recursive: true });
+      const file = join(dir, "transcript.jsonl");
+      writeFileSync(file, row(1, "PLANNER_RESPONSE", "DONE", "OLD-A"));
+      let sent = 0;
+      const run = () =>
+        dispatchToAntigravityUi(
+          {
+            id: `inv_${scenario}`,
+            resumedSessionId: scenario,
+            prompt: "NEW-REQUEST",
+          },
+          {
+            ANTIGRAVITY_LS_ADDRESS: "mock.invalid",
+            ANTIGRAVITY_CSRF_TOKEN: "dummy",
+          },
+          {
+            brainDir: output,
+            pollIntervalMs: 5,
+            pollTimeoutMs: 120,
+            execAgentApi: async () => {
+              sent += 1;
+              if (scenario !== "unchanged") {
+                appendFileSync(
+                  file,
+                  row(2, "USER_INPUT", "DONE", "NEW-REQUEST") +
+                    row(
+                      3,
+                      "PLANNER_RESPONSE",
+                      scenario === "new-error" ? "ERROR" : "DONE",
+                      scenario === "new-error" ? "" : "NEW-REPLY",
+                    ),
+                );
+              }
+              return { stdout: "", stderr: "" };
+            },
+            fetchImpl: async () => ({
+              ok: true,
+              json: async () => ({
+                state: {
+                  runState: "RUN_STATE_IDLE",
+                  updateTime:
+                    sent && scenario !== "unchanged"
+                      ? "2026-01-01T00:01:00Z"
+                      : "2026-01-01T00:00:00Z",
+                },
+              }),
+            }),
+          },
+        );
+
+      if (scenario === "new-reply") {
+        const reply = await run();
+        assert.equal(sent, 1);
+        assert.equal(reply.outputText, "NEW-REPLY");
+      } else {
+        await assert.rejects(run);
+        assert.equal(sent, 1);
+      }
+    }
+
+    // Aborting during polling must also reject rather than falling through to OLD-A
+    const abortDir = join(output, "aborted", ".system_generated", "logs");
+    mkdirSync(abortDir, { recursive: true });
+    writeFileSync(join(abortDir, "transcript.jsonl"), row(1, "PLANNER_RESPONSE", "DONE", "OLD-A"));
+    const ac = new AbortController();
+    await assert.rejects(() =>
+      dispatchToAntigravityUi(
+        { id: "inv_abort", resumedSessionId: "aborted", prompt: "NEW-REQUEST" },
+        { ANTIGRAVITY_LS_ADDRESS: "mock.invalid", ANTIGRAVITY_CSRF_TOKEN: "dummy" },
+        {
+          brainDir: output,
+          pollIntervalMs: 50,
+          pollTimeoutMs: 5000,
+          signal: ac.signal,
+          execAgentApi: async () => ({ stdout: "", stderr: "" }),
+          fetchImpl: async () => {
+            ac.abort();
+            return {
+              ok: true,
+              json: async () => ({
+                state: { runState: "RUN_STATE_RUNNING", updateTime: "2026-01-01T00:00:00Z" },
+              }),
+            };
+          },
+        },
+      ),
+    );
+  } finally {
+    rmSync(output, { recursive: true, force: true });
   }
 });

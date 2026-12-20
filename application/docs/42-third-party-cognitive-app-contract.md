@@ -90,7 +90,7 @@ profile 的一次稳定只读复制和私有副本解码，对照停止后 basel
 没有自动连接第三方真实账户或扩大原许可，准确证据见最新实施记录。
 
 SDK 仍为 private 的实验包，未发布 npm；公网部署、应用市场、SaaS OAuth、
-签名发行及 Windows 私有配置 ACL 不在本轮交付。后续在「应用管理」界面（原工作台）已补齐针对认知应用登记的 `cognitive-apps.uninstall` 及历史 UI-only 包的 `apps.uninstall` 卸载与精确重装闭环；同时代码审计确认 `apps/web/src/host/cognitive-document-consumer.ts` 构造 `createCognitiveBrowserRouter` 时存在漏传第 9 个方法 `bindProject` 的现网接线缺口，已在 `47` 排期修复。作者最低 Node 24.13 的
+签名发行及 Windows 私有配置 ACL 不在本轮交付。后续在「应用管理」界面（原工作台）已补齐针对认知应用登记的 `cognitive-apps.uninstall` 及历史 UI-only 包的 `apps.uninstall` 卸载与精确重装闭环；此前审计发现的 `apps/web/src/host/cognitive-document-consumer.ts` 构造 `createCognitiveBrowserRouter` 漏传第 9 个方法 `bindProject` 缺口也已完成接线透传。作者最低 Node 24.13 的
 单独验收尚无证据，示例当前实际验证版本为 25.8.1。详细运行和权限限制见
 下文[连接安全与本人授权](#连接安全与本人授权)，不是接入成功后可忽略的门禁。
 

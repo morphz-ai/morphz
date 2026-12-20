@@ -706,17 +706,22 @@ impl Orchestrator {
         &self,
         deadline: tokio::time::Instant,
     ) -> Result<ModelProviderPermit, ModelFailure> {
+        struct QueuedCounterGuard<'a>(&'a AtomicUsize);
+        impl Drop for QueuedCounterGuard<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::Relaxed);
+            }
+        }
         self.model_provider_metrics
             .queued
             .fetch_add(1, Ordering::Relaxed);
+        let queued_guard = QueuedCounterGuard(&self.model_provider_metrics.queued);
         let acquired = tokio::time::timeout_at(
             deadline,
             Arc::clone(&self.model_provider_semaphore).acquire_owned(),
         )
         .await;
-        self.model_provider_metrics
-            .queued
-            .fetch_sub(1, Ordering::Relaxed);
+        drop(queued_guard);
         let permit = match acquired {
             Ok(Ok(permit)) => permit,
             Ok(Err(error)) => {

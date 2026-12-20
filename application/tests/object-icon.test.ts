@@ -116,6 +116,9 @@ type Observation = {
     color: string;
     cssWidth: string;
     cssHeight: string;
+    boxSizing: string;
+    padding: string;
+    borderTopWidth: string;
     stroke: string;
     strokeWidth: string;
     animation: string;
@@ -159,7 +162,7 @@ function Frame(){return h('div',{className:'app','data-appearance':'light','data
 }))));}
 const root=createRoot(document.getElementById('root'));flushSync(()=>root.render(h(React.StrictMode,null,h(Frame))));
 window.objectIconFixture={configure:(appearance,accent)=>{document.documentElement.dataset.appearance=appearance;const app=document.querySelector('.app');app.dataset.appearance=appearance;app.dataset.accent=accent;},
- inspect:()=>Array.from(document.querySelectorAll('[data-kind]')).map(container=>{const svg=container.querySelector('svg'),rect=svg.getBoundingClientRect(),style=getComputedStyle(svg);return{kind:container.dataset.kind,surface:container.dataset.surface,svg:svg.outerHTML,rect:{x:rect.x,y:rect.y,width:rect.width,height:rect.height},color:style.color,cssWidth:style.width,cssHeight:style.height,stroke:style.stroke,strokeWidth:style.strokeWidth,animation:style.animation,transition:style.transition};}),
+ inspect:()=>Array.from(document.querySelectorAll('[data-kind]')).map(container=>{const svg=container.querySelector('svg'),rect=svg.getBoundingClientRect(),style=getComputedStyle(svg);return{kind:container.dataset.kind,surface:container.dataset.surface,svg:svg.outerHTML,rect:{x:rect.x,y:rect.y,width:rect.width,height:rect.height},color:style.color,cssWidth:style.width,cssHeight:style.height,boxSizing:style.boxSizing,padding:style.padding,borderTopWidth:style.borderTopWidth,stroke:style.stroke,strokeWidth:style.strokeWidth,animation:style.animation,transition:style.transition};}),
  cleanup:()=>{flushSync(()=>root.unmount());return document.querySelectorAll('svg').length;}};`;
     const server = await createServer({
       configFile: false,
@@ -271,23 +274,33 @@ window.objectIconFixture={configure:(appearance,accent)=>{document.documentEleme
                 // Original object-paper hides its eyebrow; its SVG CSS size
                 // is still14, while the primitive attribute remains16. Other
                 // visible callers preserve their actual16/18 CSS geometry.
-                const size =
+                const cssSize =
                   icon.surface === "eyebrow"
-                    ? 0
+                    ? 14
                     : icon.surface === "delivery"
                       ? 18
                       : 16;
+                const rectSize =
+                  icon.surface === "eyebrow"
+                    ? 0
+                    : icon.surface === "recent"
+                      ? 32
+                      : cssSize;
                 assert.equal(
                   icon.rect.width,
-                  size,
+                  rectSize,
                   `${icon.surface} actual CSS width`,
                 );
                 assert.equal(
                   icon.rect.height,
-                  size,
+                  rectSize,
                   `${icon.surface} actual CSS height`,
                 );
-                const cssSize = icon.surface === "eyebrow" ? 14 : size;
+                if (icon.surface === "recent") {
+                  assert.equal(icon.boxSizing, "content-box");
+                  assert.equal(icon.padding, "7px");
+                  assert.equal(icon.borderTopWidth, "1px");
+                }
                 assert.equal(icon.cssWidth, cssSize + "px");
                 assert.equal(icon.cssHeight, cssSize + "px");
                 assert.match(icon.svg, /width="16" height="16"/);

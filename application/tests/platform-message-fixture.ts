@@ -156,6 +156,20 @@ export async function platformMessageFixture(
     ) {
       response.end(JSON.stringify({ events: [], latest_sequence: 0 }));
     } else if (
+      request.method === "GET" &&
+      request.url === "/api/session-io/capabilities"
+    ) {
+      response.end(
+        JSON.stringify({
+          enabled: true,
+          lanes: true,
+          client_metadata: true,
+          browser_edge: false,
+          initial_postures: ["chat", "work"],
+          formats: [],
+        }),
+      );
+    } else if (
       request.method === "POST" &&
       /^\/api\/sessions\/[^/]+\/principal$/.test(request.url ?? "")
     ) {

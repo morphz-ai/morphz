@@ -5,7 +5,10 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createServer } from "node:http";
-import { profileActualTransportFixture } from "./profile-actual-transport-fixture.js";
+import {
+  profileActualTransportFixture,
+  profileFixtureObservationResult,
+} from "./profile-actual-transport-fixture.js";
 import {
   packCognitiveAuthor,
   startPackedAuthor,
@@ -15,7 +18,7 @@ import { localAccess, morphzAgentAccess } from "../packages/core/src/model.js";
 import { objectToolName } from "../packages/core/src/application-names.js";
 import { parseCognitiveAppCommandResult } from "../packages/core/src/cognitive-app-api.js";
 import {
-  parseCognitiveAppDefinition,
+  parseAnyCognitiveAppDefinition,
   parseProtocolValue,
   type JsonValue,
 } from "../packages/cognitive-app-sdk/src/protocol.js";
@@ -25,14 +28,37 @@ import { stableId } from "../packages/application/src/stable-id.js";
 
 const title =
   "actual Rust scheduled task + infer: cognitive calls retain task-run source and original input provenance";
-const definition = parseCognitiveAppDefinition(
-  JSON.parse(
-    readFileSync(
-      new URL("../examples/cognitive-notes/definition.json", import.meta.url),
-      "utf8",
-    ),
+const baseDefinition = JSON.parse(
+  readFileSync(
+    new URL("../examples/cognitive-notes/definition.json", import.meta.url),
+    "utf8",
   ),
-);
+) as {
+  operations: Array<Record<string, unknown>>;
+  [key: string]: unknown;
+};
+// Test-only v1.1 fixture: keeps an undeclared write (`notes.publish`) that must
+// default to `foreground-delegable` and fail under `task-run`, while explicitly
+// marking `notes.create` as `autonomous-allowed` to exercise task-run + infer provenance.
+const definition = parseAnyCognitiveAppDefinition({
+  ...baseDefinition,
+  format: "morphz-cognitive-app/v1.1",
+  trustTier: "connected",
+  capabilities: [],
+  operations: [
+    ...baseDefinition.operations.map((op) =>
+      op.id === "notes.create"
+        ? { ...op, authority: "autonomous-allowed" }
+        : op,
+    ),
+    {
+      ...baseDefinition.operations.find((op) => op.id === "notes.create")!,
+      id: "notes.publish",
+      title: "发布笔记",
+      description: "未声明 authority 的写操作，默认仅前台可委派，用于验证 task-run 默认拒绝。",
+    },
+  ],
+});
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 type Thread = {
   id: string;
@@ -59,40 +85,56 @@ function object(value: unknown) {
 }
 function latestPhysicalToolText(
   messages: Array<{ role: string; content: unknown }>,
+  toolName = String(objectToolName),
 ) {
   const latest = messages.filter((message) => message.role === "tool").at(-1);
-  assert.ok(latest && typeof latest.content === "string");
-  assert.ok(
-    latest.content.trimStart().startsWith("{"),
-    "Latest physical tool rejected: " + latest.content.slice(0, 2000),
+  if (latest && typeof latest.content === "string") {
+    assert.ok(
+      latest.content.trimStart().startsWith("{"),
+      "Latest physical tool rejected: " + latest.content.slice(0, 2000),
+    );
+    const envelope = parseProtocolValue(JSON.parse(latest.content));
+    assert.ok(
+      envelope && typeof envelope === "object" && !Array.isArray(envelope),
+    );
+    assert.ok("output_state" in envelope && envelope.output_state === "content");
+    assert.ok(
+      "observation_ref" in envelope &&
+        typeof envelope.observation_ref === "string",
+    );
+    assert.match(envelope.observation_ref, /^@e\d+$/);
+    assert.ok("result" in envelope && typeof envelope.result === "string");
+    return envelope.result;
+  }
+  const observed = profileFixtureObservationResult(
+    { messages },
+    toolName,
+    "text",
   );
-  const envelope = parseProtocolValue(JSON.parse(latest.content));
   assert.ok(
-    envelope && typeof envelope === "object" && !Array.isArray(envelope),
+    typeof observed === "string",
+    `Latest physical observation for ${toolName} missing`,
   );
-  assert.ok("output_state" in envelope && envelope.output_state === "content");
-  assert.ok(
-    "observation_ref" in envelope &&
-      typeof envelope.observation_ref === "string",
-  );
-  assert.match(envelope.observation_ref, /^@e\d+$/);
-  assert.ok("result" in envelope && typeof envelope.result === "string");
-  return envelope.result;
+  return observed;
 }
 function latestPhysicalHostResult(
   messages: Array<{ role: string; content: unknown }>,
+  expectOk = true,
 ) {
-  const text = latestPhysicalToolText(messages);
+  const text = latestPhysicalToolText(messages, String(objectToolName));
   assert.ok(
     text.trimStart().startsWith("{"),
     "Latest physical Host result rejected: " + text.slice(0, 2000),
   );
   const value = parseProtocolValue(JSON.parse(text));
   assert.ok(value && typeof value === "object" && !Array.isArray(value));
-  assert.ok(
-    "ok" in value && value.ok === true,
-    "Only the latest physical Host result may satisfy this round",
-  );
+  if (expectOk) {
+    assert.ok(
+      "ok" in value && value.ok === true,
+      "Only the latest physical Host result may satisfy this round: " +
+        text.slice(0, 900),
+    );
+  }
   return value;
 }
 
@@ -192,6 +234,19 @@ test(
   },
   async (t) => {
     const packed = packCognitiveAuthor();
+    // Apply test-only v1.1 definition strictly inside the isolated temp author copy.
+    writeFileSync(
+      join(packed.root, "definition.json"),
+      JSON.stringify(definition),
+    );
+    writeFileSync(
+      join(packed.root, "service.mjs"),
+      readFileSync(join(packed.root, "service.mjs"), "utf8").replaceAll(
+        "parseCognitiveAppDefinition",
+        "parseAnyCognitiveAppDefinition",
+      ),
+    );
+    let defaultWriteDeniedInTaskRun = false;
     const projectId = "cognitive_sources_" + randomUUID().replaceAll("-", "");
     const taskId = "task_" + randomUUID().replaceAll("-", "");
     const inputMarker = "ACTUAL_COGNITIVE_SOURCE_INPUT_" + randomUUID();
@@ -323,7 +378,7 @@ test(
             const round = rounds.get(thread.id) ?? 0;
             rounds.set(thread.id, round + 1);
             assert.ok(
-              round < 4,
+              round < 6,
               "A controlled model may not retry indefinitely",
             );
             const choose = (
@@ -384,6 +439,27 @@ test(
               scheduledThreadId = thread.id;
               assert.ok(text.includes(scheduleMarker));
               if (round === 0)
+                // Negative security guard: undeclared write defaults to foreground-delegable
+                // and must be rejected with forbidden under background task-run.
+                return choose(objectToolName, {
+                  action: "cognitive",
+                  cognitive: {
+                    action: "invoke",
+                    ...target,
+                    mode: "command",
+                    operationId: "notes.publish",
+                    parameters: {
+                      title: "Denied default foreground-delegable write",
+                      markdown: "MUST_NOT_COMMIT",
+                    },
+                    resources: [],
+                  },
+                });
+              if (round === 1) {
+                const denied = latestPhysicalHostResult(request.messages, false);
+                assert.equal("ok" in denied && denied.ok, false);
+                assert.equal("code" in denied && denied.code, "forbidden");
+                defaultWriteDeniedInTaskRun = true;
                 return choose(objectToolName, {
                   action: "cognitive",
                   cognitive: {
@@ -398,7 +474,8 @@ test(
                     resources: [],
                   },
                 });
-              if (round === 1) {
+              }
+              if (round === 2) {
                 const value = latestPhysicalHostResult(request.messages);
                 assert.ok("result" in value);
                 const created = parseCognitiveAppCommandResult(value.result);
@@ -410,8 +487,8 @@ test(
                 const program = `(eval (requires (tools ${objectToolName})) (infer (returns String) (seq (bind observed (call ${objectToolName} (action "cognitive") (cognitive (json-object (action "invoke") (mode "command") (appId ${JSON.stringify(target.appId)}) (version ${JSON.stringify(target.version)}) (connectionId ${JSON.stringify(target.connectionId)}) (operationId "notes.create") (parameters (json-object (title "Actual infer original") (markdown "SYNTHETIC_INFER_PRIVATE_ORIGINAL"))) (resources (list)))))) ${JSON.stringify(inferMarker)})))`;
                 return choose("eval", { program });
               }
-              assert.equal(round, 2);
-              const inferText = latestPhysicalToolText(request.messages);
+              assert.equal(round, 3);
+              const inferText = latestPhysicalToolText(request.messages, "eval");
               assert.ok(
                 inferText.trimStart().startsWith('"'),
                 "Latest physical infer result rejected: " +
@@ -423,12 +500,32 @@ test(
               );
             } else {
               assert.ok(text.includes(inputMarker));
-              if (round === 0)
-                return choose(objectToolName, {
-                  action: "work-task",
-                  workTask: { action: "start", taskId, revision: 1 },
+              const tools =
+                (request.tools as
+                  | Array<{ function?: { name?: string }; name?: string }>
+                  | undefined) ?? [];
+              const hasHost = tools.some(
+                (item) => (item.function?.name ?? item.name) === String(objectToolName),
+              );
+              if (round === 0 && !hasHost) {
+                return choose("morph", {
+                  to: "work",
+                  reason: "Enter work posture to start the scheduled task",
                 });
-              assert.equal(round, 1);
+              }
+              if (!startedEventId && (round === 0 || (round === 1 && !hasHost === false))) {
+                const alreadyCalledHost = selected.some(
+                  (item) =>
+                    item.threadId === thread.id &&
+                    item.name === String(objectToolName),
+                );
+                if (!alreadyCalledHost) {
+                  return choose(objectToolName, {
+                    action: "work-task",
+                    workTask: { action: "start", taskId, revision: 1 },
+                  });
+                }
+              }
               const value = latestPhysicalHostResult(request.messages);
               assert.ok(
                 "eventId" in value && typeof value.eventId === "string",
@@ -539,6 +636,11 @@ test(
         platformPath,
         "SELECT payload,delivered_at FROM outbox WHERE event_kind='task.run_requested' AND aggregate_id=?",
         taskId,
+      );
+      assert.equal(
+        defaultWriteDeniedInTaskRun,
+        true,
+        "Undeclared write operation must be rejected under background task-run",
       );
       assert.equal(
         requests.length,

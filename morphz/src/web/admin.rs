@@ -681,35 +681,43 @@ pub(super) async fn handle_get_context_working_set(
         Ok(None) => return error_response(StatusCode::NOT_FOUND, "Context does not exist"),
         Err(error) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
     }
-    let sessions = match state
-        .runtime
-        .list_context_sessions(&context_id, false)
-        .await
-    {
-        Ok(sessions) => sessions,
-        Err(error) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
-    };
     let active_session_id = match query.session_id {
-        Some(session_id) => {
-            match sessions.iter().find(|session| session.id == session_id) {
-                Some(_) => session_id,
-                None => return error_response(
+        Some(session_id) => match state.runtime.get_session(&session_id).await {
+            Ok(Some(session))
+                if session.context_id == context_id && session.status == SessionStatus::Active =>
+            {
+                session.id
+            }
+            Ok(_) => {
+                return error_response(
                     StatusCode::BAD_REQUEST,
                     "session_id does not belong to the target Context, or the Session is archived",
-                ),
+                )
             }
-        }
-        None => match sessions
-            .iter()
-            .max_by(|left, right| {
-                left.last_activity_at
-                    .cmp(&right.last_activity_at)
-                    .then_with(|| right.id.cmp(&left.id))
+            Err(error) => {
+                return error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
+            }
+        },
+        None => match state
+            .runtime
+            .read_runtime_directory_page(crate::memory::RuntimeDirectoryQuery {
+                kind: crate::memory::RuntimeDirectoryKind::Sessions,
+                context_id: Some(context_id.clone()),
+                include_archived: false,
+                limit: 1,
+                ..Default::default()
             })
-            .map(|session| session.id.clone())
+            .await
         {
-            Some(session_id) => session_id,
-            None => return error_response(StatusCode::CONFLICT, "Context has no active Session"),
+            Ok(page) => match page.sessions.into_iter().next() {
+                Some(session) => session.id,
+                None => {
+                    return error_response(StatusCode::CONFLICT, "Context has no active Session")
+                }
+            },
+            Err(error) => {
+                return error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
+            }
         },
     };
     match state

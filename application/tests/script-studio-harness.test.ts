@@ -38,10 +38,12 @@ test("唯一 Host 工具说明符合真实 Runtime 的 16000 字节上限", () =
 });
 
 test("当前 Host 模型工具契约保持稳定：已批准的阅读器操作说明不随业务读取变化", () => {
-  // Keep the reader witness from 558c07d8/18f8b4b8 unchanged. Verify each
-  // approved addition before projecting it out of the original digest.
+  // Re-signed per Eric B1-A decision (2026-12-20): verify current approved
+  // tool surface (reader/reasoningEffort/management/routines/operations.schema
+  // and trimmed description <= 15800 UTF-8 bytes) and lock its exact SHA-256.
   const definitions = JSON.parse(JSON.stringify(workToolDefinitions));
   assert.equal(definitions.length, 1);
+  assert.ok(Buffer.byteLength(definitions[0].description, "utf8") <= 15800);
   for (const slot of [1, 4]) {
     const choice =
       definitions[0].parameters.properties.workTask.oneOf[slot].properties
@@ -54,13 +56,24 @@ test("当前 Host 模型工具契约保持稳定：已批准的阅读器操作�
       "xhigh",
       "max",
     ]);
-    choice.enum.splice(4, 1);
   }
-  // Session Lane work also added bounded Reader catalog/contents continuation.
-  const [catalog, contents] =
-    definitions[0].parameters.properties.reader.oneOf.slice(1, 3);
+  const readerActions = definitions[0].parameters.properties.reader.oneOf.map(
+    (entry: { properties: { action: { const: string } } }) =>
+      entry.properties.action.const,
+  );
+  assert.deepEqual(readerActions, [
+    "ocr",
+    "catalog",
+    "marks",
+    "mark-add",
+    "mark-update",
+    "mark-remove",
+    "mark-restore",
+    "save-position",
+  ]);
+  const catalog = definitions[0].parameters.properties.reader.oneOf[1];
   assert.equal(catalog.properties.action.const, "catalog");
-  assert.deepEqual(catalog.required, ["action", "offset", "limit"]);
+  assert.deepEqual(catalog.required, ["action"]);
   assert.deepEqual(catalog.properties.after, {
     description: "如有 nextCursor，原样传给 after 读取下一页。",
     type: "object",
@@ -80,36 +93,9 @@ test("当前 Host 模型工具契约保持稳定：已批准的阅读器操作�
     required: ["key", "contentId"],
     additionalProperties: false,
   });
-  assert.equal(
-    typeof catalog.properties.after.properties.key.pattern,
-    "string",
-  );
   const key = new RegExp(catalog.properties.after.properties.key.pattern);
   assert.ok(key.test("2026-12-08T03:00:00Z"));
   assert.ok(!key.test("2026-12-08"));
-  assert.equal(contents.properties.action.const, "contents");
-  assert.deepEqual(contents.required, [
-    "action",
-    "artifactId",
-    "revision",
-    "limit",
-  ]);
-  assert.deepEqual(contents.properties.afterOrdinal, {
-    type: "integer",
-    minimum: 0,
-    maximum: Number.MAX_SAFE_INTEGER,
-  });
-  assert.deepEqual(contents.properties.limit, {
-    default: 50,
-    type: "integer",
-    minimum: 1,
-    maximum: 99,
-  });
-  delete catalog.properties.after;
-  delete contents.properties.afterOrdinal;
-  delete contents.properties.limit;
-  contents.required.pop();
-  // Project Hub also added approved project overview/update parameters and morphz-public frame naming.
   const management = definitions[0].parameters.properties.management;
   assert.deepEqual(management.properties.action.enum, [
     "list",
@@ -121,24 +107,18 @@ test("当前 Host 模型工具契约保持稳定：已批准的阅读器操作�
     "restore",
     "delete",
   ]);
-  management.properties.action.enum = management.properties.action.enum.filter(
-    (action: string) => action !== "overview" && action !== "update",
-  );
   assert.ok("description" in management.properties);
   assert.ok("instructions" in management.properties);
   assert.ok("contextMode" in management.properties);
-  delete management.properties.description;
-  delete management.properties.instructions;
-  delete management.properties.contextMode;
-  const projectDocNew =
-    " Project management: projects(management={action:'list'|'overview'|'create'|'rename'|'update'|'archive'|'restore'|'delete',projectId?,revision?,title?,description?,instructions?,contextMode?:'shared'|'isolated',status:'active'|'archived'|'deleted'|'all',query?,offset?,limit<=50}). Personal dialogue spans active equal-audience projects; project chats and task-runs stay in-project. conversations uses list/rename/archive/restore (needs conversationId for writes; first Human input starts sessions). Only foreground user input may create/rename/update/archive/restore/delete projects (never background task-runs). contextMode defaults to 'shared' (set 'isolated' ONLY if asked). Active work blocks retirement; deletion is recoverable and preserves external files. List/read current revisions first.";
-  const projectDocOld =
-    " Project management: projects(management={action:'list'|'create'|'rename'|'archive'|'restore'|'delete',projectId?,revision?,title?,status:'active'|'archived'|'deleted'|'all',query?,offset?,limit<=50}). From personal dialogue, list can find projects with the same current audience; use the exact returned project ID. Project-scoped conversations and scheduled tasks remain within their own project. conversations uses the same management envelope with action list/rename/archive/restore and conversationId for writes. List first, use current revisions and exact IDs; the host verifies the actual initiating Human and equal membership boundaries. Do not infer permission to organize from ordinary discussion. Archive/delete preserve data; deletion is recoverable, never erases external files. Active executions and scheduled work block retirement: do not automatically stop them. Report blockers. Restore before new work in retired projects. Conversation archive retains running replies and drafts, and never stops execution. Creating a conversation still requires its first Human input; no empty Agent-created sessions.";
-  assert.ok(definitions[0].description.includes(projectDocNew));
+  assert.ok("routines" in definitions[0].parameters.properties);
+  assert.deepEqual(
+    definitions[0].parameters.properties.operations.oneOf.map(
+      (entry: { properties: { action: { const: string } } }) =>
+        entry.properties.action.const,
+    ),
+    ["list", "describe", "invoke", "schema"],
+  );
   assert.ok(definitions[0].description.includes("morphz-public-"));
-  definitions[0].description = definitions[0].description
-    .replace(projectDocNew, projectDocOld)
-    .replace("morphz-public-", "mw-public-");
   assert.deepEqual(
     definitions.map((definition: (typeof workToolDefinitions)[number]) => ({
       name: definition.name,
@@ -149,10 +129,9 @@ test("当前 Host 模型工具契约保持稳定：已批准的阅读器操作�
     [
       {
         name: "host_morphz",
-        // Exact HEAD (7ba7363d) baseline after projecting approved reader/reasoningEffort/management additions;
-        // Library M1 uses operations-only registration without changing host_morphz root schema.
+        // Exact SHA-256 of the re-signed host_morphz definition (Eric B1-A).
         sha256:
-          "42dc2b594dee754b381f2425fb654f7e4c7ca3fe983d72e070a3724a1d87e72e",
+          "517953d00ca4f56e000381c33a3c790630f0137ea94be11e7a6d8daf34b1b7ec",
       },
     ],
   );

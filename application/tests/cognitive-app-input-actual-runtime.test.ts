@@ -4,7 +4,10 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { profileActualTransportFixture } from "./profile-actual-transport-fixture.js";
+import {
+  profileActualTransportFixture,
+  profileFixtureObservationResult,
+} from "./profile-actual-transport-fixture.js";
 import {
   packCognitiveAuthor,
   startPackedAuthor,
@@ -302,6 +305,19 @@ test(
         JSON.stringify(pending.messages).includes(f.locator.object.versionRef),
         "The actual compiled input must show opaque original reference",
       );
+      const pendingTools = (pending.tools as Array<{ function?: { name?: string }; name?: string }> | undefined) ?? [];
+      if (
+        pendingTools.some((item) => (item.function?.name ?? item.name) === "morph") &&
+        !pendingTools.some((item) => (item.function?.name ?? item.name) === String(objectToolName))
+      ) {
+        const sinceMorph = f.host.requests.length;
+        f.host.hold(marker);
+        f.host.releaseWithTool(marker, "morph", {
+          to: "work",
+          reason: "Enter work posture to read cognitive input locator and original object",
+        });
+        pending = await f.host.waitRequest(marker, sinceMorph);
+      }
       const step = async (
         arguments_: unknown,
         tool = String(objectToolName),
@@ -313,13 +329,19 @@ test(
         const latest = pending.messages
           .filter((message) => message.role === "tool")
           .at(-1);
-        assert.ok(latest && typeof latest.content === "string");
-        const envelope = record(parseProtocolValue(JSON.parse(latest.content)));
-        assert.equal(envelope.output_state, "content");
-        assert.equal(typeof envelope.result, "string");
-        const result = record(
-          parseProtocolValue(JSON.parse(envelope.result as string)),
-        );
+        let result: Record<string, unknown>;
+        if (latest && typeof latest.content === "string") {
+          const envelope = record(parseProtocolValue(JSON.parse(latest.content)));
+          assert.equal(envelope.output_state, "content");
+          assert.equal(typeof envelope.result, "string");
+          result = record(
+            parseProtocolValue(JSON.parse(envelope.result as string)),
+          );
+        } else {
+          const observed = profileFixtureObservationResult(pending, tool);
+          assert.ok(observed !== undefined, "actual physical observation required");
+          result = record(parseProtocolValue(observed));
+        }
         if (tool === "read") {
           assert.equal(result.kind, "resource_read");
           return result;
@@ -328,7 +350,7 @@ test(
           result.ok,
           true,
           "Only latest physical Host success may satisfy this step: " +
-            String(envelope.result).slice(0, 900),
+            JSON.stringify(result).slice(0, 900),
         );
         return result;
       };

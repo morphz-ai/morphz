@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { createHash } from "node:crypto";
@@ -590,7 +591,17 @@ test(
     );
     assert.equal(observed.rawReads, 0);
     assert.equal(observed.legacyReads, 0);
-    assert.equal(observed.tcpAttempts, 0);
+    assert.equal(observed.forbiddenTcpAttempts, 0);
+    assert.ok(observed.loopbackLocalApiListeners <= 1);
+    const localApiPath = resolve(fixture, "data", "local-api.json");
+    if (existsSync(localApiPath)) {
+      const localApi = JSON.parse(await readFile(localApiPath, "utf8")) as {
+        url: string;
+      };
+      assert.match(localApi.url, /^http:\/\/127\.0\.0\.1:\d+$/);
+      const unauthorized = await fetch(`${localApi.url}/api/workspace`);
+      assert.equal(unauthorized.status, 401);
+    }
     assert.deepEqual(errors, []);
     console.log(
       "Actual isolated Electron native origin witness: " +
@@ -609,7 +620,8 @@ test(
               Reflect.get(window, "nativeDocumentHost").report(),
             )
           ).timing,
-          tcpAttempts: observed.tcpAttempts,
+          loopbackLocalApiListeners: observed.loopbackLocalApiListeners,
+          forbiddenTcpAttempts: observed.forbiddenTcpAttempts,
         }),
     );
     await owner.evaluate(() =>

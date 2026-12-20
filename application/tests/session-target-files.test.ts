@@ -395,9 +395,12 @@ test("RuntimeBridge requests metadata without overriding the message origin and 
   await assert.rejects(read(), /权限范围已变化/);
 });
 
-test("CloudWorkspaceSettings distinguishes active managed sandbox from removable legacy Cloud Sandbox entries", () => {
+test("ExecutionNodesSettings distinguishes active managed sandbox from removable legacy Cloud Sandbox entries", () => {
   const source = readFileSync(
-    join(import.meta.dirname, "../apps/web/src/CloudWorkspaceSettings.tsx"),
+    join(
+      import.meta.dirname,
+      "../apps/web/src/features/settings/ExecutionNodesSettings.tsx",
+    ),
     "utf8",
   );
   assert.match(
@@ -408,5 +411,8 @@ test("CloudWorkspaceSettings distinguishes active managed sandbox from removable
     source,
     /const isLegacySandbox =\s*!isManagedSandbox && node\.name === "Cloud Sandbox";/,
   );
-  assert.match(source, /旧云端沙盒/);
+  assert.match(
+    source,
+    /settings\.cloud\.nodes\.legacyCloudSandbox|settings\.cloud\.legacySandboxBadge|旧云端沙盒/,
+  );
 });

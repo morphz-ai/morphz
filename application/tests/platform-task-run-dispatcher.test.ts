@@ -507,3 +507,115 @@ test("committed queue hints retain a busy wake and healthy idle performs no peri
     await platform.close();
   }
 });
+
+test("drainSources clears prior retry backoff when a source recovers with null destination or null event", async () => {
+  let clock = 10_000;
+  let inspectCalls = 0;
+  const scheduledRun = {
+    sequence: 1,
+    admission: {
+      eventId: "task_run_retry_clear_1",
+      tenantId: "tenant-a",
+      projectId: "project-one",
+      taskId: "task-1",
+      runNumber: 1,
+      revision: 1,
+      principalId: "alice",
+      humanActantId: "alice",
+      sessionId: "session-1",
+      request: { id: "task_retry_clear_1", intent: "test", not_before: "2026-12-20T00:00:00.000Z" },
+      watchSources: [],
+    },
+    runtime: {
+      sessionId: "session-1",
+      scheduleId: "task_retry_clear_1",
+      threadId: "thread-1",
+    },
+    watchSources: [],
+  };
+  const fakePlatform = {
+    async pendingTaskRuns() {
+      return [];
+    },
+    async pendingTaskRunStops() {
+      return [];
+    },
+    async pendingTaskRunControls() {
+      return [];
+    },
+    async watchedTaskRuns() {
+      return [scheduledRun];
+    },
+  } as unknown as PlatformStore;
+  const fakeRuntime = {
+    async deliverTaskRun() {
+      throw new Error("unused");
+    },
+    async stopPlatformTaskRun() {
+      throw new Error("unused");
+    },
+    async controlPlatformTaskRunSchedule() {
+      throw new Error("unused");
+    },
+  };
+  const errors: unknown[] = [];
+  const dispatcher = new PlatformTaskRunDispatcher(
+    fakePlatform,
+    "tenant-a",
+    fakeRuntime,
+    async () => ({ principalId: "alice", actantId: "alice" }),
+    async () => {
+      throw new Error("unused");
+    },
+    (error) => errors.push(error),
+    () => clock,
+    {
+      async inspectTaskSourceDestination() {
+        inspectCalls += 1;
+        if (inspectCalls === 1) throw new Error("transient inspect failure");
+        if (inspectCalls === 2) return null; // normal recovery with no destination
+        throw new Error("later independent failure");
+      },
+      async prepare() {
+        return null;
+      },
+      async check() {},
+      async reconcileTaskSourceEvent() {
+        return null;
+      },
+      async attempt() {
+        return "attempt-1";
+      },
+      async deliverTaskSource() {
+        throw new Error("unused");
+      },
+      async stopTaskSource() {
+        throw new Error("unused");
+      },
+    },
+  );
+  const internals = dispatcher as unknown as {
+    drainSources(): Promise<void>;
+    retry: Map<string, { at: number; attempts: number }>;
+  };
+  try {
+    // 1st drain: inspect throws -> retry entry created with 1st-attempt backoff
+    await internals.drainSources();
+    assert.equal(inspectCalls, 1);
+    assert.equal(errors.length, 1);
+    assert.equal(internals.retry.has("source:task_run_retry_clear_1"), true);
+
+    // Advance past backoff -> 2nd drain returns null destination -> MUST clear retry entry!
+    clock += 60_000;
+    await internals.drainSources();
+    assert.equal(inspectCalls, 2);
+
+    assert.equal(
+      internals.retry.has("source:task_run_retry_clear_1"),
+      false,
+      "retry backoff must be cleared after normal continue in drainSources",
+    );
+  } finally {
+    await dispatcher.stop();
+  }
+});

@@ -102,7 +102,33 @@ export function SettingsDialog({
     typeof window !== "undefined" && Boolean(window.morphzDesktop?.browser?.agentAccess);
   const hasWebSearch = Boolean(client.boot?.capabilities.webSearchSettings);
   const hasCapabilities = hasBrowser || hasWebSearch;
-  const hasDesktopCloud = typeof window !== "undefined" && Boolean(window.morphzDesktop?.cloud);
+  const desktopCloudBridge =
+    typeof window !== "undefined" ? window.morphzDesktop?.cloud : undefined;
+  const hasDesktopCloud = Boolean(desktopCloudBridge);
+  const [cloudLockedToArgs, setCloudLockedToArgs] = useState(false);
+
+  useEffect(() => {
+    if (!desktopCloudBridge) {
+      setCloudLockedToArgs(false);
+      return;
+    }
+    let alive = true;
+    void desktopCloudBridge
+      .state()
+      .then((initial) => {
+        if (alive) setCloudLockedToArgs(Boolean(initial?.lockedToArgs));
+      })
+      .catch(() => {});
+    const unsubscribe = desktopCloudBridge.onState((next) => {
+      if (alive) setCloudLockedToArgs(Boolean(next?.lockedToArgs));
+    });
+    return () => {
+      alive = false;
+      unsubscribe();
+    };
+  }, [desktopCloudBridge]);
+
+  const showDesktopCloudEntrySetting = hasDesktopCloud && !cloudLockedToArgs;
   const isCloudWorkspace = Boolean(client.boot?.capabilities.cloudWorkspaceProjection);
   const hasLocalEdge =
     !isCloudWorkspace &&
@@ -467,13 +493,13 @@ export function SettingsDialog({
                   onBusy={setNotificationBusy}
                 />
               </SettingsGroup>
-              {(hasDesktopCloud || hasOnboarding) && (
+              {(showDesktopCloudEntrySetting || hasOnboarding) && (
                 <SettingsGroup
                   id="settings-card-interface"
                   title={t("settings.dialog.general.interfaceGroup")}
                   highlighted={highlightedAnchor === "settings-card-interface"}
                 >
-                  {hasDesktopCloud && (
+                  {showDesktopCloudEntrySetting && (
                     <SettingsRow
                       as="label"
                       label={t("settings.cloud.showSidebarEntry")}

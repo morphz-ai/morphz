@@ -780,3 +780,66 @@ test("startDirectInvocation supports room-scoped cross-collaborator invocations 
     await cleanup();
   }
 });
+
+test("CollaboratorInvoker handles stdin EPIPE errors without crashing and escalates SIGTERM to SIGKILL when process has not exited", async () => {
+  const { dir, store, cleanup } = await createPlatformHarness();
+  try {
+    const repoDir = join(dir, "repo-kill");
+    mkdirSync(repoDir, { recursive: true });
+    const codexCollab = await createPartner(store, "Codex Stubborn", "codex");
+
+    const signals: string[] = [];
+    class StubbornChildProcess extends EventEmitter {
+      readonly stdin = new PassThrough();
+      readonly stdout = new PassThrough();
+      readonly stderr = new PassThrough();
+      killed = false;
+      exitCode: number | null = null;
+      signalCode: NodeJS.Signals | null = null;
+      kill(signal?: NodeJS.Signals | number): boolean {
+        const sig = typeof signal === "string" ? signal : String(signal ?? "SIGTERM");
+        signals.push(sig);
+        this.killed = true;
+        if (sig === "SIGKILL") {
+          this.signalCode = "SIGKILL";
+          this.stdout.end();
+          this.stderr.end();
+          this.emit("close", null);
+        }
+        return true;
+      }
+    }
+
+    let child: StubbornChildProcess | undefined;
+    const invoker = new CollaboratorInvoker({
+      platform: store,
+      binaryResolver: () => "/mock/bin/codex",
+      spawnImpl: (() => {
+        child = new StubbornChildProcess();
+        return child as unknown as ChildProcess;
+      }) as unknown as SpawnProcessFn,
+      tempDir: dir,
+    });
+
+    const inv = await invoker.startDirectInvocation(
+      { credential: "owner" },
+      {
+        collaboratorId: codexCollab.collaborator_id,
+        prompt: "hello",
+        workingDirectory: repoDir,
+        permissionMode: "readonly",
+        allowedRoots: [repoDir],
+      },
+    );
+    assert.ok(child);
+    // Must not throw unhandled 'error' event on stdin EPIPE
+    assert.equal(child.stdin.listenerCount("error") > 0, true);
+    child.stdin.emit("error", Object.assign(new Error("write EPIPE"), { code: "EPIPE" }));
+
+    await invoker.cancelInvocation({ credential: "owner" }, inv.id);
+    assert.deepEqual(signals, ["SIGTERM", "SIGKILL"]);
+    invoker.dispose();
+  } finally {
+    await cleanup();
+  }
+});

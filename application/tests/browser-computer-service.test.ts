@@ -145,12 +145,22 @@ test("Web forwards the node credential only, opens idle SSE immediately and stop
   const url = origin + path;
   const headers = {
     cookie: "session=fixture",
-    authorization: "Bearer user-secret",
+    authorization: "Basic dXNlcjpzZWNyZXQ=",
     "x-morphz-token": "agent-test",
     "x-morphz-principal": "forged",
     "x-morphz-browser-edge-token": "node-secret",
   };
   const signal = AbortSignal.timeout(10000);
+  // Unknown Bearer API tokens fail closed with 401 before cookie/browser-edge handling.
+  assert.equal(
+    (
+      await fetch(url, {
+        headers: { ...headers, authorization: "Bearer user-secret" },
+        signal,
+      })
+    ).status,
+    401,
+  );
   assert.equal(
     (await fetch(url, { headers: { ...headers, cookie: "invalid" }, signal }))
       .status,

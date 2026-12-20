@@ -26,8 +26,8 @@ test("实际资料导入：来源、幂等、修订和历史原文保持一致",
     assert.equal(original.source?.mode, "copy");
     assert.equal(
       (await f.search({ query: "共享上下文" })).total,
-      0,
-      "导入正文不进入 Agent 成果索引",
+      1,
+      "导入文档正文按现行全文检索规范进入搜索投影",
     );
     assert.equal(original.content.kind, "document");
     assert.equal(
@@ -44,6 +44,7 @@ test("实际资料导入：来源、幂等、修订和历史原文保持一致",
         markdown: "完全不同的新内容",
       });
     assert.equal((await f.search({ query: "共享上下文" })).total, 0);
+    assert.equal((await f.search({ query: "完全不同的新内容" })).total, 1);
     assert.equal(
       (
         await f

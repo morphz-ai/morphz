@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { createHash, webcrypto } from "node:crypto";
 import { createContext, runInContext } from "node:vm";
 import { buildSync } from "esbuild";
@@ -29,7 +30,7 @@ const code = buildSync({
   stdin: {
     contents: `export { prepareCognitiveInstallation } from "./apps/web/src/data/cognitive-installation-retry.ts";
       export { draftOwner, draftKey, storageScope } from "./apps/web/src/local-preferences.ts";`,
-    resolveDir: new URL("../", import.meta.url).pathname,
+    resolveDir: fileURLToPath(new URL("../", import.meta.url)),
     loader: "ts",
   },
   bundle: true,

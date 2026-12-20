@@ -33,14 +33,14 @@
   "harness": null,
   "ui": {
     "packageVersion": "1.1.0",
-    "sha256": "177b7e385014a8720c004cd2d7141468b214eb72946a8289577557954564389c",
+    "sha256": "3d76a62f1a6417d30bf647d2d2688bb6b5f3a694ea343e2db05c0a514ef1cc79",
     "entry": "ui/index.html",
     "assets": [
       {
         "path": "ui/index.html",
         "mediaType": "text/html;charset=utf-8",
-        "sha256": "177b7e385014a8720c004cd2d7141468b214eb72946a8289577557954564389c",
-        "byteLength": 6252
+        "sha256": "3d76a62f1a6417d30bf647d2d2688bb6b5f3a694ea343e2db05c0a514ef1cc79",
+        "byteLength": 8261
       }
     ]
   },

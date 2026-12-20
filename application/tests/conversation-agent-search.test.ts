@@ -118,7 +118,11 @@ for (const backend of ["sqlite", "postgres"] as const) {
               before,
             },
             sourceAuthor: localAccess,
-            grant: { personalDefault: false, projectIds: [host.projectId] },
+            grant: {
+              personalDefault: false,
+              projectIds: [host.projectId],
+              contextMode: "shared",
+            },
           },
         ]);
         for (const injection of [
@@ -199,7 +203,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
               conversationId: host.projectId,
             }),
           ),
-          { personalDefault: false, projectIds: [host.projectId] },
+          { personalDefault: false, projectIds: [host.projectId], contextMode: "shared" },
           "Human 仍可读取，不能以 Human 凭证绕过已撤销的 Agent 成员资格",
         );
         assert.equal(observed.length, 1);

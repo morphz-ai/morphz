@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { createServer } from "node:http";
+import { fileURLToPath } from "node:url";
 import { buildSync } from "esbuild";
 import {
   chromium,
@@ -22,7 +23,7 @@ const productionHostCode = buildSync({
   stdin: {
     contents:
       'export { createCognitiveDocumentPort } from "./apps/web/src/host/cognitive-document-port.ts";',
-    resolveDir: new URL("../../", import.meta.url).pathname,
+    resolveDir: fileURLToPath(new URL("../../", import.meta.url)),
     loader: "ts",
   },
   bundle: true,

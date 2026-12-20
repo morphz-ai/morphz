@@ -282,7 +282,7 @@ test(
       await page.getByLabel("本次输入模型").selectOption("deepseek-flash");
       await expect(summary).toHaveText("deepseek-flash");
       await expect(page.locator(".composer-settings-effort")).toHaveText(
-        "默认",
+        "中",
       );
 
       // Reset explicit selection and test Scenario 3: Disconnected runtime
@@ -343,7 +343,7 @@ test(
       await expect(summary).toHaveText("deepseek-flash");
       await expect(summary).not.toHaveAttribute("data-unconfigured", "true");
       await expect(page.locator(".composer-settings-effort")).toHaveText(
-        "默认",
+        "中",
       );
 
       assert.deepEqual(pageErrors, []);

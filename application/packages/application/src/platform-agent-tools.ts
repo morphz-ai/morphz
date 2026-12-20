@@ -3498,10 +3498,13 @@ export class PlatformAgentTools {
           : {}),
       });
       const page = rows.slice(0, limit);
+      const items = page.map(
+        ({ previewExcerpt: _previewExcerpt, ...item }) => item,
+      );
       return {
         ok: true,
         hasMore: rows.length > limit,
-        items: page,
+        items,
         nextCursor:
           rows.length > limit && page.length
             ? { updatedAt: page.at(-1)!.updatedAt, id: page.at(-1)!.id }

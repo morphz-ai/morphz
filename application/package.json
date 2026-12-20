@@ -113,6 +113,7 @@
     "test:browser-task-model": "node --import tsx scripts/browser-task-model.mjs",
     "build:browser-extension": "node scripts/browser-extension-build.mjs",
     "package:browser-extension": "node scripts/package-browser-extension.mjs",
+    "pack:sharing-sdk-app": "node --import tsx apps/cli/src/main.ts app pack apps/sharing-sdk-app --out apps/sharing-sdk-app/dist/io.morphz.sharing.morphzapp.json",
     "test:browser-extension-archive": "node scripts/browser-extension-archive-smoke.mjs",
     "test:browser-extension-handoff": "node scripts/browser-extension-build.mjs --fixture && node scripts/browser-extension-handoff.mjs && node scripts/browser-extension-restart.mjs && node scripts/browser-workspace-switch.mjs",
     "test:browser-extension": "node scripts/browser-extension-build.mjs --fixture && node --import tsx scripts/browser-extension-smoke.mjs && node scripts/browser-extension-control.mjs",

@@ -57,7 +57,7 @@ function parseArgv(argv: string[]): ParsedArgs {
     } else if (
       i + 1 < argv.length &&
       !argv[i + 1]!.startsWith("--") &&
-      !["json", "help", "wait", "all", "reopen", "unassigned"].includes(key)
+      !["json", "help", "wait", "all", "reopen", "unassigned", "dry-run"].includes(key)
     ) {
       value = argv[++i]!;
     }

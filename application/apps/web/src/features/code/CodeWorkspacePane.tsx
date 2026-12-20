@@ -64,6 +64,20 @@ function HighlightedCodeLine({
   );
 }
 
+export function canLightEditFileSlice(
+  fileData: Pick<
+    WorkspaceFileSlice,
+    "editable" | "hasMoreLines" | "truncated" | "startLine"
+  > | null,
+): boolean {
+  return Boolean(
+    fileData?.editable &&
+      !fileData.hasMoreLines &&
+      !fileData.truncated &&
+      fileData.startLine === 1,
+  );
+}
+
 export function CodeWorkspacePane({
   controller,
   narrow,
@@ -215,8 +229,10 @@ export function CodeWorkspacePane({
     }
   }
 
+  const canLightEdit = canLightEditFileSlice(fileData);
+
   async function saveLightEdit() {
-    if (!fileData?.sha256 || !target || !controller.selectedGrantId) return;
+    if (!canLightEdit || !fileData?.sha256 || !target || !controller.selectedGrantId) return;
     setSaving(true);
     setSaveError("");
     try {
@@ -384,13 +400,13 @@ export function CodeWorkspacePane({
             </>
           ) : (
             <>
-              {fileData?.editable && !editing && (
+              {canLightEdit && !editing && (
                 <Button
                   variant="ghost"
                   size="xs"
                   type="button"
                   onClick={() => {
-                    setDraftContent(fileData.content ?? "");
+                    setDraftContent(fileData?.content ?? "");
                     setEditing(true);
                   }}
                 >

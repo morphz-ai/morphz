@@ -4450,3 +4450,107 @@ async fn cognitive_version_http_routes_paginate_inspect_and_rewind_idempotently(
 
     server.shutdown(Duration::from_secs(1)).await;
 }
+
+#[tokio::test]
+async fn context_working_set_selects_most_recent_active_session_via_bounded_query() {
+    let (_database, state, runtime) = test_state().await;
+    runtime
+        .ensure_agent(NewAgent {
+            id: "agent-ws-bounded".into(),
+            title: "Bounded".into(),
+            root_context_id: "ctx-ws-bounded".into(),
+        })
+        .await
+        .unwrap();
+    runtime
+        .ensure_context(NewCognitiveContext {
+            id: "ctx-ws-bounded".into(),
+            agent_id: "agent-ws-bounded".into(),
+            title: "Bounded".into(),
+        })
+        .await
+        .unwrap();
+    let older = runtime
+        .ensure_session(NewSession {
+            id: "sess-older".into(),
+            agent_id: "agent-ws-bounded".into(),
+            context_id: "ctx-ws-bounded".into(),
+            parent_session_id: None,
+            title: "Older".into(),
+            mount_kind: SessionMountKind::ExistingContext,
+        })
+        .await
+        .unwrap();
+    let newer = runtime
+        .ensure_session(NewSession {
+            id: "sess-newer".into(),
+            agent_id: "agent-ws-bounded".into(),
+            context_id: "ctx-ws-bounded".into(),
+            parent_session_id: None,
+            title: "Newer".into(),
+            mount_kind: SessionMountKind::ExistingContext,
+        })
+        .await
+        .unwrap();
+    let archived = runtime
+        .ensure_session(NewSession {
+            id: "sess-archived".into(),
+            agent_id: "agent-ws-bounded".into(),
+            context_id: "ctx-ws-bounded".into(),
+            parent_session_id: None,
+            title: "Archived".into(),
+            mount_kind: SessionMountKind::ExistingContext,
+        })
+        .await
+        .unwrap();
+    let t0 = chrono::Utc::now();
+    runtime
+        .touch_session(older.id(), t0 - chrono::TimeDelta::seconds(30))
+        .await
+        .unwrap();
+    runtime.touch_session(newer.id(), t0).await.unwrap();
+    runtime
+        .touch_session(archived.id(), t0 + chrono::TimeDelta::seconds(60))
+        .await
+        .unwrap();
+    runtime
+        .update_session(
+            archived.id(),
+            SessionUpdate {
+                status: Some(SessionStatus::Archived),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    // Explicit archived session_id is rejected via point read.
+    let rejected = handle_get_context_working_set(
+        State(Arc::clone(&state)),
+        Path("ctx-ws-bounded".to_string()),
+        HeaderMap::new(),
+        Query(AuthQuery {
+            session_id: Some(archived.id().to_string()),
+            ..Default::default()
+        }),
+    )
+    .await
+    .into_response();
+    assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
+
+    // Omitting session_id selects the most recently active non-archived Session via bounded limit=1 query.
+    let default_resp = handle_get_context_working_set(
+        State(Arc::clone(&state)),
+        Path("ctx-ws-bounded".to_string()),
+        HeaderMap::new(),
+        Query(AuthQuery::default()),
+    )
+    .await
+    .into_response();
+    assert_eq!(default_resp.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(default_resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let parsed: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(parsed["active_session_id"], json!(newer.id()));
+}

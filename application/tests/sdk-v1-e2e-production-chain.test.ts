@@ -23,6 +23,7 @@ import { parseCognitiveAppCatalog } from "../packages/core/src/cognitive-app-api
 import { parseCognitiveAppViewResponse } from "../packages/core/src/cognitive-app-view-api.js";
 import { HttpApplicationClient } from "../packages/core/src/http-application-client.js";
 import { createAppServer } from "../apps/service/src/http.js";
+import { packCognitiveAppDir } from "../apps/cli/src/app-commands.js";
 import { openApplicationDomainsHost } from "../packages/application/src/application-domains-host.js";
 import { WorkspaceStore } from "../packages/application/src/store.js";
 import { createServer } from "node:net";
@@ -56,10 +57,19 @@ test("sharing-sdk-app 保持 100% 第三方纯度（零 Morphz 内部包依赖�
     );
   }
 
-  // Packed bundle exists and is under 1 MB after inlining.
-  const bundle = JSON.parse(
-    readFileSync(join(appDir, "dist/io.morphz.sharing.morphzapp.json"), "utf8"),
-  ) as { format: string; appId: string; version: string; assets: Array<{ path: string; mimeType: string; byteLength: number; sha256: string; contentBase64: string }> };
+  // Pack deterministically via the canonical CLI packer so clean checkouts are self-contained.
+  const packDir = mkdtempSync(join(tmpdir(), "morphz-sharing-pack-"));
+  let bundle: { format: string; appId: string; version: string; assets: Array<{ path: string; mimeType: string; byteLength: number; sha256: string; contentBase64: string }> };
+  try {
+    const outPath = join(packDir, "io.morphz.sharing.morphzapp.json");
+    const packed = packCognitiveAppDir(appDir, { outPath });
+    assert.equal(packed.appId, "io.morphz.sharing");
+    assert.equal(packed.version, "1.0.0");
+    assert.equal(packed.assetCount, 3);
+    bundle = JSON.parse(readFileSync(outPath, "utf8"));
+  } finally {
+    rmSync(packDir, { recursive: true, force: true });
+  }
   assert.equal(bundle.format, "morphz-cognitive-app-package/v1");
   assert.equal(bundle.appId, "io.morphz.sharing");
   assert.equal(bundle.assets.length, 3);
@@ -322,12 +332,11 @@ test("ensureSandboxCognitiveConnection 建立本地受控绑定并打通安装�
     };
     const opts = { identityGeneration: boot.csrfToken };
 
-    const bundle = JSON.parse(
-      readFileSync(
-        join(process.cwd(), "apps/sharing-sdk-app/dist/io.morphz.sharing.morphzapp.json"),
-        "utf8",
-      ),
-    );
+    const bundlePath = join(dir, "io.morphz.sharing.morphzapp.json");
+    packCognitiveAppDir(join(process.cwd(), "apps/sharing-sdk-app"), {
+      outPath: bundlePath,
+    });
+    const bundle = JSON.parse(readFileSync(bundlePath, "utf8"));
     const installed = (await client.call(
       "cognitive-app-sdk.package.install",
       bundle,

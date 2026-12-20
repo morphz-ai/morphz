@@ -253,8 +253,8 @@ Morphz 的认知应用不是运行在通用桌面里的任意第三方插件，�
 
 除上文新规划能力外，结合代码实查，以下既有缺陷与紧约束应在实施前／第一阶段优先解决：
 
-1. **已发现现网接线 Bug（须优先修复）**：
-   - `browser-wire.ts`、`browser.ts`、`cognitive-browser-router.ts` 与 `App.tsx` 均已实现第 9 个客户端方法 `bindProject`，但 [`apps/web/src/host/cognitive-document-consumer.ts`](../apps/web/src/host/cognitive-document-consumer.ts#L134-L144) 在实例化 `createCognitiveBrowserRouter` 时**漏传了 `bindProject` 处理端口**，导致沙箱内调用 `app.bindProject()` 目前稳定失败并返回 `unavailable`。
+1. **现网接线缺陷（已完成透传修复）**：
+   - `browser-wire.ts`、`browser.ts`、`cognitive-browser-router.ts` 与 `App.tsx` 均已实现第 9 个客户端方法 `bindProject`；[`apps/web/src/host/cognitive-document-consumer.ts`](../apps/web/src/host/cognitive-document-consumer.ts#L145-L150) 构造 `createCognitiveBrowserRouter` 时漏传 `bindProject` 的历史缺口已补齐透传。
 2. **突破 1 MB 单文件 HTML 与 UI/Domain 强绑定限制**：
    - 目前作者 HTML 内联所有前端代码、框架与样式上限仅 `1,000,000` 字节，且 `ui.packageVersion` 必须与业务 `definition.version` 一致。v1 改为支持受限哈希校验的多静态资源 Asset 包（从私有静态协议加载，仍保持 `connect-src 'none'`），并允许仅纯视觉／交互修复的 UI 补丁在不改变领域 Schema 时免去用户重签业务授权。
 3. **放宽过度狭窄的 JSON Schema 与导航状态约束**：

@@ -121,7 +121,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
           action: "applications",
           applications: { action: "list" },
         });
-        assert.equal(headerList.total, 10);
+        assert.equal(headerList.total, 11);
         for (const builtin of [
           monitorApplication,
           cognitionApplication,

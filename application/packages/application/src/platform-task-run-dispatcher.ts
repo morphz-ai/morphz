@@ -434,9 +434,15 @@ export class PlatformTaskRunDispatcher {
           run.runtime,
           access,
         );
-        if (!destination) continue;
+        if (!destination) {
+          this.forgetRetry(key);
+          continue;
+        }
         const event = await this.source.prepare(run, destination, access);
-        if (!event) continue;
+        if (!event) {
+          this.forgetRetry(key);
+          continue;
+        }
         await this.source.check(run, access);
         const earlier = await this.source.reconcileTaskSourceEvent(
           event,
@@ -450,6 +456,7 @@ export class PlatformTaskRunDispatcher {
             this.tenantId,
             event,
           );
+          this.forgetRetry(key);
           continue;
         }
         let receipt = earlier;

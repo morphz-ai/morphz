@@ -3,6 +3,7 @@ use strict;
 use warnings;
 use utf8;
 use FindBin qw($Bin);
+use File::Glob ':bsd_glob';
 use File::Spec;
 
 binmode STDERR, ':encoding(UTF-8)';
@@ -10,13 +11,13 @@ binmode STDOUT, ':encoding(UTF-8)';
 
 my $repo_root = File::Spec->rel2abs(File::Spec->catdir($Bin, '..'));
 my @relative_paths = (
-    glob(File::Spec->catfile($repo_root, 'yao', 'src', '*.rs')),
-    glob(File::Spec->catfile($repo_root, 'morphz', 'src', 'web', '*.rs')),
-    glob(File::Spec->catfile($repo_root, 'morphz', 'src', 'orchestrator', 'context', '*.rs')),
-    glob(File::Spec->catfile($repo_root, 'morphz', 'src', 'orchestrator', 'orchestrator', '*.rs')),
-    glob(File::Spec->catfile($repo_root, 'morphz', 'src', 'execution_target', '*.rs')),
-    glob(File::Spec->catfile($repo_root, 'morphz', 'src', 'memory', 'contract', '*.rs')),
-    glob(File::Spec->catfile($repo_root, 'morphz', 'src', 'tool', '*.rs')),
+    bsd_glob(File::Spec->catfile($repo_root, 'yao', 'src', '*.rs')),
+    bsd_glob(File::Spec->catfile($repo_root, 'morphz', 'src', 'web', '*.rs')),
+    bsd_glob(File::Spec->catfile($repo_root, 'morphz', 'src', 'orchestrator', 'context', '*.rs')),
+    bsd_glob(File::Spec->catfile($repo_root, 'morphz', 'src', 'orchestrator', 'orchestrator', '*.rs')),
+    bsd_glob(File::Spec->catfile($repo_root, 'morphz', 'src', 'execution_target', '*.rs')),
+    bsd_glob(File::Spec->catfile($repo_root, 'morphz', 'src', 'memory', 'contract', '*.rs')),
+    bsd_glob(File::Spec->catfile($repo_root, 'morphz', 'src', 'tool', '*.rs')),
     map { File::Spec->catfile($repo_root, 'morphz', 'src', $_) } (
         'approval.rs',
         'approval_authority.rs',

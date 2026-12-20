@@ -585,6 +585,29 @@ pub(super) async fn handle_update_session(
     if title.as_deref() == Some("") {
         return error_response(StatusCode::BAD_REQUEST, "title must not be empty");
     }
+    let status = request.status;
+    let operator_authorized = is_operator_authorized(&state, &headers);
+    let operator_policy_only = operator_authorized
+        && title.is_none()
+        && status.is_none()
+        && (request.model_alias.is_some() || request.reasoning_effort.is_some());
+    let (principal, authorized_session) = if operator_policy_only {
+        (None, None)
+    } else {
+        let principal = match request_principal(&state, &headers, None) {
+            Ok(principal) => principal,
+            Err(error) => return sdk_error_response(error),
+        };
+        let session = match state
+            .sdk
+            .authorize_session(&principal.principal_id, &session_id)
+            .await
+        {
+            Ok(session) => session,
+            Err(error) => return sdk_error_response(error),
+        };
+        (Some(principal), Some(session))
+    };
     let model_alias = match request.model_alias {
         None => None,
         Some(model) if model.trim().is_empty() => Some(None),
@@ -630,17 +653,20 @@ pub(super) async fn handle_update_session(
         }
     };
     if model_alias.is_some() || reasoning_effort.is_some() {
-        let existing = match state.runtime.get_session(&session_id).await {
-            Ok(Some(session)) => session,
-            Ok(None) => {
-                return error_response(
-                    StatusCode::NOT_FOUND,
-                    format!("Session '{session_id}' does not exist"),
-                )
-            }
-            Err(error) => {
-                return error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
-            }
+        let existing = match authorized_session {
+            Some(session) => session,
+            None => match state.runtime.get_session(&session_id).await {
+                Ok(Some(session)) => session,
+                Ok(None) => {
+                    return error_response(
+                        StatusCode::NOT_FOUND,
+                        format!("Session '{session_id}' does not exist"),
+                    )
+                }
+                Err(error) => {
+                    return error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
+                }
+            },
         };
         let effective_model = match &model_alias {
             Some(Some(model)) => model.clone(),
@@ -684,13 +710,7 @@ pub(super) async fn handle_update_session(
             }
         }
     }
-    let status = request.status;
-    let operator_authorized = is_operator_authorized(&state, &headers);
-    if operator_authorized
-        && title.is_none()
-        && status.is_none()
-        && (model_alias.is_some() || reasoning_effort.is_some())
-    {
+    if operator_policy_only {
         return match state
             .sdk
             .set_session_evaluation_policy_as_operator(&session_id, model_alias, reasoning_effort)
@@ -700,10 +720,7 @@ pub(super) async fn handle_update_session(
             Err(error) => sdk_error_response(error),
         };
     }
-    let principal = match request_principal(&state, &headers, None) {
-        Ok(principal) => principal,
-        Err(error) => return sdk_error_response(error),
-    };
+    let principal = principal.expect("non-operator session update resolved principal");
     match state
         .sdk
         .update_session(

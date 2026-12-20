@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { fileURLToPath } from "node:url";
 import { buildSync } from "esbuild";
 import {
   cognitiveDocumentBootstrapProtocol,
@@ -12,7 +13,7 @@ const hostPortCode = buildSync({
   stdin: {
     contents:
       'export { createCognitiveDocumentPort } from "./apps/web/src/host/cognitive-document-port.ts";',
-    resolveDir: new URL("../../", import.meta.url).pathname,
+    resolveDir: fileURLToPath(new URL("../../", import.meta.url)),
     loader: "ts",
   },
   bundle: true,

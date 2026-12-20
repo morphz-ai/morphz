@@ -1,7 +1,15 @@
 import { packCognitiveAuthor } from "./fixtures/cognitive-app-packed-author.js";
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync, mkdtempSync, rmSync } from "node:fs";
+import {
+  copyFileSync,
+  mkdirSync,
+  readFileSync,
+  symlinkSync,
+  writeFileSync,
+  mkdtempSync,
+  rmSync,
+} from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -55,6 +63,7 @@ import {
 import { parseBrowserCommandFacts } from "../packages/cognitive-app-sdk/src/browser-wire.js";
 import type { CognitiveAppCommandSnapshot } from "../packages/platform/src/cognitive-app-commands.js";
 import {
+  parseAnyCognitiveAppDefinition,
   parseCognitiveAppDefinition,
   domainProtocol,
   parseWireJson,
@@ -1028,6 +1037,7 @@ test("the shared cognitive service exposes one finite facade, not a transport or
       "list",
       "readObject",
       "recover",
+      "uninstall",
     ].sort(),
   );
 });
@@ -1464,7 +1474,12 @@ type Ready = {
   dataAuthorityId: string;
   definition: { appId: string; version: string; definitionHash: string };
 };
-async function startAuthor(authorRoot: string, db: string, config: string) {
+async function startAuthor(
+  authorRoot: string,
+  db: string,
+  config: string,
+  expectedDefinitionHash = definitionHash,
+) {
   const child = spawn(
     process.execPath,
     [
@@ -1513,7 +1528,7 @@ async function startAuthor(authorRoot: string, db: string, config: string) {
           assert.deepEqual(value.definition, {
             appId: definition.id,
             version: definition.version,
-            definitionHash,
+            definitionHash: expectedDefinitionHash,
           });
           cleanup();
           resolve(value as Ready);
@@ -1576,11 +1591,55 @@ type ActualFixture = {
 async function actualFixture(
   backend: "sqlite" | "postgres",
   run: (f: ActualFixture) => Promise<void>,
-  options: { tenantId?: string; humanAuthority?: HumanPlatformAuthority } = {},
+  options: {
+    tenantId?: string;
+    humanAuthority?: HumanPlatformAuthority;
+    allowAutonomousWrite?: boolean;
+  } = {},
 ) {
   const tenantId = options.tenantId ?? "tenant-a";
-  const authorRoot = await preparePackedAuthor();
+  const baseAuthorRoot = await preparePackedAuthor();
   const directory = mkdtempSync(join(tmpdir(), "morphz-gateway-integration-"));
+  const fixtureDefinition = options.allowAutonomousWrite
+    ? parseAnyCognitiveAppDefinition({
+        ...definition,
+        format: "morphz-cognitive-app/v1.1",
+        trustTier: "connected",
+        capabilities: [],
+        operations: definition.operations.map((op) =>
+          op.id === "notes.create"
+            ? { ...op, authority: "autonomous-allowed" }
+            : op,
+        ),
+      })
+    : definition;
+  const fixtureDefinitionHash = createHash("sha256")
+    .update(canonicalJsonBytes(fixtureDefinition))
+    .digest("hex");
+  let authorRoot = baseAuthorRoot;
+  if (options.allowAutonomousWrite) {
+    authorRoot = join(directory, "autonomous-author");
+    mkdirSync(authorRoot, { recursive: true });
+    writeFileSync(
+      join(authorRoot, "service.mjs"),
+      readFileSync(join(baseAuthorRoot, "service.mjs"), "utf8").replaceAll(
+        "parseCognitiveAppDefinition",
+        "parseAnyCognitiveAppDefinition",
+      ),
+    );
+    copyFileSync(
+      join(baseAuthorRoot, "package.json"),
+      join(authorRoot, "package.json"),
+    );
+    symlinkSync(
+      join(baseAuthorRoot, "node_modules"),
+      join(authorRoot, "node_modules"),
+    );
+    writeFileSync(
+      join(authorRoot, "definition.json"),
+      JSON.stringify(fixtureDefinition, null, 2),
+    );
+  }
   const authorDb = join(directory, "author.sqlite"),
     config = join(directory, "bootstrap.json");
   writeFileSync(
@@ -1687,7 +1746,7 @@ async function actualFixture(
     droppedReceipts: [],
   };
   try {
-    author = await startAuthor(authorRoot, authorDb, config);
+    author = await startAuthor(authorRoot, authorDb, config, fixtureDefinitionHash);
     // Test-only external proxy: it forwards real requests to the independent
     // process. Loss happens only AFTER its actual commit and complete response;
     // corrupted-response cases remain explicitly adversarial network witnesses.
@@ -1897,9 +1956,9 @@ async function actualFixture(
     }
     const version = await store.installCognitiveApp(
       { credential: "alice" },
-      { definition, now: at },
+      { definition: fixtureDefinition, now: at },
     );
-    assert.equal(version.definitionHash, definitionHash);
+    assert.equal(version.definitionHash, fixtureDefinitionHash);
     await store.changeCognitiveAppGrant(
       { credential: "alice" },
       {
@@ -1973,7 +2032,7 @@ async function actualFixture(
       async restartAuthor() {
         const before = author!.ready;
         await stopAuthor(author!.child);
-        author = await startAuthor(authorRoot, authorDb, config);
+        author = await startAuthor(authorRoot, authorDb, config, fixtureDefinitionHash);
         assert.deepEqual({ ...author.ready, port: before.port }, before);
       },
       authorRows(sql) {
@@ -2098,79 +2157,83 @@ for (const backend of ["sqlite", "postgres"] as const) {
       for (const phase of ["invoke", "recover"] as const)
         for (const role of ["human", "agent"] as const)
           await t.test(`${phase}/${role}`, async () =>
-            actualFixture(backend, async (f) => {
-              const runtimeTaskRun =
-                role === "agent" ? await taskActor(f) : null;
-              const credential = role === "agent" ? "task-run" : "alice",
-                before = clone(f.identities.get(credential)!);
-              const commandId = `drift_${phase}_${role}`,
-                service = actualService(f),
-                request = f.request(commandId);
-              if (phase === "recover") {
-                f.control.dropNextInvoke = true;
-                const first = await service.invoke({ credential }, request);
-                assert.ok("kind" in first);
-                assert.equal(first.command.state, "unknown");
-              }
-              f.control.afterResponse = async (path, body) => {
-                if (
-                  path !== (phase === "invoke" ? "/invoke" : "/receipts/read")
-                )
-                  return;
-                assert.equal((body as { status: string }).status, "committed");
-                f.identities.set(
-                  credential,
-                  role === "human"
-                    ? { ...before, actantId: "alice-second-human" }
-                    : clone(f.identities.get("alice")!),
+            actualFixture(
+              backend,
+              async (f) => {
+                const runtimeTaskRun =
+                  role === "agent" ? await taskActor(f) : null;
+                const credential = role === "agent" ? "task-run" : "alice",
+                  before = clone(f.identities.get(credential)!);
+                const commandId = `drift_${phase}_${role}`,
+                  service = actualService(f),
+                  request = f.request(commandId);
+                if (phase === "recover") {
+                  f.control.dropNextInvoke = true;
+                  const first = await service.invoke({ credential }, request);
+                  assert.ok("kind" in first);
+                  assert.equal(first.command.state, "unknown");
+                }
+                f.control.afterResponse = async (path, body) => {
+                  if (
+                    path !== (phase === "invoke" ? "/invoke" : "/receipts/read")
+                  )
+                    return;
+                  assert.equal((body as { status: string }).status, "committed");
+                  f.identities.set(
+                    credential,
+                    role === "human"
+                      ? { ...before, actantId: "alice-second-human" }
+                      : clone(f.identities.get("alice")!),
+                  );
+                };
+                await assert.rejects(
+                  phase === "invoke"
+                    ? service.invoke({ credential }, request)
+                    : service.recover({ credential }, actualStatus(f, commandId)),
+                  fail("conflict", commandId),
                 );
-              };
-              await assert.rejects(
-                phase === "invoke"
-                  ? service.invoke({ credential }, request)
-                  : service.recover({ credential }, actualStatus(f, commandId)),
-                fail("conflict", commandId),
-              );
-              const [row] = await f.q.all<Record<string, unknown>>(
-                "SELECT state,actor_kind,actor_actant_id,source_kind FROM cognitive_app_commands WHERE command_id=?",
-                [commandId],
-              );
-              assert.equal(row!.state, "committed");
-              assert.equal(row!.actor_kind, role);
-              assert.equal(row!.actor_actant_id, before.actantId);
-              assert.equal(
-                row!.source_kind,
-                role === "agent" ? "task-run" : "human",
-              );
-              assert.equal(
-                f.control.paths.filter((path) => path === "/invoke").length,
-                1,
-              );
-              assert.equal(f.authorRows("SELECT * FROM notes").length, 1);
-              f.identities.set(credential, before);
-              if (role === "agent") {
-                const facts = await service.commandStatus(
-                  { credential: "alice" },
-                  actualStatus(f, commandId),
+                const [row] = await f.q.all<Record<string, unknown>>(
+                  "SELECT state,actor_kind,actor_actant_id,source_kind FROM cognitive_app_commands WHERE command_id=?",
+                  [commandId],
+                );
+                assert.equal(row!.state, "committed");
+                assert.equal(row!.actor_kind, role);
+                assert.equal(row!.actor_actant_id, before.actantId);
+                assert.equal(
+                  row!.source_kind,
+                  role === "agent" ? "task-run" : "human",
                 );
                 assert.equal(
-                  facts.state,
-                  "committed",
-                  "Human can inspect own old Agent facts without masquerading as their actor.",
+                  f.control.paths.filter((path) => path === "/invoke").length,
+                  1,
                 );
-                const snapshot = await f.store.inspectCognitiveAppCommand(
-                  { credential },
-                  { projectId: "project-a", commandId },
-                );
-                assert.deepEqual(snapshot.actor.source, {
-                  kind: "task-run",
-                  ...runtimeTaskRun,
-                  sourceInputId: "input-one",
-                  humanActantId: "alice-human",
-                });
-              }
-              await noBusinessSql(f);
-            }),
+                assert.equal(f.authorRows("SELECT * FROM notes").length, 1);
+                f.identities.set(credential, before);
+                if (role === "agent") {
+                  const facts = await service.commandStatus(
+                    { credential: "alice" },
+                    actualStatus(f, commandId),
+                  );
+                  assert.equal(
+                    facts.state,
+                    "committed",
+                    "Human can inspect own old Agent facts without masquerading as their actor.",
+                  );
+                  const snapshot = await f.store.inspectCognitiveAppCommand(
+                    { credential },
+                    { projectId: "project-a", commandId },
+                  );
+                  assert.deepEqual(snapshot.actor.source, {
+                    kind: "task-run",
+                    ...runtimeTaskRun,
+                    sourceInputId: "input-one",
+                    humanActantId: "alice-human",
+                  });
+                }
+                await noBusinessSql(f);
+              },
+              { allowAutonomousWrite: role === "agent" },
+            ),
           );
     },
   );
@@ -2618,81 +2681,103 @@ for (const backend of ["sqlite", "postgres"] as const) {
     `ACTUAL packed independent author + ${backend}: real persisted task-run source is not reclassified as Human/input and safe status remains bounded`,
     { timeout: 120000 },
     async () =>
-      actualFixture(backend, async (f) => {
-        await f.store.createTask(
-          { credential: "alice" },
-          {
-            commandId: "create_task",
-            taskId: "task",
-            projectId: "project-a",
-            title: "Scheduled notes",
-            assigneeId: "agent-one",
-            now: at,
-          },
-        );
-        const admitted = await f.store.requestTaskRun(
-          { credential: "agent" },
-          {
-            commandId: "run_task",
-            taskId: "task",
-            expectedRevision: 1,
-            sessionId: "session-one",
-            intent: "Create note",
-            notBefore: at,
-            now: at,
-          },
-        );
-        const runtimeTaskRun = {
-          sessionId: admitted.sessionId,
-          scheduleId: admitted.request.id,
-          eventId: admitted.eventId,
-        };
-        f.identities.set("task-run", {
-          tenantId: "tenant-a",
-          principalId: "alice",
-          actantId: "agent-one",
-          kind: "agent",
-          runtimeInputId: "input-one",
-          initiatingHumanActantId: "alice-human",
-          scopeProjectId: "project-a",
-          runtimeTaskRun,
-        });
-        const service = actualService(f);
-        const description = await service.describe(
-          { credential: "task-run" },
-          {
-            projectId: "project-a",
-            appId: definition.id,
-            version: definition.version,
-          },
-        );
-        assert.equal(description.definitionHash, definitionHash);
-        const result = await service.invoke(
-          { credential: "task-run" },
-          f.request("task_command"),
-        );
-        assert.ok("kind" in result);
-        assert.equal(result.command.state, "committed");
-        const persisted = await f.store.inspectCognitiveAppCommand(
-          { credential: "task-run" },
-          { projectId: "project-a", commandId: "task_command" },
-        );
-        assert.deepEqual(persisted.actor.source, {
-          kind: "task-run",
-          ...runtimeTaskRun,
-          sourceInputId: "input-one",
-          humanActantId: "alice-human",
-        });
-        await assert.rejects(
-          service.commandStatus(
+      actualFixture(
+        backend,
+        async (f) => {
+          await f.store.createTask(
+            { credential: "alice" },
+            {
+              commandId: "create_task",
+              taskId: "task",
+              projectId: "project-a",
+              title: "Scheduled notes",
+              assigneeId: "agent-one",
+              now: at,
+            },
+          );
+          const admitted = await f.store.requestTaskRun(
             { credential: "agent" },
-            actualStatus(f, "task_command"),
-          ),
-          fail("forbidden", "task_command"),
-        );
-        assert.equal(Reflect.has(result.command, "source"), false);
-        await noBusinessSql(f);
-      }),
+            {
+              commandId: "run_task",
+              taskId: "task",
+              expectedRevision: 1,
+              sessionId: "session-one",
+              intent: "Create note",
+              notBefore: at,
+              now: at,
+            },
+          );
+          const runtimeTaskRun = {
+            sessionId: admitted.sessionId,
+            scheduleId: admitted.request.id,
+            eventId: admitted.eventId,
+          };
+          f.identities.set("task-run", {
+            tenantId: "tenant-a",
+            principalId: "alice",
+            actantId: "agent-one",
+            kind: "agent",
+            runtimeInputId: "input-one",
+            initiatingHumanActantId: "alice-human",
+            scopeProjectId: "project-a",
+            runtimeTaskRun,
+          });
+          const service = actualService(f);
+          const description = await service.describe(
+            { credential: "task-run" },
+            {
+              projectId: "project-a",
+              appId: definition.id,
+              version: definition.version,
+            },
+          );
+          assert.equal(description.definition.id, definition.id);
+          // Undeclared write (notes.revise) remains denied under task-run.
+          await assert.rejects(
+            service.invoke(
+              { credential: "task-run" },
+              {
+                ...f.request("task_revise_denied"),
+                operationId: "notes.revise",
+                resources: [{ objectId: "note-1", versionRef: "v1" }],
+                parameters: {
+                  objectId: "note-1",
+                  baselineVersionRef: "v1",
+                  title: "Denied",
+                  markdown: "Denied",
+                },
+              },
+            ),
+            fail("forbidden", "task_revise_denied"),
+          );
+          const result = await service.invoke(
+            { credential: "task-run" },
+            f.request("task_command"),
+          );
+          assert.ok("kind" in result);
+          assert.equal(result.command.state, "committed");
+          const persisted = await f.store.inspectCognitiveAppCommand(
+            { credential: "task-run" },
+            { projectId: "project-a", commandId: "task_command" },
+          );
+          assert.deepEqual(persisted.actor.source, {
+            kind: "task-run",
+            ...runtimeTaskRun,
+            sourceInputId: "input-one",
+            humanActantId: "alice-human",
+          });
+          await assert.rejects(
+            service.commandStatus(
+              { credential: "agent" },
+              actualStatus(f, "task_command"),
+            ),
+            fail("forbidden", "task_command"),
+          );
+          assert.equal(Reflect.has(result.command, "source"), false);
+          await noBusinessSql(f);
+        },
+        { allowAutonomousWrite: true },
+      ),
   );
   test(
     `ACTUAL packed independent author + ${backend}: exact UI installation uses real Managed Store bytes with full million-byte escaped capacity and no implicit grant/view`,

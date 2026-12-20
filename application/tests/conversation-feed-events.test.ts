@@ -603,3 +603,59 @@ test("原生消息阶段更正使用同一 IO 完整前缀，提交后晚到快�
     await f.close();
   }
 });
+
+test("ConversationFeed evicts aborted and durably-completed IO drafts so streams survive past 64 outputs", async () => {
+  const f = await fixture();
+  try {
+    for (let i = 1; i <= 70; i++) {
+      const rootId = `root_${i}`;
+      const outputId = `io_text_turn_${i}`;
+      const base = {
+        output_id: outputId,
+        session_id: "owned",
+        root_turn_id: rootId,
+        thread_id: "thread",
+        activation_id: `act_${i}`,
+        model_attempt_id: `att_${i}`,
+        model_output_visibility: "public",
+        timestamp: "2026-10-20T00:00:00Z",
+      };
+      f.ioSend({
+        ...base,
+        type: "output.started",
+        delta_seq: 0,
+        text: "",
+      });
+      f.ioSend({
+        ...base,
+        type: "output.delta",
+        delta_seq: 1,
+        text: `turn-${i}`,
+      });
+      if (i % 2 === 0) {
+        f.ioSend({
+          ...base,
+          type: "output.aborted",
+          delta_seq: 2,
+          text: "",
+        });
+      } else {
+        f.durable.push({
+          ...reply(`reply_${i}`, i),
+          payload: {
+            session_id: "owned",
+            root_turn_id: rootId,
+            activation_id: `act_${i}`,
+            model_attempt_id: `att_${i}`,
+            text: `turn-${i}`,
+          },
+        });
+        await f.feed.sync();
+      }
+    }
+    await wait(() => f.snapshot().messages.some((m) => m.text === "turn-70"));
+    assert.equal(f.snapshot().connected, true);
+  } finally {
+    await f.close();
+  }
+});

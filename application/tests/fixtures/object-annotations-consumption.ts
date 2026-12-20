@@ -16,6 +16,7 @@ import {
   isCallExpression,
   isExportDeclaration,
   isExportSpecifier,
+  isExpressionStatement,
   isFunctionDeclaration,
   isIdentifier,
   isImportDeclaration,
@@ -24,6 +25,7 @@ import {
   isJsxElement,
   isJsxExpression,
   isJsxSelfClosingElement,
+  isJsxText,
   isNamedImports,
   isObjectBindingPattern,
   isObjectLiteralExpression,
@@ -33,11 +35,13 @@ import {
   isPropertyAssignment,
   isShorthandPropertyAssignment,
   isStringLiteral,
+  isTemplateExpression,
   isVariableDeclaration,
   isVariableStatement,
   type Identifier,
   type Node,
 } from "typescript/unstable/ast";
+import { zhMessages } from "../../apps/web/src/i18n/messages/index.js";
 
 // Complete actual Git9c6 recipes, independently captured before this migration.
 // Ordinary CI needs no Git. Source inverse is not React scheduling, real Client
@@ -1056,7 +1060,72 @@ const annotationOrigins: Record<string, string> = {
   actorName: "./client.js",
   subjectCollaborationVisible: "./host/use-subject-inspector.js",
   useInspectorLayout: "./InspectorPanel.js",
+  t: "../../i18n/index.js",
+  useLocale: "../../i18n/index.js",
 };
+type TemplatePart = { text: string } | { expr: Node };
+function resolveI18nParts(
+  parsed: Parsed,
+  names: Map<number, string>,
+  node: Node,
+): TemplatePart[] | null {
+  if (!isCallExpression(node) || !isIdentifier(node.expression)) return null;
+  const symbol = parsed.symbols.get(annotationLocal(parsed, node.expression));
+  if (symbol === undefined || names.get(symbol) !== "t") return null;
+  if (
+    node.arguments.length < 1 ||
+    node.arguments.length > 2 ||
+    !isStringLiteral(node.arguments[0]!)
+  )
+    return null;
+  const key = node.arguments[0]!.text as keyof typeof zhMessages;
+  const template = zhMessages[key];
+  assert.equal(typeof template, "string", "real-i18n-key:" + String(key));
+  const params = new Map<string, Node>();
+  if (node.arguments.length === 2) {
+    const arg = node.arguments[1]!;
+    if (!isObjectLiteralExpression(arg)) return null;
+    for (const prop of arg.properties) {
+      if (isPropertyAssignment(prop) && isIdentifier(prop.name)) {
+        params.set(prop.name.text, prop.initializer);
+      } else if (isShorthandPropertyAssignment(prop) && isIdentifier(prop.name)) {
+        params.set(prop.name.text, prop.name);
+      } else {
+        return null;
+      }
+    }
+  }
+  const parts: TemplatePart[] = [];
+  const used = new Set<string>();
+  const re = /\{([a-zA-Z0-9_]+)\}/g;
+  let last = 0;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(template)) !== null) {
+    if (match.index > last)
+      parts.push({ text: template.slice(last, match.index) });
+    const name = match[1]!;
+    const expr = params.get(name);
+    if (!expr) return null;
+    used.add(name);
+    parts.push({ expr });
+    last = match.index + match[0].length;
+  }
+  if (used.size !== params.size) return null;
+  if (last < template.length) parts.push({ text: template.slice(last) });
+  return parts;
+}
+function normalizeJsxText(raw: string): string {
+  const lines = raw.split(/\r\n|\n|\r/);
+  if (lines.length === 1) return raw;
+  const cleaned: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    let line = lines[i]!;
+    if (i > 0) line = line.replace(/^[ \t]+/, "");
+    if (i < lines.length - 1) line = line.replace(/[ \t]+$/, "");
+    if (line.length > 0) cleaned.push(line);
+  }
+  return cleaned.join(" ");
+}
 function annotationNames(parsed: Parsed) {
   const names = new Map<number, string>();
   for (const declaration of parsed.source.statements.filter(
@@ -1093,7 +1162,104 @@ function annotationNames(parsed: Parsed) {
 }
 function annotationShape(parsed: Parsed, node: Node): unknown {
   const names = annotationNames(parsed);
+  function isUseLocaleStatement(stmt: Node): boolean {
+    if (
+      !isExpressionStatement(stmt) ||
+      !isCallExpression(stmt.expression) ||
+      stmt.expression.arguments.length !== 0 ||
+      !isIdentifier(stmt.expression.expression)
+    )
+      return false;
+    const sym = parsed.symbols.get(
+      annotationLocal(parsed, stmt.expression.expression),
+    );
+    return sym !== undefined && names.get(sym) === "useLocale";
+  }
+  function templatePartsShape(parts: TemplatePart[]): unknown {
+    return [
+      "template",
+      parts.map((part) => ("text" in part ? ["text", part.text] : tree(part.expr))),
+    ];
+  }
   function tree(value: Node): unknown {
+    const i18nParts = resolveI18nParts(parsed, names, value);
+    if (i18nParts) {
+      if (i18nParts.length === 1 && "text" in i18nParts[0]!) {
+        return [SyntaxKind.StringLiteral, 0, JSON.stringify(i18nParts[0]!.text)];
+      }
+      return templatePartsShape(i18nParts);
+    }
+    if (isTemplateExpression(value)) {
+      const parts: TemplatePart[] = [];
+      if (value.head.text.length > 0) parts.push({ text: value.head.text });
+      for (const span of value.templateSpans) {
+        parts.push({ expr: span.expression });
+        if (span.literal.text.length > 0)
+          parts.push({ text: span.literal.text });
+      }
+      return templatePartsShape(parts);
+    }
+    if (isJsxAttribute(value) && value.initializer && isJsxExpression(value.initializer) && value.initializer.expression) {
+      const attrParts = resolveI18nParts(parsed, names, value.initializer.expression);
+      if (attrParts && attrParts.length === 1 && "text" in attrParts[0]!) {
+        return [
+          value.kind,
+          0,
+          [tree(value.name), [SyntaxKind.StringLiteral, 0, JSON.stringify(attrParts[0]!.text)]],
+        ];
+      }
+    }
+    if (isJsxElement(value)) {
+      const normalizedChildren: unknown[] = [];
+      const pushText = (text: string) => {
+        if (!text) return;
+        const prev = normalizedChildren.at(-1);
+        if (Array.isArray(prev) && prev[0] === "jsx-text") {
+          prev[1] = String(prev[1]) + text;
+        } else {
+          normalizedChildren.push(["jsx-text", text]);
+        }
+      };
+      for (const child of value.children) {
+        if (isJsxText(child)) {
+          const text = normalizeJsxText(child.text);
+          if (text) pushText(text);
+          continue;
+        }
+        if (isJsxExpression(child) && child.expression) {
+          const parts = resolveI18nParts(parsed, names, child.expression);
+          if (parts) {
+            for (const part of parts) {
+              if ("text" in part) pushText(part.text);
+              else normalizedChildren.push(["jsx-expr", tree(part.expr)]);
+            }
+            continue;
+          }
+          normalizedChildren.push(["jsx-expr", tree(child.expression)]);
+          continue;
+        }
+        normalizedChildren.push(tree(child));
+      }
+      return [
+        value.kind,
+        0,
+        [tree(value.openingElement), normalizedChildren, tree(value.closingElement)],
+      ];
+    }
+    if (isFunctionDeclaration(value) && value.name?.text === "ObjectAnnotationsPanel" && value.body) {
+      const stmts = value.body.statements.filter((stmt, idx) =>
+        !(idx === 0 && isUseLocaleStatement(stmt)),
+      );
+      const children: unknown[] = [];
+      value.forEachChild((child) => {
+        if (child === value.body) {
+          children.push([child.kind, 0, stmts.map((stmt) => tree(stmt))]);
+        } else {
+          children.push(tree(child));
+        }
+      });
+      return [value.kind, 0, children];
+    }
     if (isIdentifier(value)) {
       const local = annotationLocal(parsed, value);
       const symbol = parsed.symbols.get(local);

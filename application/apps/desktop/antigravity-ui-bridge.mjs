@@ -248,55 +248,45 @@ export function extractDirectReplyText(text) {
   return trimmed;
 }
 
-export function readTranscriptLastReply(conversationId, options = {}) {
+function resolveTranscriptPath(conversationId, options = {}) {
   const cid = trimOrNull(conversationId);
   if (!cid) return null;
   const brainRoot =
     options.brainDir ||
     join(options.homeDir || homedir(), ".gemini", "antigravity", "brain");
-  const transcriptPath = join(cid, ".system_generated", "logs", "transcript.jsonl");
-  const fullPath = join(brainRoot, transcriptPath);
-  if (!existsSync(fullPath)) return null;
+  return join(brainRoot, cid, ".system_generated", "logs", "transcript.jsonl");
+}
+
+function readTranscriptSnapshot(fullPath, afterByteOffset = null) {
+  if (!fullPath || !existsSync(fullPath)) {
+    return { byteLength: 0, lines: [] };
+  }
   let fd;
   try {
     fd = openSync(fullPath, "r");
     const size = fstatSync(fd).size;
-    if (size <= 0) return null;
-    const readBytes = Math.min(size, MAX_TRANSCRIPT_TAIL_BYTES);
+    if (size <= 0) return { byteLength: 0, lines: [] };
+    const floorOffset =
+      typeof afterByteOffset === "number" && afterByteOffset > 0
+        ? Math.min(afterByteOffset, size)
+        : 0;
+    if (typeof afterByteOffset === "number" && size <= floorOffset) {
+      return { byteLength: size, lines: [] };
+    }
+    const available = size - floorOffset;
+    const readBytes = Math.min(available, MAX_TRANSCRIPT_TAIL_BYTES);
     const startOffset = size - readBytes;
     const buf = Buffer.allocUnsafe(readBytes);
-    readSync(fd, buf, 0, readBytes, startOffset);
-    const rawText = buf.toString("utf8");
+    const actual = readSync(fd, buf, 0, readBytes, startOffset);
+    const rawText = buf.subarray(0, actual).toString("utf8");
     const lines = rawText.split(/\r?\n/);
-    if (startOffset > 0 && lines.length > 0) {
+    if (startOffset > floorOffset && lines.length > 0) {
       // Drop potentially truncated partial first line when tailing a large file.
       lines.shift();
     }
-    let fallbackReply = null;
-    for (let i = lines.length - 1; i >= 0; i -= 1) {
-      const line = trimOrNull(lines[i]);
-      if (!line) continue;
-      let parsed;
-      try {
-        parsed = JSON.parse(line);
-      } catch {
-        continue;
-      }
-      if (parsed?.type !== "PLANNER_RESPONSE") continue;
-      const content = trimOrNull(parsed?.content);
-      if (!content) continue;
-      const hasToolCalls =
-        Array.isArray(parsed?.tool_calls) && parsed.tool_calls.length > 0;
-      if (!hasToolCalls) {
-        return content;
-      }
-      if (!fallbackReply) {
-        fallbackReply = content;
-      }
-    }
-    return fallbackReply;
+    return { byteLength: size, lines };
   } catch {
-    return null;
+    return { byteLength: 0, lines: [] };
   } finally {
     if (fd !== undefined) {
       try {
@@ -306,6 +296,80 @@ export function readTranscriptLastReply(conversationId, options = {}) {
       }
     }
   }
+}
+
+function readTranscriptBaseline(conversationId, options = {}) {
+  const fullPath = resolveTranscriptPath(conversationId, options);
+  const snap = readTranscriptSnapshot(fullPath, null);
+  let maxStepIndex = null;
+  for (let i = snap.lines.length - 1; i >= 0; i -= 1) {
+    const line = trimOrNull(snap.lines[i]);
+    if (!line) continue;
+    try {
+      const parsed = JSON.parse(line);
+      if (typeof parsed?.step_index === "number" && Number.isFinite(parsed.step_index)) {
+        maxStepIndex =
+          maxStepIndex === null ? parsed.step_index : Math.max(maxStepIndex, parsed.step_index);
+      }
+    } catch {
+      continue;
+    }
+  }
+  return { byteLength: snap.byteLength, maxStepIndex };
+}
+
+function readTranscriptTurnOutcome(conversationId, options = {}) {
+  const fullPath = resolveTranscriptPath(conversationId, options);
+  const afterByteOffset =
+    typeof options.afterByteOffset === "number" ? options.afterByteOffset : null;
+  const afterStepIndex =
+    typeof options.afterStepIndex === "number" ? options.afterStepIndex : null;
+  const snap = readTranscriptSnapshot(fullPath, afterByteOffset);
+  const advanced =
+    afterByteOffset !== null ? snap.byteLength > afterByteOffset : snap.lines.length > 0;
+  let fallbackReply = null;
+  let sawError = false;
+  for (let i = snap.lines.length - 1; i >= 0; i -= 1) {
+    const line = trimOrNull(snap.lines[i]);
+    if (!line) continue;
+    let parsed;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (
+      afterStepIndex !== null &&
+      typeof parsed?.step_index === "number" &&
+      parsed.step_index <= afterStepIndex
+    ) {
+      continue;
+    }
+    if (parsed?.type !== "PLANNER_RESPONSE") continue;
+    const status = typeof parsed?.status === "string" ? parsed.status.toUpperCase() : "";
+    if (status === "ERROR" || status === "FAILED" || status === "CANCELLED") {
+      if (!fallbackReply) sawError = true;
+      continue;
+    }
+    const content = trimOrNull(parsed?.content);
+    if (!content) continue;
+    const hasToolCalls =
+      Array.isArray(parsed?.tool_calls) && parsed.tool_calls.length > 0;
+    if (!hasToolCalls) {
+      return { reply: content, failed: false, advanced: true };
+    }
+    if (!fallbackReply) {
+      fallbackReply = content;
+    }
+  }
+  if (fallbackReply) {
+    return { reply: fallbackReply, failed: false, advanced: true };
+  }
+  return { reply: null, failed: sawError, advanced };
+}
+
+export function readTranscriptLastReply(conversationId, options = {}) {
+  return readTranscriptTurnOutcome(conversationId, options).reply;
 }
 
 function buildConversationTitle(prompt) {
@@ -365,9 +429,17 @@ export async function dispatchToAntigravityUi(
   }
 
   let conversationId = trimOrNull(invocation.resumedSessionId);
+  const isResumed = Boolean(conversationId);
   let directOutput = null;
   let lastSummary = null;
   let beforeUpdateTime = null;
+  let beforeSummary = null;
+  const beforeTranscript = isResumed
+    ? readTranscriptBaseline(conversationId, {
+        brainDir: deps.brainDir,
+        homeDir: deps.homeDir,
+      })
+    : null;
   const effectivePrompt = formatBridgePrompt(invocation);
   const title = buildConversationTitle(invocation.prompt);
 
@@ -397,6 +469,7 @@ export async function dispatchToAntigravityUi(
             { conversationId },
           );
           beforeUpdateTime = trimOrNull(before?.state?.updateTime);
+          beforeSummary = trimOrNull(before?.state?.summary);
         } catch {
           // Best-effort snapshot before sending follow-up message.
         }
@@ -454,9 +527,10 @@ export async function dispatchToAntigravityUi(
     const intervalMs = deps.pollIntervalMs ?? DEFAULT_GET_CONVERSATION_INTERVAL_MS;
     const deadline = Date.now() + timeoutMs;
     let settled = false;
-    let staleIdleSkipped = 0;
     while (Date.now() < deadline) {
-      if (deps.signal?.aborted) break;
+      if (deps.signal?.aborted) {
+        throw new Error("已取消等待 Antigravity 桌面端执行。");
+      }
       const info = await callConversationService(
         fetchImpl,
         lsAddress,
@@ -469,8 +543,17 @@ export async function dispatchToAntigravityUi(
       const summary = trimOrNull(info?.state?.summary);
       if (summary) lastSummary = summary;
       if (runState === "RUN_STATE_IDLE") {
-        if (beforeUpdateTime && updateTime === beforeUpdateTime && staleIdleSkipped < 2) {
-          staleIdleSkipped += 1;
+        const transcriptAdvanced =
+          beforeTranscript !== null
+            ? readTranscriptTurnOutcome(conversationId, {
+                brainDir: deps.brainDir,
+                homeDir: deps.homeDir,
+                afterStepIndex: beforeTranscript.maxStepIndex,
+                afterByteOffset: beforeTranscript.byteLength,
+              }).advanced
+            : false;
+        if (beforeUpdateTime && updateTime === beforeUpdateTime && !transcriptAdvanced) {
+          // Conversation has not processed the new turn yet; keep waiting until deadline.
         } else {
           settled = true;
           break;
@@ -489,24 +572,46 @@ export async function dispatchToAntigravityUi(
           progressText: summary.slice(0, 120),
         });
       }
-      await sleep(intervalMs, deps.signal);
+      await sleep(intervalMs > 0 ? intervalMs : 1, deps.signal);
     }
-    if (!settled && Date.now() >= deadline) {
+    if (deps.signal?.aborted) {
+      throw new Error("已取消等待 Antigravity 桌面端执行。");
+    }
+    if (!settled) {
       throw new Error("等待 Antigravity 桌面端执行超时。");
     }
   }
 
-  const transcriptReply = conversationId
-    ? readTranscriptLastReply(conversationId, {
+  let transcriptReply = null;
+  if (conversationId) {
+    if (isResumed && hasLs && beforeTranscript) {
+      const outcome = readTranscriptTurnOutcome(conversationId, {
         brainDir: deps.brainDir,
         homeDir: deps.homeDir,
-      })
-    : null;
+        afterStepIndex: beforeTranscript.maxStepIndex,
+        afterByteOffset: beforeTranscript.byteLength,
+      });
+      if (!directOutput && outcome.failed) {
+        throw new Error("Antigravity 桌面端本轮执行失败，未返回有效回复。");
+      }
+      transcriptReply = outcome.reply;
+    } else {
+      transcriptReply = readTranscriptLastReply(conversationId, {
+        brainDir: deps.brainDir,
+        homeDir: deps.homeDir,
+      });
+    }
+  }
+
+  const freshSummary =
+    isResumed && beforeSummary && lastSummary === beforeSummary
+      ? null
+      : lastSummary;
 
   const outputText =
     directOutput ||
     transcriptReply ||
-    lastSummary ||
+    freshSummary ||
     `已在 Antigravity 桌面端会话 ${conversationId} 完成处理，可在 Antigravity 窗口中查看完整过程。`;
 
   return {

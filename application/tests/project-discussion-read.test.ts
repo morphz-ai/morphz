@@ -34,13 +34,14 @@ test("项目讨论读取真实项目名、Human 目录与按需正文，不把�
     );
     const input = await f.call<{
       input: unknown;
-      project: { id: string; title: string; revision: number };
+      project: { id: string; title: string; revision: number; contextMode: string };
     }>({ action: "read-input" });
     assert.deepEqual(input.input, original);
     assert.deepEqual(input.project, {
       id: f.projectId,
       title: "TEST 深海科普计划",
       revision: 2,
+      contextMode: "shared",
     });
     const workflow = await f.call<{ project: unknown; body: string }>({
       action: "script",
@@ -53,6 +54,7 @@ test("项目讨论读取真实项目名、Human 目录与按需正文，不把�
     }>({ action: "list", limit: 1 });
     assert.equal(catalog.items.length, 1);
     assert.equal(catalog.items[0]!.title, "项目说明");
+    assert.equal("previewExcerpt" in catalog.items[0]!, false);
     assert.doesNotMatch(
       JSON.stringify({ input, workflow, catalog }),
       /仅在读取正文时出现/,

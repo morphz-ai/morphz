@@ -218,7 +218,7 @@ test("SQLite v21→v22 迁移保留已有 work_relations，升级字段与图谱
         const verRow = verDb
           .prepare("SELECT version, schema_sha256 FROM platform_schema_version")
           .get() as { version: number; schema_sha256: string };
-        assert.equal(verRow.version, 22);
+        assert.equal(verRow.version, 29);
         assert.equal(verRow.schema_sha256, schemaHash(platformSchemaSql));
 
         const idxRows = verDb

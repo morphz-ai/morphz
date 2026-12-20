@@ -356,6 +356,18 @@ const bridge: Bridge = {
         return ok({ inputs: [], runtime, scriptOutputs: [], nextCursor: null });
       case "tasks.order":
         return ok({ revision: 0 });
+      case "collaborators.list":
+        return ok([]);
+      case "cognitive-app-sdk.trust-policy.get":
+        return ok({
+          appId: (request.params as Record<string, unknown>)?.appId ?? "example.notes",
+          trustTier: "connected",
+          conversationReadTier: "app-scoped",
+          allowMemoryRead: false,
+          revision: 1,
+        });
+      case "cognitive-app-sdk.oauth.status":
+        return ok({ connected: false });
       case "cognitive-apps.list": {
         if (plans[0]?.method === request.method) {
           const plan = plans.shift()!;

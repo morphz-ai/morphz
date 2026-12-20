@@ -730,8 +730,8 @@ function readTailLines(filePath: string, maxBytes: number): string[] {
     const readBytes = Math.min(size, maxBytes);
     const startOffset = size - readBytes;
     const buf = Buffer.allocUnsafe(readBytes);
-    readSync(fd, buf, 0, readBytes, startOffset);
-    const lines = buf.toString("utf8").split(/\r?\n/);
+    const actual = readSync(fd, buf, 0, readBytes, startOffset);
+    const lines = buf.subarray(0, actual).toString("utf8").split(/\r?\n/);
     if (startOffset > 0 && lines.length > 0) {
       lines.shift();
     }
@@ -1811,6 +1811,9 @@ export class CollaboratorInvoker {
     });
 
     if (child.stdin) {
+      child.stdin.on("error", () => {
+        // Ignore EPIPE when the child exits before stdin finishes writing.
+      });
       if (launch.stdin !== undefined) {
         child.stdin.write(launch.stdin, "utf8");
       }
@@ -1901,7 +1904,7 @@ export class CollaboratorInvoker {
         try {
           child.kill("SIGTERM");
           const killTimer = setTimeout(() => {
-            if (!child.killed) {
+            if (child.exitCode === null && child.signalCode === null) {
               try {
                 child.kill("SIGKILL");
               } catch {
@@ -1910,6 +1913,7 @@ export class CollaboratorInvoker {
             }
           }, 3000);
           killTimer.unref?.();
+          child.once("close", () => clearTimeout(killTimer));
         } catch {
           // Ignore kill failures if process already exited.
         }

@@ -69,13 +69,31 @@ function unsent(app: NotesNativeEmbedded) {
 }
 async function nativePremises(app: NotesNativeEmbedded) {
   const state = await app.nativeState();
-  assert.deepEqual(state, {
-    profile: app.profile,
-    sandbox: true,
-    nodeIntegration: false,
-    contextIsolation: true,
-    listeners: [],
-  });
+  assert.equal(state.profile, app.profile);
+  assert.equal(state.sandbox, true);
+  assert.equal(state.nodeIntegration, false);
+  assert.equal(state.contextIsolation, true);
+  assert.equal(state.listeners.length, 1);
+  const listener = state.listeners[0] as {
+    address?: unknown;
+    family?: unknown;
+    port?: unknown;
+  };
+  assert.equal(listener.address, "127.0.0.1");
+  assert.equal(listener.family, "IPv4");
+  assert.ok(
+    typeof listener.port === "number" &&
+      Number.isInteger(listener.port) &&
+      listener.port > 0,
+  );
+  const unauthorized = await fetch(
+    `http://127.0.0.1:${listener.port}/api/workspace`,
+  );
+  assert.equal(
+    unauthorized.status,
+    401,
+    "embedded loopback local API gateway must reject unauthenticated requests with 401",
+  );
   app.noRuntimeFiles();
   assert.equal(
     app.requests.some((value) => {

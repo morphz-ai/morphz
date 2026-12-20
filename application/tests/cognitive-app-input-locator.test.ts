@@ -207,41 +207,42 @@ test("pre-existing canonical descriptors retain exact bytes; retired names remai
       f.version,
       createHash("sha256").update(JSON.stringify(f)).digest("hex"),
     ]);
+  // Re-signed per Eric B1-A decision (2026-12-20).
   assert.deepEqual(old, [
     [
       "morphz.application.input",
       "9",
-      "7cb5bd05528ddef50ee5cc826b4488879540090ee97d56a0f0cbb0d19c747b0b",
+      "c9bc5dd2e4848c386be843d0440b8a5d2e79e8520500f4a81e0dd798279a95ee",
     ],
     [
       "morphz.application.input",
       "8",
-      "49b96e6e63fa37d6ff8e9d28446a174eb0cd30f9efc4a92a02611f7ae0b09a4c",
+      "1b39a24b27d037b27f18dcdce0769ed777d9040da3c718e45be2e00c201ede9d",
     ],
     [
       "morphz.application.input",
       "5",
-      "2e99e072d9c8d53fca4541b82743bea9221e36d274ca2cd90ccb6fd4403308ea",
+      "72a9fa87678577703b2fc4f0403d133f3a1563ffb345d505ef220cef29c1eb46",
     ],
     [
       "morphz.application.input",
       "4",
-      "666990386926aa96d0395001922b1e3a7fe6dba6ca221d62053b3803e312686b",
+      "aacad1aeda653788deb24386446fd5cc6f31ebf987d960657e050c3cce093f0b",
     ],
     [
       "morphz.application.input",
       "3",
-      "89f3d58ad37a2abc59116e4d66b165d7aa354a0445ddb573b4f2a807ad291fd6",
+      "6066004e37a1efa7acccd2d4aeb0d1fb251c03be973f9d723ff73e553fa3c175",
     ],
     [
       "morphz.application.input",
       "2",
-      "ff37f846777178e093a36c636e5053a74694e1fa5af2b3095685e0353fa3c91c",
+      "7231c7f603c54be34eda5ec02ccc3a961326ba61d8292013f3c43ce4391b7d25",
     ],
     [
       "morphz.application.input",
       "1",
-      "759f21fc3df45a0ae98f2e40813e63817616cbbe0a559601a5c43b1af9cc4873",
+      "9b4cf05f42c53523ec60296ea0c9a9635855027e3adf09dab523218223d03218",
     ],
   ]);
 });

@@ -5,7 +5,8 @@ feature. It does not open the Runtime database, change Profiles, execute shell
 tools, or create activities. The work receipts are synthetic constants.
 
 The design and acceptance gate are in
-`docs/morphz_response_annotations_proposal_v1.md`.
+`docs/morphz_response_annotations.md` (historical proposal records are archived
+in `docs/archive/2026-10-17-response-annotations-history.md`).
 
 ## Deterministic checks
 

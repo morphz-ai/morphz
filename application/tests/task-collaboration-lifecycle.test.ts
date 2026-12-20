@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Pool } from "pg";
 import {
   PlatformStore,
   type PlatformAuthorityVerifier,
@@ -503,3 +504,74 @@ test("task collaboration lifecycle: comment, deliver, review, respond and dispat
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+const postgresUrl = process.env.MORPHZ_TEST_POSTGRES_URL;
+
+test(
+  "postgres: human commentTask with wakeupSessionId succeeds inside read-only pre-transaction",
+  { skip: !postgresUrl && "MORPHZ_TEST_POSTGRES_URL not set" },
+  async () => {
+    const schema = `task_collab_pg_${randomUUID().replaceAll("-", "").slice(0, 12)}`;
+    const pgTenantId = `tenant-${schema}`;
+    let projectId = "";
+    const verifier: PlatformAuthorityVerifier = {
+      async resolveActor({ credential }) {
+        if (credential === "human-cred") {
+          return {
+            tenantId: pgTenantId,
+            principalId: "alice",
+            actantId: "alice",
+            kind: "human" as const,
+            runtimeInputId: null,
+          };
+        }
+        return null;
+      },
+      async resolveActant({ tenantId: scope, actantId }) {
+        if (scope !== pgTenantId) return null;
+        if (actantId === "alice") return { principalId: "alice", kind: "human" as const };
+        if (actantId === "agent-one") return { principalId: "morphz-service", kind: "agent" as const };
+        return null;
+      },
+      async resolveProjectAgent({ tenantId: scope }) {
+        if (scope !== pgTenantId) return null;
+        return { principalId: "morphz-service", actantId: "agent-one" };
+      },
+      async verifyApplicationObject() {
+        return true;
+      },
+    };
+    const admin = new Pool({ connectionString: postgresUrl });
+    await admin.query(`CREATE SCHEMA "${schema}"`);
+    let store: PlatformStore | undefined;
+    try {
+      store = await PlatformStore.postgres(
+        { connectionString: postgresUrl!, schema },
+        verifier,
+      );
+      await store.provisionTenant(pgTenantId);
+      const spaces = await store.ensurePersonalSpaces(humanActor);
+      projectId = spaces.dialogueId;
+      await store.createTask(humanActor, {
+        commandId: randomUUID(),
+        taskId: "pg_comment_wake_1",
+        projectId,
+        title: "PostgreSQL comment wakeup check",
+        assigneeId: "agent-one",
+      });
+      await store.commentTask(humanActor, {
+        commandId: randomUUID(),
+        taskId: "pg_comment_wake_1",
+        body: "Wake up on PostgreSQL",
+        wakeupSessionId: "session_pg_proj",
+      });
+      const head = await store.taskHead(humanActor, "pg_comment_wake_1");
+      assert.equal(head.head_version.run_requested, 1);
+      assert.equal(head.execution, "waiting");
+    } finally {
+      await store?.close();
+      await admin.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+      await admin.end();
+    }
+  },
+);

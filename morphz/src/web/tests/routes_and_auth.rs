@@ -4335,3 +4335,258 @@ async fn trusted_gateway_delegated_operator_allows_session_io_permission_mode_fo
         "delegated operator header must not bind principal-default"
     );
 }
+
+#[tokio::test]
+async fn patch_session_authorizes_principal_before_reading_missing_session_or_model_validation() {
+    let (_database, default_state, runtime) = test_state().await;
+    let state = Arc::new(AppState {
+        runtime: runtime.clone(),
+        sdk: MorphzSdk::new(runtime.clone()),
+        broadcast_tx: default_state.broadcast_tx.clone(),
+        auth_token: Some("operator-secret".to_string()),
+        gateway_token: Some("gateway-secret".to_string()),
+        default_agent_id: "agent-test".to_string(),
+        default_context_id: "context-test".to_string(),
+        identity: ServerIdentityConfig {
+            mode: ServerIdentityMode::TrustedGateway,
+            provider_id: "morphz-host".to_string(),
+            service_token_env: "MORPHZ_API_TOKEN".to_string(),
+        },
+        core_config_path: default_state.core_config_path.clone(),
+        managed_config_path: default_state.managed_config_path.clone(),
+        auth_tickets: Arc::new(AuthTicketStore::default()),
+        shutting_down: Arc::new(AtomicBool::new(false)),
+    });
+
+    // 1. Valid gateway bearer token + missing principal header + reasoning_effort
+    // targeting a nonexistent session MUST return UNAUTHORIZED (401), never 404.
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::AUTHORIZATION,
+        "Bearer gateway-secret".parse().unwrap(),
+    );
+    let response = handle_update_session(
+        State(Arc::clone(&state)),
+        Path("nonexistent-session-probe".to_string()),
+        headers,
+        Query(AuthQuery::default()),
+        Json(UpdateSessionRequest {
+            reasoning_effort: Some("low".to_string()),
+            ..Default::default()
+        }),
+    )
+    .await
+    .into_response();
+    assert_eq!(
+        response.status(),
+        StatusCode::UNAUTHORIZED,
+        "handle_update_session must require principal before probing session existence"
+    );
+
+    // 2. Foreign principal targeting an existing session owned by another principal
+    // MUST return FORBIDDEN (403) before validating reasoning_effort against the session's model.
+    runtime
+        .ensure_agent(NewAgent {
+            id: "agent-test".into(),
+            title: "Test".into(),
+            root_context_id: "context-test".into(),
+        })
+        .await
+        .unwrap();
+    runtime
+        .ensure_context(NewCognitiveContext {
+            id: "context-test".into(),
+            agent_id: "agent-test".into(),
+            title: "Test".into(),
+        })
+        .await
+        .unwrap();
+    let owned = state
+        .sdk
+        .create_session(
+            PrincipalAssertion {
+                principal_id: "owner-principal".into(),
+                provider_id: "morphz-host".into(),
+                assurance: "gateway".into(),
+                display_name: None,
+            },
+            NewSession {
+                id: "owned-session-auth-order".to_string(),
+                agent_id: "agent-test".to_string(),
+                context_id: "context-test".to_string(),
+                parent_session_id: None,
+                title: "Owned".to_string(),
+                mount_kind: SessionMountKind::ExistingContext,
+            },
+        )
+        .await
+        .unwrap();
+    let mut foreign_headers = HeaderMap::new();
+    foreign_headers.insert(
+        header::AUTHORIZATION,
+        "Bearer gateway-secret".parse().unwrap(),
+    );
+    foreign_headers.insert("x-morphz-principal", "foreign-principal".parse().unwrap());
+    let foreign_response = handle_update_session(
+        State(Arc::clone(&state)),
+        Path(owned.id.clone()),
+        foreign_headers,
+        Query(AuthQuery::default()),
+        Json(UpdateSessionRequest {
+            reasoning_effort: Some("xhigh".to_string()),
+            ..Default::default()
+        }),
+    )
+    .await
+    .into_response();
+    assert_eq!(
+        foreign_response.status(),
+        StatusCode::FORBIDDEN,
+        "foreign principal must receive 403 before model/reasoning validation"
+    );
+}
+
+#[tokio::test]
+async fn ws_security_guards_enforce_read_scope_revocation_and_constant_time_tokens() {
+    let (database, default_state, runtime) = test_state().await;
+    runtime
+        .ensure_agent(NewAgent {
+            id: "agent-test".into(),
+            title: "Test".into(),
+            root_context_id: "context-test".into(),
+        })
+        .await
+        .unwrap();
+    runtime
+        .ensure_context(NewCognitiveContext {
+            id: "context-test".into(),
+            agent_id: "agent-test".into(),
+            title: "Test".into(),
+        })
+        .await
+        .unwrap();
+    let state = Arc::new(AppState {
+        runtime: runtime.clone(),
+        sdk: MorphzSdk::new(runtime.clone()),
+        broadcast_tx: default_state.broadcast_tx.clone(),
+        auth_token: Some("operator-secret-123".to_string()),
+        gateway_token: Some("gateway-secret-456".to_string()),
+        default_agent_id: "agent-test".to_string(),
+        default_context_id: "context-test".to_string(),
+        identity: ServerIdentityConfig {
+            mode: ServerIdentityMode::TrustedGateway,
+            provider_id: "morphz-host".to_string(),
+            service_token_env: "MORPHZ_API_TOKEN".to_string(),
+        },
+        core_config_path: default_state.core_config_path.clone(),
+        managed_config_path: default_state.managed_config_path.clone(),
+        auth_tickets: Arc::new(AuthTicketStore::default()),
+        shutting_down: Arc::new(AtomicBool::new(false)),
+    });
+
+    // Constant-time token checks accept exact tokens and reject prefix/length mismatches.
+    let mut ok_headers = HeaderMap::new();
+    ok_headers.insert(
+        header::AUTHORIZATION,
+        "Bearer operator-secret-123".parse().unwrap(),
+    );
+    assert!(token_is_authorized(
+        Some("operator-secret-123"),
+        &ok_headers
+    ));
+    assert!(!token_is_authorized(
+        Some("operator-secret-12"),
+        &ok_headers
+    ));
+    assert!(!token_is_authorized(
+        Some("operator-secret-124"),
+        &ok_headers
+    ));
+
+    // Non-lane ReadScope with a bound principal enforces live revocation on unbind.
+    let session = state
+        .sdk
+        .create_session(
+            PrincipalAssertion {
+                principal_id: "ws-member".into(),
+                provider_id: "morphz-host".into(),
+                assurance: "gateway".into(),
+                display_name: None,
+            },
+            NewSession {
+                id: "ws-revoke-session".to_string(),
+                agent_id: "agent-test".to_string(),
+                context_id: "context-test".to_string(),
+                parent_session_id: None,
+                title: "WS Revoke".to_string(),
+                mount_kind: SessionMountKind::ExistingContext,
+            },
+        )
+        .await
+        .unwrap();
+    let scope =
+        session_lanes_http::ReadScope::new(&session.id, Some("ws-member".to_string()), None)
+            .unwrap();
+    assert!(
+        scope.authorized(&state).await.is_ok(),
+        "bound principal must be authorized on non-lane WS ReadScope"
+    );
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", database.path().display()))
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE session_principal_bindings SET unbound_at = '2099-01-01T00:00:00Z' WHERE session_id = ? AND principal_id = ?",
+    )
+    .bind(&session.id)
+    .bind("ws-member")
+    .execute(&pool)
+    .await
+    .unwrap();
+    pool.close().await;
+    assert!(
+        scope.authorized(&state).await.is_err(),
+        "unbound principal must fail authorization on non-lane WS ReadScope"
+    );
+}
+
+#[tokio::test]
+async fn update_inference_does_not_persist_managed_config_when_runtime_rejects_change() {
+    let (_database, default_state, runtime) = test_state().await;
+    let temp = tempfile::tempdir().unwrap();
+    let managed_path = temp.path().join("managed.toml");
+    let state = Arc::new(AppState {
+        runtime: runtime.clone(),
+        sdk: MorphzSdk::new(runtime.clone()),
+        broadcast_tx: default_state.broadcast_tx.clone(),
+        auth_token: None,
+        gateway_token: None,
+        default_agent_id: "agent-test".to_string(),
+        default_context_id: "context-test".to_string(),
+        identity: ServerIdentityConfig::default(),
+        core_config_path: default_state.core_config_path.clone(),
+        managed_config_path: Some(managed_path.clone()),
+        auth_tickets: Arc::new(AuthTicketStore::default()),
+        shutting_down: Arc::new(AtomicBool::new(false)),
+    });
+    // Use a nonexistent model? No, test_state's FakeClient rejects set_model on unknown model,
+    // or test invalid prompt_token_limit on a non-configured model.
+    // Even simpler: pass reasoning_effort = None with an unconfigured model only if catalog allows;
+    // here we check that if managed.toml did not exist before a rejected update, it still does not exist.
+    let response = handle_update_inference(
+        State(Arc::clone(&state)),
+        HeaderMap::new(),
+        Query(AuthQuery::default()),
+        Json(UpdateInferenceRequest {
+            model: Some("not-a-real-model".to_string()),
+            reasoning_effort: None,
+            prompt_token_limit: None,
+        }),
+    )
+    .await
+    .into_response();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert!(
+        !managed_path.exists(),
+        "failed inference update must not write managed.toml"
+    );
+}

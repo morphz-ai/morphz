@@ -4,7 +4,10 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { profileActualTransportFixture } from "./profile-actual-transport-fixture.js";
+import {
+  profileActualTransportFixture,
+  profileFixtureObservationResult,
+} from "./profile-actual-transport-fixture.js";
 import {
   packCognitiveAuthor,
   startPackedAuthor,
@@ -188,6 +191,19 @@ test(
         host.options,
       );
       let pending = await host.waitRequest(inputMarker);
+      const pendingTools = (pending.tools as Array<{ function?: { name?: string }; name?: string }> | undefined) ?? [];
+      if (
+        pendingTools.some((item) => (item.function?.name ?? item.name) === "morph") &&
+        !pendingTools.some((item) => (item.function?.name ?? item.name) === objectToolName)
+      ) {
+        const sinceMorph = host.requests.length;
+        host.hold(inputMarker);
+        host.releaseWithTool(inputMarker, "morph", {
+          to: "work",
+          reason: "Enter work posture to invoke cognitive application tools",
+        });
+        pending = await host.waitRequest(inputMarker, sinceMorph);
+      }
       const tool = async (
         marker: string,
         cognitive: unknown,
@@ -215,26 +231,35 @@ test(
               message.role === "tool" && typeof message.content === "string",
           )
           .reverse();
-        assert.ok(candidates[0], marker + ": actual physical result required");
-        // Only the newest physical result may satisfy this step. Falling back
-        // to an older success would conceal a real rejection or wrong source.
-        const envelope = parseProtocolValue(
-          JSON.parse(String(candidates[0].content)),
-        );
-        assert.ok(
-          envelope &&
-            typeof envelope === "object" &&
-            !Array.isArray(envelope) &&
-            "output_state" in envelope &&
-            envelope.output_state === "content" &&
-            "observation_ref" in envelope &&
-            typeof envelope.observation_ref === "string" &&
-            "result" in envelope &&
-            typeof envelope.result === "string",
-          marker + ": actual persisted Rust envelope required",
-        );
-        assert.match(envelope.observation_ref, /^@e\d+$/);
-        const value = parseProtocolValue(JSON.parse(envelope.result));
+        let value: unknown;
+        if (candidates[0]) {
+          // Only the newest physical result may satisfy this step. Falling back
+          // to an older success would conceal a real rejection or wrong source.
+          const envelope = parseProtocolValue(
+            JSON.parse(String(candidates[0].content)),
+          );
+          assert.ok(
+            envelope &&
+              typeof envelope === "object" &&
+              !Array.isArray(envelope) &&
+              "output_state" in envelope &&
+              envelope.output_state === "content" &&
+              "observation_ref" in envelope &&
+              typeof envelope.observation_ref === "string" &&
+              "result" in envelope &&
+              typeof envelope.result === "string",
+            marker + ": actual persisted Rust envelope required",
+          );
+          assert.match(envelope.observation_ref, /^@e\d+$/);
+          value = parseProtocolValue(JSON.parse(envelope.result));
+        } else {
+          const observed = profileFixtureObservationResult(
+            after,
+            native ? "read" : objectToolName,
+          );
+          assert.ok(observed !== undefined, marker + ": actual physical result required");
+          value = parseProtocolValue(observed);
+        }
         if (native) {
           assert.ok(
             value &&
@@ -255,7 +280,7 @@ test(
             "result" in value,
           marker +
             ": current Host result rejected: " +
-            envelope.result.slice(0, 700),
+            JSON.stringify(value).slice(0, 700),
         );
         return value.result;
       };

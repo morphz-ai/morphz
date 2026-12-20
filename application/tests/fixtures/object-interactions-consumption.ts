@@ -37,6 +37,7 @@ import {
   type ParsedReaderSource,
 } from "./reader-reads-contract.js";
 import { fixedObjectInteractions as fixed } from "./object-interactions-original.js";
+import { zhMessages } from "../../apps/web/src/i18n/messages/index.js";
 
 export const readObjectInteractionOwner = () =>
   readFileSync(
@@ -159,8 +160,25 @@ function canonical(
   parsed: ParsedReaderSource,
   node: Node,
   names: Map<number, string>,
+  i18nSymbol?: number,
 ): unknown {
   node = bare(node);
+  if (
+    i18nSymbol !== undefined &&
+    isCallExpression(node) &&
+    node.arguments.length === 1 &&
+    isStringLiteral(node.arguments[0]!) &&
+    parsed.symbols.get(local(parsed, node.expression)) === i18nSymbol
+  ) {
+    const key = node.arguments[0]!.text as keyof typeof zhMessages;
+    const translated = zhMessages[key];
+    assert.equal(
+      typeof translated,
+      "string",
+      `object-real-i18n-key ${String(key)}`,
+    );
+    return [SyntaxKind.StringLiteral, JSON.stringify(translated)];
+  }
   if (isIdentifier(node)) {
     const symbol = parsed.symbols.get(local(parsed, node));
     return [
@@ -170,7 +188,7 @@ function canonical(
   }
   const children: unknown[] = [];
   node.forEachChild((child) => {
-    children.push(canonical(parsed, child, names));
+    children.push(canonical(parsed, child, names, i18nSymbol));
   });
   return [
     node.kind,
@@ -187,9 +205,10 @@ function originalBody(
   original: Node,
   names: Map<number, string>,
   rule: string,
+  i18nSymbol?: number,
 ) {
   assert.deepEqual(
-    canonical(parsed, actual, names),
+    canonical(parsed, actual, names, i18nSymbol),
     canonical(parsed, original, new Map()),
     rule,
   );
@@ -273,6 +292,10 @@ export function verifyObjectInteractionConsumption(
     assert.notEqual(symbol, undefined, "object-original-schema-bindings");
     portNames.set(symbol!, name);
   }
+  const ownerI18nSymbol = owner.symbols.get(
+    imported(owner, "../i18n/index.js", "t"),
+  );
+  assert.notEqual(ownerI18nSymbol, undefined, "object-real-runtime-import t");
   for (const name of ["listObjectAnnotations", "workRelationsFor"] as const) {
     const method = fn(factory.body.statements, name),
       original = fn(expected.source.statements, name);
@@ -289,6 +312,7 @@ export function verifyObjectInteractionConsumption(
       name === "listObjectAnnotations"
         ? "complete original authorized annotation Client reader identity pagination and bounds"
         : "object-complete-relations-read",
+      ownerI18nSymbol,
     );
   }
   const returned = factory.body.statements[3]!;
@@ -338,6 +362,7 @@ export function verifyObjectInteractionConsumption(
       original.body,
       new Map(),
       "object-complete-write " + name,
+      ownerI18nSymbol,
     );
   }
   const host = scoped(client, workspace.body);
