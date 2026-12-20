@@ -944,11 +944,22 @@ test("PlatformStore enforces foreground-only and non-collaborator authority acro
           kind: "collaborator",
           runtimeInputId: null,
           collaborator: {
-            grantId: "grant-codex-1",
             collaboratorId: "collab-codex",
+            tenantId: "tenant-a",
+            ownerPrincipalId: "alice",
+            principalId: "alice",
+            actantId: "collab-codex",
+            conversationId: "conv-collab-codex",
             name: "Codex",
-            scopes: ["project:read", "tasks:read", "tasks:write"],
+            kind: "agent",
+            role: null,
+            status: "active",
+            scopes: ["projects:read", "tasks:read", "tasks:write"],
+            projectAccess: "selected",
             projectIds: ["proj-a"],
+            unfiledTaskAccess: "none",
+            unfiledDocAccess: "none",
+            contextSharing: "isolated",
           },
         };
       }
@@ -956,7 +967,7 @@ test("PlatformStore enforces foreground-only and non-collaborator authority acro
     },
     async resolveActant(args) {
       if (args.actantId === "collab-codex") {
-        return { principalId: "alice", kind: "collaborator" };
+        return { principalId: "alice", kind: "agent" };
       }
       return baseAuthority.resolveActant(args);
     },

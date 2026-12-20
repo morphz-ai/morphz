@@ -427,13 +427,13 @@ test("shared invitation claim verifies channel_accounts owner and uses atomic pe
             runtimeInputId: null,
           };
         }
-        return baseOpts.resolveActor(actor);
+        return baseOpts.resolveActor();
       },
       async resolveActant(args) {
         if (args.tenantId === tenantId && args.actantId === "owner-b-actant") {
           return { principalId: "owner-b-principal", kind: "human" as const };
         }
-        return baseOpts.resolveActant(args);
+        return baseOpts.resolveActant();
       },
     });
     try {
@@ -521,6 +521,7 @@ test("shared invitation claim verifies channel_accounts owner and uses atomic pe
         }
         return [] as T[];
       },
+      async exec() {},
       async change(sql: string) {
         if (sql.includes("channel_peer_bindings")) bindingWrites += 1;
         if (sql.includes("UPDATE shared_invitations") && sql.includes("status = 'pending'")) {
@@ -566,6 +567,7 @@ test("shared invitation claim verifies channel_accounts owner and uses atomic pe
           },
         ] as T[];
       },
+      async exec() {},
       async change() {
         return 0;
       },
