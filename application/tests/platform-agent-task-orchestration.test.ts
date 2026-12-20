@@ -924,3 +924,237 @@ test("个人主对话 Agent 跨同成员项目全局统筹事项、日常打理�
     await store.close();
   }
 });
+
+test("PlatformStore enforces foreground-only and non-collaborator authority across project, task-run, order, conversation, and reviseTask boundaries", async () => {
+  const personalDialogueId = { value: "" };
+  const scheduledRun = {
+    sessionId: "sched-session-boundary",
+    scheduleId: "sched-id-boundary",
+    eventId: "sched-event-boundary",
+  };
+  const baseAuthority = createAuthority(personalDialogueId, "proj-a", scheduledRun);
+  const authority: PlatformAuthorityVerifier = {
+    ...baseAuthority,
+    async resolveActor(actor) {
+      if (actor.credential === "collab:proj-a") {
+        return {
+          tenantId: "tenant-a",
+          principalId: "alice",
+          actantId: "collab-codex",
+          kind: "collaborator",
+          runtimeInputId: null,
+          collaborator: {
+            grantId: "grant-codex-1",
+            collaboratorId: "collab-codex",
+            name: "Codex",
+            scopes: ["project:read", "tasks:read", "tasks:write"],
+            projectIds: ["proj-a"],
+          },
+        };
+      }
+      return baseAuthority.resolveActor(actor);
+    },
+    async resolveActant(args) {
+      if (args.actantId === "collab-codex") {
+        return { principalId: "alice", kind: "collaborator" };
+      }
+      return baseAuthority.resolveActant(args);
+    },
+  };
+  const store = await PlatformStore.sqlite(":memory:", authority);
+  const alice = { credential: "human:alice" };
+  const projAgent = { credential: "agent:project-a-input" };
+  const schedAgent = { credential: "agent:scheduled-run" };
+  const collab = { credential: "collab:proj-a" };
+  const isForbidden = (error: unknown) =>
+    error instanceof PlatformStorageError && error.code === "forbidden";
+  try {
+    await store.provisionTenant("tenant-a");
+    await store.ensurePersonalSpaces(alice);
+    await store.createProject(alice, {
+      commandId: randomUUID(),
+      projectId: "proj-a",
+      title: "项目 A",
+    });
+    personalDialogueId.value = "proj-a";
+    await store.createProject(alice, {
+      commandId: randomUUID(),
+      projectId: "proj-b",
+      title: "项目 B",
+    });
+    await store.createTask(alice, {
+      commandId: randomUUID(),
+      taskId: "task-proj-a-1",
+      projectId: "proj-a",
+      title: "A 事项 1",
+      assigneeId: "alice-human",
+    });
+    await store.createTask(alice, {
+      commandId: randomUUID(),
+      taskId: "task-proj-a-2",
+      projectId: "proj-a",
+      title: "A 事项 2",
+      assigneeId: "alice-human",
+    });
+    await store.createTask(alice, {
+      commandId: randomUUID(),
+      taskId: "task-dialogue-agent",
+      projectId: "proj-a",
+      title: "项目 Agent 事项",
+      assigneeId: "morphz-agent",
+    });
+    const runAdm = await store.requestTaskRun(alice, {
+      commandId: randomUUID(),
+      taskId: "task-dialogue-agent",
+      expectedRevision: 1,
+      sessionId: "sched-session-boundary",
+      intent: "后台执行",
+      notBefore: "2026-12-13T00:00:00.000Z",
+    });
+    scheduledRun.scheduleId = `task_${runAdm.eventId.slice("task_run_".length)}`;
+    scheduledRun.eventId = runAdm.eventId;
+
+    await store.createTask(alice, {
+      commandId: randomUUID(),
+      taskId: "task-dialogue-agent-2",
+      projectId: "proj-a",
+      title: "项目第二个 Agent 事项",
+      assigneeId: "morphz-agent",
+    });
+    await store.createTask(alice, {
+      commandId: randomUUID(),
+      taskId: "task-cancelled-dialogue",
+      projectId: "proj-a",
+      title: "已取消事项",
+      assigneeId: "alice-human",
+    });
+    await store.reviseTask(alice, {
+      commandId: randomUUID(),
+      taskId: "task-cancelled-dialogue",
+      expectedRevision: 1,
+      execution: "cancelled",
+    });
+    await store.startConversation(alice, {
+      commandId: randomUUID(),
+      conversationId: "conv-dialogue-1",
+      projectId: "proj-a",
+      title: "初始标题",
+      inputFingerprint: "c".repeat(64),
+    });
+
+    // 1. Autonomous runtimeTaskRun must NOT schedule/control runs, mutate projects/conversations, reorder tasks, or reopen cancelled tasks via assignee change
+    await assert.rejects(
+      store.requestTaskRun(schedAgent, {
+        commandId: randomUUID(),
+        taskId: "task-dialogue-agent-2",
+        expectedRevision: 1,
+        sessionId: "sched-session-2",
+        intent: "后台擅自触发新任务",
+        notBefore: "2026-12-13T00:00:00.000Z",
+      }),
+      isForbidden,
+    );
+    await assert.rejects(
+      store.requestTaskRunControl(schedAgent, "task-dialogue-agent", 1, 1, "stop"),
+      isForbidden,
+    );
+    await assert.rejects(
+      store.renameProject(schedAgent, {
+        commandId: randomUUID(),
+        projectId: "proj-a",
+        expectedRevision: 1,
+        title: "后台擅自改名",
+      }),
+      isForbidden,
+    );
+    await assert.rejects(
+      store.beginProjectRetirement(schedAgent, {
+        commandId: randomUUID(),
+        projectId: "proj-a",
+        expectedRevision: 1,
+        state: "archived",
+      }),
+      isForbidden,
+    );
+    await assert.rejects(
+      store.updateConversation(schedAgent, {
+        commandId: randomUUID(),
+        conversationId: "conv-dialogue-1",
+        expectedRevision: 1,
+        title: "后台擅自改对话标题",
+      }),
+      isForbidden,
+    );
+    const orderRev = await store.taskOrderRevision(alice);
+    await assert.rejects(
+      store.reorderTask(schedAgent, {
+        commandId: randomUUID(),
+        projectId: "proj-a",
+        taskId: "task-dialogue-agent-2",
+        beforeTaskId: "task-dialogue-agent",
+        expectedOrderRevision: orderRev,
+      }),
+      isForbidden,
+    );
+    await assert.rejects(
+      store.reorderTaskSelection(schedAgent, {
+        commandId: randomUUID(),
+        projectId: "proj-a",
+        taskIds: ["task-dialogue-agent-2", "task-dialogue-agent"],
+        expectedOrderRevision: orderRev,
+      }),
+      isForbidden,
+    );
+    await assert.rejects(
+      store.reviseTask(schedAgent, {
+        commandId: randomUUID(),
+        taskId: "task-cancelled-dialogue",
+        expectedRevision: 2,
+        assigneeId: "morphz-agent",
+      }),
+      isForbidden,
+    );
+
+    // 2. Single-project foreground agent must NOT move a task out of its scopeProjectId
+    await assert.rejects(
+      store.reviseTask(projAgent, {
+        commandId: randomUUID(),
+        taskId: "task-proj-a-1",
+        expectedRevision: 1,
+        projectId: "proj-b",
+      }),
+      isForbidden,
+    );
+
+    // 3. External collaborator must NOT rename/retire/restore projects
+    await assert.rejects(
+      store.renameProject(collab, {
+        commandId: randomUUID(),
+        projectId: "proj-a",
+        expectedRevision: 1,
+        title: "协作者改项目名",
+      }),
+      isForbidden,
+    );
+    await assert.rejects(
+      store.beginProjectRetirement(collab, {
+        commandId: randomUUID(),
+        projectId: "proj-a",
+        expectedRevision: 1,
+        state: "archived",
+      }),
+      isForbidden,
+    );
+    await assert.rejects(
+      store.changeProjectState(collab, {
+        commandId: randomUUID(),
+        projectId: "proj-a",
+        expectedRevision: 1,
+        state: "active",
+      }),
+      isForbidden,
+    );
+  } finally {
+    await store.close();
+  }
+});
