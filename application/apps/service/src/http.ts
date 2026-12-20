@@ -629,7 +629,8 @@ export function createAppServer(
       // static, credential-free shell. Keep the API's same-origin checks.
       const isBrowserConnectorNavigation =
         req.method === "GET" &&
-        url.pathname === "/browser-connector.html" &&
+        (url.pathname === "/browser-connector.html" ||
+          url.pathname === "/app/browser-connector.html") &&
         !url.search &&
         req.headers["sec-fetch-mode"] === "navigate" &&
         req.headers["sec-fetch-dest"] === "document";

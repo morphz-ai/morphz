@@ -26,6 +26,7 @@ import {
   type ComposerTargetOption,
 } from "./ComposerSessionPermissions.js";
 import { Button, Switch } from "./components/ui/index.js";
+import { extractAgentRouteFromPathname } from "./cloud-workspace-agent.js";
 
 export type ComposerExecutionSettingsProps = {
   model?: string;
@@ -363,8 +364,16 @@ export function ComposerExecutionSettings({
                   label: t("conversation.execution.installExtension"),
                   icon: <Puzzle size={14} aria-hidden="true" />,
                   action: true,
-                  onSelect: () =>
-                    window.open("/browser-extension.html", "_blank", "noopener,noreferrer"),
+                  onSelect: () => {
+                    const { basePath } = extractAgentRouteFromPathname(
+                      window.location.pathname,
+                    );
+                    const guideUrl =
+                      basePath === "/"
+                        ? "/browser-extension.html"
+                        : `${basePath}/browser-extension.html`;
+                    window.open(guideUrl, "_blank", "noopener,noreferrer");
+                  },
                 }]
               : []),
             ...(onAddExecutionNode

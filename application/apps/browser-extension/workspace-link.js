@@ -61,9 +61,22 @@ async function workspace(tab) {
   } catch {}
   return { value, name: name || "浏览器工作区" };
 }
-function connectorAddress({ base, key }) {
+function connectorPrefix(url) {
+  try {
+    const path = new URL(url).pathname;
+    return path === "/app" || path.startsWith("/app/") ? "/app" : "";
+  } catch {
+    return "";
+  }
+}
+function connectorAddress({ base, prefix = "", key }) {
   return (
-    base + "/browser-connector.html#id=" + chrome.runtime.id + "&key=" + key
+    base +
+    prefix +
+    "/browser-connector.html#id=" +
+    chrome.runtime.id +
+    "&key=" +
+    key
   );
 }
 async function isConnector(tabId, ticket) {
@@ -103,19 +116,27 @@ async function remember(tabId, entry, port) {
   if (active.get(targetOf(entry))?.port !== port) return;
   const ticket = await access("connector:" + tabId);
   if (!ticket || ticket.closing || !pairedKey(ticket)) return;
-  const { key, base } = ticket;
+  const { key, base, prefix = "" } = ticket;
   const { value, name } = entry;
   const others = entries(ticket)
     .filter((item) => targetOf(item) !== targetOf(entry))
     .map(({ value, name }) => ({ value, name }));
   await db.set({
-    ["connector:" + tabId]: { key, base, value, name, others, confirmed: true },
+    ["connector:" + tabId]: {
+      key,
+      base,
+      prefix,
+      value,
+      name,
+      others,
+      confirmed: true,
+    },
     ["node:" + targetOf(entry)]: tabId,
     [nameKey(name)]: tabId,
   });
   // Remember the last active workspace only. Reopening other sessions is
   // demand-driven. No cookies, node bearer, key material or commands here.
-  await local.set({ [resumeKey]: { key, base, value, name } });
+  await local.set({ [resumeKey]: { key, base, prefix, value, name } });
   const request = pending.get(tabId);
   if (request) {
     pending.delete(tabId);
@@ -132,11 +153,14 @@ async function resumeTicket() {
     !nameOf(saved.name)
   )
     return;
+  const prefix = saved.prefix ?? "";
+  if (prefix !== "" && prefix !== "/app") return;
   const parsed = extensionBinding.safeParse(saved.value);
   if (!parsed.success || !parsed.data.binding.profile_id) return;
   return {
     key: saved.key,
     base: saved.base,
+    prefix,
     name: nameOf(saved.name),
     value: parsed.data,
     confirmed: true,
@@ -245,13 +269,15 @@ async function pairLocked(tab, selection) {
   const name = nameOf(selection.name);
   if (!name) throw new Error("请输入工作区名称。");
   const base = origin(tab.url);
-  const next = { key: crypto.randomUUID(), base, value, name };
+  const prefix = connectorPrefix(tab.url);
+  const next = { key: crypto.randomUUID(), base, prefix, value, name };
   const provider = value.binding.node_id;
   const previous = await access("node:" + provider);
   if (previous) {
     const ticket = await access("connector:" + previous);
     if (
       ticket?.base === base &&
+      (ticket.prefix || "") === prefix &&
       entries(ticket).some((item) => matches(item, value)) &&
       (await isConnector(previous, ticket))
     ) {
@@ -476,7 +502,13 @@ function manage(port, ticket) {
       const saved = await resumeTicket();
       if (saved?.key === ticket.key && targetOf(saved) === node)
         await local.set({
-          [resumeKey]: { base: ticket.base, key: ticket.key, name, value },
+          [resumeKey]: {
+            base: ticket.base,
+            prefix: ticket.prefix || "",
+            key: ticket.key,
+            name,
+            value,
+          },
         });
     });
   });

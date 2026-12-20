@@ -199,7 +199,8 @@ function connect(port) {
 
 if (
   window === window.top &&
-  location.pathname === "/browser-connector.html" &&
+  (location.pathname === "/browser-connector.html" ||
+    location.pathname === "/app/browser-connector.html") &&
   ticket.get("id") === chrome.runtime.id &&
   ticket.has("key")
 ) {
