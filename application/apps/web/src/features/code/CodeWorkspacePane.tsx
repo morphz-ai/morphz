@@ -406,7 +406,7 @@ export function CodeWorkspacePane({
                   size="xs"
                   type="button"
                   onClick={() => {
-                    setDraftContent(fileData.content ?? "");
+                    setDraftContent(fileData?.content ?? "");
                     setEditing(true);
                   }}
                 >

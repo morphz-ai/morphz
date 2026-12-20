@@ -548,7 +548,10 @@ test("ApplicationSession OAuth start/complete shares stable principal ownerKey a
   await platform.provisionTenant(tenantId);
   const store = new WorkspaceStore(":memory:");
   const app = new Application(store, {
-    platformDocuments: { platform, authority },
+    platformTaskRuns: {
+      store: platform,
+      authority,
+    },
   });
   const tokenServer = createServer((req, res) => {
     req.resume();

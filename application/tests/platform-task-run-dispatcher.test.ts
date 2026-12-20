@@ -548,7 +548,7 @@ test("drainSources clears prior retry backoff when a source recovers with null d
     },
   } as unknown as PlatformStore;
   const fakeRuntime = {
-    async admitPlatformTaskRun() {
+    async deliverTaskRun() {
       throw new Error("unused");
     },
     async stopPlatformTaskRun() {
@@ -587,6 +587,9 @@ test("drainSources clears prior retry backoff when a source recovers with null d
         return "attempt-1";
       },
       async deliverTaskSource() {
+        throw new Error("unused");
+      },
+      async stopTaskSource() {
         throw new Error("unused");
       },
     },

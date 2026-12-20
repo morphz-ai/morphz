@@ -43,7 +43,7 @@ test("platformWritingStore converts 409 on prior-draft recovery replay into conf
       title: "旧标题",
       text: "旧正文",
       command: "cmd-prior-1",
-      updatedAt: "2026-12-20T00:00:00.000Z",
+      editor: "view-1",
     };
     // Discover actual prefixed key written by scopedStorage via preference/recovery
     await store.stage?.({
@@ -65,7 +65,7 @@ test("platformWritingStore converts 409 on prior-draft recovery replay into conf
       title: "新标题",
       text: "新正文",
       command: "cmd-new-2",
-      updatedAt: "2026-12-20T00:01:00.000Z",
+      editor: "view-1",
     });
     assert.equal(fetchCalls, 1);
     assert.equal(result.status, "conflict");
