@@ -294,10 +294,10 @@ impl ThreadScheduler {
         }
 
         let occurrence_revision = current.revision;
-        let next_not_before = current.interval_seconds.map(|seconds| {
-            chrono::Utc::now()
-                + chrono::Duration::seconds(i64::try_from(seconds).unwrap_or(i64::MAX))
-        });
+        let next_not_before = current
+            .interval_seconds
+            .map(|seconds| compute_next_schedule_time(chrono::Utc::now(), seconds))
+            .transpose()?;
         let owner = self
             .sessions
             .get_thread(&current.thread_id)
@@ -509,5 +509,33 @@ impl ThreadScheduler {
             self.arm(claimed).await?;
         }
         Ok(TimerDisposition::Complete)
+    }
+}
+
+fn compute_next_schedule_time(
+    now: chrono::DateTime<chrono::Utc>,
+    seconds: u64,
+) -> Result<chrono::DateTime<chrono::Utc>, Box<dyn std::error::Error + Send + Sync>> {
+    let signed = i64::try_from(seconds)
+        .map_err(|_| format!("schedule interval_seconds={seconds} exceeds supported i64 range"))?;
+    let delta = chrono::TimeDelta::try_seconds(signed).ok_or_else(|| {
+        format!("schedule interval_seconds={seconds} exceeds supported duration range")
+    })?;
+    now.checked_add_signed(delta).ok_or_else(|| {
+        format!("schedule interval_seconds={seconds} overflows timestamp range").into()
+    })
+}
+
+#[cfg(test)]
+mod schedule_time_tests {
+    use super::compute_next_schedule_time;
+
+    #[test]
+    fn compute_next_schedule_time_rejects_overflow_without_panicking() {
+        let now = chrono::Utc::now();
+        let next = compute_next_schedule_time(now, 60).expect("60s interval should succeed");
+        assert_eq!(next - now, chrono::TimeDelta::seconds(60));
+        assert!(compute_next_schedule_time(now, u64::MAX).is_err());
+        assert!(compute_next_schedule_time(now, i64::MAX as u64).is_err());
     }
 }
