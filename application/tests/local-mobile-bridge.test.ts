@@ -755,3 +755,150 @@ test("web-crypto-polyfill produces RFC 4122 v4 UUIDs and matches Node SHA-256 ac
     createHash("sha256").update(slice).digest("hex"),
   );
 });
+
+test("LocalMobileBridgeManager mobile-edge pairing-code enforces owner-only Bearer and proxies only allowlisted /api/edge routes", async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), "morphz-mobile-edge-data-"));
+  const profileDir = mkdtempSync(join(tmpdir(), "morphz-mobile-edge-prof-"));
+  const host = await openEmbeddedApplication(dataDir, profileDir);
+  const seenRuntimeRequests: Array<{ method: string; url: string; auth?: string }> = [];
+  const runtimeMock = http.createServer((req, res) => {
+    seenRuntimeRequests.push({
+      method: req.method ?? "",
+      url: req.url ?? "",
+      auth: typeof req.headers.authorization === "string" ? req.headers.authorization : undefined,
+    });
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ ok: true, path: req.url }));
+  });
+  await new Promise<void>((resolve) => runtimeMock.listen(0, "127.0.0.1", resolve));
+  const runtimeAddr = runtimeMock.address() as { port: number };
+  const runtimeUrl = `http://127.0.0.1:${runtimeAddr.port}`;
+
+  const bridge = new LocalMobileBridgeManager({
+    directory: dataDir,
+    preferredPort: 0,
+    getLocalApiUrl: () => host.localApiUrl(),
+    getLocalRuntimeUrl: () => runtimeUrl,
+    resolveBearerAccess: (t: string) => host.resolveBearerAccess(t),
+    createEdgePairingCode: async (access: { principalId: string }, ttl: number) => ({
+      code: "edge-code-test-123456",
+      expiresAt: new Date(Date.now() + ttl * 1000).toISOString(),
+      principalId: access.principalId,
+    }),
+    issueToken: async ({ access, collaboratorId, name }: { access: typeof localAccess; collaboratorId: string | null; name: string }) =>
+      host.createApiTokenForAccess(access, {
+        name,
+        ...(collaboratorId ? { collaboratorId } : {}),
+      }),
+  });
+  try {
+    const state = await bridge.ensureRunning();
+    const baseUrl = `https://127.0.0.1:${state.listeningPort}`;
+    const fp = state.certFingerprint as string;
+
+    // 1. Issue owner Bearer token via local pairing
+    const ownerPair = await bridge.createPairing({ access: localAccess, displayName: "Owner", serverUrlOverride: "127.0.0.1" });
+    const ownerEx = await pinnedHttpsRequest(`${baseUrl}/api/mobile-pair/exchange`, fp, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: ownerPair.code, deviceName: "iPhone Test" }),
+    });
+    assert.equal(ownerEx.status, 200);
+    const ownerToken = (ownerEx.json() as { token: string }).token;
+
+    // 2. Missing/invalid Bearer rejected on /api/mobile-edge/pairing-code
+    const noAuth = await pinnedHttpsRequest(`${baseUrl}/api/mobile-edge/pairing-code`, fp, { method: "POST" });
+    assert.equal(noAuth.status, 401);
+
+    // 3. Owner Bearer receives pairing code
+    const pairingRes = await pinnedHttpsRequest(`${baseUrl}/api/mobile-edge/pairing-code`, fp, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${ownerToken}` },
+    });
+    assert.equal(pairingRes.status, 200);
+    const pairingJson = pairingRes.json() as { code: string; edgeBasePath: string };
+    assert.equal(pairingJson.code, "edge-code-test-123456");
+    assert.equal(pairingJson.edgeBasePath, "/api/mobile-edge");
+
+    // 4. Collaborator Bearer rejected on /api/mobile-edge/pairing-code
+    const collabPair = await bridge.createPairing({
+      access: localAccess,
+      collaboratorId: "collab_test_1",
+      collaboratorName: "Collab",
+      serverUrlOverride: "127.0.0.1",
+    });
+    // Create a mock collaborator check via direct bridge instance with custom resolveBearerAccess
+    const collabBridge = new LocalMobileBridgeManager({
+      directory: dataDir,
+      preferredPort: 0,
+      getLocalApiUrl: () => host.localApiUrl(),
+      getLocalRuntimeUrl: () => runtimeUrl,
+      resolveBearerAccess: async () => ({
+        access: { principalId: "collab_p1", actantId: "collab_a1" },
+        collaborator: { id: "collab_test_1", principalId: "collab_p1", actantId: "collab_a1", name: "Collab" },
+        scopes: ["chat:read", "chat:send"],
+        tokenId: "tok_collab",
+      }),
+      createEdgePairingCode: async () => ({ code: "should-not-happen", expiresAt: new Date().toISOString() }),
+      issueToken: async () => { throw new Error("unused"); },
+    });
+    try {
+      const cState = await collabBridge.ensureRunning();
+      const collabDeny = await pinnedHttpsRequest(
+        `https://127.0.0.1:${cState.listeningPort}/api/mobile-edge/pairing-code`,
+        cState.certFingerprint as string,
+        {
+          method: "POST",
+          headers: { Authorization: "Bearer mz_col_fake_token_value_123456" },
+        },
+      );
+      assert.equal(collabDeny.status, 403);
+      assert.ok(collabPair.code);
+    } finally {
+      await collabBridge.shutdown();
+    }
+
+    // 5. Allowlisted /api/mobile-edge/edge/* proxies to Runtime /api/edge/* with device token only
+    const hbRes = await pinnedHttpsRequest(`${baseUrl}/api/mobile-edge/edge/nodes/mobile-ios-abc/heartbeat`, fp, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer edge-device-token",
+      },
+      body: JSON.stringify({ platform: "ios" }),
+    });
+    assert.equal(hbRes.status, 200);
+    assert.equal(seenRuntimeRequests.at(-1)?.url, "/api/edge/nodes/mobile-ios-abc/heartbeat");
+    assert.equal(seenRuntimeRequests.at(-1)?.auth, "Bearer edge-device-token");
+
+    // 6. Disallowed route and Origin header are strictly rejected
+    const badPath = await pinnedHttpsRequest(`${baseUrl}/api/mobile-edge/edge/admin/secrets`, fp, {
+      method: "POST",
+    });
+    assert.equal(badPath.status, 403);
+    const badOrigin = await pinnedHttpsRequest(`${baseUrl}/api/mobile-edge/edge/pair`, fp, {
+      method: "POST",
+      headers: { Origin: "https://evil.example" },
+    });
+    assert.equal(badOrigin.status, 403);
+
+    // 7. New Bearer routes on localApiUrl are reachable by owner Bearer (not 403 forbidden by authorizeBearerRoute)
+    const ownerHeaders = { Authorization: `Bearer ${ownerToken}` };
+    const navRes = await pinnedHttpsRequest(`${baseUrl}/api/platform/runtime-navigation`, fp, { headers: ownerHeaders });
+    assert.equal(navRes.status, 200);
+    const snapRes = await pinnedHttpsRequest(`${baseUrl}/api/platform/runtime-snapshot`, fp, { headers: ownerHeaders });
+    assert.equal(snapRes.status, 200);
+    const notifPost = await pinnedHttpsRequest(`${baseUrl}/api/notifications`, fp, {
+      method: "POST",
+      headers: { ...ownerHeaders, "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "read", ids: [], commandId: "00000000-0000-4000-8000-000000000001", expectedRevision: 0 }),
+    });
+    assert.notEqual(notifPost.status, 403);
+  } finally {
+    await bridge.shutdown();
+    await new Promise<void>((resolve) => runtimeMock.close(() => resolve()));
+    await host.close();
+    rmSync(dataDir, { recursive: true, force: true });
+    rmSync(profileDir, { recursive: true, force: true });
+  }
+});

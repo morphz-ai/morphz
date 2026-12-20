@@ -1,4 +1,4 @@
-import { Check, Cloud, Monitor } from "lucide-react";
+import { Check, Cloud, Monitor, Smartphone } from "lucide-react";
 import { ComposerBrowserIcon } from "./ComposerBrowserIcon.js";
 import type { ComposerTargetOption } from "./ComposerSessionPermissions.js";
 import { Button } from "./components/ui/index.js";
@@ -19,7 +19,11 @@ export function ExecutionNodeRows({
 }) {
   useLocale();
   return targets.map((target) => {
-    const DisplayIcon = target.isCloud ? Cloud : Monitor;
+    const DisplayIcon = target.isCloud
+      ? Cloud
+      : target.isMobile
+        ? Smartphone
+        : Monitor;
     return (
       <div
         className="composer-target-row"

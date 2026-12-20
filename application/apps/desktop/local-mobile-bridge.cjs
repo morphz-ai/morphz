@@ -11,7 +11,11 @@ const https = require("node:https");
 const { createServer: createNetServer } = require("node:net");
 const { hostname: osHostname } = require("node:os");
 const { join } = require("node:path");
-const { discoverHostAddresses } = require("./local-edge-relay.cjs");
+const {
+  discoverHostAddresses,
+  matchAllowedEdgeRoute,
+  ALLOWED_REQUEST_HEADERS,
+} = require("./local-edge-relay.cjs");
 const { ensureLocalMobileTlsCertificate } = require("./local-mobile-tls.cjs");
 
 const CONFIG_FILENAME = "local-mobile-bridge.json";
@@ -349,6 +353,9 @@ class LocalMobileBridgeManager {
     this.directory = options.directory;
     this.configPath = join(this.directory, CONFIG_FILENAME);
     this.getLocalApiUrl = options.getLocalApiUrl;
+    this.getLocalRuntimeUrl = options.getLocalRuntimeUrl ?? null;
+    this.createEdgePairingCode = options.createEdgePairingCode ?? null;
+    this.resolveBearerAccess = options.resolveBearerAccess ?? null;
     this.ensureLocalWebProxy = options.ensureLocalWebProxy ?? null;
     this.closeLocalWebProxy = options.closeLocalWebProxy ?? null;
     this.issueToken = options.issueToken;
@@ -827,6 +834,16 @@ class LocalMobileBridgeManager {
         return;
       }
 
+      if (req.method === "POST" && pathname === "/api/mobile-edge/pairing-code") {
+        await this._handleMobileEdgePairingCode(req, res);
+        return;
+      }
+
+      if (pathname.startsWith("/api/mobile-edge/edge/")) {
+        this._proxyToLocalRuntimeEdge(req, res, pathname);
+        return;
+      }
+
       if (!pathname.startsWith("/api/")) {
         sendJson(res, 404, { code: "not_found", message: "接口不存在。" });
         return;
@@ -927,6 +944,134 @@ class LocalMobileBridgeManager {
       authMode: "bearer",
       certFingerprint: this.tlsCert.certFingerprint,
     });
+  }
+
+  async _handleMobileEdgePairingCode(req, res) {
+    const authHeader = String(req.headers.authorization || "");
+    const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+    if (!token || token.length < 16) {
+      sendJson(res, 401, { code: "authentication_required", message: "请先扫码配对或提供有效令牌。" });
+      return;
+    }
+    if (typeof this.resolveBearerAccess !== "function") {
+      sendJson(res, 503, { code: "unavailable", message: "桌面端身份校验暂不可用。" });
+      return;
+    }
+    let resolved;
+    try {
+      resolved = await this.resolveBearerAccess(token);
+    } catch {
+      sendJson(res, 503, { code: "unavailable", message: "桌面端身份校验失败。" });
+      return;
+    }
+    if (!resolved || !resolved.access?.principalId || !resolved.access?.actantId) {
+      sendJson(res, 401, { code: "authentication_required", message: "API 令牌无效、已过期或已吊销。" });
+      return;
+    }
+    if (resolved.collaborator) {
+      sendJson(res, 403, { code: "forbidden", message: "外部协作者令牌不能注册主人执行节点。" });
+      return;
+    }
+    if (typeof this.createEdgePairingCode !== "function") {
+      sendJson(res, 503, { code: "unavailable", message: "桌面端本地执行节点服务尚未就绪。" });
+      return;
+    }
+    let pairing;
+    try {
+      pairing = await this.createEdgePairingCode(resolved.access, 120);
+    } catch (err) {
+      sendJson(res, 503, {
+        code: "unavailable",
+        message: err instanceof Error ? err.message : "无法生成执行节点配对码。",
+      });
+      return;
+    }
+    if (!pairing || !pairing.code) {
+      sendJson(res, 503, { code: "unavailable", message: "内置本地智能体尚未就绪，请稍后重试。" });
+      return;
+    }
+    sendJson(res, 200, {
+      code: pairing.code,
+      expiresAt: pairing.expiresAt,
+      edgeBasePath: "/api/mobile-edge",
+      principalId: resolved.access.principalId,
+    });
+  }
+
+  _proxyToLocalRuntimeEdge(req, res, pathname) {
+    const rawUrl = req.url || pathname;
+    const qIndex = rawUrl.indexOf("?");
+    const search = qIndex === -1 ? "" : rawUrl.slice(qIndex);
+    const rewrittenPathname = `/api/edge/${pathname.slice("/api/mobile-edge/edge/".length)}`;
+    const rewrittenUrl = `${rewrittenPathname}${search}`;
+    const matched = matchAllowedEdgeRoute(req.method, rewrittenUrl);
+    if (!matched) {
+      sendJson(res, 403, { code: "forbidden", message: "不允许访问该执行节点接口。" });
+      return;
+    }
+    const upstreamBase = this.getLocalRuntimeUrl?.();
+    if (!upstreamBase) {
+      sendJson(res, 503, { code: "unavailable", message: "桌面端本地智能体尚未就绪。" });
+      return;
+    }
+    let upstreamUrl;
+    try {
+      upstreamUrl = new URL(upstreamBase);
+    } catch {
+      sendJson(res, 502, { code: "unavailable", message: "桌面端本地智能体地址无效。" });
+      return;
+    }
+    const allowedHeaders = new Set(ALLOWED_REQUEST_HEADERS);
+    const forwardHeaders = {};
+    for (const [k, v] of Object.entries(req.headers)) {
+      const lower = k.toLowerCase();
+      if (allowedHeaders.has(lower) && v !== undefined) {
+        forwardHeaders[lower] = v;
+      }
+    }
+    forwardHeaders.host = upstreamUrl.host;
+
+    const proxyReq = http.request(
+      {
+        hostname: upstreamUrl.hostname,
+        port: upstreamUrl.port || 80,
+        path: `${matched.pathname}${matched.search}`,
+        method: req.method,
+        headers: forwardHeaders,
+        timeout: UPSTREAM_SOCKET_TIMEOUT_MS,
+      },
+      (proxyRes) => {
+        if (res.writableEnded || res.destroyed) {
+          proxyRes.destroy();
+          return;
+        }
+        res.writeHead(proxyRes.statusCode || 502, proxyRes.headers);
+        proxyRes.pipe(res);
+      },
+    );
+
+    const cleanup = () => {
+      if (!proxyReq.destroyed) proxyReq.destroy();
+    };
+
+    proxyReq.on("timeout", () => {
+      proxyReq.destroy(new Error("Upstream request timed out"));
+    });
+
+    proxyReq.on("error", () => {
+      if (!res.headersSent) {
+        sendJson(res, 502, { code: "unavailable", message: "无法连接桌面端本地智能体。" });
+      } else if (!res.destroyed) {
+        res.destroy();
+      }
+    });
+
+    req.on("aborted", cleanup);
+    res.on("close", () => {
+      if (!res.writableFinished) cleanup();
+    });
+
+    req.pipe(proxyReq);
   }
 
   _proxyToLocalApi(req, res) {

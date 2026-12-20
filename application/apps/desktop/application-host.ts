@@ -12,6 +12,7 @@ import {
 import { randomBytes, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { ApplicationRequestError } from "../../packages/core/src/application-api.js";
+import { localAccess } from "../../packages/core/src/model.js";
 import {
   Application,
   applicationFailure,
@@ -505,6 +506,41 @@ export async function openEmbeddedApplication(
         nodeId: string,
         expectedRevision: number,
       ) => runtime?.revokeLocalEdgeNode(access, nodeId, expectedRevision),
+      resolveBearerAccess: async (plaintext: string) => {
+        const auth = await application.authenticateApiToken(plaintext);
+        if (!auth) return null;
+        if (auth.collaborator) {
+          return {
+            access: {
+              principalId: auth.collaborator.principalId,
+              actantId: auth.collaborator.actantId,
+            },
+            collaborator: auth.collaborator,
+            scopes: auth.scopes,
+            tokenId: auth.tokenId,
+          };
+        }
+        if (identity) {
+          const owner = identity.resolveHumanPrincipal(auth.ownerPrincipalId);
+          if (!owner) return null;
+          return {
+            access: {
+              principalId: owner.principalId,
+              actantId: owner.actantId,
+            },
+            collaborator: null,
+            scopes: auth.scopes,
+            tokenId: auth.tokenId,
+          };
+        }
+        if (auth.ownerPrincipalId !== localAccess.principalId) return null;
+        return {
+          access: localAccess,
+          collaborator: null,
+          scopes: auth.scopes,
+          tokenId: auth.tokenId,
+        };
+      },
       get manifestPath() {
         return manifest?.path;
       },

@@ -7,6 +7,7 @@ import {
   Monitor,
   Plus,
   Puzzle,
+  Smartphone,
 } from "lucide-react";
 import type { BrowserBrand } from "../../../packages/browser-edge/src/presentation.js";
 import { ComposerBrowserIcon } from "./ComposerBrowserIcon.js";
@@ -312,6 +313,12 @@ export function ComposerExecutionSettings({
                 />
               ) : targetControls.selectedIsCloud ? (
                 <Cloud
+                  className="composer-target-icon"
+                  data-online={targetControls.selectedOnline}
+                  aria-hidden="true"
+                />
+              ) : targetControls.selectedIsMobile ? (
+                <Smartphone
                   className="composer-target-icon"
                   data-online={targetControls.selectedOnline}
                   aria-hidden="true"

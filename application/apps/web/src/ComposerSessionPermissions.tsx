@@ -48,6 +48,7 @@ export type ComposerTargetOption = {
   hostName?: string | null;
   isCloud: boolean;
   isBrowser?: boolean;
+  isMobile?: boolean;
   browserBrand?: BrowserBrand;
   browserControl?: boolean;
   detail?: string;
@@ -65,6 +66,7 @@ export type ComposerTargetControls = {
   displayLabel: string;
   selectedIsCloud: boolean;
   selectedIsBrowser?: boolean;
+  selectedIsMobile?: boolean;
   selectedBrowserBrand?: BrowserBrand;
   selectedOnline: boolean;
   disabled: boolean;
@@ -877,6 +879,10 @@ export function ComposerSessionPermissions({
       const online = target.status === "online" || target.status === "ready";
       const cloud = isCloudSandboxTarget(target);
       const isBrowser = target.id.startsWith("browser-edge-");
+      const isMobile =
+        target.id.startsWith("mobile-ios-") ||
+        target.id.startsWith("mobile-android-") ||
+        Boolean(target.providerNodeId?.startsWith("mobile-"));
       const ownBrowser = target.id === currentBrowserTargetId;
       const browser = isBrowser ? browserTargetPresentation(target.name) : undefined;
       const nickname = targetNickname(target);
@@ -903,6 +909,7 @@ export function ComposerSessionPermissions({
             : null,
         isCloud: cloud,
         isBrowser,
+        isMobile,
         browserBrand: browser?.brand,
         defaultName,
         nickname,
@@ -933,6 +940,7 @@ export function ComposerSessionPermissions({
         ? selectedOption.isCloud
         : currentTargetIsCloud,
       selectedIsBrowser: selectedOption?.isBrowser ?? missingBrowser,
+      selectedIsMobile: selectedOption?.isMobile ?? false,
       selectedBrowserBrand: selectedOption?.browserBrand,
       selectedOnline: emptyCloudEntry || missingBrowser
         ? false

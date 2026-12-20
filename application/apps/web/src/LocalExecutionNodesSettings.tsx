@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Laptop, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { Laptop, Plus, RefreshCw, Smartphone, Trash2 } from "lucide-react";
 import { invalidateExecutionTargetsCache } from "./ComposerSessionPermissions.js";
 import type {
   DesktopLocalEdgeState,
@@ -473,6 +473,12 @@ export function LocalExecutionNodesSettings({
         ) : (
           nodes.map((node) => {
             const isOnline = node.status === "online";
+            const isMobileNode =
+              node.platform === "ios" ||
+              node.platform === "android" ||
+              node.id.startsWith("mobile-ios-") ||
+              node.id.startsWith("mobile-android-");
+            const NodeIcon = isMobileNode ? Smartphone : Laptop;
             const lastSeen = formatNodeTimestamp(node.last_seen_at);
             const confirming = confirmRemoveId === node.id;
             const removing = removingId === node.id;
@@ -480,7 +486,7 @@ export function LocalExecutionNodesSettings({
               <div key={node.id} className="settings-row-item">
                 <div className="settings-row-text">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <Laptop
+                    <NodeIcon
                       size={14}
                       className="shrink-0 text-ink-secondary"
                       aria-hidden="true"

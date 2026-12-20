@@ -567,6 +567,11 @@ else {
           ? new LocalMobileBridgeManager({
               directory: localDirectory,
               getLocalApiUrl: () => host?.localApiUrl?.() ?? null,
+              getLocalRuntimeUrl: () => host?.localRuntimeUrl?.() ?? null,
+              createEdgePairingCode: (access, expiresInSeconds) =>
+                host?.createLocalEdgePairingCode?.(access, expiresInSeconds) ?? null,
+              resolveBearerAccess: (token) =>
+                host?.resolveBearerAccess?.(token) ?? null,
               ensureLocalWebProxy: () => {
                 if (!host || typeof host.ensureLocalWebProxy !== "function") {
                   throw new Error("当前桌面版本暂不支持局域网浏览器访问。");

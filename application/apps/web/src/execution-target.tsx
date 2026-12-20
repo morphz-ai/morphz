@@ -1,4 +1,4 @@
-import { AppWindow, Cloud, Monitor, Server } from "lucide-react";
+import { AppWindow, Cloud, Monitor, Server, Smartphone } from "lucide-react";
 import type {
   ExecutionSnapshot,
   ExecutionTargetSummary,
@@ -113,6 +113,12 @@ export function ExecutionTargetIcon({
 }) {
   if (target?.id.startsWith("browser-edge-"))
     return <AppWindow size={size} aria-hidden="true" />;
+  if (
+    target?.id.startsWith("mobile-ios-") ||
+    target?.id.startsWith("mobile-android-")
+  ) {
+    return <Smartphone size={size} aria-hidden="true" />;
+  }
   if (isCloudSandboxTargetSummary(target)) {
     return <Cloud size={size} aria-hidden="true" />;
   }

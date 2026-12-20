@@ -282,6 +282,15 @@ function authorizeBearerRoute(
       requireScope("chat:read");
       return;
     }
+    if (
+      pathname === "/api/session-permissions" ||
+      pathname === "/api/platform/runtime-navigation" ||
+      pathname === "/api/platform/runtime-snapshot" ||
+      pathname === "/api/executions"
+    ) {
+      requireScope("chat:read");
+      return;
+    }
     if (pathname === "/api/platform/collaborators/bridge/poll") {
       if (!auth.collaborator) requireOwnerScope("collaborators:admin");
       return;
@@ -434,6 +443,17 @@ function authorizeBearerRoute(
       pathname === "/api/platform/work/relations/unlink"
     ) {
       requireScope("docs:write");
+      return;
+    }
+    if (pathname === "/api/notifications") {
+      requireScope("chat:read");
+      return;
+    }
+    if (
+      pathname === "/api/session-permissions/update" ||
+      pathname === "/api/session-execution-target/rename"
+    ) {
+      requireOwnerScope("chat:send");
       return;
     }
     if (
@@ -841,6 +861,11 @@ export function createAppServer(
         )
           throw new DomainError("forbidden", "身份已失效，操作未执行。");
       };
+      const allowLocalOwnerBearerSessionSettings = Boolean(
+        options.bearerOnly && bearerAuth && !bearerAuth.collaborator,
+      );
+      const allowSessionPolicyWrite =
+        allowCloudOwnerSessionSettings || allowLocalOwnerBearerSessionSettings;
       const business = application.session(access, assertIdentity, authContext);
       const browserOwner = () => tabOwner(authentication, requestToken);
       if (url.pathname.startsWith("/api/platform/browser-edge/")) {
@@ -2404,11 +2429,11 @@ export function createAppServer(
             conversationId: query.value("conversationId"),
           });
           // Remote/team web transports stay read-only; personal Cloud Workspaces
-          // owned by the signed-in user can adjust session policy in-place.
+          // owned by the signed-in user and local owner Bearer tokens can adjust session policy in-place.
           json(
             res,
             200,
-            allowCloudOwnerSessionSettings
+            allowSessionPolicyWrite
               ? result
               : {
                   ...result,
@@ -3659,7 +3684,7 @@ export function createAppServer(
             url.pathname,
           );
         if (url.pathname === "/api/session-permissions/update") {
-          if (!allowCloudOwnerSessionSettings)
+          if (!allowSessionPolicyWrite)
             throw new DomainError(
               "forbidden",
               "审批方式只能由本机本人调整；团队与远端会话暂为只读。",
@@ -3676,7 +3701,7 @@ export function createAppServer(
           return;
         }
         if (url.pathname === "/api/session-execution-target/rename") {
-          if (!allowCloudOwnerSessionSettings)
+          if (!allowSessionPolicyWrite)
             throw new DomainError("forbidden", "当前身份不能重命名执行节点。");
           if (req.headers["content-type"] !== "application/json") {
             json(res, 415, { message: "需要 JSON 请求。" });

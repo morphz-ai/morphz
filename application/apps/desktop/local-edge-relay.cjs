@@ -675,6 +675,7 @@ class LocalEdgeRelayManager {
 module.exports = {
   LocalEdgeRelayManager,
   matchAllowedEdgeRoute,
+  ALLOWED_REQUEST_HEADERS,
   discoverHostAddresses,
   buildLocalEdgeServerUrl,
 };
