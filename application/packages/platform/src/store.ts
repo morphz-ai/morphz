@@ -24542,7 +24542,7 @@ export class PlatformStore {
     );
   }
 
-  /** Host-only: find inbound external message ID and gateway reply token associated with a Runtime inputId. */
+  /** Host-only: find inbound external message ID, peer ID and gateway reply token associated with a Runtime inputId. */
   async findInboundDeliveryByInputInternal(
     tenantId: string,
     accountId: string,
@@ -24550,6 +24550,7 @@ export class PlatformStore {
   ): Promise<{
     externalMessageId: string | null;
     replyToMessageId: string | null;
+    peerId: string | null;
   } | null> {
     requireId(tenantId, "租户标识");
     requireBoundedText(accountId, "通道账号标识", 128);
@@ -24559,8 +24560,9 @@ export class PlatformStore {
         await q.all<{
           external_message_id: string | null;
           reply_to_message_id: string | null;
+          peer_id: string | null;
         }>(
-          "SELECT external_message_id, reply_to_message_id FROM channel_deliveries WHERE tenant_id=? AND account_id=? AND direction='inbound' AND runtime_input_id=? LIMIT 1",
+          "SELECT external_message_id, reply_to_message_id, peer_id FROM channel_deliveries WHERE tenant_id=? AND account_id=? AND direction='inbound' AND runtime_input_id=? LIMIT 1",
           [tenantId, accountId, runtimeInputId],
         )
       )[0];
@@ -24568,6 +24570,7 @@ export class PlatformStore {
         ? {
             externalMessageId: row.external_message_id,
             replyToMessageId: row.reply_to_message_id,
+            peerId: row.peer_id,
           }
         : null;
     }, "read");

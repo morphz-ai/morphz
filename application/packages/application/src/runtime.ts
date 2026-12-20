@@ -3046,6 +3046,14 @@ export class RuntimeBridge {
         inputId: string | null;
         origin: "im" | "morphz_ui";
       }) => void | Promise<void>;
+      onTurnAborted?: (aborted: {
+        sessionId: string;
+        eventId: string;
+        sequence: number;
+        rootId: string;
+        inputId: string | null;
+        origin: "im" | "morphz_ui";
+      }) => void | Promise<void>;
     },
     onError?: (error: unknown) => void,
   ): Promise<() => void> {
@@ -3218,6 +3226,7 @@ export class RuntimeBridge {
       const kind: "reply" | "error" | null = [
         "chat/reply",
         "chat/outbound_message",
+        "chat/no_reply",
       ].includes(event.topic)
         ? "reply"
         : [
@@ -3228,13 +3237,17 @@ export class RuntimeBridge {
             ].includes(event.topic)
           ? "error"
           : null;
+      const turnAborted =
+        event.topic === "chat/cancelled" ||
+        event.topic === "runtime/dialogue_interrupted";
       const visibility = raw.payload.model_output_visibility;
       if (visibility !== undefined && visibility !== "public") return;
       const humanApproval =
         (event.topic === "runtime/approval_requested" ||
           event.topic === "runtime/approval_escalated") &&
         raw.payload.status === "pending_human";
-      const isRelevantChannelEvent = humanApproval || kind !== null;
+      const isRelevantChannelEvent =
+        humanApproval || turnAborted || kind !== null;
       if (typeof raw.sequence !== "number" || !Number.isFinite(raw.sequence)) {
         // Real Runtime process-local EventBus pushes live WS frames with `sequence`
         // omitted before/around SQL sequence assignment. Pull durable sequenced events
@@ -3251,6 +3264,30 @@ export class RuntimeBridge {
         ["root_turn_id", "trigger_event_id", "source_turn_id"]
           .map((key) => raw.payload[key])
           .find((val): val is string => typeof val === "string") ?? event.id;
+
+      if (turnAborted) {
+        seenSequences.add(seq);
+        if (seenSequences.size > 1000) {
+          seenSequences.delete(seenSequences.values().next().value!);
+        }
+        serialQueue = serialQueue
+          .then(async () => {
+            if (closed) return;
+            const meta = await resolveRootMeta(rootId, true);
+            if (closed || !meta) return;
+            lastHandledSequence = Math.max(lastHandledSequence, seq);
+            await handlers.onTurnAborted?.({
+              origin: meta.origin,
+              sessionId,
+              eventId: event.id,
+              sequence: seq,
+              rootId,
+              inputId: meta.inputId,
+            });
+          })
+          .catch((error) => onError?.(error));
+        return;
+      }
 
       if (humanApproval) {
         seenSequences.add(seq);
@@ -3277,15 +3314,21 @@ export class RuntimeBridge {
 
       if (!kind) return;
 
-      const text = strVal(
-        raw.payload.text ??
-          raw.payload.error ??
-          raw.payload.message ??
-          (event.topic === "runtime/response_protocol_error"
-            ? raw.payload.reason
-            : undefined),
-      );
-      if (!text) return;
+      const text =
+        event.topic === "chat/no_reply"
+          ? ""
+          : strVal(
+              raw.payload.text ??
+                raw.payload.error ??
+                raw.payload.message ??
+                (event.topic === "runtime/response_protocol_error"
+                  ? raw.payload.reason
+                  : undefined),
+            );
+      // Error notices always require non-empty text. Empty reply / no_reply events
+      // still reach onFinalOutput so ChannelRouter can deliver attachment-only turns
+      // when explicitly staged, and silently drop empty turns without attachments.
+      if (kind === "error" && !text) return;
 
       seenSequences.add(seq);
       if (seenSequences.size > 1000) {
@@ -7735,6 +7778,7 @@ export class RuntimeBridge {
     return {
       ...input,
       conversation_id: source.conversationId,
+      ...(source.channelOrigin ? { channelOrigin: source.channelOrigin } : {}),
       // Runtime resources have their own transport locator shape. Host domain
       // operations consume the exact, persisted Client attachment references,
       // not a model-selected hash or a transport resource masquerading as one.

@@ -1,4 +1,23 @@
 import { z } from "zod";
+import {
+  CHANNEL_ATTACH_REPLY_INTENT,
+  MAX_OUTBOUND_ATTACHMENTS_PER_REPLY,
+  MAX_OUTBOUND_ATTACHMENTS_TOTAL_BYTES,
+  channelDeliveryUncertainty,
+  classifyOutboundReceiptState,
+  computeChannelReceiptTimeoutMs,
+  unsafeChannelReplay,
+} from "./channel-delivery-policy.js";
+
+export {
+  CHANNEL_ATTACH_REPLY_INTENT,
+  MAX_OUTBOUND_ATTACHMENTS_PER_REPLY,
+  MAX_OUTBOUND_ATTACHMENTS_TOTAL_BYTES,
+  channelDeliveryUncertainty,
+  classifyOutboundReceiptState,
+  computeChannelReceiptTimeoutMs,
+  unsafeChannelReplay,
+};
 
 export const channelKindSchema = z.enum([
   "wechat",
@@ -298,37 +317,6 @@ export const channelDeliveryViewSchema = z
   .strict();
 export type ChannelDeliveryView = z.infer<typeof channelDeliveryViewSchema>;
 
-/** A whole-message replay could duplicate an accepted message or a prefix. */
-export function unsafeChannelReplay(delivery: Pick<ChannelDeliveryView, "state" | "errorClass">) {
-  if (delivery.state !== "quarantined" && delivery.state !== "failed") return false;
-  const reason = delivery.errorClass ?? "";
-  return reason.startsWith("send-outcome-uncertain") ||
-    reason.startsWith("wechat-outcome-unknown") ||
-    reason.startsWith("channel-outcome-unknown") ||
-    Number(/:part=(\d+)\/\d+$/.exec(reason)?.[1] ?? 0) > 1;
-}
-
-export function channelDeliveryUncertainty(
-  delivery: Pick<ChannelDeliveryView, "state" | "errorClass">,
-  channel: ChannelKind,
-): string | null {
-  if (!unsafeChannelReplay(delivery)) return null;
-  const label = STATIC_CHANNEL_CATALOG.find((c) => c.name === channel)?.display_name ?? "通道";
-  const reason = delivery.errorClass ?? "";
-  const part = /:part=(\d+)\/(\d+)$/.exec(reason);
-  const uncertain =
-    reason.startsWith("send-outcome-uncertain") ||
-    reason.startsWith("wechat-outcome-unknown") ||
-    reason.startsWith("channel-outcome-unknown");
-  if (part && Number(part[1]) > 1) {
-    const confirmed = Number(part[1]) - 1;
-    return `${label}已确认前 ${confirmed} 段，第 ${part[1]} 段${uncertain ? "发送结果未知" : "未能发送"}。未重复发送全文。`;
-  }
-  return uncertain
-    ? `${label}发送结果未知。请先核对${label}中的消息，避免重复发送。`
-    : null;
-}
-
 export const channelLiveEventSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("connected"),
@@ -490,3 +478,87 @@ export const channelDeliveryRetryRequestSchema = z
     deliveryId: safeId,
   })
   .strict();
+
+const outboundSha256Hex = z
+  .string()
+  .regex(/^[a-f0-9]{64}$/, "sha256 必须是 64 位小写十六进制摘要。");
+
+const outboundRelativeOrScopedPath = z
+  .string()
+  .min(1, "文件路径不能为空。")
+  .max(4096, "文件路径过长。")
+  .refine(
+    (value) => !/[\x00-\x1f\x7f]/.test(value),
+    "文件路径包含非法控制字符。",
+  );
+
+export const channelAttachReplySourceSchema = z.discriminatedUnion("kind", [
+  z
+    .object({
+      kind: z.literal("workspace"),
+      path: outboundRelativeOrScopedPath,
+      sha256: outboundSha256Hex.optional(),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal("directory"),
+      grantId: safeId,
+      path: outboundRelativeOrScopedPath,
+      sha256: outboundSha256Hex.optional(),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal("document"),
+      artifactId: safeId,
+      revision: z.number().int().positive(),
+      sha256: outboundSha256Hex.optional(),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal("reader"),
+      artifactId: safeId,
+      revision: z.number().int().positive(),
+      sha256: outboundSha256Hex.optional(),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal("attachment"),
+      assetId: z.string().min(1).max(128),
+      sha256: outboundSha256Hex.optional(),
+    })
+    .strict(),
+]);
+
+export const channelAttachReplyRequestSchema = z
+  .object({
+    intent: z
+      .literal(CHANNEL_ATTACH_REPLY_INTENT)
+      .default(CHANNEL_ATTACH_REPLY_INTENT),
+    source: channelAttachReplySourceSchema,
+    filename: z
+      .string()
+      .trim()
+      .min(1, "文件名不能为空。")
+      .max(180, "文件名过长。")
+      .refine(
+        (value) =>
+          !/[\x00-\x1f\x7f/\\]/.test(value) &&
+          value !== "." &&
+          value !== ".." &&
+          !value.startsWith("."),
+        "文件名必须是安全的普通文件名，不能包含路径或隐藏前缀。",
+      )
+      .optional(),
+  })
+  .strict();
+
+export type ChannelAttachReplySource = z.infer<
+  typeof channelAttachReplySourceSchema
+>;
+export type ChannelAttachReplyRequest = z.infer<
+  typeof channelAttachReplyRequestSchema
+>;

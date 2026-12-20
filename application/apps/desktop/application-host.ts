@@ -302,6 +302,8 @@ export async function openEmbeddedApplication(
             bookmarkDomain: bookmarkAgent,
             webSearch: domains.webSearch.service,
             collaboratorInvoker,
+            channelOutboundAttachments:
+              bookmarkAgent.channels.outboundAttachmentBridge(),
           },
         ),
       );
@@ -353,6 +355,8 @@ export async function openEmbeddedApplication(
                   bookmarkDomain: candidateBookmarks,
                   webSearch: domains!.webSearch.service,
                   collaboratorInvoker,
+                  channelOutboundAttachments:
+                    candidateBookmarks.channels.outboundAttachmentBridge(),
                 },
               ),
             );

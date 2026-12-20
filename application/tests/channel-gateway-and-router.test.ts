@@ -5,6 +5,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   truncateSync,
   writeFileSync,
@@ -15,6 +16,7 @@ import { join } from "node:path";
 import { WebSocketServer, type WebSocket } from "ws";
 import { createAppServer } from "../apps/service/src/http.js";
 import { Application } from "../packages/application/src/application.js";
+import { runtimeAgentTools } from "../packages/application/src/agent-tools.js";
 import { openApplicationDomainsHost } from "../packages/application/src/application-domains-host.js";
 import {
   ChannelGatewaySupervisor,
@@ -852,6 +854,26 @@ class MockMorphzRuntime {
         root_turn_id: rootTurnId,
         activation_id: `act_${rootTurnId}`,
         text,
+      },
+    });
+    return seq;
+  }
+
+  emitNoReply(sessionId: string, rootTurnId: string): number {
+    const sess = this.sessions.get(sessionId);
+    assert.ok(sess, `missing session ${sessionId}`);
+    const seq = ++sess.seq;
+    this.emitSessionEvent(sess, {
+      id: `noreply_${randomUUID().slice(0, 12)}`,
+      timestamp: new Date().toISOString(),
+      topic: "chat/no_reply",
+      type: "no_reply",
+      sequence: seq,
+      payload: {
+        session_id: sessionId,
+        root_turn_id: rootTurnId,
+        activation_id: `act_${rootTurnId}`,
+        reason: "attachment_only",
       },
     });
     return seq;
@@ -2844,5 +2866,413 @@ test("channel_origin v17 能力协商、遗留失败投递自动修复与重启�
     await gateway2.close();
     await runtimeMockOld.close();
     rmSync(dirLegacy, { recursive: true, force: true });
+  }
+});
+
+test("WeChat outbound attachments: PDF+text, attachment-only no_reply, plain-text path safety & partial failure quarantine", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "morphz-wx-out-att-"));
+  const gateway = new MockMorphlinkGateway();
+  await gateway.start();
+  const runtimeMock = new MockMorphzRuntime();
+  await runtimeMock.start();
+
+  const store = new WorkspaceStore(join(dir, "workspace.sqlite"), {
+    mode: "transport",
+  });
+  const runtime = new RuntimeBridge(
+    store,
+    {
+      url: runtimeMock.url,
+      token: runtimeMock.gatewayToken,
+      operatorToken: runtimeMock.operatorToken,
+      namespace: runtimeMock.namespace,
+      identityMode: "trusted_gateway",
+    },
+    undefined,
+    false,
+  );
+  const domains = await openApplicationDomainsHost(dir, store, undefined, {
+    channels: {
+      externalEndpoint: {
+        transport: "tcp",
+        url: gateway.url,
+        token: gateway.token,
+      },
+    },
+  });
+  const binding = domains.bindRuntime(runtime);
+
+  try {
+    runtime.start();
+    await waitFor(() => runtimeMock.capabilitiesRequests >= 1);
+    await binding.channels.start();
+    const app = new Application(store, {
+      runtime,
+      channels: domains.channels,
+      platformWork: domains.work,
+      platformDocuments: domains.content,
+      platformScripts: domains.content,
+      platformReader: domains.reader,
+      workspaceChanges: domains.workspaceChanges,
+    });
+    const session = app.session(localAccess);
+    const loginSnap = await session.startChannelLogin({
+      channel: "wechat",
+      mode: "qr",
+    });
+    gateway.confirmLogin(loginSnap.loginId, {
+      external_account_id: "wx_out_acc_1",
+      display_name: "WeChat Outbound",
+      owner_peer_id: "wx_owner_out",
+      credential_file: "wechat/wx_out_acc_1.json",
+    });
+    await waitFor(
+      async () => (await session.listChannelAccounts({})).accounts.length === 1,
+    );
+    const wxAcc = (await session.listChannelAccounts({})).accounts[0]!;
+    const sessId = runtime.channelSessionId(
+      wxAcc.projectId,
+      wxAcc.conversationId,
+    );
+    const bridge = binding.channels.outboundAttachmentBridge();
+    const agentTools = runtimeAgentTools(
+      runtime,
+      "test-wx-out-tools-token",
+      {
+        authority: binding.authority,
+        work: domains.work.service,
+        content: domains.content,
+        profile: domains.profiles.service,
+        reader: domains.reader.service,
+        cognitiveApps: domains.cognitiveApps.service,
+      },
+      {
+        bookmarkDomain: binding,
+        channelOutboundAttachments: bridge,
+      },
+    );
+    // Verify channels.attach-reply discovery, describe contract, and foreground-only guard
+    const fakeInvocation = {
+      job_id: "job_wx_disc",
+      tool_call_id: "call_wx_disc",
+      session_id: sessId,
+      context_id: `mw-context-${runtimeMock.namespace}`,
+      principal_id: runtime.principalId(localAccess.principalId),
+      agent_id: "morphz-agent",
+      thread_id: "thread_wx_disc",
+      target_id: "target_wx_disc",
+    };
+    const origToolScope = runtime.toolScope.bind(runtime);
+    let mockPlatformSource: "input" | "task-run" = "input";
+    (runtime as unknown as { toolScope: typeof runtime.toolScope }).toolScope = async () => ({
+      projectId: wxAcc.projectId,
+      platform: true,
+      platformSource: mockPlatformSource,
+      conversationId: wxAcc.conversationId,
+      inputId: "chin_disc_check",
+      access: localAccess,
+    });
+    try {
+      const listed = (await agentTools.call({
+        protocol: 1,
+        tool: "host_morphz",
+        invocation: fakeInvocation,
+        arguments: {
+          action: "operations",
+          operations: { action: "list", domain: "channels" },
+        },
+      })) as { ok: boolean; operations: Array<{ id: string }> };
+      assert.equal(listed.ok, true);
+      assert.ok(
+        listed.operations.some((op) => op.id === "channels.attach-reply"),
+        "channels.attach-reply must be discoverable in foreground input",
+      );
+      const described = (await agentTools.call({
+        protocol: 1,
+        tool: "host_morphz",
+        invocation: fakeInvocation,
+        arguments: {
+          action: "operations",
+          operations: {
+            action: "describe",
+            operationId: "channels.attach-reply",
+          },
+        },
+      })) as { ok: boolean; operation: { id: string; parameters: { properties: Record<string, unknown> } } };
+      assert.equal(described.ok, true);
+      assert.equal(described.operation.id, "channels.attach-reply");
+      assert.ok("source" in described.operation.parameters.properties);
+      assert.ok("intent" in described.operation.parameters.properties);
+
+      // Background task-run MUST NOT see or invoke channels.attach-reply
+      mockPlatformSource = "task-run";
+      const bgListed = (await agentTools.call({
+        protocol: 1,
+        tool: "host_morphz",
+        invocation: fakeInvocation,
+        arguments: {
+          action: "operations",
+          operations: { action: "list", domain: "channels" },
+        },
+      })) as { ok: boolean; total: number };
+      assert.equal(bgListed.total, 0);
+      await assert.rejects(
+        () =>
+          Promise.resolve(
+            agentTools.call({
+              protocol: 1,
+              tool: "host_morphz",
+              invocation: fakeInvocation,
+              arguments: {
+                action: "operations",
+                operations: {
+                  action: "invoke",
+                  operationId: "channels.attach-reply",
+                  parameters: {
+                    source: { kind: "workspace", path: "a.pdf" },
+                  },
+                },
+              },
+            }),
+          ),
+        /不可使用此操作/,
+      );
+    } finally {
+      (runtime as unknown as { toolScope: typeof runtime.toolScope }).toolScope = origToolScope;
+    }
+
+    const syntheticPdf = Buffer.from(
+      "%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n",
+      "utf8",
+    );
+    const pdfHash = createHash("sha256").update(syntheticPdf).digest("hex");
+
+    // Turn 1: PDF + text in the same final_reply
+    gateway.pushEvent("inbound_message", {
+      type: "inbound_message",
+      channel: "wechat",
+      external_account_id: "wx_out_acc_1",
+      external_message_id: "wx_in_pdf_1",
+      chat_kind: "dm",
+      peer_id: "wx_owner_out",
+      peer_name: "Owner",
+      channel_principal: "wx_owner_out",
+      text: "把报告发我",
+      attachments: [],
+      can_stream: false,
+      reply_turn_id: "gw-turn-pdf-1",
+    });
+    await waitFor(() => runtimeMock.receivedMessages.length === 1);
+    const msg1 = runtimeMock.receivedMessages[0]!;
+    const input1Id = String(
+      (
+        msg1.body.message as { content: { value: { input_id: string } } }
+      ).content.value.input_id,
+    );
+    const target1 = await bridge.resolveTarget({
+      tenantId: store.identity(),
+      principalId: localAccess.principalId,
+      actorActantId: localAccess.actantId,
+      projectId: wxAcc.projectId,
+      conversationId: wxAcc.conversationId,
+      inputId: input1Id,
+      channelOrigin: { channel: "wechat", accountId: wxAcc.accountId },
+    });
+    await bridge.stageAttachment(target1, {
+      commandId: "cmd_wx_pdf_1",
+      sourceKind: "workspace",
+      sourceRef: "reports/q4.pdf",
+      name: "季度报告.pdf",
+      bytes: syntheticPdf,
+      expectedSha256: pdfHash,
+    });
+    await waitFor(() => runtimeMock.hasIoSubscriber(sessId));
+    gateway.autoEmitDeliveryReceipt = false;
+    runtimeMock.emitFinalReply(sessId, msg1.eventId, "已附上季度报告 PDF。");
+    await waitFor(() =>
+      gateway.outbounds.some(
+        (o) => o.mode === "final_reply" && o.text === "已附上季度报告 PDF。",
+      ),
+    );
+    const out1 = gateway.outbounds.find(
+      (o) => o.mode === "final_reply" && o.text === "已附上季度报告 PDF。",
+    )!;
+    const attPaths1 = out1.attachments as string[];
+    assert.equal(Array.isArray(attPaths1), true);
+    assert.equal(attPaths1.length, 1);
+    assert.equal(existsSync(attPaths1[0]!), true);
+    assert.deepEqual(readFileSync(attPaths1[0]!), syntheticPdf);
+
+    // Emit delivered receipt -> temp file MUST be cleaned up
+    gateway.pushEvent("delivery_receipt", {
+      type: "delivery_receipt",
+      delivery_id: out1.delivery_id,
+      attempt: 0,
+      channel: "wechat",
+      external_account_id: "wx_out_acc_1",
+      status: "delivered",
+    });
+    await waitFor(() => !existsSync(attPaths1[0]!));
+
+    // Turn 2: attachment-only via chat/no_reply (omits text, sends attachments)
+    gateway.autoEmitDeliveryReceipt = true;
+    gateway.pushEvent("inbound_message", {
+      type: "inbound_message",
+      channel: "wechat",
+      external_account_id: "wx_out_acc_1",
+      external_message_id: "wx_in_pdf_2",
+      chat_kind: "dm",
+      peer_id: "wx_owner_out",
+      peer_name: "Owner",
+      channel_principal: "wx_owner_out",
+      text: "只发文件",
+      attachments: [],
+      can_stream: false,
+      reply_turn_id: "gw-turn-pdf-2",
+    });
+    await waitFor(() => runtimeMock.receivedMessages.length === 2);
+    const msg2 = runtimeMock.receivedMessages[1]!;
+    const input2Id = String(
+      (
+        msg2.body.message as { content: { value: { input_id: string } } }
+      ).content.value.input_id,
+    );
+    const target2 = await bridge.resolveTarget({
+      tenantId: store.identity(),
+      principalId: localAccess.principalId,
+      actorActantId: localAccess.actantId,
+      projectId: wxAcc.projectId,
+      conversationId: wxAcc.conversationId,
+      inputId: input2Id,
+      channelOrigin: { channel: "wechat", accountId: wxAcc.accountId },
+    });
+    await bridge.stageAttachment(target2, {
+      commandId: "cmd_wx_pdf_2",
+      sourceKind: "workspace",
+      sourceRef: "only.pdf",
+      name: "纯附件.pdf",
+      bytes: syntheticPdf,
+      expectedSha256: pdfHash,
+    });
+    const beforeOut2 = gateway.outbounds.length;
+    runtimeMock.emitNoReply(sessId, msg2.eventId);
+    await waitFor(() =>
+      gateway.outbounds
+        .slice(beforeOut2)
+        .some((o) => o.mode === "final_reply" && Array.isArray(o.attachments)),
+    );
+    const out2 = gateway.outbounds
+      .slice(beforeOut2)
+      .find((o) => o.mode === "final_reply" && Array.isArray(o.attachments))!;
+    assert.equal(out2.text, undefined);
+    assert.equal((out2.attachments as string[]).length, 1);
+
+    // Turn 3: plain text containing local file paths MUST NOT auto-attach
+    gateway.pushEvent("inbound_message", {
+      type: "inbound_message",
+      channel: "wechat",
+      external_account_id: "wx_out_acc_1",
+      external_message_id: "wx_in_plain_3",
+      chat_kind: "dm",
+      peer_id: "wx_owner_out",
+      peer_name: "Owner",
+      channel_principal: "wx_owner_out",
+      text: "路径在哪",
+      attachments: [],
+      can_stream: false,
+      reply_turn_id: "gw-turn-plain-3",
+    });
+    await waitFor(() => runtimeMock.receivedMessages.length === 3);
+    const msg3 = runtimeMock.receivedMessages[2]!;
+    const pathText = "文件在 /etc/passwd 和 ./reports/q4.pdf";
+    runtimeMock.emitFinalReply(sessId, msg3.eventId, pathText);
+    await waitFor(() =>
+      gateway.outbounds.some(
+        (o) => o.mode === "final_reply" && o.text === pathText,
+      ),
+    );
+    const out3 = gateway.outbounds.find(
+      (o) => o.mode === "final_reply" && o.text === pathText,
+    )!;
+    assert.equal(out3.attachments, undefined);
+
+    // Turn 4: partial attachment failure -> quarantined, manual retry blocked, temp cleaned
+    gateway.autoEmitDeliveryReceipt = false;
+    gateway.pushEvent("inbound_message", {
+      type: "inbound_message",
+      channel: "wechat",
+      external_account_id: "wx_out_acc_1",
+      external_message_id: "wx_in_partial_4",
+      chat_kind: "dm",
+      peer_id: "wx_owner_out",
+      peer_name: "Owner",
+      channel_principal: "wx_owner_out",
+      text: "发部分失败测试",
+      attachments: [],
+      can_stream: false,
+      reply_turn_id: "gw-turn-partial-4",
+    });
+    await waitFor(() => runtimeMock.receivedMessages.length === 4);
+    const msg4 = runtimeMock.receivedMessages[3]!;
+    const input4Id = String(
+      (
+        msg4.body.message as { content: { value: { input_id: string } } }
+      ).content.value.input_id,
+    );
+    const target4 = await bridge.resolveTarget({
+      tenantId: store.identity(),
+      principalId: localAccess.principalId,
+      actorActantId: localAccess.actantId,
+      projectId: wxAcc.projectId,
+      conversationId: wxAcc.conversationId,
+      inputId: input4Id,
+      channelOrigin: { channel: "wechat", accountId: wxAcc.accountId },
+    });
+    await bridge.stageAttachment(target4, {
+      commandId: "cmd_wx_partial_4",
+      sourceKind: "workspace",
+      sourceRef: "partial.pdf",
+      name: "部分失败.pdf",
+      bytes: syntheticPdf,
+      expectedSha256: pdfHash,
+    });
+    runtimeMock.emitFinalReply(sessId, msg4.eventId, "部分失败测试回复");
+    await waitFor(() =>
+      gateway.outbounds.some(
+        (o) => o.mode === "final_reply" && o.text === "部分失败测试回复",
+      ),
+    );
+    const out4 = gateway.outbounds.find(
+      (o) => o.mode === "final_reply" && o.text === "部分失败测试回复",
+    )!;
+    const partialPath = (out4.attachments as string[])[0]!;
+    gateway.pushEvent("delivery_receipt", {
+      type: "delivery_receipt",
+      delivery_id: out4.delivery_id,
+      attempt: 0,
+      channel: "wechat",
+      external_account_id: "wx_out_acc_1",
+      status: "retryable_failed",
+      reason_class: "wechat-attachment-partial:text-sent:attachment=1/1",
+    });
+    await waitFor(() => !existsSync(partialPath));
+    await assert.rejects(
+      () =>
+        session.retryChannelDelivery({
+          commandId: randomUUID(),
+          accountId: wxAcc.accountId,
+          deliveryId: String(out4.delivery_id),
+        }),
+      /未重复发送/,
+    );
+  } finally {
+    await binding.channels.stop();
+    await binding.dispatcher.stop();
+    await runtime.stop();
+    await domains.close();
+    store.close();
+    await gateway.close();
+    await runtimeMock.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 });

@@ -1,7 +1,7 @@
 import { randomInt, randomUUID } from "node:crypto";
 import { constants, realpathSync } from "node:fs";
 import { open } from "node:fs/promises";
-import { basename, sep } from "node:path";
+import { basename, join, sep } from "node:path";
 import { maxMessageAttachmentBytes } from "../../core/src/message-attachment-policy.js";
 import { sessionPermissionPresetSchema } from "../../core/src/session-permissions.js";
 import { ApplicationUnavailable } from "../../core/src/application-api.js";
@@ -20,6 +20,8 @@ import {
   channelManualClaimRequestSchema,
   channelVerifyCodeRequestSchema,
   channelDeliveryUncertainty,
+  classifyOutboundReceiptState,
+  computeChannelReceiptTimeoutMs,
   unsafeChannelReplay,
   type ChannelAccountView,
   type ChannelCatalogEntry,
@@ -29,6 +31,14 @@ import {
   type ChannelLoginMode,
   type ChannelLoginSnapshot,
 } from "../../core/src/channels.js";
+import {
+  ChannelOutboundAttachmentManager,
+  OutboundAttachmentError,
+  resolveWechatOutboundTarget,
+  type ChannelOutboundAttachmentBridge,
+  type OutboundAttachmentDiagnostics,
+  type VerifiedDispatchAttachments,
+} from "./channel-outbound-attachments.js";
 import {
   DomainError,
   localAccess,
@@ -194,11 +204,13 @@ export type ChannelRouterOptions = {
   humanIsCurrent: (access: AccessContext) => boolean | Promise<boolean>;
   retryDelaysMs?: readonly number[];
   receiptTimeoutMs?: number;
+  outboundAttachmentTtlMs?: number;
   onSharingChanged?: (ownerPrincipalId: string, reason: string) => void;
   onError?: (error: unknown, context?: string) => void;
 };
 
 export class ChannelRouter {
+  private readonly outboundAttachments: ChannelOutboundAttachmentManager;
   private readonly receiptTimers = new Map<string, {
     handle: ReturnType<typeof setTimeout>;
     attempt: number;
@@ -219,14 +231,25 @@ export class ChannelRouter {
   private readonly attachingListeners = new Map<string, Promise<void>>();
   private readonly inputReplyMeta = new Map<
     string,
-    { replyToMessageId: string | null; replyTurnId: string }
+    {
+      accountId: string;
+      peerId: string;
+      replyToMessageId: string | null;
+      replyTurnId: string;
+    }
   >();
   private readonly approvalNotifiedKeys = new Set<string>();
   private readonly streamThrottles = new Map<string, StreamThrottleEntry>();
   private readonly completedStreamRoots = new Set<string>();
   private readonly deliveryTextCache = new Map<
     string,
-    { text: string; account: ChannelAccountView; replyToMessageId: string | null }
+    {
+      text: string;
+      hasAttachments: boolean;
+      conversationId: string;
+      account: ChannelAccountView;
+      replyToMessageId: string | null;
+    }
   >();
   private readonly retryTimers = new Map<
     string,
@@ -251,6 +274,48 @@ export class ChannelRouter {
 
   constructor(private readonly options: ChannelRouterOptions) {
     this.retryDelays = options.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS;
+    this.outboundAttachments = new ChannelOutboundAttachmentManager({
+      stagingRoot: join(options.supervisor.dataDir, "outbound-staging"),
+      ticketTtlMs: options.outboundAttachmentTtlMs,
+    });
+  }
+
+  outboundAttachmentDiagnostics(): OutboundAttachmentDiagnostics {
+    return this.outboundAttachments.diagnostics();
+  }
+
+  outboundAttachmentBridge(): ChannelOutboundAttachmentBridge {
+    return {
+      resolveTarget: (request) =>
+        resolveWechatOutboundTarget(request, {
+          findActiveAccountByConversation: (conversationId) =>
+            this.options.platform.findActiveChannelAccountByConversationInternal(
+              this.options.tenantId,
+              conversationId,
+            ),
+          getAccountById: (accountId) => this.findAccountByIdInternal(accountId),
+          findInboundDeliveryByInput: (accountId, inputId) =>
+            this.options.platform.findInboundDeliveryByInputInternal(
+              this.options.tenantId,
+              accountId,
+              inputId,
+            ),
+          getCachedInputReplyMeta: (inputId) => this.inputReplyMeta.get(inputId),
+          findSharedMemberByConversation: (conversationId) =>
+            this.options.platform.findSharedMemberByConversationInternal(
+              this.options.tenantId,
+              conversationId,
+            ),
+          findChannelPeerBinding: (accountId, peerId) =>
+            this.options.platform.findChannelPeerBindingInternal(
+              this.options.tenantId,
+              accountId,
+              peerId,
+            ),
+        }),
+      stageAttachment: (binding, input) =>
+        this.outboundAttachments.stageForTurn(binding, input),
+    };
   }
 
   shouldStayRunning(): boolean {
@@ -262,6 +327,7 @@ export class ChannelRouter {
 
   async start(): Promise<void> {
     if (this.stopped) return;
+    await this.outboundAttachments.sweepOrphanedOnStart();
     if (
       this.options.runtime.usesTrustedGateway &&
       !this.options.runtime.teamIdentity
@@ -329,6 +395,7 @@ export class ChannelRouter {
       sub.close();
     }
     this.subscribers.clear();
+    await this.outboundAttachments.dispose();
     await this.options.supervisor.stop();
   }
 
@@ -429,6 +496,7 @@ export class ChannelRouter {
     if (!replayed && req.paused !== undefined) {
       if (req.paused) {
         this.disposeRuntimeListener(updated.accountId);
+        await this.outboundAttachments.cleanupAccount(updated.accountId);
         if (this.options.supervisor.isRunning()) {
           await this.options.supervisor
             .stopAccount(updated.channel, updated.externalAccountId)
@@ -481,6 +549,7 @@ export class ChannelRouter {
     this.pendingClaimCodes.delete(result.accountId);
     this.clearClaimHintsForAccount(result.accountId);
     this.disposeRuntimeListener(result.accountId);
+    await this.outboundAttachments.cleanupAccount(result.accountId);
     if (this.options.supervisor.isRunning()) {
       await this.options.supervisor
         .deleteAccount(result.channel, result.externalAccountId)
@@ -632,6 +701,7 @@ export class ChannelRouter {
   ): Promise<void> {
     for (const acc of accounts) {
       this.disposeRuntimeListener(acc.accountId);
+      await this.outboundAttachments.cleanupAccount(acc.accountId);
       await this.options.supervisor
         .stopAccount(acc.channel, acc.externalAccountId)
         .catch(() => {});
@@ -822,18 +892,33 @@ export class ChannelRouter {
       if (uncertainty)
         throw new DomainError("conflict", uncertainty);
 
-      let text: string | null =
-        this.deliveryTextCache.get(delivery.deliveryId)?.text ?? null;
-      if (!text && delivery.runtimeEventSeq !== null) {
+      const cached = this.deliveryTextCache.get(delivery.deliveryId);
+      const hasClaimedAttachments = this.outboundAttachments.hasClaimedDelivery(
+        delivery.deliveryId,
+      );
+      const hadAttachments = Boolean(
+        cached?.hasAttachments ||
+          hasClaimedAttachments ||
+          delivery.errorClass?.includes(":with-attachments"),
+      );
+      if (hadAttachments && !hasClaimedAttachments) {
+        throw new DomainError(
+          "conflict",
+          "原微信回复包含的暂存附件已过期或已清理，无法重推，请让智能体重新发送。",
+        );
+      }
+
+      let text: string = cached?.text ?? "";
+      if (!text && !hadAttachments && delivery.runtimeEventSeq !== null) {
         const fetched = await this.options.runtime.readChannelEventForRetry(
           account.projectId,
           account.conversationId,
           delivery.runtimeEventSeq,
           access,
         );
-        text = fetched?.text ?? null;
+        text = fetched?.text ?? "";
       }
-      if (!text)
+      if (!text.trim() && !hadAttachments)
         throw new ApplicationUnavailable(
           "未能从 Runtime 读取原回复内容。",
         );
@@ -846,7 +931,7 @@ export class ChannelRouter {
       if (claimed) await this.dispatchOutboundToGateway(
         account,
         delivery.deliveryId,
-        account.ownerPeerId,
+        delivery.peerId ?? account.ownerPeerId,
         delivery.deliveryMode ?? "final_reply",
         text,
         delivery.replyToMessageId,
@@ -854,6 +939,11 @@ export class ChannelRouter {
         true,
         undefined,
         delivery.attemptCount + (delivery.state === "quarantined" ? 1 : 0),
+        undefined,
+        {
+          hasAttachments: hadAttachments,
+          conversationId: cached?.conversationId ?? account.conversationId,
+        },
       );
 
       return (await this.options.platform.findChannelDeliveryInternal(
@@ -1985,6 +2075,8 @@ export class ChannelRouter {
       routeConversationId,
     );
     this.inputReplyMeta.set(inputId, {
+      accountId: account.accountId,
+      peerId: msg.peer_id,
       replyToMessageId: msg.external_message_id ?? null,
       replyTurnId: msg.reply_turn_id,
     });
@@ -2074,6 +2166,24 @@ export class ChannelRouter {
           onFinalOutput: async (output) => {
             if (this.stopped) return;
             await this.finishStreamThrottle(account.accountId, output.rootId);
+            const mode =
+              output.kind === "error" ? "error_notice" : "final_reply";
+            if (mode === "error_notice") {
+              if (output.inputId) {
+                await this.outboundAttachments.releaseTurn(output.inputId);
+              }
+              if (!output.text.trim()) return;
+            }
+            const hasText = output.text.trim().length > 0;
+            const hasStagedAttachments =
+              mode === "final_reply" &&
+              Boolean(
+                output.inputId &&
+                  this.outboundAttachments.hasStagedForTurn(output.inputId),
+              );
+            if (!hasText && !hasStagedAttachments) {
+              return;
+            }
             const liveAccount = isSharedListener
               ? await this.findAccountByIdInternal(account.accountId)
               : await this.options.platform.findActiveChannelAccountByConversationInternal(
@@ -2089,6 +2199,9 @@ export class ChannelRouter {
               liveAccount.status === "paused" ||
               !liveAccount.autoReply
             ) {
+              if (output.inputId) {
+                await this.outboundAttachments.releaseTurn(output.inputId);
+              }
               return;
             }
             if (target?.memberId) {
@@ -2096,8 +2209,16 @@ export class ChannelRouter {
                 this.options.tenantId,
                 target.memberId,
               );
-              if (!member || member.status !== "active") return;
+              if (!member || member.status !== "active") {
+                if (output.inputId) {
+                  await this.outboundAttachments.releaseTurn(output.inputId);
+                }
+                return;
+              }
             } else if (!this.canAutoSend(liveAccount, output.origin)) {
+              if (output.inputId) {
+                await this.outboundAttachments.releaseTurn(output.inputId);
+              }
               return;
             }
             let replyToMessageId: string | null = null;
@@ -2115,8 +2236,6 @@ export class ChannelRouter {
                 replyToMessageId = inboundRec?.replyToMessageId ?? null;
               }
             }
-            const mode =
-              output.kind === "error" ? "error_notice" : "final_reply";
             const reserved =
               await this.options.platform.beginOutboundChannelDelivery(
                 this.options.tenantId,
@@ -2135,6 +2254,75 @@ export class ChannelRouter {
               this.diagnostics.deduplicatedOutbound += 1;
               return;
             }
+            let claimedAttachments = false;
+            if (hasStagedAttachments && output.inputId) {
+              try {
+                const claimed = await this.outboundAttachments.claimForDelivery(
+                  {
+                    tenantId: this.options.tenantId,
+                    accountId: liveAccount.accountId,
+                    channel: liveAccount.channel,
+                    conversationId: convId,
+                    peerId: targetPeerId,
+                    principalId: listenerAccess.principalId,
+                    inputId: output.inputId,
+                  },
+                  reserved.deliveryId,
+                );
+                claimedAttachments = Boolean(claimed);
+              } catch (error) {
+                const updated =
+                  await this.options.platform.updateChannelDeliveryStateInternal(
+                    this.options.tenantId,
+                    reserved.deliveryId,
+                    {
+                      state: "quarantined",
+                      onlyUnsettled: true,
+                      expectedAttempt: 0,
+                      gateway: {
+                        channel: liveAccount.channel,
+                        externalAccountId: liveAccount.externalAccountId,
+                      },
+                      errorClass: "attachment-binding-mismatch",
+                    },
+                  );
+                if (updated) {
+                  this.broadcastToOwner(
+                    await this.ownerOfAccount(updated.accountId),
+                    {
+                      type: "delivery_receipt",
+                      accountId: updated.accountId,
+                      deliveryId: reserved.deliveryId,
+                      runtimeInputId: updated.runtimeInputId,
+                      runtimeEventSeq: updated.runtimeEventSeq,
+                      state: updated.state,
+                      errorClass: updated.errorClass,
+                    },
+                  );
+                }
+                this.options.onError?.(error, "claimOutboundAttachments");
+                return;
+              }
+            }
+            if (!hasText && !claimedAttachments) {
+              await this.options.platform
+                .updateChannelDeliveryStateInternal(
+                  this.options.tenantId,
+                  reserved.deliveryId,
+                  {
+                    state: "failed",
+                    onlyUnsettled: true,
+                    expectedAttempt: 0,
+                    gateway: {
+                      channel: liveAccount.channel,
+                      externalAccountId: liveAccount.externalAccountId,
+                    },
+                    errorClass: "empty_reply_without_attachments",
+                  },
+                )
+                .catch(() => {});
+              return;
+            }
             await this.dispatchOutboundToGateway(
               liveAccount,
               reserved.deliveryId,
@@ -2145,7 +2333,15 @@ export class ChannelRouter {
               STREAMING_CHANNELS.has(liveAccount.channel) ? output.rootId : null,
               false,
               output.origin,
+              0,
+              undefined,
+              { hasAttachments: claimedAttachments, conversationId: convId },
             );
+          },
+          onTurnAborted: async (aborted) => {
+            if (aborted.inputId) {
+              await this.outboundAttachments.releaseTurn(aborted.inputId);
+            }
           },
           onApprovalRequired: async (approval) => {
             if (this.stopped || isSharedListener) return;
@@ -2391,8 +2587,12 @@ export class ChannelRouter {
               : `${account.channel === "wechat" ? "wechat" : "channel"}-outcome-unknown:${reason}`,
         },
       );
-    if (!updated) return;
+    if (!updated) {
+      await this.outboundAttachments.cleanupDelivery(deliveryId);
+      return;
+    }
     this.deliveryTextCache.delete(deliveryId);
+    await this.outboundAttachments.cleanupDelivery(deliveryId);
     this.broadcastToOwner(await this.ownerOfAccount(updated.accountId), {
       type: "delivery_receipt",
       accountId: updated.accountId,
@@ -2409,12 +2609,17 @@ export class ChannelRouter {
     deliveryId: string,
     text: string,
     attempt: number,
+    attachmentStats?: { count: number; totalBytes: number },
   ) {
-    // iLink delivers sequential 3500-byte chunks. Allow a UTF-8 boundary
-    // and connection retry for each. No polling and no replay on timeout.
-    const parts = Math.max(1, Math.ceil(Buffer.byteLength(text) / 3497));
-    const wait = Math.min(2_147_483_647, this.options.receiptTimeoutMs ??
-      (account.channel === "wechat" ? 30_000 + 31_000 * parts : 120_000 + 60_000 * parts));
+    // iLink delivers sequential 3500-byte chunks and uploads attachments sequentially.
+    // Allow a UTF-8 boundary, attachment upload budget, and connection retry.
+    // No polling and no replay on timeout.
+    const wait = computeChannelReceiptTimeoutMs(
+      account.channel,
+      text,
+      attachmentStats,
+      this.options.receiptTimeoutMs,
+    );
     this.clearReceiptTimer(deliveryId);
     const timer = setTimeout(() => {
       if (this.receiptTimers.get(deliveryId)?.handle !== timer) return;
@@ -2440,8 +2645,13 @@ export class ChannelRouter {
     autoOrigin?: ChannelDeliveryView["origin"],
     attempt = 0,
     recovery?: ChannelDeliveryView,
+    attachmentOptions?: { hasAttachments?: boolean; conversationId?: string },
   ): Promise<void> {
     if (this.stopped) return;
+    const expectsAttachments = Boolean(
+      attachmentOptions?.hasAttachments ||
+        this.outboundAttachments.hasClaimedDelivery(deliveryId),
+    );
     if (autoOrigin && !(await this.stillAllowed(account, autoOrigin))) {
       if (!this.stopped)
         await this.settleUnconfirmedDelivery(account, deliveryId, "disabled", attempt);
@@ -2466,8 +2676,104 @@ export class ChannelRouter {
       this.options.tenantId, deliveryId, account.accountId, attempt,
     ))) return;
     if (this.stopped) return;
+
+    let verifiedAttachments: VerifiedDispatchAttachments | null = null;
+    if (expectsAttachments) {
+      try {
+        verifiedAttachments =
+          await this.outboundAttachments.verifyStagedForDispatch(deliveryId, {
+            tenantId: this.options.tenantId,
+            accountId: account.accountId,
+            channel: account.channel,
+            ...(attachmentOptions?.conversationId
+              ? { conversationId: attachmentOptions.conversationId }
+              : {}),
+            peerId,
+          });
+      } catch (error) {
+        const message =
+          error instanceof OutboundAttachmentError
+            ? error.message
+            : "待发送附件校验失败，已中止发送。";
+        const updated =
+          await this.options.platform.updateChannelDeliveryStateInternal(
+            this.options.tenantId,
+            deliveryId,
+            {
+              state: "quarantined",
+              onlyUnsettled: true,
+              expectedAttempt: attempt,
+              gateway: {
+                channel: account.channel,
+                externalAccountId: account.externalAccountId,
+              },
+              errorClass: "attachment-integrity-failed",
+            },
+          );
+        this.deliveryTextCache.delete(deliveryId);
+        if (updated) {
+          this.broadcastToOwner(await this.ownerOfAccount(updated.accountId), {
+            type: "delivery_receipt",
+            accountId: updated.accountId,
+            deliveryId,
+            runtimeInputId: updated.runtimeInputId,
+            runtimeEventSeq: updated.runtimeEventSeq,
+            state: updated.state,
+            errorClass: updated.errorClass,
+          });
+        }
+        if (rethrowOnFailure) {
+          throw new DomainError("conflict", message);
+        }
+        return;
+      }
+      if (!verifiedAttachments) {
+        const updated =
+          await this.options.platform.updateChannelDeliveryStateInternal(
+            this.options.tenantId,
+            deliveryId,
+            {
+              state: "quarantined",
+              onlyUnsettled: true,
+              expectedAttempt: attempt,
+              gateway: {
+                channel: account.channel,
+                externalAccountId: account.externalAccountId,
+              },
+              errorClass: "attachment-staging-missing",
+            },
+          );
+        this.deliveryTextCache.delete(deliveryId);
+        if (updated) {
+          this.broadcastToOwner(await this.ownerOfAccount(updated.accountId), {
+            type: "delivery_receipt",
+            accountId: updated.accountId,
+            deliveryId,
+            runtimeInputId: updated.runtimeInputId,
+            runtimeEventSeq: updated.runtimeEventSeq,
+            state: updated.state,
+            errorClass: updated.errorClass,
+          });
+        }
+        if (rethrowOnFailure) {
+          throw new DomainError(
+            "conflict",
+            "暂存附件已失效，未发送不完整的回复，请让智能体重新发送。",
+          );
+        }
+        return;
+      }
+    }
+
+    const hasText = text.trim().length > 0;
+    if (!hasText && !verifiedAttachments) {
+      return;
+    }
+
     this.deliveryTextCache.set(deliveryId, {
       text,
+      hasAttachments: Boolean(verifiedAttachments),
+      conversationId: attachmentOptions?.conversationId ?? account.conversationId,
       account,
       replyToMessageId,
     });
@@ -2478,7 +2784,18 @@ export class ChannelRouter {
     }
 
     // A terminal event can arrive before the HTTP 202.
-    this.watchReceipt(account, deliveryId, text, attempt);
+    this.watchReceipt(
+      account,
+      deliveryId,
+      text,
+      attempt,
+      verifiedAttachments
+        ? {
+            count: verifiedAttachments.count,
+            totalBytes: verifiedAttachments.totalBytes,
+          }
+        : undefined,
+    );
     try {
       await this.options.supervisor.deliverOutbound({
         delivery_id: deliveryId,
@@ -2488,7 +2805,8 @@ export class ChannelRouter {
         peer_id: peerId,
         chat_kind: "dm",
         mode: mode ?? "final_reply",
-        text,
+        ...(hasText ? { text } : {}),
+        ...(verifiedAttachments ? { attachments: verifiedAttachments.paths } : {}),
         ...(threadKey ? { thread_key: threadKey } : {}),
         ...(replyToMessageId ? { reply_to_message_id: replyToMessageId } : {}),
       });
@@ -2500,10 +2818,16 @@ export class ChannelRouter {
           throw new ApplicationUnavailable("发送结果未知，请先核对相应通道中的消息。");
         return;
       }
-      const errorClass =
+      if (error.status !== 409) {
+        await this.outboundAttachments.cleanupDelivery(deliveryId);
+      }
+      const baseErrorClass =
         error instanceof GatewayHttpError && error.status === 409
           ? "account_not_running"
           : "gateway_dispatch_failed";
+      const errorClass = verifiedAttachments
+        ? `${baseErrorClass}:with-attachments`
+        : baseErrorClass;
       const updated =
         await this.options.platform.updateChannelDeliveryStateInternal(
           this.options.tenantId,
@@ -2604,14 +2928,27 @@ export class ChannelRouter {
       !["delivered", "quarantined", "retryable_failed"].includes(receipt.status)
     )
       return;
-    const state =
-      receipt.status === "delivered"
-        ? "delivered"
-        : receipt.status === "quarantined" || unsafeChannelReplay({
-            state: "failed", errorClass: receipt.reason_class ?? null,
-          })
-          ? "quarantined"
-          : "failed";
+    const state = classifyOutboundReceiptState(
+      receipt.status,
+      receipt.reason_class ?? null,
+    );
+    const hasStagedForReceipt = this.outboundAttachments.hasClaimedDelivery(
+      receipt.delivery_id,
+    );
+    const rawReasonClass = receipt.reason_class ?? null;
+    const isUnsafeReplay = unsafeChannelReplay({
+      state,
+      errorClass: rawReasonClass,
+    });
+    const errorClassForReceipt =
+      (state === "failed" || (state === "quarantined" && !isUnsafeReplay)) &&
+      hasStagedForReceipt
+        ? rawReasonClass
+          ? rawReasonClass.includes(":with-attachments")
+            ? rawReasonClass
+            : `${rawReasonClass}:with-attachments`.slice(0, 200)
+          : `${state === "failed" ? "retryable_failed" : "quarantined"}:with-attachments`
+        : rawReasonClass;
     const updated =
       await this.options.platform.updateChannelDeliveryStateInternal(
         this.options.tenantId,
@@ -2623,7 +2960,7 @@ export class ChannelRouter {
             externalAccountId: receipt.external_account_id,
           },
           expectedAttempt: receipt.attempt ?? 0,
-          errorClass: receipt.reason_class ?? null,
+          errorClass: errorClassForReceipt,
           incrementAttempt: state === "failed",
         },
       );
@@ -2645,13 +2982,15 @@ export class ChannelRouter {
     }
 
     if (updated.state === "delivered" || updated.state === "quarantined") {
-      // Delivered or quarantined (permanent error): clear retry timer & never auto-retry.
+      // Delivered or quarantined (permanent/partial/unknown error): clear retry timer,
+      // clean up any staged temporary attachment files, and never auto-retry.
       const pendingTimer = this.retryTimers.get(receipt.delivery_id);
       if (pendingTimer) {
         clearTimeout(pendingTimer);
         this.retryTimers.delete(receipt.delivery_id);
       }
-      if (receipt.status === "delivered") {
+      await this.outboundAttachments.cleanupDelivery(receipt.delivery_id);
+      if (updated.state === "delivered" || unsafeChannelReplay(updated)) {
         this.deliveryTextCache.delete(receipt.delivery_id);
       }
       return;
@@ -2685,6 +3024,10 @@ export class ChannelRouter {
             delivery.attemptCount !== updated.attemptCount
           )
             return;
+          if (unsafeChannelReplay(delivery)) {
+            await this.outboundAttachments.cleanupDelivery(delivery.deliveryId);
+            return;
+          }
           const account = await this.findAccountByIdInternal(
             delivery.accountId,
           );
@@ -2695,11 +3038,22 @@ export class ChannelRouter {
             !this.belongsToSession(account, delivery) ||
             !this.canAutoSend(account, delivery.origin)
           ) {
+            await this.outboundAttachments.cleanupDelivery(delivery.deliveryId);
             return;
           }
-          let text =
-            this.deliveryTextCache.get(delivery.deliveryId)?.text ?? null;
-          if (!text && delivery.runtimeEventSeq !== null) {
+          const cached = this.deliveryTextCache.get(delivery.deliveryId);
+          const hasClaimedAttachments =
+            this.outboundAttachments.hasClaimedDelivery(delivery.deliveryId);
+          const hadAttachments = Boolean(
+            cached?.hasAttachments ||
+              hasClaimedAttachments ||
+              delivery.errorClass?.includes(":with-attachments"),
+          );
+          if (hadAttachments && !hasClaimedAttachments) {
+            return;
+          }
+          let text = cached?.text ?? "";
+          if (!text && !hadAttachments && delivery.runtimeEventSeq !== null) {
             const ownerAccess = this.options.resolveOwnerAccess(
               account.ownerPrincipalId,
             );
@@ -2710,10 +3064,10 @@ export class ChannelRouter {
                 delivery.runtimeEventSeq,
                 ownerAccess,
               );
-              text = evt?.text ?? null;
+              text = evt?.text ?? "";
             }
           }
-          if (!text) return;
+          if (!text.trim() && !hadAttachments) return;
           if (
             this.stopped ||
             !(await this.options.platform.claimChannelRetryInternal(
@@ -2725,7 +3079,7 @@ export class ChannelRouter {
           await this.dispatchOutboundToGateway(
             account,
             delivery.deliveryId,
-            account.ownerPeerId,
+            delivery.peerId ?? account.ownerPeerId,
             delivery.deliveryMode ?? "final_reply",
             text,
             delivery.replyToMessageId,
@@ -2733,6 +3087,11 @@ export class ChannelRouter {
             false,
             delivery.origin,
             delivery.attemptCount,
+            undefined,
+            {
+              hasAttachments: hadAttachments,
+              conversationId: cached?.conversationId ?? account.conversationId,
+            },
           );
         } catch (err) {
           this.options.onError?.(err, `retryTimer:${receipt.delivery_id}`);

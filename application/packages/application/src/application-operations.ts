@@ -11,6 +11,7 @@ import { scriptToolSchema } from "../../core/src/script-tool.js";
 import { bookmarkRequestSchema } from "../../core/src/bookmarks.js";
 import { collaboratorToolSchema } from "../../core/src/collaborators.js";
 import { readerToolSchema, readerImportSchema } from "../../core/src/reader.js";
+import { channelAttachReplyRequestSchema } from "../../core/src/channels.js";
 import { applicationToolSchema } from "../../core/src/application-tool.js";
 import { profileToolSchema } from "../../core/src/profile.js";
 import { cognitiveAppToolSchema } from "../../core/src/cognitive-app-tool.js";
@@ -251,6 +252,13 @@ export function applicationOperations(shape: Record<string, z.ZodType>) {
     "write",
     readerImportSchema,
     (params) => ({ action: "reader-import", readerImport: params }),
+  );
+  add(
+    "channels.attach-reply",
+    "为当前微信回复显式附带一个获准文件（workspace/directory/document/reader/attachment）；不解析回复文本中的路径自动外发。仅前台微信对话可用，单条最多 8 个、单文件 ≤20MB（图片 ≤6MB、文本 ≤8MB），总计 ≤40MB；排队后随本轮最终回复一并发送",
+    "write",
+    channelAttachReplyRequestSchema,
+    (params) => ({ action: "channel-attach-reply", channelAttachReply: params }),
   );
   const readingLabels: Record<string, string> = {
     catalog: "查找获准读物",

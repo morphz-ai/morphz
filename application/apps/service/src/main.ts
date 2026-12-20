@@ -302,6 +302,8 @@ const server = createAppServer(store, {
             bookmarkDomain: bookmarkAgent,
             webSearch: domains.webSearch.service,
             collaboratorInvoker,
+            channelOutboundAttachments:
+              bookmarkAgent.channels.outboundAttachmentBridge(),
           },
         )
       : undefined,

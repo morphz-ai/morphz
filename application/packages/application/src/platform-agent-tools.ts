@@ -50,6 +50,17 @@ import {
   type ReaderImport,
   type ReaderCommand,
 } from "../../core/src/reader.js";
+import {
+  channelAttachReplyRequestSchema,
+  channelOriginSchema,
+  type ChannelAttachReplyRequest,
+} from "../../core/src/channels.js";
+import {
+  OutboundAttachmentError,
+  assertValidSendIntent,
+  resolveApprovedOutboundAttachmentSource,
+  type ChannelOutboundAttachmentBridge,
+} from "./channel-outbound-attachments.js";
 import { z } from "zod";
 import type { AccessContext } from "../../core/src/model.js";
 import type { ReasoningEffort } from "../../core/src/inference.js";
@@ -207,6 +218,7 @@ export type PlatformAgentDomain = {
   reader?: ReaderService;
   readerOcr?: ReaderOcr;
   collaboratorInvoker?: CollaboratorInvoker;
+  channelOutboundAttachments?: ChannelOutboundAttachmentBridge;
   readSessionPermissions?: (
     access: AccessContext,
     projectId: string,
@@ -245,6 +257,13 @@ export class PlatformAgentTools {
 
   get supportsCollaborators() {
     return !!this.domain.collaboratorInvoker;
+  }
+
+  get supportsChannelOutboundAttachments() {
+    return (
+      !!this.domain.channelOutboundAttachments &&
+      !!this.domain.inputForInvocation
+    );
   }
 
   /** Current metadata is separate from the immutable submitted input. Resolve
@@ -315,6 +334,10 @@ export class PlatformAgentTools {
       | {
           action: "reader-import";
           readerImport: ReaderImport;
+        }
+      | {
+          action: "channel-attach-reply";
+          channelAttachReply: ChannelAttachReplyRequest;
         }
       | {
           action: "content-archive";
@@ -437,6 +460,10 @@ export class PlatformAgentTools {
     args:
       | AgentToolArguments
       | { action: "reader-import"; readerImport: ReaderImport }
+      | {
+          action: "channel-attach-reply";
+          channelAttachReply: ChannelAttachReplyRequest;
+        }
       | {
           action: "content-archive";
           contentId: string;
@@ -679,6 +706,209 @@ export class PlatformAgentTools {
         source: { kind: source.kind, name: file.name, sha256: file.sha256 },
         note: "已导入资料；可使用 applications.launch 打开精确版本与章节位置。",
       };
+    }
+    if (args.action === "channel-attach-reply") {
+      this.assertForegroundInput(
+        platformSource,
+        inputId,
+        "后台自主任务不能向微信回复附带文件，仅前台微信对话输入可用。",
+      );
+      if (identity.collaborator) {
+        throw new DomainError("forbidden", "外部协作者不能向微信回复附带文件。");
+      }
+      const bridge = this.domain.channelOutboundAttachments;
+      const readInput = this.domain.inputForInvocation;
+      if (!bridge || !readInput) {
+        throw new DomainError("forbidden", "当前宿主尚未接入微信附件交付能力。");
+      }
+      const request = channelAttachReplyRequestSchema.parse(
+        args.channelAttachReply,
+      );
+      const mapAttachmentError = (error: unknown): never => {
+        if (error instanceof OutboundAttachmentError) {
+          throw new DomainError(error.code, error.message);
+        }
+        throw error;
+      };
+      try {
+        assertValidSendIntent(request.intent);
+        const input = z
+          .object({
+            input_id: z.literal(inputId!),
+            workspace_id: z.literal(projectId),
+            author_actant_id: z.literal(identity.humanActantId),
+            conversation_id: z.string().min(1),
+            attachments: z.array(inputAttachmentSchema).optional(),
+            directories: z.array(directoryGrantSchema).optional(),
+            channelOrigin: channelOriginSchema.optional(),
+          })
+          .parse(await readInput(route));
+
+        const target = await bridge.resolveTarget({
+          tenantId: identity.tenantId,
+          principalId: identity.principalId,
+          actorActantId: identity.humanActantId,
+          projectId,
+          conversationId: input.conversation_id,
+          inputId: input.input_id,
+          ...(input.channelOrigin ? { channelOrigin: input.channelOrigin } : {}),
+        });
+
+        const author: AccessContext = {
+          principalId: identity.principalId,
+          actantId: identity.humanActantId,
+        };
+
+        const resolved = await resolveApprovedOutboundAttachmentSource(
+          request.source,
+          {
+            directories: input.directories,
+            attachments: input.attachments,
+            readWorkspaceFile: this.domain.readWorkspaceFile
+              ? (path, sha256, writeRoot) =>
+                  this.domain.readWorkspaceFile!(route, path, sha256, writeRoot)
+              : undefined,
+            readAcceptedAttachment: this.domain.readAcceptedAttachment
+              ? (assetId) =>
+                  this.domain.readAcceptedAttachment!(
+                    {
+                      projectId,
+                      conversationId: input.conversation_id,
+                      inputId: input.input_id,
+                    },
+                    author,
+                    assetId,
+                  )
+              : undefined,
+            readDocument: async (artifactId, revision) => {
+              let objectId = artifactId;
+              let docProjectId: string | null = null;
+              try {
+                const entry = await content.platform.content(actor, artifactId);
+                if (
+                  entry.availability !== "available" ||
+                  entry.app_id !== "morphz.objects" ||
+                  entry.instance_id !== content.instanceIds.objects ||
+                  entry.kind !== "document"
+                ) {
+                  throw new DomainError(
+                    "forbidden",
+                    "所选资料不是当前可用的文档原件。",
+                  );
+                }
+                objectId = entry.app_object_id;
+                docProjectId = entry.project_id;
+              } catch (error) {
+                if (!isNotFoundError(error)) throw error;
+              }
+              const doc = await readDocument({
+                objects: content.objects,
+                actor,
+                objectId,
+                revision,
+              });
+              if (doc.contentId) {
+                const entry = await content.platform.content(
+                  actor,
+                  doc.contentId,
+                );
+                if (entry.availability !== "available") {
+                  throw new DomainError("forbidden", "该文档当前不可访问。");
+                }
+                docProjectId = entry.project_id;
+              }
+              if (docProjectId) {
+                const docProject = await content.platform.getProject(
+                  actor,
+                  docProjectId,
+                );
+                if (docProject.deleted_at) {
+                  throw new DomainError(
+                    "forbidden",
+                    "所属项目已移入回收站，不能向微信外发其中文档。",
+                  );
+                }
+              }
+              return {
+                title: doc.title,
+                revision: doc.revision,
+                markdown: doc.content.markdown,
+              };
+            },
+            readReaderPdf: this.domain.reader
+              ? async (artifactId, revision) => {
+                  const reader = this.domain.reader!;
+                  const overview = await reader.bookOverview(
+                    actor,
+                    artifactId,
+                    revision,
+                  );
+                  if (overview.format !== "pdf") {
+                    throw new DomainError(
+                      "invalid",
+                      "当前仅支持从阅读器附带 PDF 原件到微信回复。",
+                    );
+                  }
+                  const meta = await reader.originalMetadata(
+                    actor,
+                    artifactId,
+                    revision,
+                  );
+                  return {
+                    title: overview.title,
+                    revision,
+                    byteLength: meta.byteLength,
+                    sha256: meta.sha256,
+                    readAllBytes: () =>
+                      reader.originalRange(
+                        actor,
+                        artifactId,
+                        revision,
+                        0,
+                        meta.byteLength,
+                      ),
+                  };
+                }
+              : undefined,
+          },
+        );
+
+        const commandId = this.commandId(route);
+        const staged = await bridge.stageAttachment(target, {
+          commandId,
+          sourceKind: resolved.sourceKind,
+          sourceRef: resolved.sourceRef,
+          name: resolved.name,
+          ...(request.filename ? { explicitFilename: request.filename } : {}),
+          ...(resolved.requiredExtension
+            ? { requiredExtension: resolved.requiredExtension }
+            : {}),
+          ...(resolved.mime ? { mime: resolved.mime } : {}),
+          bytes: resolved.bytes,
+          ...(resolved.expectedSha256
+            ? { expectedSha256: resolved.expectedSha256 }
+            : {}),
+          versionRef: resolved.versionRef,
+          assertSource: resolved.assertSource,
+        });
+
+        return {
+          ok: true,
+          ticketId: staged.ticketId,
+          commandId: staged.commandId,
+          deduplicated: staged.deduplicated,
+          channel: staged.binding.channel,
+          accountId: staged.binding.accountId,
+          recipientPeerId: staged.binding.peerId,
+          attachment: staged.attachment,
+          countInTurn: staged.countInTurn,
+          maxPerTurn: staged.maxPerTurn,
+          totalBytesInTurn: staged.totalBytesInTurn,
+          note: "已通过校验并加入本轮微信回复附件队列；请继续正常结束本轮回复（可附说明文字，或仅发文件时用 no_reply），不要依赖在正文中写文件路径。",
+        };
+      } catch (error) {
+        return mapAttachmentError(error);
+      }
     }
     if (args.action === "content-archive") {
       this.assertForegroundInput(
