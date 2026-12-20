@@ -88,6 +88,18 @@ export function createExecutionInteractions({
         throw new Error(t("execution.interactions.duplicateApproval"));
       approvalSubmissions.current.add(key);
       updateApprovalSubmissions((version) => version + 1);
+    } else if ("items" in command.action) {
+      const keys = command.action.items.map((item) =>
+        JSON.stringify([
+          current.current!.csrfToken,
+          item.approvalId,
+          item.fingerprint,
+        ]),
+      );
+      if (keys.some((key) => approvalSubmissions.current.has(key)))
+        throw new Error(t("execution.interactions.duplicateApproval"));
+      for (const key of keys) approvalSubmissions.current.add(key);
+      updateApprovalSubmissions((version) => version + 1);
     }
     return applicationCall("execution.control", command, {
       identityGeneration: current.current.csrfToken,

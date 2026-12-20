@@ -274,7 +274,8 @@ async fn conformance(runtime: &MorphzRuntime, sdk: &MorphzSdk) {
         vec![
             ApprovalScope::Once,
             ApprovalScope::Thread,
-            ApprovalScope::Session
+            ApprovalScope::Session,
+            ApprovalScope::Principal
         ]
     );
     assert_eq!(

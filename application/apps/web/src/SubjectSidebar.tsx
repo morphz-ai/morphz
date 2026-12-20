@@ -35,7 +35,7 @@ import type { ConversationStream } from "../../../packages/core/src/live-convers
 import { withLiveToolActivity } from "./execution-activity.js";
 import type { ExecutionReadScope } from "../../../packages/core/src/execution.js";
 import type { DirectoryState } from "./AgentDirectories.js";
-import { ApprovalCard } from "./ApprovalCard.js";
+import { ApprovalList } from "./ApprovalCard.js";
 import { SubjectSchedules } from "./SubjectSchedules.js";
 import { subjectStatus, type SubjectView } from "./subject-sidebar-model.js";
 import {
@@ -464,23 +464,22 @@ export function SubjectSidebar({
               </div>
             )}
             {attention?.approvals.length ? (
-              attention.approvals.map((entry) => (
-                <ApprovalCard
-                  key={entry.approval.fingerprint}
-                  entry={entry}
-                  client={client}
-                  available={
-                    client.online && runtime.connected && attention.available
-                  }
-                  origin={projectDisplayLabel(
+              <ApprovalList
+                entries={attention.approvals}
+                client={client}
+                available={
+                  client.online && runtime.connected && attention.available
+                }
+                getOrigin={(entry) =>
+                  projectDisplayLabel(
                     boot.workspace.projects.find(
                       (p) => p.id === entry.scope.projectId,
                     ),
-                  )}
-                  onInspect={() => onInspect(entry.scope)}
-                  onRecheckNotice={setApprovalNotice}
-                />
-              ))
+                  )
+                }
+                getOnInspect={(entry) => () => onInspect(entry.scope)}
+                onRecheckNotice={setApprovalNotice}
+              />
             ) : client.online &&
               runtime.connected &&
               attention?.available &&

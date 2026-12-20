@@ -263,6 +263,22 @@ export const executionControlSchema = z
           appInteraction: z.boolean(),
         })
         .strict(),
+      z
+        .object({
+          type: z.enum(["batch-allow-once", "batch-deny"]),
+          items: z
+            .array(
+              z
+                .object({
+                  approvalId: id,
+                  fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+                })
+                .strict(),
+            )
+            .min(2)
+            .max(32),
+        })
+        .strict(),
       z.object({ type: z.literal("cancel-delegation") }).strict(),
     ]),
   })
@@ -286,6 +302,17 @@ export const executionControlSchema = z
         path: ["action"],
         message: "控制动作与执行来源不匹配。",
       });
+    if (
+      (action.type === "batch-allow-once" || action.type === "batch-deny") &&
+      new Set(action.items.map((item) => item.approvalId)).size !==
+        action.items.length
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["action", "items"],
+        message: "批量审批不能包含重复的请求。",
+      });
+    }
   });
 export type ExecutionControl = z.infer<typeof executionControlSchema>;
 export type ExecutionThreadControl = Extract<
@@ -305,6 +332,152 @@ export function isExecutionApprovalControl(
   action: ExecutionControl["action"],
 ): action is ExecutionApprovalControl {
   return "approvalId" in action;
+}
+export type ExecutionBatchApprovalControl = Extract<
+  ExecutionControl["action"],
+  { type: "batch-allow-once" | "batch-deny" }
+>;
+
+const BATCHABLE_FILE_TOOLS = new Set([
+  "read",
+  "read_file",
+  "write",
+  "write_file",
+  "edit",
+  "edit_file",
+  "list_files",
+  "search",
+  "apply_patch",
+]);
+const ALLOWED_FILE_REQUEST_KEYS = new Set([
+  "read_roots",
+  "write_roots",
+  "network",
+  "secret_env",
+]);
+const MAX_BATCH_APPROVAL_ITEMS = 32;
+
+export function isBatchableFileApproval(
+  approval: z.infer<typeof approvalSchema>,
+): boolean {
+  if (approval.status !== "pending_human") return false;
+  const action = approval.request.action;
+  if (
+    action.kind !== "tool_operation" ||
+    typeof action.tool !== "string" ||
+    !BATCHABLE_FILE_TOOLS.has(action.tool)
+  ) {
+    return false;
+  }
+  const requested = approval.request.requested;
+  for (const key of Object.keys(requested)) {
+    if (!ALLOWED_FILE_REQUEST_KEYS.has(key)) return false;
+  }
+  if (requested.network !== undefined && requested.network !== false) {
+    return false;
+  }
+  if (requested.secret_env !== undefined) {
+    if (
+      !Array.isArray(requested.secret_env) ||
+      requested.secret_env.length > 0
+    ) {
+      return false;
+    }
+  }
+  const readRoots = requested.read_roots;
+  const writeRoots = requested.write_roots;
+  if (
+    readRoots !== undefined &&
+    (!Array.isArray(readRoots) ||
+      !readRoots.every((entry) => typeof entry === "string" && entry.trim().length > 0))
+  ) {
+    return false;
+  }
+  if (
+    writeRoots !== undefined &&
+    (!Array.isArray(writeRoots) ||
+      !writeRoots.every((entry) => typeof entry === "string" && entry.trim().length > 0))
+  ) {
+    return false;
+  }
+  const readCount = Array.isArray(readRoots) ? readRoots.length : 0;
+  const writeCount = Array.isArray(writeRoots) ? writeRoots.length : 0;
+  return readCount + writeCount > 0;
+}
+
+export function batchableFileApprovalPaths(
+  approval: z.infer<typeof approvalSchema>,
+): { tool: string; readPaths: string[]; writePaths: string[] } {
+  const action = approval.request.action;
+  const requested = approval.request.requested;
+  return {
+    tool: typeof action.tool === "string" ? action.tool : "",
+    readPaths: Array.isArray(requested.read_roots)
+      ? requested.read_roots.filter((p): p is string => typeof p === "string")
+      : [],
+    writePaths: Array.isArray(requested.write_roots)
+      ? requested.write_roots.filter((p): p is string => typeof p === "string")
+      : [],
+  };
+}
+
+export type GroupedApprovalEntry<T> =
+  | { kind: "single"; entry: T }
+  | { kind: "batch"; key: string; scope: ExecutionScope; entries: T[] };
+
+export function groupBatchableApprovals<
+  T extends {
+    scope: ExecutionScope;
+    approval: z.infer<typeof approvalSchema> & { fingerprint: string };
+  },
+>(entries: readonly T[]): GroupedApprovalEntry<T>[] {
+  const buckets = new Map<string, T[]>();
+  const order: Array<
+    | { kind: "single"; entry: T }
+    | { kind: "bucket"; key: string }
+  > = [];
+  for (const entry of entries) {
+    if (!isBatchableFileApproval(entry.approval)) {
+      order.push({ kind: "single", entry });
+      continue;
+    }
+    const key = JSON.stringify([
+      entry.scope.projectId,
+      entry.scope.conversationId ?? "",
+      entry.scope.inputId ?? "",
+      entry.scope.threadId ?? "",
+      entry.approval.request.session_id,
+    ]);
+    let list = buckets.get(key);
+    if (!list) {
+      list = [];
+      buckets.set(key, list);
+      order.push({ kind: "bucket", key });
+    }
+    list.push(entry);
+  }
+  const result: GroupedApprovalEntry<T>[] = [];
+  for (const slot of order) {
+    if (slot.kind === "single") {
+      result.push(slot);
+      continue;
+    }
+    const list = buckets.get(slot.key)!;
+    for (let offset = 0; offset < list.length; offset += MAX_BATCH_APPROVAL_ITEMS) {
+      const chunk = list.slice(offset, offset + MAX_BATCH_APPROVAL_ITEMS);
+      if (chunk.length >= 2) {
+        result.push({
+          kind: "batch",
+          key: `${slot.key}#${offset}`,
+          scope: chunk[0]!.scope,
+          entries: chunk,
+        });
+      } else {
+        result.push({ kind: "single", entry: chunk[0]! });
+      }
+    }
+  }
+  return result;
 }
 
 export type ComputerApproval = "observe" | "app_interaction";

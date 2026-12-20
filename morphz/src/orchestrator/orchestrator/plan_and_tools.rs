@@ -1,4 +1,5 @@
 use super::*;
+use crate::memory::ExecutionJobMutation;
 
 impl Orchestrator {
     async fn resolve_unbound_session_physical_target(
@@ -1004,6 +1005,69 @@ impl Orchestrator {
         Ok(())
     }
 
+    async fn cancel_superseded_approvals_for_job(
+        &self,
+        services: &DurableApprovalServices,
+        job_id: &str,
+        reason: &str,
+    ) -> Result<(), DynError> {
+        let approvals = services
+            .approvals
+            .list_approvals(ApprovalFilter {
+                job_id: Some(job_id.to_string()),
+                pending_only: false,
+                limit: Some(4),
+                ..Default::default()
+            })
+            .await?;
+        for approval in approvals {
+            let mut current = approval;
+            for _ in 0..8 {
+                let cancellable = current.status.is_pending()
+                    || (current.status == ApprovalStatus::Allowed
+                        && current.grant_consumed_at.is_none());
+                if !cancellable {
+                    break;
+                }
+                let commit = services
+                    .approvals
+                    .commit_approval_cancellation(&current.id, current.revision, reason)
+                    .await?;
+                match commit.mutation {
+                    ApprovalMutation::Updated(cancelled)
+                    | ApprovalMutation::Existing(cancelled) => {
+                        let decision = ApprovalDecision::Deny {
+                            rationale: cancelled
+                                .cancel_reason
+                                .clone()
+                                .unwrap_or_else(|| reason.to_string()),
+                            risk_tags: vec!["runtime-cancelled".to_string()],
+                        };
+                        let _ = services
+                            .human_approval_hub
+                            .notify_decision(&cancelled.id, decision);
+                        if commit.event_created {
+                            if let Some(event) = commit.event {
+                                let _ = self.bus.dispatch_persisted(event).await;
+                            }
+                        }
+                        break;
+                    }
+                    ApprovalMutation::Conflict {
+                        current: changed, ..
+                    }
+                    | ApprovalMutation::Rejected {
+                        current: changed, ..
+                    } => {
+                        current = changed;
+                    }
+                    ApprovalMutation::NotFound | ApprovalMutation::Created(_) => break,
+                }
+            }
+        }
+        Ok(())
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(in crate::orchestrator::orchestrator) async fn prepare_physical_execution(
         &self,
@@ -1530,33 +1594,152 @@ impl Orchestrator {
 
         let (mut job, durable_grant) = match requirement {
             None => {
-                let job = manager.ensure(spec).await?;
+                // If this exact causal Job is already parked in WaitingApproval (e.g.
+                // a sibling approval granted a covering CapabilityLease before replay),
+                // `manager.ensure` with `requires_approval: false` would fail its
+                // Queued-vs-WaitingApproval identity check. Point-read first and
+                // verify immutable causal equality before superseding the pending approval.
+                let job_id = crate::execution::deterministic_job_id(&route.activation_id, &call.id)?;
+                let existing = manager.store().get_execution_job(&job_id).await?;
+                let job = if let Some(existing) = existing {
+                    if existing.status == ExecutionJobStatus::WaitingApproval {
+                        if existing.thread_id != spec.thread_id
+                            || existing.agent_id != spec.agent_id
+                            || existing.context_id != spec.context_id
+                            || existing.session_id != spec.session_id
+                            || existing.target_id != spec.target_id
+                            || existing.tool_name != spec.tool_name
+                            || existing.request != spec.request
+                            || existing.retry_safety != spec.retry_safety
+                        {
+                            return Err(format!(
+                                "Execution Job causal key ('{}', '{}') is already bound to a different request",
+                                spec.activation_id, spec.tool_call_id
+                            )
+                            .into());
+                        }
+                        existing
+                    } else {
+                        manager.ensure(spec).await?
+                    }
+                } else {
+                    manager.ensure(spec).await?
+                };
                 if let Some(event) = self.terminal_execution_event(&job).await? {
                     return Ok(PreparedPhysicalExecution::Terminal(event));
                 }
-                if job.status != ExecutionJobStatus::Queued {
-                    return Err(format!(
-                        "Execution Job '{}' is currently {}; physical execution cannot be started again",
-                        job.id,
-                        job.status.as_str()
-                    )
-                    .into());
-                }
-                let job = applied_execution_job(
-                    manager
-                        .claim(
-                            &job.id,
-                            job.revision,
-                            JobClaim {
-                                worker_id: &self.runtime_claimant_id,
-                                claim_token: &claim_token,
-                                lease_expires_at,
-                                approval_ref: None,
-                            },
+                let job = if job.status == ExecutionJobStatus::WaitingApproval {
+                    let services = self.durable_approvals.as_ref().ok_or(
+                        "Execution Job is waiting for approval, but the Runtime has no persistent Approval authority configured",
+                    )?;
+                    let reason = if lease_grant.is_some() {
+                        "superseded by covering capability lease"
+                    } else {
+                        "superseded by updated permission policy"
+                    };
+                    self.cancel_superseded_approvals_for_job(services, &job.id, reason)
+                        .await?;
+                    let latest_job = manager
+                        .store()
+                        .get_execution_job(&job.id)
+                        .await?
+                        .ok_or_else(|| {
+                            format!(
+                                "Execution Job '{}' disappeared while superseding pending approval",
+                                job.id
+                            )
+                        })?;
+                    if let Some(event) = self.terminal_execution_event(&latest_job).await? {
+                        return Ok(PreparedPhysicalExecution::Terminal(event));
+                    }
+                    if latest_job.cancel_requested_at.is_some() {
+                        return Err(format!(
+                            "Execution Job '{}' was cancelled before replay could resume",
+                            latest_job.id
                         )
-                        .await?,
-                    "claim",
-                )?;
+                        .into());
+                    }
+                    if latest_job.status == ExecutionJobStatus::WaitingApproval {
+                        match services
+                            .execution_approvals
+                            .restore_waiting_job_claim(
+                                &latest_job.id,
+                                latest_job.revision,
+                                &self.runtime_claimant_id,
+                                &claim_token,
+                                lease_expires_at,
+                            )
+                            .await?
+                        {
+                            ExecutionJobMutation::Updated(updated)
+                            | ExecutionJobMutation::Existing(updated) => updated,
+                            ExecutionJobMutation::Conflict { current }
+                            | ExecutionJobMutation::Rejected { current, .. } => {
+                                return Err(format!(
+                                    "Could not restore claim on Execution Job '{}' (r{} / {})",
+                                    current.id,
+                                    current.revision,
+                                    current.status.as_str()
+                                )
+                                .into());
+                            }
+                            ExecutionJobMutation::NotFound => {
+                                return Err(format!(
+                                    "Execution Job '{}' disappeared while restoring claim",
+                                    latest_job.id
+                                )
+                                .into());
+                            }
+                        }
+                    } else if latest_job.status == ExecutionJobStatus::Queued {
+                        applied_execution_job(
+                            manager
+                                .claim(
+                                    &latest_job.id,
+                                    latest_job.revision,
+                                    JobClaim {
+                                        worker_id: &self.runtime_claimant_id,
+                                        claim_token: &claim_token,
+                                        lease_expires_at,
+                                        approval_ref: None,
+                                    },
+                                )
+                                .await?,
+                            "claim",
+                        )?
+                    } else {
+                        return Err(format!(
+                            "Execution Job '{}' is currently {}; physical execution cannot be started again",
+                            latest_job.id,
+                            latest_job.status.as_str()
+                        )
+                        .into());
+                    }
+                } else {
+                    if job.status != ExecutionJobStatus::Queued {
+                        return Err(format!(
+                            "Execution Job '{}' is currently {}; physical execution cannot be started again",
+                            job.id,
+                            job.status.as_str()
+                        )
+                        .into());
+                    }
+                    applied_execution_job(
+                        manager
+                            .claim(
+                                &job.id,
+                                job.revision,
+                                JobClaim {
+                                    worker_id: &self.runtime_claimant_id,
+                                    claim_token: &claim_token,
+                                    lease_expires_at,
+                                    approval_ref: None,
+                                },
+                            )
+                            .await?,
+                        "claim",
+                    )?
+                };
                 (job, lease_grant)
             }
             Some(requirement) => {

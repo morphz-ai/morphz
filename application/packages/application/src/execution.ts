@@ -7,6 +7,7 @@ import {
   humanApprovalRows,
   jobSchema,
   executionControlSchema,
+  isBatchableFileApproval,
   isExecutionThreadControl,
   reusableApprovalScopes,
   computerApproval,
@@ -803,6 +804,96 @@ export class ExecutionControls {
         accepted: true,
         status: updated.status,
         cancelRequested: !!updated.cancel_requested_at,
+      };
+    }
+    if ("items" in action) {
+      const verifiedItems: Array<{
+        approvalId: string;
+        fingerprint: string;
+        sessionId: string;
+      }> = [];
+      let expectedSessionId: string | null = null;
+      for (const item of action.items) {
+        const loaded = exactHumanApproval(
+          await this.request(
+            `/api/admin/approvals/${encodeURIComponent(item.approvalId)}`,
+          ),
+          item.approvalId,
+        );
+        if (!loaded) {
+          throw new DomainError(
+            "conflict",
+            "部分审批已结束或内容已变化，请刷新后重新核对。",
+          );
+        }
+        const verified = await this.verifyApproval(
+          scope,
+          item.approvalId,
+          loaded,
+        );
+        if (!verified || verified.fingerprint !== item.fingerprint) {
+          throw new DomainError(
+            "conflict",
+            "部分审批已结束或内容已变化，请刷新后重新核对。",
+          );
+        }
+        if (!isBatchableFileApproval(verified)) {
+          throw new DomainError(
+            "forbidden",
+            "仅支持对文件读写类审批进行批量一次性处理。",
+          );
+        }
+        if (expectedSessionId === null) {
+          expectedSessionId = verified.request.session_id;
+        } else if (verified.request.session_id !== expectedSessionId) {
+          throw new DomainError(
+            "forbidden",
+            "批量审批只能包含同一对话会话的请求。",
+          );
+        }
+        verifiedItems.push({
+          approvalId: item.approvalId,
+          fingerprint: item.fingerprint,
+          sessionId: verified.request.session_id,
+        });
+      }
+      const decision =
+        action.type === "batch-allow-once" ? "allow_once" : "deny";
+      const rationale = "用户通过 Morphz 批量明确决定此次文件操作";
+      const results: Array<{
+        approvalId: string;
+        accepted: boolean;
+        error?: string;
+      }> = [];
+      let decidedCount = 0;
+      let failedCount = 0;
+      for (const item of verifiedItems) {
+        try {
+          z.object({ accepted: z.literal(true) })
+            .passthrough()
+            .parse(
+              await this.request(
+                `/api/admin/approvals/${encodeURIComponent(item.approvalId)}`,
+                "POST",
+                { decision, rationale },
+              ),
+            );
+          decidedCount += 1;
+          results.push({ approvalId: item.approvalId, accepted: true });
+        } catch (error) {
+          failedCount += 1;
+          results.push({
+            approvalId: item.approvalId,
+            accepted: false,
+            error: error instanceof Error ? error.message : "提交失败",
+          });
+        }
+      }
+      return {
+        accepted: failedCount === 0,
+        decidedCount,
+        failedCount,
+        results,
       };
     }
     const loaded = exactHumanApproval(

@@ -12338,6 +12338,55 @@ summary:focus-visible {
   white-space: nowrap;
   color: var(--muted);
 }
+.approval-batch-list {
+  display: grid;
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+  margin: 8px 0;
+  padding-right: 4px;
+}
+.approval-batch-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--surface-elevated, var(--panel)) 72%, transparent);
+  border: 1px solid var(--studio-border);
+}
+.approval-batch-row code {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.approval-batch-badge {
+  flex: none;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  color: var(--accent-strong);
+  background: color-mix(in srgb, var(--accent-strong) 12%, transparent);
+}
+.approval-batch-badge[data-access="write"] {
+  color: var(--warning-strong, #b45309);
+  background: color-mix(in srgb, var(--warning-strong, #b45309) 14%, transparent);
+}
+.approval-batch-expanded {
+  display: grid;
+  gap: 8px;
+}
+.approval-batch-expanded-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
 .approval-capability code {
   white-space: break-spaces;
 }

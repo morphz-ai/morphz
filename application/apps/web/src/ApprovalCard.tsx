@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronDown, MessagesSquare, Shield, ShieldCheck, Target } from "lucide-react";
 import {
+  batchableFileApprovalPaths,
   emptyApprovalDelta,
+  groupBatchableApprovals,
   reusableApprovalScopes,
   computerApproval,
   type ExecutionApprovalControl,
   type ExecutionAttention,
+  type ExecutionScope,
   type ExecutionSnapshot,
 } from "../../../packages/core/src/execution.js";
 import { ComposerOptions } from "./ComposerOptions.js";
@@ -225,6 +228,260 @@ export function ApprovalDetails({
             ? t("common.approval.scopeReusableHint")
             : t("common.approval.scopeOnceHint")}
         </small>
+      )}
+    </>
+  );
+}
+
+function batchAccessBadge(tool: string): {
+  label: string;
+  access: "read" | "write";
+} {
+  if (tool === "write" || tool === "write_file") {
+    return { label: t("common.approval.batchBadgeWrite"), access: "write" };
+  }
+  if (tool === "edit" || tool === "edit_file" || tool === "apply_patch") {
+    return { label: t("common.approval.batchBadgeEdit"), access: "write" };
+  }
+  if (tool === "list_files") {
+    return { label: t("common.approval.batchBadgeList"), access: "read" };
+  }
+  if (tool === "search") {
+    return { label: t("common.approval.batchBadgeSearch"), access: "read" };
+  }
+  return { label: t("common.approval.batchBadgeRead"), access: "read" };
+}
+
+export function ApprovalBatchCard({
+  entries,
+  scope,
+  client,
+  available,
+  origin,
+  onInspect,
+  onRecheckNotice,
+}: {
+  entries: ExecutionAttention["approvals"];
+  scope: ExecutionScope;
+  client: WorkspaceClient;
+  available: boolean;
+  origin?: string;
+  onInspect?: () => void;
+  onRecheckNotice?: (message: string) => void;
+}) {
+  useLocale();
+  const [expanded, setExpanded] = useState(false);
+  const [locked, setLocked] = useState(false);
+  const [notice, setNotice] = useState("");
+  const submitted = useRef(false);
+  const previouslySubmitted = entries.some((entry) =>
+    client.approvalSubmitted(
+      entry.approval.request.approval_id,
+      entry.approval.fingerprint,
+    ),
+  );
+  async function decideBatch(type: "batch-allow-once" | "batch-deny") {
+    if (submitted.current || !available || previouslySubmitted) return;
+    submitted.current = true;
+    setLocked(true);
+    setNotice(t("common.approval.confirming"));
+    try {
+      const receipt = (await client.controlExecution({
+        scope,
+        action: {
+          type,
+          items: entries.map((entry) => ({
+            approvalId: entry.approval.request.approval_id,
+            fingerprint: entry.approval.fingerprint,
+          })),
+        },
+      })) as {
+        accepted?: boolean;
+        decidedCount?: number;
+        failedCount?: number;
+      };
+      if (receipt?.accepted === false) {
+        setNotice(
+          t("common.approval.batchPartialNotice", {
+            decided: receipt.decidedCount ?? 0,
+            failed: receipt.failedCount ?? 0,
+          }),
+        );
+      } else {
+        setNotice(
+          type === "batch-deny"
+            ? t("common.approval.batchDeniedNotice", { count: entries.length })
+            : t("common.approval.batchSubmittedNotice"),
+        );
+      }
+    } catch (error) {
+      setNotice(
+        error instanceof Error
+          ? error.message
+          : t("common.approval.decideFailed"),
+      );
+    }
+    void client.refresh();
+  }
+  if (expanded) {
+    return (
+      <div className="approval-batch-expanded">
+        <div className="approval-batch-expanded-header">
+          <span>
+            {t("common.approval.batchTitle", { count: entries.length })}
+          </span>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => setExpanded(false)}
+          >
+            {t("common.approval.batchCollapse")}
+          </Button>
+        </div>
+        {entries.map((entry) => (
+          <ApprovalCard
+            key={entry.approval.request.approval_id + entry.approval.fingerprint}
+            entry={entry}
+            client={client}
+            available={available}
+            origin={origin}
+            onInspect={onInspect}
+            onRecheckNotice={onRecheckNotice}
+          />
+        ))}
+      </div>
+    );
+  }
+  return (
+    <section
+      className="execution-approval inline-approval"
+      aria-label={t("common.approval.batchTitle", { count: entries.length })}
+      data-approval-batch-count={entries.length}
+    >
+      {(origin || onInspect) && (
+        <div className="approval-source">
+          {origin && (
+            <small className="approval-origin" title={origin}>
+              {origin}
+            </small>
+          )}
+          {onInspect && (
+            <Button variant="secondary" size="sm" onClick={onInspect}>
+              {t("common.approval.inspectExecution")}
+            </Button>
+          )}
+        </div>
+      )}
+      <h3>
+        <Shield size={15} />
+        {t("common.approval.batchTitle", { count: entries.length })}
+      </h3>
+      <div className="approval-batch-list">
+        {entries.map((entry) => {
+          const info = batchableFileApprovalPaths(entry.approval);
+          const badge = batchAccessBadge(info.tool);
+          const paths = [...info.writePaths, ...info.readPaths];
+          return (
+            <div
+              className="approval-batch-row"
+              key={
+                entry.approval.request.approval_id + entry.approval.fingerprint
+              }
+            >
+              <span
+                className="approval-batch-badge"
+                data-access={badge.access}
+              >
+                {badge.label}
+              </span>
+              <code>{paths.join("、")}</code>
+            </div>
+          );
+        })}
+      </div>
+      <small className="muted">{t("common.approval.batchHint")}</small>
+      {!available && (
+        <p role="status">{t("common.approval.unavailableHint")}</p>
+      )}
+      {notice && <p role="status">{notice}</p>}
+      {!notice && previouslySubmitted && (
+        <p role="status">{t("common.approval.awaitingLatestHint")}</p>
+      )}
+      <div className="execution-actions approval-actions">
+        <Button
+          variant="secondary"
+          size="sm"
+          disabled={!available || locked || previouslySubmitted}
+          onClick={() => void decideBatch("batch-deny")}
+        >
+          {t("common.approval.batchDenyAll")}
+        </Button>
+        <Button
+          variant="primary"
+          size="sm"
+          disabled={!available || locked || previouslySubmitted}
+          onClick={() => void decideBatch("batch-allow-once")}
+        >
+          {t("common.approval.batchAllowOnce")}
+        </Button>
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={() => setExpanded(true)}
+        >
+          {t("common.approval.batchReviewIndividually")}
+        </Button>
+      </div>
+    </section>
+  );
+}
+
+export function ApprovalList({
+  entries,
+  client,
+  available,
+  getOrigin,
+  getOnInspect,
+  onRecheckNotice,
+}: {
+  entries: ExecutionAttention["approvals"];
+  client: WorkspaceClient;
+  available: boolean;
+  getOrigin?: (entry: ExecutionAttention["approvals"][number]) => string | undefined;
+  getOnInspect?: (
+    entry: ExecutionAttention["approvals"][number],
+  ) => (() => void) | undefined;
+  onRecheckNotice?: (message: string) => void;
+}) {
+  const groups = groupBatchableApprovals(entries);
+  return (
+    <>
+      {groups.map((group) =>
+        group.kind === "batch" ? (
+          <ApprovalBatchCard
+            key={group.key}
+            entries={group.entries}
+            scope={group.scope}
+            client={client}
+            available={available}
+            origin={getOrigin?.(group.entries[0]!)}
+            onInspect={getOnInspect?.(group.entries[0]!)}
+            onRecheckNotice={onRecheckNotice}
+          />
+        ) : (
+          <ApprovalCard
+            key={
+              group.entry.approval.request.approval_id +
+              group.entry.approval.fingerprint
+            }
+            entry={group.entry}
+            client={client}
+            available={available}
+            origin={getOrigin?.(group.entry)}
+            onInspect={getOnInspect?.(group.entry)}
+            onRecheckNotice={onRecheckNotice}
+          />
+        ),
       )}
     </>
   );

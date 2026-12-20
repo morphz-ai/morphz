@@ -2196,6 +2196,7 @@ export async function openApplicationDomainsHost(
           messageAttachments: contentMessageAttachments,
           runtime,
           supervisor: channelSupervisor,
+          approvalChallenges: workspace,
           receiptTimeoutMs: options.channels?.receiptTimeoutMs,
           retryDelaysMs: options.channels?.retryDelaysMs,
           ownerApproval: !identity

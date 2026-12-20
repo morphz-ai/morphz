@@ -102,7 +102,9 @@ export function useExecutionInspection({
           ? action.threadId
           : action.type === "cancel-delegation"
             ? (scope.threadId ?? "delegation")
-            : action.approvalId,
+            : "items" in action
+              ? action.items.map((item) => item.approvalId).join(",")
+              : action.approvalId,
     );
     setNotice("");
     try {

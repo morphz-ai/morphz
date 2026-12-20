@@ -1,17 +1,127 @@
 import { DatabaseSync } from "node:sqlite";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, chmodSync, existsSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import { RuntimeLedger, type BridgeDeliveryChanges } from "./runtime-ledger.js";
 import { BrowserControlJournal } from "./browser-control-journal.js";
 
+export type ChannelApprovalChallengeItem = {
+  approvalId: string;
+  expectedRevision: number;
+  fingerprint: string;
+  summary: string;
+};
+
+export type ChannelApprovalChallengeRecord = {
+  challengeId: string;
+  accountId: string;
+  ownerPeerId: string;
+  principalId: string;
+  sessionId: string;
+  items: ChannelApprovalChallengeItem[];
+  status: "pending" | "consumed" | "expired" | "locked" | "cancelled";
+  failedAttempts: number;
+  createdAtMs: number;
+  expiresAtMs: number;
+  consumedAtMs: number | null;
+};
+
+export type ClaimChannelApprovalChallengeResult =
+  | { status: "claimed"; challenge: ChannelApprovalChallengeRecord }
+  | { status: "already_used" }
+  | { status: "expired" }
+  | { status: "locked" }
+  | { status: "invalid_code"; remainingAttempts: number }
+  | { status: "not_found" };
+
+export interface ChannelApprovalChallengeStore {
+  hasActiveChannelApprovalChallengeForApproval(
+    accountId: string,
+    approvalId: string,
+    nowMs?: number,
+  ): boolean;
+  isActiveChannelApprovalCodeInUse(
+    accountId: string,
+    ownerPeerId: string,
+    code: string,
+    nowMs?: number,
+  ): boolean;
+  createChannelApprovalChallenge(input: {
+    challengeId?: string;
+    accountId: string;
+    ownerPeerId: string;
+    principalId: string;
+    sessionId: string;
+    code: string;
+    items: ChannelApprovalChallengeItem[];
+    ttlMs?: number;
+    nowMs?: number;
+  }): ChannelApprovalChallengeRecord;
+  cancelChannelApprovalChallenge(challengeId: string): void;
+  claimChannelApprovalChallenge(input: {
+    accountId: string;
+    ownerPeerId: string;
+    principalId: string;
+    code: string;
+    nowMs?: number;
+    maxFailedAttempts?: number;
+  }): ClaimChannelApprovalChallengeResult;
+}
+
+const DEFAULT_APPROVAL_CHALLENGE_TTL_MS = 15 * 60 * 1000;
+const DEFAULT_APPROVAL_CHALLENGE_MAX_ATTEMPTS = 5;
+const APPROVAL_CHALLENGE_RETENTION_MS = 24 * 60 * 60 * 1000;
+
+export function hashApprovalChallengeCode(
+  accountId: string,
+  ownerPeerId: string,
+  code: string,
+): string {
+  return createHash("sha256")
+    .update(`${accountId}\0${ownerPeerId}\0${code}`)
+    .digest("hex");
+}
+
+type ChannelApprovalChallengeRow = {
+  challenge_id: string;
+  account_id: string;
+  owner_peer_id: string;
+  principal_id: string;
+  session_id: string;
+  code_hash: string;
+  items_json: string;
+  status: ChannelApprovalChallengeRecord["status"];
+  failed_attempts: number;
+  created_at_ms: number;
+  expires_at_ms: number;
+  consumed_at_ms: number | null;
+};
+
+function mapChallengeRow(
+  row: ChannelApprovalChallengeRow,
+): ChannelApprovalChallengeRecord {
+  return {
+    challengeId: row.challenge_id,
+    accountId: row.account_id,
+    ownerPeerId: row.owner_peer_id,
+    principalId: row.principal_id,
+    sessionId: row.session_id,
+    items: JSON.parse(row.items_json) as ChannelApprovalChallengeItem[],
+    status: row.status,
+    failedAttempts: row.failed_attempts,
+    createdAtMs: row.created_at_ms,
+    expiresAtMs: row.expires_at_ms,
+    consumedAtMs: row.consumed_at_ms,
+  };
+}
+
 /** Host-local identity, reliable Runtime delivery and page-control journal.
  * Platform and Cognitive Apps own their business data; this store has no
  * workspace snapshot, business commands, content index or original byte table.
  * The existing filename remains stable so a Host keeps its identity and queue.
  */
-export class WorkspaceStore {
+export class WorkspaceStore implements ChannelApprovalChallengeStore {
   private db: DatabaseSync;
   private runtimeLedger: RuntimeLedger;
   private browserJournal: BrowserControlJournal;
@@ -97,7 +207,23 @@ export class WorkspaceStore {
         "BEGIN IMMEDIATE; " +
           "CREATE TABLE IF NOT EXISTS center_metadata (id INTEGER PRIMARY KEY CHECK(id=1), identity TEXT NOT NULL); " +
           "CREATE TABLE IF NOT EXISTS runtime_state (id INTEGER PRIMARY KEY CHECK(id=1), body TEXT NOT NULL); " +
-          "CREATE TABLE IF NOT EXISTS service_state (name TEXT PRIMARY KEY, body TEXT NOT NULL);",
+          "CREATE TABLE IF NOT EXISTS service_state (name TEXT PRIMARY KEY, body TEXT NOT NULL); " +
+          "CREATE TABLE IF NOT EXISTS channel_approval_challenges (" +
+          "challenge_id TEXT PRIMARY KEY, " +
+          "account_id TEXT NOT NULL, " +
+          "owner_peer_id TEXT NOT NULL, " +
+          "principal_id TEXT NOT NULL, " +
+          "session_id TEXT NOT NULL, " +
+          "code_hash TEXT NOT NULL, " +
+          "items_json TEXT NOT NULL, " +
+          "status TEXT NOT NULL CHECK(status IN ('pending','consumed','expired','locked','cancelled')), " +
+          "failed_attempts INTEGER NOT NULL DEFAULT 0, " +
+          "created_at_ms INTEGER NOT NULL, " +
+          "expires_at_ms INTEGER NOT NULL, " +
+          "consumed_at_ms INTEGER" +
+          "); " +
+          "CREATE INDEX IF NOT EXISTS idx_channel_approval_challenges_lookup " +
+          "ON channel_approval_challenges(account_id, owner_peer_id, status, expires_at_ms);",
       );
       this.db
         .prepare(
@@ -186,6 +312,257 @@ export class WorkspaceStore {
   }
   runtimeDeliveryProjectForRoot(sessionId: string, rootId: string) {
     return this.runtimeLedger.deliveryProjectForRoot(sessionId, rootId);
+  }
+  hasActiveChannelApprovalChallengeForApproval(
+    accountId: string,
+    approvalId: string,
+    nowMs = Date.now(),
+  ): boolean {
+    const rows = this.db
+      .prepare(
+        "SELECT items_json FROM channel_approval_challenges " +
+          "WHERE account_id = ? AND status = 'pending' AND expires_at_ms > ? " +
+          "ORDER BY created_at_ms DESC LIMIT 32",
+      )
+      .all(accountId, nowMs) as { items_json: string }[];
+    for (const row of rows) {
+      try {
+        const items = JSON.parse(row.items_json) as ChannelApprovalChallengeItem[];
+        if (items.some((item) => item.approvalId === approvalId)) return true;
+      } catch {
+        // Ignore malformed row
+      }
+    }
+    return false;
+  }
+  isActiveChannelApprovalCodeInUse(
+    accountId: string,
+    ownerPeerId: string,
+    code: string,
+    nowMs = Date.now(),
+  ): boolean {
+    const codeHash = hashApprovalChallengeCode(accountId, ownerPeerId, code);
+    const row = this.db
+      .prepare(
+        "SELECT 1 FROM channel_approval_challenges " +
+          "WHERE account_id = ? AND owner_peer_id = ? AND status = 'pending' " +
+          "AND expires_at_ms > ? AND code_hash = ? LIMIT 1",
+      )
+      .get(accountId, ownerPeerId, nowMs, codeHash);
+    return Boolean(row);
+  }
+  createChannelApprovalChallenge(input: {
+    challengeId?: string;
+    accountId: string;
+    ownerPeerId: string;
+    principalId: string;
+    sessionId: string;
+    code: string;
+    items: ChannelApprovalChallengeItem[];
+    ttlMs?: number;
+    nowMs?: number;
+  }): ChannelApprovalChallengeRecord {
+    const nowMs = input.nowMs ?? Date.now();
+    const ttlMs = input.ttlMs ?? DEFAULT_APPROVAL_CHALLENGE_TTL_MS;
+    const expiresAtMs = nowMs + ttlMs;
+    const challengeId = input.challengeId ?? `apch_${randomUUID().replaceAll("-", "").slice(0, 16)}`;
+    const codeHash = hashApprovalChallengeCode(
+      input.accountId,
+      input.ownerPeerId,
+      input.code,
+    );
+    const itemsJson = JSON.stringify(input.items);
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.db
+        .prepare(
+          "DELETE FROM channel_approval_challenges WHERE rowid IN (" +
+            "SELECT rowid FROM channel_approval_challenges " +
+            "WHERE status <> 'pending' AND created_at_ms < ? LIMIT 64)",
+        )
+        .run(nowMs - APPROVAL_CHALLENGE_RETENTION_MS);
+      this.db
+        .prepare(
+          "UPDATE channel_approval_challenges SET status = 'expired' " +
+            "WHERE account_id = ? AND owner_peer_id = ? AND status = 'pending' AND expires_at_ms <= ?",
+        )
+        .run(input.accountId, input.ownerPeerId, nowMs);
+      this.db
+        .prepare(
+          "INSERT INTO channel_approval_challenges(" +
+            "challenge_id, account_id, owner_peer_id, principal_id, session_id, " +
+            "code_hash, items_json, status, failed_attempts, created_at_ms, expires_at_ms, consumed_at_ms" +
+            ") VALUES(?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, NULL)",
+        )
+        .run(
+          challengeId,
+          input.accountId,
+          input.ownerPeerId,
+          input.principalId,
+          input.sessionId,
+          codeHash,
+          itemsJson,
+          nowMs,
+          expiresAtMs,
+        );
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+    return {
+      challengeId,
+      accountId: input.accountId,
+      ownerPeerId: input.ownerPeerId,
+      principalId: input.principalId,
+      sessionId: input.sessionId,
+      items: input.items,
+      status: "pending",
+      failedAttempts: 0,
+      createdAtMs: nowMs,
+      expiresAtMs,
+      consumedAtMs: null,
+    };
+  }
+  cancelChannelApprovalChallenge(challengeId: string): void {
+    this.db
+      .prepare(
+        "UPDATE channel_approval_challenges SET status = 'cancelled' " +
+          "WHERE challenge_id = ? AND status = 'pending'",
+      )
+      .run(challengeId);
+  }
+  claimChannelApprovalChallenge(input: {
+    accountId: string;
+    ownerPeerId: string;
+    principalId: string;
+    code: string;
+    nowMs?: number;
+    maxFailedAttempts?: number;
+  }): ClaimChannelApprovalChallengeResult {
+    const nowMs = input.nowMs ?? Date.now();
+    const maxFailedAttempts =
+      input.maxFailedAttempts ?? DEFAULT_APPROVAL_CHALLENGE_MAX_ATTEMPTS;
+    const codeHash = hashApprovalChallengeCode(
+      input.accountId,
+      input.ownerPeerId,
+      input.code,
+    );
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.db
+        .prepare(
+          "UPDATE channel_approval_challenges SET status = 'expired' " +
+            "WHERE account_id = ? AND owner_peer_id = ? AND status = 'pending' AND expires_at_ms <= ?",
+        )
+        .run(input.accountId, input.ownerPeerId, nowMs);
+
+      const pendingRows = this.db
+        .prepare(
+          "SELECT * FROM channel_approval_challenges " +
+            "WHERE account_id = ? AND owner_peer_id = ? AND principal_id = ? " +
+            "AND status = 'pending' AND expires_at_ms > ? " +
+            "ORDER BY created_at_ms DESC LIMIT 32",
+        )
+        .all(
+          input.accountId,
+          input.ownerPeerId,
+          input.principalId,
+          nowMs,
+        ) as ChannelApprovalChallengeRow[];
+
+      const match = pendingRows.find((row) => row.code_hash === codeHash);
+      if (match) {
+        const updated = this.db
+          .prepare(
+            "UPDATE channel_approval_challenges " +
+              "SET status = 'consumed', consumed_at_ms = ? " +
+              "WHERE challenge_id = ? AND status = 'pending'",
+          )
+          .run(nowMs, match.challenge_id);
+        if (updated.changes !== 1) {
+          this.db.exec("COMMIT");
+          return { status: "already_used" };
+        }
+        this.db.exec("COMMIT");
+        return {
+          status: "claimed",
+          challenge: {
+            ...mapChallengeRow(match),
+            status: "consumed",
+            consumedAtMs: nowMs,
+          },
+        };
+      }
+
+      const previous = this.db
+        .prepare(
+          "SELECT status FROM channel_approval_challenges " +
+            "WHERE account_id = ? AND owner_peer_id = ? AND principal_id = ? " +
+            "AND code_hash = ? AND status <> 'pending' " +
+            "ORDER BY created_at_ms DESC LIMIT 1",
+        )
+        .get(
+          input.accountId,
+          input.ownerPeerId,
+          input.principalId,
+          codeHash,
+        ) as { status: ChannelApprovalChallengeRecord["status"] } | undefined;
+
+      if (previous?.status === "consumed") {
+        this.db.exec("COMMIT");
+        return { status: "already_used" };
+      }
+      if (previous?.status === "expired") {
+        this.db.exec("COMMIT");
+        return { status: "expired" };
+      }
+      if (previous?.status === "locked") {
+        this.db.exec("COMMIT");
+        return { status: "locked" };
+      }
+
+      if (pendingRows.length > 0) {
+        let lockedAny = false;
+        let minRemaining = maxFailedAttempts;
+        for (const row of pendingRows) {
+          const nextAttempts = row.failed_attempts + 1;
+          if (nextAttempts >= maxFailedAttempts) {
+            lockedAny = true;
+            minRemaining = 0;
+            this.db
+              .prepare(
+                "UPDATE channel_approval_challenges " +
+                  "SET failed_attempts = ?, status = 'locked' " +
+                  "WHERE challenge_id = ? AND status = 'pending'",
+              )
+              .run(nextAttempts, row.challenge_id);
+          } else {
+            minRemaining = Math.min(
+              minRemaining,
+              maxFailedAttempts - nextAttempts,
+            );
+            this.db
+              .prepare(
+                "UPDATE channel_approval_challenges " +
+                  "SET failed_attempts = ? " +
+                  "WHERE challenge_id = ? AND status = 'pending'",
+              )
+              .run(nextAttempts, row.challenge_id);
+          }
+        }
+        this.db.exec("COMMIT");
+        return lockedAny
+          ? { status: "locked" }
+          : { status: "invalid_code", remainingAttempts: minRemaining };
+      }
+
+      this.db.exec("COMMIT");
+      return { status: "not_found" };
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
   }
   close() {
     this.db.close();

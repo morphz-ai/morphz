@@ -40,6 +40,7 @@ mod activation_fencing;
 mod context_tx_recovery;
 mod model_and_cache;
 mod prompts_and_controls;
+mod waiting_approval_replay;
 
 pub(super) struct NeverCalledClient;
 

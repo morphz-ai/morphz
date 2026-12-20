@@ -1,4 +1,4 @@
-import { randomInt, randomUUID } from "node:crypto";
+import { createHash, randomInt, randomUUID } from "node:crypto";
 import { constants, realpathSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { basename, join, sep } from "node:path";
@@ -59,7 +59,14 @@ import {
 } from "./channel-gateway-supervisor.js";
 import type { HumanPlatformAuthority } from "./human-platform-authority.js";
 import type { MessageAttachmentService } from "./message-attachment-service.js";
-import type { RuntimeBridge } from "./runtime.js";
+import type {
+  ChannelSessionApprovalView,
+  RuntimeBridge,
+} from "./runtime.js";
+import type {
+  ChannelApprovalChallengeItem,
+  ChannelApprovalChallengeStore,
+} from "./store.js";
 
 const MAX_ACTIVE_LOGINS = 64;
 const CLAIM_TTL_MS = 15 * 60 * 1000;
@@ -193,6 +200,151 @@ type StreamThrottleEntry = {
   inFlight: Promise<void>;
 };
 
+const DEFAULT_APPROVAL_COALESCE_MS = 250;
+const DEFAULT_APPROVAL_CHALLENGE_TTL_MS = 15 * 60 * 1000;
+const MAX_APPROVAL_BATCH_ITEMS = 16;
+
+const APPROVAL_FILE_TOOL_LABELS: Record<string, string> = {
+  read: "读取文件",
+  read_file: "读取文件",
+  write: "写入文件",
+  write_file: "写入文件",
+  edit: "编辑文件",
+  edit_file: "编辑文件",
+  list_files: "查看目录",
+  search: "搜索文件",
+  apply_patch: "修改文件",
+};
+
+function canonicalJsonValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalJsonValue);
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+      out[key] = canonicalJsonValue((value as Record<string, unknown>)[key]);
+    }
+    return out;
+  }
+  return value;
+}
+
+function singleLineTruncated(text: string, maxLen: number): string {
+  const clean = text.replace(/\s+/g, " ").trim();
+  return clean.length > maxLen ? `${clean.slice(0, Math.max(1, maxLen - 1))}…` : clean;
+}
+
+export function parseWeChatApprovalCommand(
+  text: string,
+): { decision: "allow_once" | "deny"; code: string } | null {
+  const normalized = text
+    .replace(/\u3000/g, " ")
+    .replace(/[０-９]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
+    .trim();
+  const match = /^(同意|允许|批准|拒绝|不同意|取消)\s*([0-9]{4})$/u.exec(
+    normalized,
+  );
+  if (!match) return null;
+  const [, verb, code] = match;
+  return {
+    decision:
+      verb === "同意" || verb === "允许" || verb === "批准"
+        ? "allow_once"
+        : "deny",
+    code: code!,
+  };
+}
+
+export function computeChannelApprovalFingerprint(
+  view: ChannelSessionApprovalView,
+): string {
+  return createHash("sha256")
+    .update(
+      JSON.stringify(
+        canonicalJsonValue({
+          id: view.id,
+          action: view.action,
+          requested: view.requested,
+          justification: view.justification,
+          thread_id: view.thread_id,
+          target_id: view.target_id,
+        }),
+      ),
+    )
+    .digest("hex");
+}
+
+export function formatChannelApprovalItemSummary(
+  view: ChannelSessionApprovalView,
+): string {
+  const action = view.action;
+  const requested = view.requested;
+  if (action.kind === "shell" && typeof action.command === "string") {
+    return `执行命令：${singleLineTruncated(action.command, 72)}`;
+  }
+  if (action.kind === "tool_operation" && typeof action.tool === "string") {
+    const tool = action.tool;
+    if (tool === "computer_use") {
+      const op = typeof action.operation === "string" ? action.operation : "";
+      return op ? `操作电脑（${singleLineTruncated(op, 40)}）` : "操作电脑";
+    }
+    if (tool === "browser_use") {
+      const op = typeof action.operation === "string" ? action.operation : "";
+      return op ? `操作浏览器（${singleLineTruncated(op, 40)}）` : "操作浏览器";
+    }
+    const label = APPROVAL_FILE_TOOL_LABELS[tool];
+    if (label) {
+      const writeRoots = Array.isArray(requested.write_roots)
+        ? requested.write_roots.filter((p): p is string => typeof p === "string" && !!p.trim())
+        : [];
+      const readRoots = Array.isArray(requested.read_roots)
+        ? requested.read_roots.filter((p): p is string => typeof p === "string" && !!p.trim())
+        : [];
+      const paths = [...writeRoots, ...readRoots];
+      if (paths.length > 0) {
+        const shown = paths
+          .slice(0, 2)
+          .map((p) => singleLineTruncated(p, 72))
+          .join("、");
+        const suffix = paths.length > 2 ? ` 等 ${paths.length} 项` : "";
+        return `${label}：${shown}${suffix}`;
+      }
+      return label;
+    }
+    return `操作：${singleLineTruncated(tool, 40)}`;
+  }
+  const fallback = singleLineTruncated(view.justification || "", 80);
+  return fallback || "请求操作授权";
+}
+
+export function formatWeChatApprovalPrompt(
+  items: readonly { summary: string }[],
+  code: string,
+): string {
+  const header =
+    items.length === 1
+      ? "Morphz 需要你确认以下操作授权："
+      : `Morphz 需要你确认以下 ${items.length} 项操作授权：`;
+  const lines = items.slice(0, 5).map((item) => `• ${item.summary}`);
+  if (items.length > 5) {
+    lines.push(`• 等共 ${items.length} 项`);
+  }
+  const footer =
+    items.length === 1
+      ? `回复「同意 ${code}」仅本次允许，回复「拒绝 ${code}」拒绝（15 分钟内有效，仅本人私聊可用，也可在客户端处理）。`
+      : `回复「同意 ${code}」仅本次全部允许，回复「拒绝 ${code}」全部拒绝（15 分钟内有效，仅本人私聊可用，也可在客户端处理）。`;
+  return [header, ...lines, footer].join("\n");
+}
+
+type PendingApprovalBatch = {
+  accountId: string;
+  conversationId: string;
+  sessionId: string;
+  ownerAccess: AccessContext;
+  replyTurnId: string | null;
+  items: ChannelApprovalChallengeItem[];
+  timer: ReturnType<typeof setTimeout> | null;
+};
+
 export type ChannelRouterOptions = {
   platform: PlatformStore;
   tenantId: string;
@@ -200,6 +352,9 @@ export type ChannelRouterOptions = {
   messageAttachments: MessageAttachmentService;
   runtime: RuntimeBridge;
   supervisor: ChannelGatewaySupervisor;
+  approvalChallenges?: ChannelApprovalChallengeStore;
+  approvalCoalesceMs?: number;
+  approvalChallengeTtlMs?: number;
   ownerApproval?: (principalId: string) => Promise<unknown>;
   resolveOwnerAccess: (principalId: string) => AccessContext | null;
   humanIsCurrent: (access: AccessContext) => boolean | Promise<boolean>;
@@ -240,6 +395,10 @@ export class ChannelRouter {
     }
   >();
   private readonly approvalNotifiedKeys = new Set<string>();
+  private readonly pendingApprovalBatches = new Map<
+    string,
+    PendingApprovalBatch
+  >();
   private readonly streamThrottles = new Map<string, StreamThrottleEntry>();
   private readonly completedStreamRoots = new Set<string>();
   private readonly deliveryTextCache = new Map<
@@ -379,6 +538,10 @@ export class ChannelRouter {
     }
     this.runtimeListeners.clear();
     this.attachingListeners.clear();
+    for (const batch of this.pendingApprovalBatches.values()) {
+      if (batch.timer) clearTimeout(batch.timer);
+    }
+    this.pendingApprovalBatches.clear();
     for (const entry of this.streamThrottles.values()) {
       if (entry.timer) clearTimeout(entry.timer);
     }
@@ -1928,6 +2091,173 @@ export class ChannelRouter {
       }
     }
 
+    // Step B.5: Intercept strict owner-DM WeChat one-time approval short-code commands
+    // BEFORE runtime listener attachment, typing indicators, or enqueuePlatformInput.
+    if (
+      this.options.approvalChallenges &&
+      msg.attachments.length === 0 &&
+      this.isPersonalOwnerWeChatDm(
+        account,
+        ownerAccess,
+        msg.peer_id,
+        msg.chat_kind,
+        isSharedMemberRoute,
+      )
+    ) {
+      const approvalCmd = parseWeChatApprovalCommand(msg.text);
+      if (approvalCmd) {
+        const inbound = await this.options.platform.recordInboundChannelDelivery(
+          this.options.tenantId,
+          {
+            accountId: account.accountId,
+            conversationId: account.conversationId,
+            peerId: msg.peer_id,
+            externalMessageId: msg.external_message_id ?? null,
+            replyToMessageId: msg.reply_turn_id || null,
+          },
+        );
+        if (!inbound.inserted) {
+          this.diagnostics.deduplicatedInbound += 1;
+          return;
+        }
+        if (!(await this.options.humanIsCurrent(ownerAccess))) return;
+        const replyOpts = {
+          ...(account.channel === "wechat" ? { keep_reply_context: true } : {}),
+          ...(msg.reply_turn_id
+            ? { reply_to_message_id: msg.reply_turn_id }
+            : {}),
+        };
+        const claim =
+          this.options.approvalChallenges.claimChannelApprovalChallenge({
+            accountId: account.accountId,
+            ownerPeerId: msg.peer_id,
+            principalId: ownerAccess.principalId,
+            code: approvalCmd.code,
+          });
+        if (claim.status !== "claimed") {
+          const text =
+            claim.status === "already_used"
+              ? `审批码 ${approvalCmd.code} 已使用，无需重复操作。`
+              : claim.status === "expired"
+                ? `审批码 ${approvalCmd.code} 已过期，请在 Morphz 客户端处理或等待新的审批提示。`
+                : claim.status === "locked"
+                  ? "连续输入错误次数过多，当前审批码已锁定，请在 Morphz 客户端处理。"
+                  : claim.status === "invalid_code"
+                    ? `审批码 ${approvalCmd.code} 不正确，请核对最新审批提示（还可尝试 ${claim.remainingAttempts} 次）。`
+                    : `未找到有效的审批码 ${approvalCmd.code}，请确认最新审批提示或在 Morphz 客户端处理。`;
+          await this.options.supervisor
+            .deliverOutbound({
+              delivery_id: `aprr_${randomUUID().slice(0, 12)}`,
+              channel: account.channel,
+              external_account_id: account.externalAccountId,
+              peer_id: msg.peer_id,
+              chat_kind: "dm",
+              mode: "proactive_text",
+              text,
+              ...replyOpts,
+            })
+            .catch(() => {});
+          return;
+        }
+
+        const liveAccount =
+          await this.options.platform.findActiveChannelAccountByConversationInternal(
+            this.options.tenantId,
+            account.conversationId,
+          );
+        if (
+          !liveAccount ||
+          liveAccount.accountId !== account.accountId ||
+          liveAccount.ownerPeerId !== msg.peer_id ||
+          !(await this.options.humanIsCurrent(ownerAccess))
+        ) {
+          return;
+        }
+
+        let decided = 0;
+        let alreadyResolved = 0;
+        let changed = 0;
+        let failed = 0;
+        for (const item of claim.challenge.items) {
+          try {
+            const live = await this.options.runtime.readChannelSessionApproval(
+              claim.challenge.sessionId,
+              item.approvalId,
+              ownerAccess,
+            );
+            if (!live || live.status !== "pending_human") {
+              alreadyResolved += 1;
+              continue;
+            }
+            if (
+              live.revision !== item.expectedRevision ||
+              computeChannelApprovalFingerprint(live) !== item.fingerprint
+            ) {
+              changed += 1;
+              continue;
+            }
+            await this.options.runtime.decideChannelSessionApproval(
+              claim.challenge.sessionId,
+              item.approvalId,
+              live.revision,
+              approvalCmd.decision,
+              ownerAccess,
+            );
+            decided += 1;
+          } catch {
+            const recheck = await this.options.runtime
+              .readChannelSessionApproval(
+                claim.challenge.sessionId,
+                item.approvalId,
+                ownerAccess,
+              )
+              .catch(() => null);
+            if (!recheck || recheck.status !== "pending_human") {
+              alreadyResolved += 1;
+            } else {
+              failed += 1;
+            }
+          }
+        }
+        const total = claim.challenge.items.length;
+        const actionText =
+          approvalCmd.decision === "allow_once" ? "已允许一次" : "已拒绝";
+        let receiptText: string;
+        if (decided === total) {
+          receiptText =
+            total === 1
+              ? `${actionText}，任务将继续处理。`
+              : `${actionText}全部 ${total} 项授权请求，任务将继续处理。`;
+          if (approvalCmd.decision === "deny") {
+            receiptText =
+              total === 1 ? "已拒绝此次授权请求。" : `已拒绝全部 ${total} 项授权请求。`;
+          }
+        } else {
+          const parts: string[] = [];
+          if (decided > 0) parts.push(`${actionText} ${decided} 项`);
+          if (alreadyResolved > 0) parts.push(`已提前处理 ${alreadyResolved} 项`);
+          if (changed > 0) parts.push(`请求内容已变更未提交 ${changed} 项`);
+          if (failed > 0) parts.push(`提交失败 ${failed} 项`);
+          receiptText = `审批处理结果：${parts.join("，")}。${
+            changed > 0 || failed > 0 ? "未完成的项请在 Morphz 客户端核对处理。" : ""
+          }`;
+        }
+        await this.options.supervisor
+          .deliverOutbound({
+            delivery_id: `aprc_${randomUUID().slice(0, 12)}`,
+            channel: liveAccount.channel,
+            external_account_id: liveAccount.externalAccountId,
+            peer_id: msg.peer_id,
+            chat_kind: "dm",
+            mode: "proactive_text",
+            text: receiptText,
+            ...replyOpts,
+          })
+          .catch(() => {});
+        return;
+      }
+    }
+
     // Step C: Ensure background Runtime listener is attached before submitting input.
     await this.attachRuntimeOutboundListener(
       account,
@@ -2372,6 +2702,77 @@ export class ChannelRouter {
             const cachedMeta = approval.inputId
               ? this.inputReplyMeta.get(approval.inputId)
               : undefined;
+            if (
+              this.options.approvalChallenges &&
+              approval.approvalId &&
+              this.isPersonalOwnerWeChatDm(
+                liveAccount,
+                ownerAccess,
+                liveAccount.ownerPeerId,
+                "dm",
+                false,
+              ) &&
+              typeof this.options.runtime.readChannelSessionApproval === "function"
+            ) {
+              const view = await this.options.runtime
+                .readChannelSessionApproval(
+                  approval.sessionId,
+                  approval.approvalId,
+                  ownerAccess,
+                )
+                .catch(() => null);
+              if (view) {
+                if (view.status !== "pending_human") return;
+                if (
+                  this.options.approvalChallenges.hasActiveChannelApprovalChallengeForApproval(
+                    liveAccount.accountId,
+                    view.id,
+                  )
+                ) {
+                  return;
+                }
+                const batchKey = `${liveAccount.accountId}:${approval.sessionId}`;
+                const item: ChannelApprovalChallengeItem = {
+                  approvalId: view.id,
+                  expectedRevision: view.revision,
+                  fingerprint: computeChannelApprovalFingerprint(view),
+                  summary: formatChannelApprovalItemSummary(view),
+                };
+                let batch = this.pendingApprovalBatches.get(batchKey);
+                if (!batch) {
+                  batch = {
+                    accountId: liveAccount.accountId,
+                    conversationId: liveAccount.conversationId,
+                    sessionId: approval.sessionId,
+                    ownerAccess,
+                    replyTurnId: cachedMeta?.replyTurnId ?? null,
+                    items: [],
+                    timer: null,
+                  };
+                  this.pendingApprovalBatches.set(batchKey, batch);
+                }
+                if (
+                  !batch.items.some((existing) => existing.approvalId === item.approvalId)
+                ) {
+                  batch.items.push(item);
+                }
+                if (cachedMeta?.replyTurnId && !batch.replyTurnId) {
+                  batch.replyTurnId = cachedMeta.replyTurnId;
+                }
+                if (batch.items.length >= MAX_APPROVAL_BATCH_ITEMS) {
+                  if (batch.timer) clearTimeout(batch.timer);
+                  batch.timer = null;
+                  void this.flushPendingApprovalBatch(batchKey);
+                } else if (!batch.timer) {
+                  const delayMs =
+                    this.options.approvalCoalesceMs ?? DEFAULT_APPROVAL_COALESCE_MS;
+                  batch.timer = setTimeout(() => {
+                    void this.flushPendingApprovalBatch(batchKey);
+                  }, delayMs);
+                }
+                return;
+              }
+            }
             const effectiveApproval = await this.options.ownerApproval?.(
               ownerAccess.principalId,
             ).catch(() => undefined);
@@ -2418,6 +2819,109 @@ export class ChannelRouter {
     return promise;
   }
 
+  private isPersonalOwnerWeChatDm(
+    account: ChannelAccountView & { accountRole?: "owner" | "shared_invitee" },
+    ownerAccess: AccessContext,
+    peerId: string | null | undefined,
+    chatKind: string,
+    isSharedMemberRoute: boolean,
+  ): boolean {
+    return (
+      !isSharedMemberRoute &&
+      account.accountRole === "owner" &&
+      account.channel === "wechat" &&
+      chatKind === "dm" &&
+      Boolean(account.ownerPeerId) &&
+      peerId === account.ownerPeerId &&
+      ownerAccess.principalId === localAccess.principalId &&
+      ownerAccess.actantId === localAccess.actantId &&
+      !this.options.runtime.teamIdentity
+    );
+  }
+
+  private async flushPendingApprovalBatch(batchKey: string): Promise<void> {
+    const batch = this.pendingApprovalBatches.get(batchKey);
+    if (!batch) return;
+    if (batch.timer) {
+      clearTimeout(batch.timer);
+      batch.timer = null;
+    }
+    this.pendingApprovalBatches.delete(batchKey);
+    const store = this.options.approvalChallenges;
+    if (this.stopped || !store || batch.items.length === 0) return;
+    const liveAccount =
+      await this.options.platform.findActiveChannelAccountByConversationInternal(
+        this.options.tenantId,
+        batch.conversationId,
+      );
+    if (
+      !liveAccount ||
+      liveAccount.accountId !== batch.accountId ||
+      !liveAccount.ownerPeerId ||
+      !this.isPersonalOwnerWeChatDm(
+        liveAccount,
+        batch.ownerAccess,
+        liveAccount.ownerPeerId,
+        "dm",
+        false,
+      ) ||
+      !(await this.options.humanIsCurrent(batch.ownerAccess))
+    ) {
+      return;
+    }
+    const items = batch.items.filter(
+      (item) =>
+        !store.hasActiveChannelApprovalChallengeForApproval(
+          liveAccount.accountId,
+          item.approvalId,
+        ),
+    );
+    if (items.length === 0) return;
+    let code = randomInt(0, 10000).toString().padStart(4, "0");
+    for (let attempt = 0; attempt < 16; attempt++) {
+      if (
+        !store.isActiveChannelApprovalCodeInUse(
+          liveAccount.accountId,
+          liveAccount.ownerPeerId,
+          code,
+        )
+      ) {
+        break;
+      }
+      code = randomInt(0, 10000).toString().padStart(4, "0");
+    }
+    const challenge = store.createChannelApprovalChallenge({
+      accountId: liveAccount.accountId,
+      ownerPeerId: liveAccount.ownerPeerId,
+      principalId: batch.ownerAccess.principalId,
+      sessionId: batch.sessionId,
+      code,
+      items,
+      ttlMs: this.options.approvalChallengeTtlMs ?? DEFAULT_APPROVAL_CHALLENGE_TTL_MS,
+    });
+    const promptText = formatWeChatApprovalPrompt(items, code);
+    try {
+      await this.options.supervisor.deliverOutbound({
+        delivery_id: `appr_${randomUUID().slice(0, 12)}`,
+        channel: liveAccount.channel,
+        external_account_id: liveAccount.externalAccountId,
+        peer_id: liveAccount.ownerPeerId,
+        chat_kind: "dm",
+        mode: "proactive_text",
+        text: promptText,
+        ...(liveAccount.channel === "wechat"
+          ? { keep_reply_context: true }
+          : {}),
+        ...(batch.replyTurnId
+          ? { reply_to_message_id: batch.replyTurnId }
+          : {}),
+      });
+    } catch (error) {
+      store.cancelChannelApprovalChallenge(challenge.challengeId);
+      this.options.onError?.(error, `flushPendingApprovalBatch:${batchKey}`);
+    }
+  }
+
   private disposeRuntimeListener(accountId: string) {
     const exact = this.runtimeListeners.get(accountId);
     if (exact) {
@@ -2425,6 +2929,12 @@ export class ChannelRouter {
       exact();
     }
     const prefix = `${accountId}:`;
+    for (const [key, batch] of this.pendingApprovalBatches) {
+      if (key.startsWith(prefix)) {
+        if (batch.timer) clearTimeout(batch.timer);
+        this.pendingApprovalBatches.delete(key);
+      }
+    }
     for (const [key, dispose] of this.runtimeListeners) {
       if (key.startsWith(prefix)) {
         this.runtimeListeners.delete(key);

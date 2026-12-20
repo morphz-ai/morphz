@@ -1163,6 +1163,24 @@ export function runtimeReconnectDelayMs(attempt: number): number {
   ]!;
 }
 
+export const channelSessionApprovalViewSchema = z.object({
+  id: z.string(),
+  revision: z.number().int().nonnegative(),
+  status: z.string(),
+  action: z.record(z.string(), z.unknown()),
+  requested: z.record(z.string(), z.unknown()),
+  justification: z.string(),
+  thread_id: z.string(),
+  target_id: z.string(),
+  objective_id: z.string().nullish(),
+  requested_scope: z.string(),
+  available_scopes: z.array(z.string()).default([]),
+  lease_duration_secs: z.number().int().nonnegative().nullish(),
+});
+export type ChannelSessionApprovalView = z.infer<
+  typeof channelSessionApprovalViewSchema
+>;
+
 export class RuntimeBridge {
   private permissionOperations = new Map<string, Promise<unknown>>();
   private permissionReads = new Map<string, Set<Promise<unknown>>>();
@@ -2087,6 +2105,43 @@ export class RuntimeBridge {
         return { supported: false };
       throw error;
     }
+  }
+  async readChannelSessionApproval(
+    sessionId: string,
+    approvalId: string,
+    access: AccessContext,
+  ): Promise<ChannelSessionApprovalView | null> {
+    try {
+      const raw = await this.request(
+        `/api/sessions/${encodeURIComponent(sessionId)}/approvals/${encodeURIComponent(approvalId)}`,
+        "GET",
+        undefined,
+        access,
+        undefined,
+        "json",
+        true,
+      );
+      return channelSessionApprovalViewSchema.parse(raw);
+    } catch (error) {
+      if (error instanceof UpstreamError && [404, 405].includes(error.status))
+        return null;
+      throw error;
+    }
+  }
+  async decideChannelSessionApproval(
+    sessionId: string,
+    approvalId: string,
+    expectedRevision: number,
+    decision: "allow_once" | "deny",
+    access: AccessContext,
+  ): Promise<ChannelSessionApprovalView> {
+    const raw = await this.request(
+      `/api/sessions/${encodeURIComponent(sessionId)}/approvals/${encodeURIComponent(approvalId)}`,
+      "POST",
+      { expected_revision: expectedRevision, decision },
+      access,
+    );
+    return channelSessionApprovalViewSchema.parse(raw);
   }
   async renameSessionTarget(
     request: z.infer<typeof renameSessionTargetSchema>,
@@ -3169,6 +3224,7 @@ export class RuntimeBridge {
         rootId: string;
         inputId: string | null;
         origin: "im" | "morphz_ui";
+        approvalId: string | null;
       }) => void | Promise<void>;
       onTurnAborted?: (aborted: {
         sessionId: string;
@@ -3418,6 +3474,11 @@ export class RuntimeBridge {
       }
 
       if (humanApproval) {
+        const approvalId =
+          typeof raw.payload.approval_id === "string" &&
+          raw.payload.approval_id.trim()
+            ? raw.payload.approval_id.trim()
+            : null;
         seenSequences.add(seq);
         if (seenSequences.size > 1000) {
           seenSequences.delete(seenSequences.values().next().value!);
@@ -3427,6 +3488,7 @@ export class RuntimeBridge {
             if (closed) return;
             const meta = await resolveRootMeta(rootId, true);
             if (closed || !meta) return;
+            lastHandledSequence = Math.max(lastHandledSequence, seq);
             await handlers.onApprovalRequired?.({
               origin: meta.origin,
               sessionId,
@@ -3434,6 +3496,7 @@ export class RuntimeBridge {
               sequence: seq,
               rootId,
               inputId: meta.inputId,
+              approvalId,
             });
           })
           .catch((error) => onError?.(error));
@@ -7524,15 +7587,33 @@ export class RuntimeBridge {
         const action = control.action;
         if (action.type === "cancel-delegation")
           throw new DomainError("forbidden", "委派控制必须核验其原始请求。");
-        const viewer = isExecutionThreadControl(action)
-          ? controls.length === 1 && scope.threadId === action.threadId
-            ? controls[0]!.viewer
-            : null
-          : await viewerFor(
-              action.type === "cancel-job"
-                ? { jobId: action.jobId }
-                : { approvalId: action.approvalId },
-            );
+        let viewer: (typeof controls)[number]["viewer"] | null;
+        if (isExecutionThreadControl(action)) {
+          viewer =
+            controls.length === 1 && scope.threadId === action.threadId
+              ? controls[0]!.viewer
+              : null;
+        } else if (action.type === "cancel-job") {
+          viewer = await viewerFor({ jobId: action.jobId });
+        } else if ("items" in action) {
+          viewer = null;
+          for (const item of action.items) {
+            const itemViewer = await viewerFor({ approvalId: item.approvalId });
+            if (!itemViewer) {
+              viewer = null;
+              break;
+            }
+            if (viewer && viewer !== itemViewer) {
+              throw new DomainError(
+                "forbidden",
+                "批量审批只能包含同一对话会话的请求。",
+              );
+            }
+            viewer = itemViewer;
+          }
+        } else {
+          viewer = await viewerFor({ approvalId: action.approvalId });
+        }
         if (!viewer)
           throw new DomainError("forbidden", "执行不属于当前工作对话。");
         await recheck();

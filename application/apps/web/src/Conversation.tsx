@@ -124,7 +124,7 @@ import {
   responseWaitingPresentation,
   unsentLocalInputAction,
 } from "./conversation-presentation.js";
-import { ApprovalCard } from "./ApprovalCard.js";
+import { ApprovalList } from "./ApprovalCard.js";
 import { liveToolPresentation } from "./execution-presentation.js";
 import { inputExecutionActivityPresentation } from "./execution-activity.js";
 import { isPhysicalWorkToolMessage } from "./execution-activity.js";
@@ -2221,26 +2221,22 @@ export function Conversation({
                       </Button>
                     )}
                   </article>
-                  {approvals.map((entry) => (
-                    <ApprovalCard
-                      key={
-                        entry.approval.request.approval_id +
-                        entry.approval.fingerprint
-                      }
-                      entry={entry}
-                      client={client}
-                      available={
-                        !!(
-                          client.online &&
-                          runtime.connected &&
-                          runtime.attention?.available
-                        )
-                      }
-                      onInspect={
-                        item && onInspect ? () => onInspect(item.id) : undefined
-                      }
-                    />
-                  ))}
+                  <ApprovalList
+                    entries={approvals}
+                    client={client}
+                    available={
+                      !!(
+                        client.online &&
+                        runtime.connected &&
+                        runtime.attention?.available
+                      )
+                    }
+                    getOnInspect={
+                      item && onInspect
+                        ? () => () => onInspect(item.id)
+                        : undefined
+                    }
+                  />
                   {item &&
                     waiting &&
                     !runtime.activity?.threads.some(
