@@ -606,6 +606,8 @@ class LocalMobileBridgeManager {
         void this._handleRequest(req, res);
       },
     );
+    // Keep slow-loris protection active globally; SSE streams clear per-request socket timeouts below.
+    server.requestTimeout = 60_000;
 
     await new Promise((resolve, reject) => {
       server.once("error", reject);
@@ -642,6 +644,8 @@ class LocalMobileBridgeManager {
     const server = http.createServer((req, res) => {
       void this._handleWebRequest(req, res);
     });
+    // Keep slow-loris protection active globally; SSE streams clear per-request socket timeouts below.
+    server.requestTimeout = 60_000;
 
     await new Promise((resolve, reject) => {
       server.once("error", reject);
@@ -1104,7 +1108,12 @@ class LocalMobileBridgeManager {
     }
     forwardHeaders.host = upstreamUrl.host;
 
-    const isSse = (req.url || "").includes("/stream");
+    const reqPathname = (req.url || "/").split("?")[0];
+    const isSse = reqPathname.endsWith("/stream");
+    if (isSse) {
+      req.setTimeout?.(0);
+      res.setTimeout?.(0);
+    }
     const proxyReq = http.request(
       {
         hostname: upstreamUrl.hostname,
@@ -1115,6 +1124,10 @@ class LocalMobileBridgeManager {
         timeout: isSse ? 0 : UPSTREAM_SOCKET_TIMEOUT_MS,
       },
       (proxyRes) => {
+        if (res.writableEnded || res.destroyed) {
+          proxyRes.destroy();
+          return;
+        }
         res.writeHead(proxyRes.statusCode || 502, proxyRes.headers);
         if (isSse) {
           res.flushHeaders?.();
@@ -1126,6 +1139,12 @@ class LocalMobileBridgeManager {
     const cleanup = () => {
       if (!proxyReq.destroyed) proxyReq.destroy();
     };
+
+    if (!isSse) {
+      proxyReq.on("timeout", () => {
+        proxyReq.destroy(new Error("Upstream request timed out"));
+      });
+    }
 
     proxyReq.on("error", () => {
       if (!res.headersSent) {
@@ -1368,7 +1387,12 @@ class LocalMobileBridgeManager {
       forwardHeaders.origin = upstreamUrl.origin;
     }
 
-    const isSse = (req.url || "").includes("/stream");
+    const reqPathname = (req.url || "/").split("?")[0];
+    const isSse = reqPathname.endsWith("/stream");
+    if (isSse) {
+      req.setTimeout?.(0);
+      res.setTimeout?.(0);
+    }
     const proxyReq = http.request(
       {
         hostname: upstreamUrl.hostname,
@@ -1379,6 +1403,10 @@ class LocalMobileBridgeManager {
         timeout: isSse ? 0 : UPSTREAM_SOCKET_TIMEOUT_MS,
       },
       (proxyRes) => {
+        if (res.writableEnded || res.destroyed) {
+          proxyRes.destroy();
+          return;
+        }
         const responseHeaders = { ...proxyRes.headers };
         const shouldClearCookie =
           (req.method === "POST" &&
@@ -1402,6 +1430,12 @@ class LocalMobileBridgeManager {
     const cleanup = () => {
       if (!proxyReq.destroyed) proxyReq.destroy();
     };
+
+    if (!isSse) {
+      proxyReq.on("timeout", () => {
+        proxyReq.destroy(new Error("Upstream request timed out"));
+      });
+    }
 
     proxyReq.on("error", () => {
       if (!res.headersSent) {

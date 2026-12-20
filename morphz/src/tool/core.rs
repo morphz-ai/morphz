@@ -642,6 +642,7 @@ impl Registry {
             .filter(|(name, _)| match name.as_str() {
                 crate::computer_use::TOOL => crate::computer_use::installed(),
                 crate::host_tools::BROWSER_USE => crate::browser_use::paired(),
+                n if crate::mobile_sandbox::is_mobile_sandbox_tool(n) => false,
                 _ => true,
             })
             .map(|(name, _)| name.clone())

@@ -21,6 +21,9 @@ const ALLOWED_REQUEST_HEADERS = [
   "accept",
   "user-agent",
   "x-morphz-edge-release-target",
+  "x-morphz-artifact-offset",
+  "x-morphz-artifact-total-size",
+  "x-morphz-content-digest",
   "transfer-encoding",
 ];
 

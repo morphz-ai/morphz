@@ -1232,10 +1232,12 @@ impl PermissionBroker {
     ) -> Result<bool, PermissionError> {
         let window = matches!(action, ApprovalAction::ToolOperation {tool,..}
             if tool == crate::computer_use::TOOL || tool == crate::host_tools::BROWSER_USE);
+        let mobile = matches!(action, ApprovalAction::ToolOperation { tool, .. }
+            if crate::mobile_sandbox::is_mobile_sandbox_tool(tool));
         if window && profile.workspace_boundary {
             return Err("workspace-only service cannot access the desktop".into());
         }
-        Ok(!profile.full_access() && (window || !requested.is_empty()))
+        Ok(!profile.full_access() && (window || mobile || !requested.is_empty()))
     }
 
     pub fn approval_requirement_for_delta(

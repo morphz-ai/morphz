@@ -596,15 +596,22 @@ pub fn edge_node_preflight_approval_requirement(
     arguments: &str,
 ) -> Result<Option<crate::permission::ApprovalRequirement>, TargetExecutionError> {
     let browser_node = crate::browser_edge::is_browser_edge(&target.id);
-    if browser_node && matches!(tool_name, "read" | "write" | "edit" | "list_files") {
+    let mobile_node = crate::mobile_sandbox::is_mobile_edge_target(&target.id);
+    if (browser_node || mobile_node)
+        && matches!(tool_name, "read" | "write" | "edit" | "list_files" | "search")
+    {
         let value: serde_json::Value = serde_json::from_str(arguments)?;
         let path = value["path"].as_str();
-        if (tool_name == "list_files" && path.is_none_or(|path| matches!(path, "." | "/workspace")))
-            || path.is_some_and(crate::browser_edge::workspace_file)
-        {
+        let allowed_root = matches!(tool_name, "list_files" | "search")
+            && path.is_none_or(|path| matches!(path, "." | "/workspace"));
+        if allowed_root || path.is_some_and(crate::mobile_sandbox::mobile_workspace_file) {
             return Ok(None);
         }
-        return Err("Browser file operations are limited to the current Browser Workspace".into());
+        return Err(if mobile_node {
+            "Mobile sandbox file operations are limited to /workspace/".into()
+        } else {
+            "Browser file operations are limited to the current Browser Workspace".into()
+        });
     }
     if tool_name == "exec" {
         if let Some(need) = crate::tool::edge_exec_secret_requirement(

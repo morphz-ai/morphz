@@ -160,7 +160,7 @@ impl crate::tool::Tool for RunBrowserProgram {
         crate::llm::ToolDefinition {
             name: self.name().into(),
             description: concat!(
-                "Run on authorized Browser Edge. JavaScript last expression returns JSON or Promise thereof. TextEncoder, UTF-8 TextDecoder, async fetch(url,init). ",
+                "Run on an authorized program-capable Edge Node (Browser or Mobile Execution Sandbox). JavaScript last expression returns JSON or Promise thereof. TextEncoder, UTF-8 TextDecoder, async fetch(url,init). ",
                 "Declared files: files.size(name), files.read(name,offset,byteLength) -> Uint8Array, files.write(name,text or Uint8Array) appends. ",
                 "WASM exports run(), memory with explicit max for I/O. Optional morphz imports (i32 unless marked, zero-based i): input_size(i)->i64, read_input(i,i64 offset,ptr,count)->i32, write_output(i,ptr,count), set_result(ptr,count) UTF-8. ",
                 "fetch_open(request_json_ptr,len,body_ptr,len)->id (url, optional init). Return to yield, export resume(). fetch_info(id,ptr,capacity) returns metadata JSON byte length and copies if fits. fetch_read(id,ptr,capacity) schedules chunk. Yield then fetch_bytes_read(id), 0 EOF. fetch_cancel(id). ",
@@ -252,6 +252,6 @@ impl crate::tool::Tool for RunBrowserProgram {
         &self,
         _arguments: &str,
     ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
-        Err("run_program requires a program-capable Browser Edge node".into())
+        Err("run_program requires a program-capable Edge Node (Browser or Mobile)".into())
     }
 }
