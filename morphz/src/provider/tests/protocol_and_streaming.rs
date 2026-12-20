@@ -2003,6 +2003,20 @@ async fn usage_calibration_is_isolated_by_scope_and_tool_shape() {
         "test-model",
         &matching_body,
         &first,
+        0,
+    );
+    let uncalibrated = client
+        .count_prompt_tokens("scope-a", &prompt, &[])
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(uncalibrated.tokens, first.tokens);
+    assert_eq!(uncalibrated.accuracy, first.accuracy);
+    client.observe_completion_usage(
+        ModelProtocol::OpenaiChat,
+        "test-model",
+        &matching_body,
+        &first,
         123,
     );
 

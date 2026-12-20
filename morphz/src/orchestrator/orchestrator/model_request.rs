@@ -1646,6 +1646,11 @@ impl Orchestrator {
         else {
             return;
         };
+        // An encoded request is nonempty. A zero input report carries no
+        // calibration signal and must not displace the last real measurement.
+        if actual_input_tokens == 0 {
+            return;
+        }
         let counter_source = local_counter_source(&measurement.source);
         let mut next = DurablePromptUsageAnchor {
             calibration_shape: measurement.calibration_shape,
@@ -1718,6 +1723,9 @@ impl Orchestrator {
             }
             let actual_input_tokens =
                 usize::try_from(event.payload.get("usage")?.get("input_tokens")?.as_u64()?).ok()?;
+            if actual_input_tokens == 0 {
+                return None;
+            }
             Some(DurablePromptUsageAnchor {
                 growth: 0,
                 prediction_shortfall: event

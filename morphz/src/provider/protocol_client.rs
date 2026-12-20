@@ -1169,7 +1169,7 @@ impl ProtocolClient {
         else {
             return;
         };
-        if measurement.accuracy == PromptTokenAccuracy::Exact {
+        if measurement.accuracy == PromptTokenAccuracy::Exact || actual_prompt_tokens == 0 {
             return;
         }
         let (base_estimate_tokens, actual_shape) = estimate_and_shape(protocol, model, body);

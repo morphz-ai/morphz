@@ -2241,6 +2241,19 @@ async fn media_shape_fences_persisted_and_resident_usage_anchors() {
         ))
         .await
         .unwrap();
+    let mut missing = payload.clone();
+    missing["usage"]["input_tokens"] = json!(0);
+    missing["attempt_id"] = json!("missing");
+    store
+        .append(Event::new(
+            "u-empty".into(),
+            "client".into(),
+            "runtime_control".into(),
+            "runtime/model_usage".into(),
+            missing.as_object().unwrap().clone(),
+        ))
+        .await
+        .unwrap();
     for shape in [Some(456), Some(123), None, Some(456), Some(123)] {
         let anchor = orchestrator
             .restore_prompt_usage_anchor("c", "s", "m", "provider", shape)
@@ -2248,9 +2261,35 @@ async fn media_shape_fences_persisted_and_resident_usage_anchors() {
             .unwrap();
         assert_eq!(anchor.is_some(), shape == Some(123));
         if let Some(anchor) = anchor {
+            assert_eq!(anchor.actual_input_tokens, 530);
             assert_eq!(anchor.prediction_shortfall, 12);
         }
     }
+    let mut empty = ModelReasoningSummaryAccumulator::default();
+    empty.usage.input_tokens = Some(0);
+    orchestrator
+        .remember_prompt_usage_anchor(
+            "c",
+            "s",
+            "no-usage",
+            Some(&PromptTokenCount {
+                source: "provider".into(),
+                model: "m".into(),
+                tokens: 518,
+                base_estimate_tokens: 500,
+                accuracy: PromptTokenAccuracy::HeuristicEstimate,
+                calibration_shape: Some(123),
+                calibration_key: None,
+            }),
+            &Arc::new(Mutex::new(empty)),
+        )
+        .await;
+    let retained = orchestrator
+        .restore_prompt_usage_anchor("c", "s", "m", "provider", Some(123))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(retained.actual_input_tokens, 530);
     assert_eq!(orchestrator.prompt_usage_anchors.len(), 1);
 
     let view = orchestrator
