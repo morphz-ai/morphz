@@ -1495,6 +1495,9 @@ export function WritingWorkspace({
       }
       const nextTitle = isUntitledTitle(latest.title) ? "" : latest.title;
       const latestText = latest.text ?? "";
+      if (latest.revision < currentRef.current.revision) {
+        return;
+      }
       if (
         latest.revision <= currentRef.current.revision &&
         titleRef.current === nextTitle &&

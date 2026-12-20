@@ -170,7 +170,16 @@ export function platformWritingStore(
       if (prior?.draft.id === draft.id && !prior.conflict) {
         // Recover the previous exact command before editing its confirmed
         // revision. No new ID is used for an uncertain result.
-        const published = await write(prior.draft);
+        let published;
+        try {
+          published = await write(prior.draft);
+        } catch (error) {
+          if (error instanceof RequestError && error.status === 409) {
+            preferences.writeLocal(draftKey, { draft: prior.draft, conflict: true });
+            return { status: "conflict" };
+          }
+          throw error;
+        }
         if (
           prior.draft.text === draft.text &&
           prior.draft.title === draft.title
