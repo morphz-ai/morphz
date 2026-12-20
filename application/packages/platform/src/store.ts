@@ -1511,6 +1511,19 @@ export class PlatformStore {
     );
   }
 
+  private assertForegroundOperator(
+    actor: ResolvedActor,
+    collaboratorMessage: string,
+    autonomousMessage: string,
+  ) {
+    if (actor.kind === "collaborator" || actor.collaborator) {
+      throw new PlatformStorageError("forbidden", collaboratorMessage);
+    }
+    if (actor.runtimeTaskRun) {
+      throw new PlatformStorageError("forbidden", autonomousMessage);
+    }
+  }
+
   private async assertHumanTaskActor(actor: ResolvedActor) {
     if (actor.kind !== "human")
       throw new PlatformStorageError(
@@ -6762,11 +6775,11 @@ export class PlatformStore {
     readWatchSource?: TaskWatchSourceReader,
   ): Promise<TaskRunAdmission> {
     const actor = await this.authorize(access);
-    if (actor.kind === "collaborator" || actor.collaborator)
-      throw new PlatformStorageError(
-        "forbidden",
-        "外部协作者不能触发或调度 Agent 后台运行。",
-      );
+    this.assertForegroundOperator(
+      actor,
+      "外部协作者不能触发或调度 Agent 后台运行。",
+      "后台自动执行不能自行触发或调度新的 Agent 运行。",
+    );
     requireId(request.commandId, "操作标识");
     requireId(request.taskId, "事项标识");
     const humanActantId =
@@ -8463,6 +8476,11 @@ export class PlatformStore {
         "forbidden",
         "资源提供方不能控制事项执行。",
       );
+    this.assertForegroundOperator(
+      actor,
+      "外部协作者不能控制事项执行。",
+      "后台自动执行不能控制事项的停止、暂停或恢复。",
+    );
     requireId(taskId, "事项标识");
     if (
       !Number.isSafeInteger(runNumber) ||
@@ -11229,6 +11247,11 @@ export class PlatformStore {
     },
   ): Promise<string> {
     const actor = await this.authorize(access);
+    this.assertForegroundOperator(
+      actor,
+      "外部协作者不能修改项目名称。",
+      "后台自动执行不能修改项目名称。",
+    );
     requireId(request.commandId, "操作标识");
     requireId(request.projectId, "项目标识");
     requireTitle(request.title);
@@ -12067,6 +12090,11 @@ export class PlatformStore {
     request: ProjectRetirementRequest,
   ): Promise<"fenced" | "completed"> {
     const actor = await this.authorize(access);
+    this.assertForegroundOperator(
+      actor,
+      "外部协作者不能归档或删除项目。",
+      "后台自动执行不能归档或删除项目。",
+    );
     requireId(request.commandId, "操作标识");
     requireId(request.projectId, "项目标识");
     if (
@@ -12147,6 +12175,11 @@ export class PlatformStore {
     request: ProjectRetirementRequest,
   ): Promise<void> {
     const actor = await this.authorize(access);
+    this.assertForegroundOperator(
+      actor,
+      "外部协作者不能操作项目退役状态。",
+      "后台自动执行不能操作项目退役状态。",
+    );
     requireId(request.commandId, "操作标识");
     requireId(request.projectId, "项目标识");
     const hash = fingerprint({ actor, ...request, now: undefined });
@@ -12313,6 +12346,11 @@ export class PlatformStore {
     request: ProjectRetirementRequest,
   ): Promise<string> {
     const actor = await this.authorize(access);
+    this.assertForegroundOperator(
+      actor,
+      "外部协作者不能归档或删除项目。",
+      "后台自动执行不能归档或删除项目。",
+    );
     requireId(request.commandId, "操作标识");
     requireId(request.projectId, "项目标识");
     const hash = fingerprint({ actor, ...request, now: undefined });
@@ -12406,6 +12444,11 @@ export class PlatformStore {
     },
   ): Promise<string> {
     const actor = await this.authorize(access);
+    this.assertForegroundOperator(
+      actor,
+      "外部协作者不能更改项目状态。",
+      "后台自动执行不能更改项目状态。",
+    );
     requireId(request.commandId, "操作标识");
     requireId(request.projectId, "项目标识");
     if (
@@ -13927,6 +13970,11 @@ export class PlatformStore {
     },
   ): Promise<string> {
     const actor = await this.authorize(access);
+    this.assertForegroundOperator(
+      actor,
+      "外部协作者不能修改或归档对话。",
+      "后台自动执行不能修改或归档对话。",
+    );
     requireId(request.commandId, "操作标识");
     requireId(request.conversationId, "对话标识");
     if (
@@ -15074,7 +15122,7 @@ export class PlatformStore {
             true,
           );
         } else {
-          await this.assertMember(q, actor, targetProjectId, true, false);
+          await this.assertMember(q, actor, targetProjectId, true, true);
         }
         const target = (
           await q.all<{ kind: string }>(
@@ -15274,6 +15322,19 @@ export class PlatformStore {
         throw new PlatformStorageError(
           "conflict",
           "事项已有执行在途，请先停止执行再修改安排。",
+        );
+      if (
+        assigneeChanged &&
+        nextExecution !== previous.execution &&
+        (actor.kind === "collaborator" ||
+          actor.collaborator ||
+          actor.runtimeTaskRun)
+      )
+        throw new PlatformStorageError(
+          "forbidden",
+          actor.runtimeTaskRun
+            ? "后台自动执行不能通过更换负责人来重置或恢复事项状态。"
+            : "外部协作者不能通过更换负责人来重置或恢复事项状态。",
         );
       const executionChanged =
         request.execution !== undefined &&
@@ -17074,6 +17135,11 @@ export class PlatformStore {
     },
   ): Promise<string> {
     const actor = await this.authorize(access);
+    this.assertForegroundOperator(
+      actor,
+      "外部协作者不能调整事项顺序。",
+      "后台自动执行不能调整事项顺序。",
+    );
     for (const value of [
       actor.tenantId,
       actor.principalId,
@@ -17199,6 +17265,11 @@ export class PlatformStore {
     },
   ): Promise<string> {
     const actor = await this.authorize(access);
+    this.assertForegroundOperator(
+      actor,
+      "外部协作者不能调整事项顺序。",
+      "后台自动执行不能调整事项顺序。",
+    );
     requireId(request.commandId, "事项顺序命令");
     if (request.projectId !== undefined)
       requireId(request.projectId, "项目标识");
