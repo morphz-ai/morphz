@@ -242,13 +242,9 @@ impl Orchestrator {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), DynError>> + Send + 'a>>
     {
         Box::pin(async move {
-            let event = self
-                .context_engine
-                .find_event(&activation.context_id, &activation.root_turn_id)
-                .await?;
-            let roots =
-                crate::permission::write_roots::scope(event.as_ref(), &activation.agent_id)?;
-            let mode = crate::permission::request_permission_mode(event)?;
+            let permissions =
+                crate::permission::RequestPermissions::resolve(&self.context_engine, activation)
+                    .await?;
             let mut refresh_context_snapshot = false;
             loop {
                 // Keep the large Evaluation state machine out of this outer
@@ -270,8 +266,9 @@ impl Orchestrator {
                 );
                 let outcome = crate::permission::CURRENT_REQUEST_PERMISSION_MODE
                     .scope(
-                        (session_id.to_string(), mode),
-                        crate::permission::write_roots::REQUEST.scope(roots.clone(), attempt),
+                        (session_id.to_string(), permissions.mode),
+                        crate::permission::write_roots::REQUEST
+                            .scope(permissions.roots.clone(), attempt),
                     )
                     .await;
                 match outcome {

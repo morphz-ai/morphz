@@ -250,10 +250,45 @@ async fn run_managed_ssh_target_approval_case(
 
 #[tokio::test]
 async fn managed_ssh_spawn_uses_full_access_session_with_restricted_startup() {
+    check_ssh_spawn_permissions("attached", PermissionMode::FullAccess, None).await;
+}
+
+#[tokio::test]
+async fn managed_ssh_spawn_keeps_request_full_access_in_restricted_session() {
+    for lifetime in ["attached", "detached"] {
+        check_ssh_spawn_permissions(
+            lifetime,
+            PermissionMode::RequestApproval,
+            Some(PermissionMode::FullAccess),
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn managed_ssh_spawn_respects_request_review_in_full_access_session() {
+    for mode in [PermissionMode::RequestApproval, PermissionMode::AutoReview] {
+        check_ssh_spawn_permissions("attached", PermissionMode::FullAccess, Some(mode)).await;
+    }
+}
+
+async fn check_ssh_spawn_permissions(
+    lifetime: &'static str,
+    session_mode: PermissionMode,
+    permission_mode: Option<PermissionMode>,
+) {
     use crate::execution_target::{ManagedSshAuthMode, ManagedSshBackend, ManagedSshEndpoint};
     const TARGET: &str = "managed-ssh-on-demand";
     const STOP: &str = "UNBOUND_SSH_FIXTURE_KEY";
+    let effective_mode = permission_mode.unwrap_or(session_mode);
+    // Keep the production human approval queue. Inject only the model
+    // behind the automatic reviewer, never a provider for both routes.
+    let reviewer = Arc::new(ReviewerDecisionClient {
+        calls: AtomicU64::new(0),
+        requested_models: Default::default(),
+    });
     struct SpawnAndInspect {
+        lifetime: &'static str,
         spawned: AtomicBool,
         inspected: AtomicBool,
     }
@@ -279,7 +314,7 @@ async fn managed_ssh_spawn_uses_full_access_session_with_restricted_startup() {
             let tool_calls = if !self.spawned.swap(true, Ordering::SeqCst) {
                 vec![call(
                     "schedule_tx",
-                    json!({"operations":[{"op":"spawn","intent":"SSH_CHILD_FIXTURE","target":TARGET,"lifetime":"attached"}]}),
+                    json!({"operations":[{"op":"spawn","intent":"SSH_CHILD_FIXTURE","target":TARGET,"lifetime":self.lifetime}]}),
                 )]
             // The parent also becomes an execution thread after schedule_tx
             // and sees the child intent in its receipt. Only the scheduled
@@ -310,11 +345,13 @@ async fn managed_ssh_spawn_uses_full_access_session_with_restricted_startup() {
     let runtime = MorphzRuntime::builder(
         config,
         Arc::new(SpawnAndInspect {
+            lifetime,
             spawned: AtomicBool::new(false),
             inspected: AtomicBool::new(false),
         }),
     )
     .database_path(temp.path().join("jobs.sqlite").display().to_string())
+    .reviewer_client(reviewer.clone())
     .tool_policy(RuntimeToolPolicy {
         context_only: false,
         coding_eval: false,
@@ -355,7 +392,7 @@ async fn managed_ssh_spawn_uses_full_access_session_with_restricted_startup() {
         id:TARGET.into(),owner_principal_id:Some(runtime.identity().principal_id.clone()),provider_node_id:None,
         kind:crate::memory::ExecutionTargetKind::ManagedSsh,name:TARGET.into(),status:crate::memory::ExecutionTargetStatus::Online,
         platform:None,workspace_root:None,capabilities:vec!["exec".into(),"list_skills".into()],
-        metadata:json!({"backend":"managed_ssh","execution_location":"runtime","endpoint_ref":"fixture"}),
+        metadata:json!({"backend":"managed_ssh","execution_location":"runtime","endpoint_ref":"fixture","private_key_secret":STOP}),
         policy_digest:"fixture".into(),last_seen_at:Some(chrono::Utc::now()),
     }).await.unwrap();
     let session = runtime
@@ -373,46 +410,89 @@ async fn managed_ssh_spawn_uses_full_access_session_with_restricted_startup() {
         .update_session(
             session.id(),
             SessionUpdate {
-                permission_mode: Some(Some(PermissionMode::FullAccess)),
+                permission_mode: Some(Some(session_mode)),
                 ..Default::default()
             },
         )
         .await
         .unwrap();
-    let mut outputs = runtime.subscribe("chat/tool_output", 16);
+    let mut requests = runtime.subscribe("runtime/approval_requested", 4);
     session
-        .send("Inspect the SSH target", "Test", Some("ssh-spawn".into()))
+        .send_as_principal_with_options(
+            "Inspect the SSH target",
+            "Test",
+            runtime.identity().principal_id.clone(),
+            Some("ssh-spawn".into()),
+            SessionMessageOptions {
+                permission_mode,
+                ..Default::default()
+            },
+        )
         .await
         .unwrap();
-    let mut results = Vec::new();
-    let finished = tokio::time::timeout(std::time::Duration::from_secs(25), async {
-        while results.len() < 2 {
-            let event = outputs.recv().await.unwrap();
-            if matches!(
-                event.payload.get("tool_name").and_then(|v| v.as_str()),
-                Some("exec" | "list_skills")
-            ) {
-                results.push(event);
+    if effective_mode == PermissionMode::RequestApproval {
+        let request = tokio::time::timeout(std::time::Duration::from_secs(10), requests.recv())
+            .await
+            .expect("a restrictive request must override the full access session")
+            .unwrap();
+        let pending = inner
+            .store
+            .get_approval(request.payload["approval_id"].as_str().unwrap())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(pending.status, crate::memory::ApprovalStatus::PendingHuman);
+        let job = inner
+            .store
+            .get_execution_job(&pending.job_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(job.target_id, TARGET);
+        assert_eq!(
+            job.status,
+            crate::memory::ExecutionJobStatus::WaitingApproval
+        );
+        assert_eq!(reviewer.calls.load(Ordering::SeqCst), 0);
+        return;
+    }
+    // Check both durable outcomes independently of live tool-output delivery.
+    let jobs = tokio::time::timeout(std::time::Duration::from_secs(25), async {
+        loop {
+            let jobs = inner
+                .store
+                .list_execution_jobs(crate::memory::ExecutionJobFilter {
+                    session_id: Some(session.id().into()),
+                    target_id: Some(TARGET.into()),
+                    include_terminal: true,
+                    limit: Some(3),
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            if jobs.len() == 2 && jobs.iter().all(|job| job.status.is_terminal()) {
+                break jobs;
+            }
+            tokio::select! {
+                request = requests.recv(), if effective_mode == PermissionMode::FullAccess =>
+                    panic!("unexpected approval for {lifetime}: {request:?}"),
+                _ = tokio::time::sleep(std::time::Duration::from_millis(50)) => {}
             }
         }
     })
-    .await;
-    let jobs = inner
-        .store
-        .list_execution_jobs(crate::memory::ExecutionJobFilter {
-            session_id: Some(session.id().into()),
-            target_id: Some(TARGET.into()),
-            include_terminal: true,
-            limit: Some(3),
-            ..Default::default()
-        })
-        .await
-        .unwrap();
-    assert!(finished.is_ok() && jobs.len() == 2, "{jobs:?} {results:?}");
+    .await
+    .expect("both SSH jobs should reach credential lookup");
     assert_eq!(jobs[0].thread_id, jobs[1].thread_id);
+    assert_eq!(
+        inner.permissions.session_permission_mode(session.id()),
+        Some(session_mode)
+    );
+    let auto = effective_mode == PermissionMode::AutoReview;
+    assert_eq!(reviewer.calls.load(Ordering::SeqCst) > 0, auto);
+    assert!(runtime.pending_approvals().await.is_empty());
     for name in ["exec", "list_skills"] {
         let job = jobs.iter().find(|j| j.tool_name == name).unwrap();
-        assert!(job.approval_ref.is_none());
+        assert_eq!(job.approval_ref.is_some(), auto);
         assert!(
             job.error
                 .as_deref()
@@ -421,6 +501,45 @@ async fn managed_ssh_spawn_uses_full_access_session_with_restricted_startup() {
             job.error
         );
     }
+
+    // Recover the persisted decision outside of the original task-local scope.
+    let job = &jobs[0];
+    let recovered = crate::permission::RequestPermissions::for_execution(
+        &inner.context_engine,
+        &job.activation_id,
+        &job.agent_id,
+        &job.context_id,
+        &job.session_id,
+        job.initiating_principal_id.as_deref(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(recovered.mode, permission_mode);
+    assert!(recovered.roots.is_none());
+    assert!(crate::permission::RequestPermissions::for_execution(
+        &inner.context_engine,
+        &job.activation_id,
+        &job.agent_id,
+        &job.context_id,
+        &job.session_id,
+        Some("unrelated-principal"),
+    )
+    .await
+    .is_err());
+    // A caller cannot point a different Session at this spawned root.
+    let mut foreign = inner
+        .store
+        .get_thread_activation(&job.activation_id)
+        .await
+        .unwrap()
+        .unwrap();
+    foreign.session_id = "unrelated-session".to_string();
+    assert!(
+        crate::permission::RequestPermissions::resolve(&inner.context_engine, &foreign)
+            .await
+            .is_err()
+    );
 }
 
 #[tokio::test]

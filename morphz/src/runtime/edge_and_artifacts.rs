@@ -1388,22 +1388,16 @@ impl MorphzRuntime {
             let execution_activation_id = job.activation_id.clone();
             let execution_context_id = job.context_id.clone();
             let execution_session_id = job.session_id.clone();
-            let request_permission_mode = match self
-                .inner
-                .store
-                .get_thread_activation(&job.activation_id)
-                .await?
-            {
-                Some(activation) => {
-                    let root_event = self
-                        .inner
-                        .context_engine
-                        .find_event(&job.context_id, &activation.root_turn_id)
-                        .await?;
-                    crate::permission::request_permission_mode(root_event)?
-                }
-                None => None,
-            };
+            let request_permission_mode = crate::permission::RequestPermissions::for_execution(
+                &self.inner.context_engine,
+                &job.activation_id,
+                &job.agent_id,
+                &job.context_id,
+                &job.session_id,
+                job.initiating_principal_id.as_deref(),
+            )
+            .await?
+            .and_then(|permissions| permissions.mode);
             let dispatcher = Arc::clone(&self.inner.execution_targets);
             // Physical work can hold a Store mutex while awaiting authority.
             // Polling it inline in the control select would suspend that work

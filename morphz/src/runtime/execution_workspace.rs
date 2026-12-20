@@ -244,26 +244,22 @@ impl MorphzRuntime {
             .await
             .map_err(|e| e.to_string())?
             .ok_or("Execution Target not found")?;
-        let activation = self
-            .inner
-            .store
-            .get_thread_activation(&job.activation_id)
-            .await
-            .map_err(|error| error.to_string())?
-            .ok_or("Invoking Job Activation not found")?;
-        let input = self
-            .inner
-            .context_engine
-            .find_event(&job.context_id, &activation.root_turn_id)
-            .await
-            .map_err(|error| error.to_string())?;
-        let scope = write_roots::scope(input.as_ref(), &job.agent_id).map_err(|e| e.to_string())?;
-        let mode =
-            crate::permission::request_permission_mode(input).map_err(|error| error.to_string())?;
+        let permissions = crate::permission::RequestPermissions::for_execution(
+            &self.inner.context_engine,
+            &job.activation_id,
+            &job.agent_id,
+            &job.context_id,
+            &job.session_id,
+            job.initiating_principal_id.as_deref(),
+        )
+        .await
+        .map_err(|error| error.to_string())?
+        .ok_or("Invoking Job Activation not found")?;
+        let scope = permissions.roots;
         let profile = self
             .inner
             .permissions
-            .profile_for_request(&job.session_id, mode);
+            .profile_for_request(&job.session_id, permissions.mode);
         self.inner
             .execution_targets
             .ensure_target_authorized(

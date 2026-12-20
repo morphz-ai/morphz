@@ -150,6 +150,13 @@ PostgreSQL 使用显式隔离测试库运行 `session_approval_postgres_contract
 `custom` 仍被拒绝，清除覆盖不修改 Runtime 默认策略、sandbox 或现有审批决定。
 此语义也适用于独立的 Operator 控制面，但产品参与者不得借用 Operator 凭证。
 
+通过 Session IO 发送消息时，宿主经 Operator 鉴权后可用 `activation.permission_mode`
+指定本次任务的审批方式。由该任务通过 `schedule_tx.spawn` 创建的执行线程，包括
+独立运行的后台线程，唤醒后沿持久化的创建关系读取这次选择。每一层都须属于
+同一 Agent、Context、Session 和 Principal。未指定预设时仍按会话或 Runtime 的
+默认策略执行。此机制不改写会话设置，不转授单次批准或临时目录权限，也不把
+该预设应用到无关的定时任务。
+
 原生回归先复现旧接口在 `null` 返回成功后仍保留 `request_approval` 的问题，
 修复后覆盖了缺省不改、明确还原、同值重复、跨身份拒绝和 `custom` 拒绝。
 

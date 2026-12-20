@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub type PermissionError = Box<dyn std::error::Error + Send + Sync>;
+mod request;
+pub(crate) use request::RequestPermissions;
 pub(crate) mod write_roots;
 pub use write_roots::WriteLeaseReceipt;
 
@@ -28,15 +30,6 @@ tokio::task_local! {
 
     /// An operator-selected preset bound to the accepted root input.
     pub(crate) static CURRENT_REQUEST_PERMISSION_MODE: (String, Option<PermissionMode>);
-}
-
-pub(crate) fn request_permission_mode(
-    event: Option<crate::event::Event>,
-) -> Result<Option<PermissionMode>, serde_json::Error> {
-    event
-        .and_then(|event| event.payload.get("request_permission_mode").cloned())
-        .map(serde_json::from_value)
-        .transpose()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

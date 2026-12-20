@@ -448,28 +448,21 @@ impl Orchestrator {
     ) -> PlanExecutionResult<serde_json::Value> {
         // Plan runners may resume in a new task or after restart. Recover the
         // permission choice from the same accepted root as the Evaluation.
-        let session_store = self
-            .context_engine
-            .session_store()
-            .ok_or("Yao Plan requires a persistent ThreadStore")?;
-        let event = match session_store
-            .get_thread_activation(&route.activation_id)
-            .await?
-        {
-            Some(activation) => {
-                self.context_engine
-                    .find_event(&route.context_id, &activation.root_turn_id)
-                    .await?
-            }
-            None => None,
-        };
-        let roots = crate::permission::write_roots::scope(event.as_ref(), &route.agent_id)?;
-        let mode = crate::permission::request_permission_mode(event)?;
+        let permissions = crate::permission::RequestPermissions::for_execution(
+            &self.context_engine,
+            &route.activation_id,
+            &route.agent_id,
+            &route.context_id,
+            &route.session_id,
+            route.initiating_principal_id.as_deref(),
+        )
+        .await?
+        .unwrap_or_default();
         crate::permission::CURRENT_REQUEST_PERMISSION_MODE
             .scope(
-                (route.session_id.clone(), mode),
+                (route.session_id.clone(), permissions.mode),
                 crate::permission::write_roots::REQUEST.scope(
-                    roots,
+                    permissions.roots,
                     Box::pin(self.execute_durable_plan_in_scope(route, program)),
                 ),
             )
