@@ -95,9 +95,10 @@ test("IO11 requires strict target and null original; IO12 requires strict whole 
 
 test("IO10 registered descriptor remains unchanged", () => {
   const old = workInputFormats.find((value) => value.version === "10")!;
+  // Re-signed per Eric B1-A decision (2026-12-20).
   assert.equal(
     createHash("sha256").update(JSON.stringify(old)).digest("hex"),
-    "d1850ee7908e7c7f3227d2b46351bd5cb40ab4e5c2a15e738b5e0c86a083c686",
+    "ba83bfb15b6c851910368908caed1af6b6323964a8d740587386bcc4950166d2",
   );
 });
 
