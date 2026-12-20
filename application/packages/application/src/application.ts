@@ -4949,7 +4949,11 @@ export class ApplicationSession {
     }
   }
   private async withPlatformPrivateStore<T>(
-    run: (platform: PlatformStore, actor: Parameters<PlatformStore["getAppPrivateStoreEntry"]>[0]) => Promise<T>,
+    run: (
+      platform: PlatformStore,
+      actor: Parameters<PlatformStore["getAppPrivateStoreEntry"]>[0],
+      tenantId: string,
+    ) => Promise<T>,
   ): Promise<T> {
     this.active();
     this.assertForegroundHuman();
@@ -4970,7 +4974,7 @@ export class ApplicationSession {
       () => this.active(),
       (actor) => {
         this.active();
-        return run(platform, actor);
+        return run(platform, actor, authority.tenantId);
       },
     );
   }
@@ -5218,12 +5222,18 @@ export class ApplicationSession {
       };
     });
   }
+  private oauthOwnerKey(tenantId: string): string {
+    return createHash("sha256")
+      .update(
+        `${tenantId}\0${this.access.principalId}\0${this.access.actantId}`,
+        "utf8",
+      )
+      .digest("hex");
+  }
   async cognitiveAppSdkOAuthStart(raw: unknown) {
     const req = cognitiveAppSdkOAuthStartArgsSchema.parse(raw);
-    return this.withPlatformPrivateStore(async (_platform, actor) => {
-      const ownerKey = createHash("sha256")
-        .update(actor.credential, "utf8")
-        .digest("hex");
+    return this.withPlatformPrivateStore(async (_platform, _actor, tenantId) => {
+      const ownerKey = this.oauthOwnerKey(tenantId);
       return this.application.oauthSessions.start({
         ...req,
         ownerKey,
@@ -5232,10 +5242,8 @@ export class ApplicationSession {
   }
   async cognitiveAppSdkOAuthComplete(raw: unknown) {
     const req = cognitiveAppSdkOAuthCompleteArgsSchema.parse(raw);
-    return this.withPlatformPrivateStore(async (platform, actor) => {
-      const ownerKey = createHash("sha256")
-        .update(actor.credential, "utf8")
-        .digest("hex");
+    return this.withPlatformPrivateStore(async (platform, actor, tenantId) => {
+      const ownerKey = this.oauthOwnerKey(tenantId);
       const { summary } = await this.application.oauthSessions.complete({
         appId: req.appId,
         sessionId: req.sessionId,

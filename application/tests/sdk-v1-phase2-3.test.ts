@@ -1,10 +1,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { createServer } from "node:http";
 import { chmodSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
 import { z } from "zod";
+import { Application } from "../packages/application/src/application.js";
+import { HumanPlatformAuthority } from "../packages/application/src/human-platform-authority.js";
+import { WorkspaceStore } from "../packages/application/src/store.js";
+import { localAccess } from "../packages/core/src/model.js";
+import { PlatformStore } from "../packages/platform/src/store.js";
 import {
   buildOAuthAuthorizeUrl,
   exchangeOAuthCode,
@@ -483,4 +490,113 @@ test("createBuiltinAppHostContext provides isolated privateStore and working inv
 
   assert.equal(describeTrustTier("air-gapped").label, "离线运行");
   assert.equal(describeTrustTier("connected").label, "联网运行");
+});
+
+test("ApplicationSession OAuth start/complete shares stable principal ownerKey across calls and blocks other principals", async () => {
+  const tenantId = `tenant-${randomUUID()}`;
+  const otherAccess = {
+    principalId: "principal-other",
+    actantId: "actant-other",
+    label: "Other Human",
+    kind: "human" as const,
+  };
+  const authority = new HumanPlatformAuthority(
+    tenantId,
+    (access) =>
+      (access.principalId === localAccess.principalId &&
+        access.actantId === localAccess.actantId) ||
+      (access.principalId === otherAccess.principalId &&
+        access.actantId === otherAccess.actantId),
+  );
+  const platform = await PlatformStore.sqlite(
+    ":memory:",
+    authority.verifier({
+      async resolveActor() {
+        return null;
+      },
+      async resolveActant({ tenantId: scope, actantId }) {
+        if (scope !== tenantId) return null;
+        if (actantId === localAccess.actantId) {
+          return { principalId: localAccess.principalId, kind: "human" as const };
+        }
+        if (actantId === otherAccess.actantId) {
+          return { principalId: otherAccess.principalId, kind: "human" as const };
+        }
+        return null;
+      },
+      async resolveProjectAgent() {
+        return null;
+      },
+      async verifyApplicationObject() {
+        return false;
+      },
+    }),
+  );
+  await platform.provisionTenant(tenantId);
+  const store = new WorkspaceStore(":memory:");
+  const app = new Application(store, {
+    platformDocuments: { platform, authority },
+  });
+  const tokenServer = createServer((req, res) => {
+    req.resume();
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(
+      JSON.stringify({
+        access_token: "oauth_e2e_token",
+        token_type: "Bearer",
+        expires_in: 3600,
+      }),
+    );
+  });
+  await new Promise<void>((resolveListen) =>
+    tokenServer.listen(0, "127.0.0.1", () => resolveListen()),
+  );
+  const addr = tokenServer.address();
+  assert.ok(addr && typeof addr !== "string");
+  const tokenEndpoint = `http://127.0.0.1:${addr.port}/token`;
+  try {
+    const ownerSession = app.session(localAccess, () => {});
+    const otherSession = app.session(otherAccess, () => {});
+    const started = await ownerSession.cognitiveAppSdkOAuthStart({
+      appId: "example.notes",
+      authorizeEndpoint: `http://127.0.0.1:${addr.port}/authorize`,
+      tokenEndpoint,
+      clientId: "morphz-e2e-client",
+      scope: "read:notes",
+      allowLoopbackHttp: true,
+    });
+    const state = new URL(started.authorizeUrl).searchParams.get("state");
+    assert.ok(state);
+    const cbRes = await fetch(
+      `${started.redirectUri}?code=e2e_code_1&state=${encodeURIComponent(state)}`,
+    );
+    assert.equal(cbRes.status, 200);
+
+    await assert.rejects(() =>
+      otherSession.cognitiveAppSdkOAuthComplete({
+        appId: "example.notes",
+        sessionId: started.sessionId,
+      }),
+    );
+
+    const summary = await ownerSession.cognitiveAppSdkOAuthComplete({
+      appId: "example.notes",
+      sessionId: started.sessionId,
+    });
+    assert.equal(summary.clientId, "morphz-e2e-client");
+    assert.equal(summary.tokenType, "Bearer");
+
+    const status = await ownerSession.cognitiveAppSdkOAuthStatus({
+      appId: "example.notes",
+    });
+    assert.equal(status.connected, true);
+    if (status.connected) {
+      assert.equal(status.clientId, "morphz-e2e-client");
+    }
+  } finally {
+    app.oauthSessions.closeAll();
+    tokenServer.close();
+    store.close();
+    await platform.close();
+  }
 });
