@@ -773,6 +773,31 @@ test("Platform Schema v25->v28 migration, EXPLAIN QUERY PLAN, private store, tru
     assert.equal(projPage.items.length, 1);
     assert.equal(projPage.items[0]!.conversationId, "proj-alice");
 
+    // Project-scoped tier must reject reads that omit projectId (cannot silently widen to all projects)
+    await store.setCognitiveAppTrustPolicy(alice, {
+      appId: "app.proj-only",
+      trustTier: "connected",
+      conversationReadTier: "project",
+    });
+    await assert.rejects(
+      store.readCognitiveAppPrivacyProjection(alice, {
+        appId: "app.proj-only",
+      }),
+      (e: unknown) => e instanceof PlatformStorageError && e.code === "invalid",
+    );
+    await assert.rejects(
+      store.readCognitiveAppPrivacyProjection(alice, {
+        appId: "app.a",
+        requestedTier: "project",
+      }),
+      (e: unknown) => e instanceof PlatformStorageError && e.code === "invalid",
+    );
+    const scopedProjPage = await store.readCognitiveAppPrivacyProjection(alice, {
+      appId: "app.proj-only",
+      projectId: "proj-alice",
+    });
+    assert.equal(scopedProjPage.items.length, 1);
+
     // 4. Operation authority provenance matrix (real prepared task-run)
     const fgAgent = { credential: "agent-foreground" };
     await store.createTask(alice, {

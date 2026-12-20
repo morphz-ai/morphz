@@ -626,9 +626,12 @@ export async function readBoundedPrivacyProjection(
     requestedTier: options?.requestedTier,
   });
   const limit = clampLimit(options?.limit, 25, 50);
+  const effectiveTier = options?.requestedTier ?? policy.conversationReadTier;
   const projectId = options?.projectId;
   if (projectId !== undefined) {
     assertBoundedKey(projectId, "项目标识", fail);
+  } else if (effectiveTier === "project") {
+    fail("invalid", "project 级对话隐私投影读取必须指定项目标识。");
   }
   const hasCursor =
     options?.afterUpdatedAt !== undefined &&
