@@ -3525,6 +3525,7 @@ async fn runtime_restart_dispatches_a_committed_session_signal_once() {
             "agent_id": crashed_runtime.identity().agent_id,
             "context_id": crashed_runtime.identity().context_id,
             "session_id": "session-signal-recovery-target",
+            "principal_id": crashed_runtime.identity().principal_id,
             "source_context_id": crashed_runtime.identity().context_id,
             "source_session_id": "session-signal-recovery-source",
             "source_thread_id": "thread-session-signal-recovery-source",

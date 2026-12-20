@@ -193,6 +193,9 @@ impl SessionHandle {
         // Install them before publishing the new route. A retry must not
         // overwrite a policy the owner changed after the first commit.
         if !receipt.duplicate {
+            inner
+                .permissions
+                .set_session_agent(&receipt.session_id, &inner.identity.agent_id);
             inner.permissions.set_session_permission_mode(
                 &receipt.session_id,
                 Some(crate::permission::PermissionMode::RequestApproval),

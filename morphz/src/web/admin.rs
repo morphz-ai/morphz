@@ -250,6 +250,9 @@ pub(super) async fn handle_decide_approval(
         crate::runtime::SessionApprovalChoice::AllowSession => {
             Some(crate::memory::CapabilityLeaseScope::Session)
         }
+        crate::runtime::SessionApprovalChoice::AllowPrincipal => {
+            Some(crate::memory::CapabilityLeaseScope::Principal)
+        }
         crate::runtime::SessionApprovalChoice::AllowOnce
         | crate::runtime::SessionApprovalChoice::Deny => None,
     };

@@ -333,6 +333,30 @@ pub(crate) struct UpdateSessionPolicyRequest {
     pub(crate) context_sharing: Option<crate::memory::SessionContextSharing>,
 }
 
+#[derive(Default, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PrincipalPolicyQuery {
+    pub(crate) agent_id: Option<String>,
+}
+
+#[derive(Default, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct UpdatePrincipalPolicyRequest {
+    pub(crate) agent_id: Option<String>,
+    pub(crate) permission_mode: Option<SessionPermissionModePatch>,
+    pub(crate) sandbox_mode: Option<crate::permission::SandboxMode>,
+    pub(crate) expected_revision: Option<u64>,
+    #[serde(default)]
+    pub(crate) revoke_principal_leases: bool,
+}
+
+#[derive(Default, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RevokePrincipalCapabilityLeasesRequest {
+    pub(crate) agent_id: Option<String>,
+    pub(crate) reason: Option<String>,
+}
+
 #[derive(serde::Serialize, schemars::JsonSchema)]
 pub(crate) struct SessionIoReceipt {
     pub io_version: &'static str,
@@ -667,6 +691,7 @@ pub(super) struct InventoryHttpQuery {
     pub(super) limit: Option<usize>,
     pub(super) cursor: Option<String>,
     pub(super) scope_kind: Option<String>,
+    pub(super) scope: Option<crate::memory::CapabilityLeaseScope>,
 }
 
 #[derive(serde::Deserialize)]

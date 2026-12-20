@@ -34,6 +34,7 @@ pub enum SessionApprovalChoice {
     AllowThread,
     AllowObjective,
     AllowSession,
+    AllowPrincipal,
     Deny,
 }
 
@@ -44,6 +45,7 @@ impl SessionApprovalChoice {
             Self::AllowThread => Some(ApprovalScope::Thread),
             Self::AllowObjective => Some(ApprovalScope::Objective),
             Self::AllowSession => Some(ApprovalScope::Session),
+            Self::AllowPrincipal => Some(ApprovalScope::Principal),
             Self::Deny => None,
         }
     }
@@ -200,6 +202,7 @@ impl MorphzRuntime {
                             available_scopes.push(ApprovalScope::Objective);
                         }
                         available_scopes.push(ApprovalScope::Session);
+                        available_scopes.push(ApprovalScope::Principal);
                     }
                 }
             }
@@ -260,6 +263,7 @@ impl MorphzRuntime {
         let scope_id = match scope {
             CapabilityLeaseScope::Thread => job.thread_id.clone(),
             CapabilityLeaseScope::Session => job.session_id.clone(),
+            CapabilityLeaseScope::Principal => job.agent_id.clone(),
             CapabilityLeaseScope::Objective => job
                 .request
                 .get(CAPABILITY_LEASE_OBJECTIVE_REQUEST_KEY)?

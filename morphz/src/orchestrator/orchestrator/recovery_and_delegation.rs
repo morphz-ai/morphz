@@ -1930,6 +1930,9 @@ impl Orchestrator {
         if let Some(services) = &self.durable_approvals {
             services
                 .broker
+                .set_session_agent(&child.id, &child.agent_id);
+            services
+                .broker
                 .set_session_permission_mode(&child.id, child.permission_mode);
             services
                 .broker
@@ -1954,6 +1957,20 @@ impl Orchestrator {
                 session_store
                     .bind_session_principal(&child_session_id, principal_id)
                     .await?;
+                if let Some(services) = &self.durable_approvals {
+                    let bindings = session_store
+                        .list_session_principals(&child_session_id)
+                        .await
+                        .unwrap_or_default();
+                    let sole = if bindings.len() == 1 {
+                        Some(bindings[0].principal_id.as_str())
+                    } else {
+                        None
+                    };
+                    services
+                        .broker
+                        .set_session_sole_principal(&child_session_id, sole);
+                }
             } else {
                 tracing::warn!(
                     delegation_id = %delegation_id,

@@ -165,6 +165,7 @@ import {
 import {
   renameSessionTargetSchema,
   sessionPermissionModeSchema,
+  sessionPermissionPresetSchema,
   sessionPermissionsReadSchema,
   sessionPermissionsUpdateSchema,
   sessionPermissionsSnapshotSchema,
@@ -172,6 +173,7 @@ import {
   type SessionPermissionsSnapshot,
   type SessionPermissionsUpdate,
 } from "../../core/src/session-permissions.js";
+import { sharedComposerPreferencesSchema } from "../../core/src/composer-preferences.js";
 import {
   SESSION_TARGET_FILE_MAX_BYTES,
   readNativeLocation,
@@ -2000,6 +2002,91 @@ export class RuntimeBridge {
         );
       return after;
     });
+  }
+  async readPrincipalPolicy(access: AccessContext) {
+    const schema = z.object({
+      agent_id: z.string(),
+      principal_id: z.string(),
+      permission_mode: sessionPermissionModeSchema.nullable(),
+      sandbox_mode: z
+        .enum(["workspace-write", "danger-full-access"])
+        .nullable(),
+      effective_permission_mode: sessionPermissionModeSchema,
+      effective_sandbox_mode: z.enum(["workspace-write", "danger-full-access"]),
+      effective_reviewer: z.enum(["user", "auto_review", "deny"]),
+      revision: z.number().int().nonnegative(),
+      updated_at: z.string().nullable(),
+    });
+    try {
+      const raw = await this.request(
+        "/api/principal/policy",
+        "GET",
+        undefined,
+        access,
+      );
+      return schema.parse(raw);
+    } catch (error) {
+      if (error instanceof UpstreamError && [404, 405].includes(error.status))
+        return null;
+      throw error;
+    }
+  }
+  async syncPrincipalPolicy(
+    access: AccessContext,
+    permissionMode: z.infer<typeof sessionPermissionPresetSchema> | null,
+    opts?: { revokePrincipalLeases?: boolean },
+  ): Promise<{ supported: boolean; revision?: number }> {
+    try {
+      const raw = await this.request(
+        "/api/principal/policy",
+        "PATCH",
+        {
+          permission_mode: permissionMode ?? "inherit",
+          ...(opts?.revokePrincipalLeases
+            ? { revoke_principal_leases: true }
+            : {}),
+        },
+        access,
+      );
+      const parsed = z
+        .object({ revision: z.number().int().nonnegative() })
+        .passthrough()
+        .parse(raw);
+      return { supported: true, revision: parsed.revision };
+    } catch (error) {
+      if (error instanceof UpstreamError && [404, 405].includes(error.status))
+        return { supported: false };
+      throw error;
+    }
+  }
+  async revokePrincipalCapabilityLeases(
+    access: AccessContext,
+    reason?: string,
+  ): Promise<{ supported: boolean; revokedCount?: number; hasMore?: boolean }> {
+    try {
+      const raw = await this.request(
+        "/api/principal/capability-leases/revoke",
+        "POST",
+        reason ? { reason } : {},
+        access,
+      );
+      const parsed = z
+        .object({
+          revoked_count: z.number().int().nonnegative(),
+          has_more: z.boolean(),
+        })
+        .passthrough()
+        .parse(raw);
+      return {
+        supported: true,
+        revokedCount: parsed.revoked_count,
+        hasMore: parsed.has_more,
+      };
+    } catch (error) {
+      if (error instanceof UpstreamError && [404, 405].includes(error.status))
+        return { supported: false };
+      throw error;
+    }
   }
   async renameSessionTarget(
     request: z.infer<typeof renameSessionTargetSchema>,
@@ -8052,18 +8139,19 @@ export class RuntimeBridge {
     const sendDelegatedOperatorToken =
       !useOperatorAdmin &&
       this.hasOwnerOperatorAdmin &&
-      method === "POST" &&
-      path.endsWith("/io/messages") &&
       access.principalId === localAccess.principalId &&
       access.actantId === localAccess.actantId &&
-      Boolean(
-        body &&
-        typeof body === "object" &&
-        "activation" in body &&
-        ((body as { activation?: { permission_mode?: unknown } }).activation
-          ?.permission_mode ||
-          requestRoots(body as Record<string, unknown>).length),
-      );
+      ((method === "PATCH" && path === "/api/principal/policy") ||
+        (method === "POST" &&
+          path.endsWith("/io/messages") &&
+          Boolean(
+            body &&
+              typeof body === "object" &&
+              "activation" in body &&
+              ((body as { activation?: { permission_mode?: unknown } }).activation
+                ?.permission_mode ||
+                requestRoots(body as Record<string, unknown>).length),
+          )));
     if (this.pendingTrustedGatewayUpgrade && !useOperatorAdmin)
       await this.completeTrustedGatewayUpgrade();
     if (this.isTeamWorkspace && access.principalId !== "morphz-service") {
@@ -15992,22 +16080,31 @@ export class RuntimeBridge {
     }
     if (binding.permissionInitializationRequired) {
       if (session.permission_mode == null && session.sandbox_mode == null) {
-        await this.request(`/api/sessions/${id}/policy`, "PATCH", {
-          permission_mode: "request_approval",
-        });
-        const policy = permissionSessionSchema.parse(
-          await this.request(`/api/sessions/${id}`),
-        );
-        if (
-          policy.id !== id ||
-          policy.context_id !== contextId ||
-          policy.permission_mode !== "request_approval" ||
-          policy.sandbox_mode != null
-        )
-          throw new DomainError(
-            "conflict",
-            "新会话的安全审批方式尚未确认，已停止发送。",
+        const ownerPrincipalPolicy =
+          !this.isTeamWorkspace &&
+          !collab &&
+          !sharedMember &&
+          this.canAuthorizeRequestApproval
+            ? await this.readPrincipalPolicy(localAccess).catch(() => null)
+            : null;
+        if (ownerPrincipalPolicy?.permission_mode == null) {
+          await this.request(`/api/sessions/${id}/policy`, "PATCH", {
+            permission_mode: "request_approval",
+          });
+          const policy = permissionSessionSchema.parse(
+            await this.request(`/api/sessions/${id}`),
           );
+          if (
+            policy.id !== id ||
+            policy.context_id !== contextId ||
+            policy.permission_mode !== "request_approval" ||
+            policy.sandbox_mode != null
+          )
+            throw new DomainError(
+              "conflict",
+              "新会话的安全审批方式尚未确认，已停止发送。",
+            );
+        }
       }
       // A 409/restart may now observe a durable explicit Runtime choice, e.g.
       // our safe PATCH completed with a lost receipt, or the Human changed it
@@ -16721,11 +16818,31 @@ export class RuntimeBridge {
               .object({ model: z.string() })
               .passthrough()
               .parse(await this.observedRead("status", "/api/admin/status"));
+      const wasConnected = this.state.connected;
       this.state.connected = true;
       this.state.model = status.model;
       this.state.error = "";
       if (this.pendingTrustedGatewayUpgrade)
         await this.completeTrustedGatewayUpgrade();
+      if (!wasConnected && !this.isTeamWorkspace && this.canAuthorizeRequestApproval) {
+        const storedPrefs = this.store.serviceState(
+          `composer-preferences:${localAccess.principalId}`,
+        );
+        const parsedPrefs =
+          storedPrefs != null
+            ? sharedComposerPreferencesSchema.safeParse(storedPrefs)
+            : null;
+        if (
+          parsedPrefs?.success &&
+          parsedPrefs.data.sync.approval &&
+          parsedPrefs.data.values.approval
+        ) {
+          void this.syncPrincipalPolicy(
+            localAccess,
+            parsedPrefs.data.values.approval,
+          ).catch(() => {});
+        }
+      }
       let clientMetadataCapability:
         "supported" | "unsupported" | "unavailable" = "unavailable";
       const previousHarnessesKey = JSON.stringify([

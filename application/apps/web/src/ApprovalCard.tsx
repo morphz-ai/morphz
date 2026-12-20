@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { ChevronDown, MessagesSquare, Shield, Target } from "lucide-react";
+import { ChevronDown, MessagesSquare, Shield, ShieldCheck, Target } from "lucide-react";
 import {
   emptyApprovalDelta,
   reusableApprovalScopes,
@@ -450,7 +450,7 @@ export function ApprovalActions({
 }) {
   useLocale();
   const [confirmation, setConfirmation] = useState<{
-    scope: "objective" | "session";
+    scope: "objective" | "session" | "principal";
     approval: typeof approval;
   } | null>(null);
   const scopes = reusableApprovalScopes(approval, jobs);
@@ -556,12 +556,23 @@ export function ApprovalActions({
                 label:
                   scope === "objective"
                     ? t("common.approval.allowInObjectiveEllipsis")
-                    : t("common.approval.allowInSessionEllipsis"),
+                    : scope === "principal"
+                      ? t("common.approval.allowInPrincipalEllipsis")
+                      : t("common.approval.allowInSessionEllipsis"),
                 text:
                   scope === "objective"
                     ? t("common.approval.allowInObjectiveShort")
-                    : t("common.approval.allowInSessionShort"),
-                icon: scope === "objective" ? <Target /> : <MessagesSquare />,
+                    : scope === "principal"
+                      ? t("common.approval.allowInPrincipalShort")
+                      : t("common.approval.allowInSessionShort"),
+                icon:
+                  scope === "objective" ? (
+                    <Target />
+                  ) : scope === "principal" ? (
+                    <ShieldCheck />
+                  ) : (
+                    <MessagesSquare />
+                  ),
                 onSelect: () => setConfirmation({ scope, approval }),
               }))}
           />
@@ -584,7 +595,9 @@ export function ApprovalActions({
               type:
                 captured.scope === "objective"
                   ? "allow-objective"
-                  : "allow-session",
+                  : captured.scope === "principal"
+                    ? "allow-principal"
+                    : "allow-session",
               approvalId: captured.approval.request.approval_id,
               fingerprint: captured.approval.fingerprint,
             });
@@ -611,7 +624,7 @@ function ScopedApprovalConfirmation({
   onConfirm,
 }: {
   approval: ExecutionSnapshot["approvals"][number];
-  scope: "objective" | "session";
+  scope: "objective" | "session" | "principal";
   disabled: boolean;
   onClose(): void;
   onConfirm(): Promise<void>;
@@ -631,7 +644,9 @@ function ScopedApprovalConfirmation({
         <DialogTitle>
           {scope === "objective"
             ? t("common.approval.allowInObjective")
-            : t("common.approval.allowInSession")}
+            : scope === "principal"
+              ? t("common.approval.allowInPrincipal")
+              : t("common.approval.allowInSession")}
         </DialogTitle>
         <DialogClose
           aria-label={t("common.approval.close")}
@@ -640,7 +655,9 @@ function ScopedApprovalConfirmation({
       </DialogHeader>
       <DialogBody>
         <DialogDescription>
-          {t("common.approval.scopedConfirmDesc", { lifetime })}
+          {scope === "principal"
+            ? t("common.approval.principalConfirmDesc", { lifetime })
+            : t("common.approval.scopedConfirmDesc", { lifetime })}
         </DialogDescription>
         <ApprovalDetails
           reusable

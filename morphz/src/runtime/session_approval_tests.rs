@@ -1437,3 +1437,216 @@ async fn approval_lease_offer_matches_covering_lease_when_session_or_request_mod
         .unwrap();
     assert!(after_revoke.is_none());
 }
+
+#[tokio::test]
+async fn principal_scoped_capability_lease_reuses_across_sessions_isolates_principals_and_revokes_globally() {
+    use crate::memory::{
+        ExecutionTargetStore, NewSession, NewThread, SessionDirectoryStore, ThreadStore,
+        ThreadSupervision,
+    };
+    use crate::orchestrator::orchestrator::{
+        covering_capability_lease_grant, ensure_approved_capability_lease, DurableApprovalServices,
+    };
+    use crate::permission::{ApprovalRequirement, PermissionMode, CURRENT_REQUEST_PERMISSION_MODE};
+
+    let db = tempfile::NamedTempFile::new().unwrap();
+    let store = Arc::new(SqliteStore::new(db.path().to_str().unwrap()).await.unwrap());
+    let mut config = AppConfig::default();
+    config.permissions.mode = PermissionMode::RequestApproval;
+    let (runtime, sdk) = fixture_with_config(store.clone(), config).await;
+
+    let (job_a, approval) = seed_operation(
+        &runtime,
+        "principal-lease-a",
+        ApprovalStatus::PendingHuman,
+        ApprovalScope::Session,
+        None,
+    )
+    .await;
+    let pending = runtime
+        .get_pending_approval(&approval.id)
+        .await
+        .unwrap()
+        .unwrap();
+    let offer = pending
+        .request
+        .lease_offer
+        .expect("pending request should carry a CapabilityLeaseOffer");
+
+    let view = sdk
+        .session_approval("alice", &job_a.session_id, &approval.id)
+        .await
+        .unwrap();
+    assert!(view.available_scopes.contains(&ApprovalScope::Principal));
+
+    sdk.decide_session_approval(
+        &principal("alice"),
+        &job_a.session_id,
+        &approval.id,
+        SessionApprovalCommand {
+            expected_revision: approval.revision,
+            decision: SessionApprovalChoice::AllowPrincipal,
+        },
+    )
+    .await
+    .unwrap();
+
+    let services = DurableApprovalServices::new(
+        Arc::clone(&runtime.inner.permissions),
+        Arc::clone(&runtime.inner.store) as Arc<dyn crate::memory::ApprovalStore>,
+        Arc::clone(&runtime.inner.store) as Arc<dyn crate::memory::ExecutionApprovalStore>,
+        Arc::clone(&runtime.inner.store) as Arc<dyn crate::memory::CapabilityLeaseStore>,
+        runtime.inner.human_approval_hub.clone(),
+        true,
+        true,
+        runtime.inner.config.edge_execution.capability_lease_ttl.as_secs(),
+    );
+    let record = store.get_approval(&approval.id).await.unwrap().unwrap();
+    ensure_approved_capability_lease(&services, &record, Some(&offer), None)
+        .await
+        .unwrap();
+
+    let thread_a = store.get_thread(&job_a.thread_id).await.unwrap().unwrap();
+    let sess_b = store
+        .create_session_for_principal(
+            NewSession {
+                id: "sess-principal-lease-b".into(),
+                agent_id: thread_a.agent_id.clone(),
+                context_id: thread_a.context_id.clone(),
+                parent_session_id: None,
+                title: "Session B".into(),
+                mount_kind: SessionMountKind::ExistingContext,
+            },
+            "alice",
+        )
+        .await
+        .unwrap();
+    let thread_b = store
+        .ensure_thread(NewThread {
+            response_annotations: crate::response_annotations::Protocol::default(),
+            model_alias: None,
+            reasoning_effort: None,
+            id: "thread-principal-lease-b".into(),
+            agent_id: thread_a.agent_id.clone(),
+            context_id: thread_a.context_id.clone(),
+            session_id: sess_b.id.clone(),
+            initiating_principal_id: Some("alice".into()),
+            root_turn_id: "root-principal-lease-b".into(),
+            kind: ThreadKind::DialogueTurn,
+            executor_kind: "dialogue".into(),
+            executor_id: None,
+            target_id: None,
+            supervision: ThreadSupervision::runtime("dialogue"),
+        })
+        .await
+        .unwrap();
+    let mut thread_other_agent = thread_b.clone();
+    thread_other_agent.agent_id = "agent-other".into();
+
+    let target = store
+        .get_execution_target(crate::execution_target::DEFAULT_EXECUTION_TARGET_ID)
+        .await
+        .unwrap()
+        .unwrap();
+    let requirement = ApprovalRequirement {
+        action: ApprovalAction::Shell {
+            command: "printf again".into(),
+            cwd: "/workspace".into(),
+        },
+        requested: CapabilityDelta {
+            write_roots: vec!["/new-project".into()],
+            ..CapabilityDelta::default()
+        },
+        justification: "Reuse across sessions".into(),
+        requested_scope: ApprovalScope::Session,
+    };
+
+    // 1. Reused in Session B for same (agent_id, principal_id)
+    let matched_b = CURRENT_REQUEST_PERMISSION_MODE
+        .scope(
+            (sess_b.id.clone(), Some(PermissionMode::RequestApproval)),
+            crate::tool::CURRENT_SESSION_ID.scope(
+                sess_b.id.clone(),
+                covering_capability_lease_grant(
+                    &services,
+                    &requirement,
+                    "alice",
+                    &thread_b,
+                    None,
+                    &target,
+                ),
+            ),
+        )
+        .await
+        .unwrap();
+    assert!(matched_b.is_some(), "principal lease must reuse in Session B");
+
+    // 2. Denied for different principal
+    let denied_bob = CURRENT_REQUEST_PERMISSION_MODE
+        .scope(
+            (sess_b.id.clone(), Some(PermissionMode::RequestApproval)),
+            crate::tool::CURRENT_SESSION_ID.scope(
+                sess_b.id.clone(),
+                covering_capability_lease_grant(
+                    &services,
+                    &requirement,
+                    "bob",
+                    &thread_b,
+                    None,
+                    &target,
+                ),
+            ),
+        )
+        .await
+        .unwrap();
+    assert!(denied_bob.is_none());
+
+    // 3. Denied for different agent
+    let denied_agent = CURRENT_REQUEST_PERMISSION_MODE
+        .scope(
+            (sess_b.id.clone(), Some(PermissionMode::RequestApproval)),
+            crate::tool::CURRENT_SESSION_ID.scope(
+                sess_b.id.clone(),
+                covering_capability_lease_grant(
+                    &services,
+                    &requirement,
+                    "alice",
+                    &thread_other_agent,
+                    None,
+                    &target,
+                ),
+            ),
+        )
+        .await
+        .unwrap();
+    assert!(denied_agent.is_none());
+
+    // 4. Global principal revocation invalidates across BOTH sessions immediately
+    let (revoked_count, has_more) = runtime
+        .revoke_principal_capability_leases(&thread_a.agent_id, "alice", "global revoke", 500)
+        .await
+        .unwrap();
+    assert_eq!(revoked_count, 1);
+    assert!(!has_more);
+
+    for (sid, thr) in [(&job_a.session_id, &thread_a), (&sess_b.id, &thread_b)] {
+        let after = CURRENT_REQUEST_PERMISSION_MODE
+            .scope(
+                (sid.clone(), Some(PermissionMode::RequestApproval)),
+                crate::tool::CURRENT_SESSION_ID.scope(
+                    sid.clone(),
+                    covering_capability_lease_grant(
+                        &services,
+                        &requirement,
+                        "alice",
+                        thr,
+                        None,
+                        &target,
+                    ),
+                ),
+            )
+            .await
+            .unwrap();
+        assert!(after.is_none(), "revoked principal lease must not match {sid}");
+    }
+}

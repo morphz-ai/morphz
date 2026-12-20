@@ -784,6 +784,23 @@ impl MorphzRuntime {
             for session in page.sessions {
                 self.inner
                     .permissions
+                    .set_session_agent(&session.id, &session.agent_id);
+                let bindings = self
+                    .inner
+                    .store
+                    .list_session_principals(&session.id)
+                    .await
+                    .unwrap_or_default();
+                let sole_principal = if bindings.len() == 1 {
+                    Some(bindings[0].principal_id.as_str())
+                } else {
+                    None
+                };
+                self.inner
+                    .permissions
+                    .set_session_sole_principal(&session.id, sole_principal);
+                self.inner
+                    .permissions
                     .set_session_permission_mode(&session.id, session.permission_mode);
                 self.inner
                     .permissions
@@ -796,6 +813,19 @@ impl MorphzRuntime {
                 break;
             }
             directory.cursor = page.next_cursor;
+        }
+        let principal_policies = self
+            .inner
+            .store
+            .list_principal_policies(None, None, 10_000)
+            .await?;
+        for policy in principal_policies {
+            self.inner.permissions.set_principal_policy(
+                &policy.agent_id,
+                &policy.principal_id,
+                policy.permission_mode,
+                policy.sandbox_mode,
+            );
         }
         log_message_attachment_recovery(
             reconcile_pending_message_attachments(&self.inner).await?,
@@ -1867,10 +1897,191 @@ impl MorphzRuntime {
         assertion: PrincipalAssertion,
     ) -> Result<crate::memory::SessionPrincipalBinding, RuntimeError> {
         let principal = self.ensure_principal(assertion).await?;
-        self.inner
+        let binding = self
+            .inner
             .store
             .bind_session_principal(session_id, &principal.id)
+            .await?;
+        if let Some(session) = self.inner.store.get_session(session_id).await? {
+            self.inner
+                .permissions
+                .set_session_agent(&session.id, &session.agent_id);
+        }
+        let bindings = self
+            .inner
+            .store
+            .list_session_principals(session_id)
             .await
+            .unwrap_or_default();
+        let sole = if bindings.len() == 1 {
+            Some(bindings[0].principal_id.as_str())
+        } else {
+            None
+        };
+        self.inner
+            .permissions
+            .set_session_sole_principal(session_id, sole);
+        Ok(binding)
+    }
+
+    pub fn default_agent_id(&self) -> &str {
+        &self.inner.identity.agent_id
+    }
+
+    pub fn profile_for_principal(
+        &self,
+        agent_id: &str,
+        principal_id: &str,
+    ) -> Arc<crate::permission::PermissionProfile> {
+        self.inner
+            .permissions
+            .profile_for_principal(agent_id, principal_id)
+    }
+
+    pub async fn get_principal_policy(
+        &self,
+        agent_id: &str,
+        principal_id: &str,
+    ) -> Result<Option<crate::memory::PrincipalPolicyRecord>, RuntimeError> {
+        self.inner
+            .store
+            .get_principal_policy(agent_id, principal_id)
+            .await
+    }
+
+    pub async fn set_principal_policy(
+        &self,
+        agent_id: &str,
+        principal_id: &str,
+        mut update: crate::memory::PrincipalPolicyUpdate,
+        revoke_principal_leases: bool,
+    ) -> Result<crate::memory::PrincipalPolicyMutation, RuntimeError> {
+        if matches!(
+            update.permission_mode,
+            Some(Some(crate::permission::PermissionMode::Custom))
+        ) {
+            return Err(
+                "Principal permission policies do not accept custom mode without a complete custom policy"
+                    .into(),
+            );
+        }
+        match (
+            update.permission_mode.is_some(),
+            update.sandbox_mode.is_some(),
+        ) {
+            (true, false) => update.sandbox_mode = Some(None),
+            (false, true) => update.permission_mode = Some(None),
+            _ => {}
+        }
+        let mutation = self
+            .inner
+            .store
+            .upsert_principal_policy(agent_id, principal_id, update)
+            .await?;
+        if let crate::memory::PrincipalPolicyMutation::Updated(ref record) = mutation {
+            self.inner.permissions.set_principal_policy(
+                &record.agent_id,
+                &record.principal_id,
+                record.permission_mode,
+                record.sandbox_mode,
+            );
+            if revoke_principal_leases {
+                let _ = self
+                    .revoke_principal_capability_leases(
+                        &record.agent_id,
+                        &record.principal_id,
+                        "principal_policy_updated",
+                        500,
+                    )
+                    .await;
+            }
+            let effective = self
+                .inner
+                .permissions
+                .profile_for_principal(&record.agent_id, &record.principal_id);
+            let event = Event::new(
+                format!(
+                    "principal_policy_{}_{}_{}_{}",
+                    record.agent_id,
+                    record.principal_id,
+                    record.revision,
+                    chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+                ),
+                "Runtime-PrincipalPermissionPolicy".to_string(),
+                "principal_policy".to_string(),
+                "runtime/principal_policy_changed".to_string(),
+                serde_json::Map::from_iter([
+                    ("agent_id".to_string(), serde_json::json!(record.agent_id)),
+                    (
+                        "principal_id".to_string(),
+                        serde_json::json!(record.principal_id),
+                    ),
+                    (
+                        "permission_mode".to_string(),
+                        serde_json::json!(record.permission_mode.map(|m| m.as_str())),
+                    ),
+                    (
+                        "sandbox_mode".to_string(),
+                        serde_json::json!(record.sandbox_mode.map(|m| m.as_str())),
+                    ),
+                    (
+                        "effective_permission_mode".to_string(),
+                        serde_json::json!(effective.effective_mode().as_str()),
+                    ),
+                    (
+                        "effective_sandbox_mode".to_string(),
+                        serde_json::json!(effective.sandbox_mode.as_str()),
+                    ),
+                    (
+                        "effective_reviewer".to_string(),
+                        serde_json::json!(effective.reviewer),
+                    ),
+                    ("revision".to_string(), serde_json::json!(record.revision)),
+                ]),
+            );
+            let _ = self.inner.bus.publish(event).await;
+        }
+        Ok(mutation)
+    }
+
+    pub async fn revoke_principal_capability_leases(
+        &self,
+        agent_id: &str,
+        principal_id: &str,
+        reason: &str,
+        limit: usize,
+    ) -> Result<(usize, bool), RuntimeError> {
+        let bounded = limit.clamp(1, 500);
+        let leases = self
+            .inner
+            .store
+            .list_capability_leases(crate::memory::CapabilityLeaseFilter {
+                principal_id: Some(principal_id.to_string()),
+                agent_id: Some(agent_id.to_string()),
+                scope: Some(crate::memory::CapabilityLeaseScope::Principal),
+                scope_id: Some(agent_id.to_string()),
+                active_at: Some(chrono::Utc::now()),
+                limit: Some(bounded + 1),
+                ..crate::memory::CapabilityLeaseFilter::default()
+            })
+            .await?;
+        let has_more = leases.len() > bounded;
+        let mut revoked = 0usize;
+        for lease in leases.into_iter().take(bounded) {
+            match self
+                .inner
+                .store
+                .revoke_capability_lease(&lease.id, lease.revision, reason)
+                .await?
+            {
+                crate::memory::CapabilityLeaseMutation::Updated(_) => revoked += 1,
+                crate::memory::CapabilityLeaseMutation::Existing(_)
+                | crate::memory::CapabilityLeaseMutation::Conflict { .. }
+                | crate::memory::CapabilityLeaseMutation::NotFound
+                | crate::memory::CapabilityLeaseMutation::Created(_) => {}
+            }
+        }
+        Ok((revoked, has_more))
     }
 
     pub async fn list_session_principals(

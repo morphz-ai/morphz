@@ -117,6 +117,7 @@ pub(crate) async fn covering_capability_lease_grant(
     let mut causal_scopes = vec![
         (CapabilityLeaseScope::Thread, thread.id.clone()),
         (CapabilityLeaseScope::Session, thread.session_id.clone()),
+        (CapabilityLeaseScope::Principal, thread.agent_id.clone()),
     ];
     if let Some(objective_id) = objective_scope_id {
         causal_scopes.push((CapabilityLeaseScope::Objective, objective_id.to_string()));
@@ -157,7 +158,9 @@ pub(crate) async fn covering_capability_lease_grant(
                         .iter()
                         .any(|c| c.strip_prefix("computer_use:app_interaction:") == Some(instance))
                 });
-        if lease.policy_digest != lease_policy_digest
+        if lease.principal_id != principal_id
+            || lease.agent_id != thread.agent_id
+            || lease.policy_digest != lease_policy_digest
             || !(app_control
                 || reusable_capabilities_cover(&lease.capabilities, &required_capabilities)
                 || lease
@@ -170,6 +173,9 @@ pub(crate) async fn covering_capability_lease_grant(
                     objective_scope_id != Some(lease.scope_id.as_str())
                 }
                 CapabilityLeaseScope::Session => lease.scope_id != thread.session_id,
+                CapabilityLeaseScope::Principal => {
+                    lease.scope_id != thread.agent_id || requirement.action.navigation_app().is_some()
+                }
             }
         {
             return None;
@@ -290,6 +296,7 @@ pub(crate) fn build_capability_lease_offer(
                     .map(str::to_string)
                     .unwrap_or_else(|| thread.id.clone()),
                 CapabilityLeaseScope::Session => thread.session_id.clone(),
+                CapabilityLeaseScope::Principal => agent_id.to_string(),
             };
             CapabilityLeaseOffer {
                 principal_id: principal_id.to_string(),
@@ -376,6 +383,7 @@ pub(crate) async fn ensure_approved_capability_lease(
                 .map(str::to_string)
                 .ok_or("Objective-scoped Capability Lease has no supervising Objective")?,
             CapabilityLeaseScope::Session => offer.session_id.clone(),
+            CapabilityLeaseScope::Principal => offer.agent_id.clone(),
         };
         let lease = NewCapabilityLease {
             id: stable_capability_lease_id(&approval.id),

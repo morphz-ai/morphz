@@ -769,6 +769,7 @@ pub enum CapabilityLeaseScope {
     Thread,
     Objective,
     Session,
+    Principal,
 }
 
 impl CapabilityLeaseScope {
@@ -777,6 +778,7 @@ impl CapabilityLeaseScope {
             Self::Thread => "thread",
             Self::Objective => "objective",
             Self::Session => "session",
+            Self::Principal => "principal",
         }
     }
 
@@ -785,9 +787,41 @@ impl CapabilityLeaseScope {
             "thread" => Some(Self::Thread),
             "objective" => Some(Self::Objective),
             "session" => Some(Self::Session),
+            "principal" => Some(Self::Principal),
             _ => None,
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PrincipalPolicyRecord {
+    pub agent_id: String,
+    pub principal_id: String,
+    pub permission_mode: Option<crate::permission::PermissionMode>,
+    pub sandbox_mode: Option<crate::permission::SandboxMode>,
+    pub revision: u64,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PrincipalPolicyUpdate {
+    /// `None` leaves the stored column unchanged, `Some(None)` clears it to
+    /// inherit startup defaults, and `Some(Some(mode))` stores `mode` while
+    /// clearing `sandbox_mode`.
+    pub permission_mode: Option<Option<crate::permission::PermissionMode>>,
+    /// Legacy sandbox override: `None` leaves unchanged, `Some(None)` clears,
+    /// and `Some(Some(mode))` stores `mode` while clearing `permission_mode`.
+    pub sandbox_mode: Option<Option<crate::permission::SandboxMode>>,
+    pub expected_revision: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub enum PrincipalPolicyMutation {
+    Updated(PrincipalPolicyRecord),
+    Conflict {
+        current: Option<PrincipalPolicyRecord>,
+    },
 }
 
 impl CapabilityLeaseStatus {

@@ -367,6 +367,7 @@ impl MorphzSdk {
             context_id: None,
             thread_id,
             target_id,
+            scope: None,
             active_only,
             cursor,
             limit,

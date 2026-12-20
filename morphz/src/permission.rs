@@ -656,6 +656,17 @@ pub struct PermissionBroker {
     /// override and for work that is not causally attached to a Session.
     session_sandbox_modes: std::sync::RwLock<HashMap<String, SandboxMode>>,
     session_permission_modes: std::sync::RwLock<HashMap<String, PermissionMode>>,
+    /// Durable Principal-first policy keyed by `(agent_id, principal_id)`.
+    /// When present, it acts as the effective ceiling; Session and per-request
+    /// settings may only narrow downward.
+    principal_policies:
+        std::sync::RwLock<HashMap<(String, String), (Option<PermissionMode>, Option<SandboxMode>)>>,
+    /// Mapping from `session_id` to owning `agent_id` for Principal policy lookup.
+    session_agents: std::sync::RwLock<HashMap<String, String>>,
+    /// Sole active bound Principal per Session. Removed immediately when a
+    /// Session has 0 or >=2 active bindings so multi-principal Sessions never
+    /// inherit an ambiguous Principal policy.
+    session_sole_principals: std::sync::RwLock<HashMap<String, String>>,
 }
 
 impl PermissionBroker {
@@ -676,7 +687,195 @@ impl PermissionBroker {
             auto_review_model,
             session_sandbox_modes: std::sync::RwLock::new(HashMap::new()),
             session_permission_modes: std::sync::RwLock::new(HashMap::new()),
+            principal_policies: std::sync::RwLock::new(HashMap::new()),
+            session_agents: std::sync::RwLock::new(HashMap::new()),
+            session_sole_principals: std::sync::RwLock::new(HashMap::new()),
         }
+    }
+
+    pub fn set_principal_policy(
+        &self,
+        agent_id: &str,
+        principal_id: &str,
+        permission_mode: Option<PermissionMode>,
+        sandbox_mode: Option<SandboxMode>,
+    ) {
+        let mut policies = self
+            .principal_policies
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let key = (agent_id.to_string(), principal_id.to_string());
+        if permission_mode.is_none() && sandbox_mode.is_none() {
+            policies.remove(&key);
+        } else {
+            policies.insert(key, (permission_mode, sandbox_mode));
+        }
+    }
+
+    pub fn principal_policy(
+        &self,
+        agent_id: &str,
+        principal_id: &str,
+    ) -> (Option<PermissionMode>, Option<SandboxMode>) {
+        self.principal_policies
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&(agent_id.to_string(), principal_id.to_string()))
+            .copied()
+            .unwrap_or((None, None))
+    }
+
+    pub fn set_session_agent(&self, session_id: &str, agent_id: &str) {
+        self.session_agents
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(session_id.to_string(), agent_id.to_string());
+    }
+
+    pub fn session_agent(&self, session_id: &str) -> Option<String> {
+        self.session_agents
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(session_id)
+            .cloned()
+    }
+
+    pub fn set_session_sole_principal(&self, session_id: &str, principal_id: Option<&str>) {
+        let mut principals = self
+            .session_sole_principals
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match principal_id {
+            Some(principal_id) if !principal_id.is_empty() => {
+                principals.insert(session_id.to_string(), principal_id.to_string());
+            }
+            _ => {
+                principals.remove(session_id);
+            }
+        }
+    }
+
+    pub fn session_sole_principal(&self, session_id: &str) -> Option<String> {
+        self.session_sole_principals
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(session_id)
+            .cloned()
+    }
+
+    pub fn profile_for_principal(
+        &self,
+        agent_id: &str,
+        principal_id: &str,
+    ) -> Arc<PermissionProfile> {
+        let (permission_mode, sandbox_mode) = self.principal_policy(agent_id, principal_id);
+        self.profile_with_overrides(permission_mode, sandbox_mode)
+    }
+
+    pub fn profile_for_session_and_principal(
+        &self,
+        session_id: &str,
+        principal_id: Option<&str>,
+    ) -> Arc<PermissionProfile> {
+        let request_mode = CURRENT_REQUEST_PERMISSION_MODE
+            .try_with(|(scope, mode)| mode.filter(|_| scope == session_id))
+            .ok()
+            .flatten();
+        self.resolve_effective_profile(Some(session_id), principal_id, request_mode)
+    }
+
+    fn resolve_active_principal(
+        &self,
+        session_id: Option<&str>,
+        explicit_principal: Option<&str>,
+    ) -> Option<String> {
+        if let Some(principal_id) = explicit_principal.filter(|id| !id.is_empty()) {
+            return Some(principal_id.to_string());
+        }
+        if let Ok(Some(principal_id)) = crate::tool::CURRENT_PRINCIPAL_ID.try_with(Clone::clone) {
+            if !principal_id.is_empty() {
+                return Some(principal_id);
+            }
+        }
+        session_id.and_then(|sid| self.session_sole_principal(sid))
+    }
+
+    fn narrow_profile_with_mode(
+        &self,
+        ceiling: &Arc<PermissionProfile>,
+        override_mode: PermissionMode,
+    ) -> Arc<PermissionProfile> {
+        let rank = |mode: PermissionMode| match mode {
+            PermissionMode::RequestApproval => Some(0u8),
+            PermissionMode::AutoReview => Some(1u8),
+            PermissionMode::FullAccess => Some(2u8),
+            PermissionMode::Custom => None,
+        };
+        match (rank(ceiling.mode), rank(override_mode)) {
+            (Some(c_rank), Some(o_rank)) if o_rank < c_rank => {
+                self.profile_with_overrides(Some(override_mode), None)
+            }
+            (Some(_), Some(_)) => Arc::clone(ceiling),
+            (None, Some(_))
+                if override_mode == PermissionMode::RequestApproval
+                    || (override_mode == PermissionMode::AutoReview
+                        && ceiling.sandbox_mode == SandboxMode::DangerFullAccess) =>
+            {
+                self.profile_with_overrides(Some(override_mode), None)
+            }
+            _ => Arc::clone(ceiling),
+        }
+    }
+
+    fn resolve_effective_profile(
+        &self,
+        session_id: Option<&str>,
+        explicit_principal: Option<&str>,
+        request_mode: Option<PermissionMode>,
+    ) -> Arc<PermissionProfile> {
+        let agent_id = session_id.and_then(|sid| self.session_agent(sid));
+        let principal_id = self.resolve_active_principal(session_id, explicit_principal);
+        let principal_policy = match (agent_id.as_deref(), principal_id.as_deref()) {
+            (Some(agent_id), Some(principal_id)) => self.principal_policy(agent_id, principal_id),
+            _ => (None, None),
+        };
+        let (session_mode, session_sandbox) = session_id
+            .map(|sid| {
+                (
+                    self.session_permission_mode(sid),
+                    self.session_sandbox_mode(sid),
+                )
+            })
+            .unwrap_or((None, None));
+        if principal_policy.0.is_none() && principal_policy.1.is_none() {
+            if let Some(mode) = request_mode {
+                return self.profile_with_overrides(Some(mode), None);
+            }
+            return self.profile_with_overrides(session_mode, session_sandbox);
+        }
+        let ceiling = self.profile_with_overrides(principal_policy.0, principal_policy.1);
+        if let Some(mode) = request_mode {
+            return self.narrow_profile_with_mode(&ceiling, mode);
+        }
+        if let Some(mode) = session_mode {
+            return self.narrow_profile_with_mode(&ceiling, mode);
+        }
+        if let Some(sandbox) = session_sandbox {
+            let sandbox_rank = |mode: SandboxMode| match mode {
+                SandboxMode::WorkspaceWrite => 0u8,
+                SandboxMode::DangerFullAccess => 1u8,
+            };
+            if sandbox_rank(sandbox) < sandbox_rank(ceiling.sandbox_mode) {
+                if ceiling.mode == PermissionMode::FullAccess {
+                    return self.profile_with_overrides(Some(PermissionMode::RequestApproval), None);
+                }
+                let mut narrowed = ceiling.as_ref().clone();
+                narrowed.sandbox_mode = sandbox;
+                narrowed.network = self.profile.configured_network;
+                return Arc::new(narrowed);
+            }
+        }
+        ceiling
     }
 
     pub fn set_session_permission_mode(&self, session_id: &str, mode: Option<PermissionMode>) {
@@ -745,23 +944,18 @@ impl PermissionBroker {
         if let Ok(Some(edge_override)) = CURRENT_EDGE_PERMISSION_OVERRIDE.try_with(Clone::clone) {
             return self.profile_with_edge_override(&edge_override);
         }
-        if let Ok(Some(mode)) = CURRENT_REQUEST_PERMISSION_MODE.try_with(|(scope, mode)| {
-            let same_session = crate::tool::CURRENT_SESSION_ID
-                .try_with(|session_id| session_id == scope)
-                .unwrap_or(true);
-            mode.filter(|_| same_session)
-        }) {
-            return self.profile_with_overrides(Some(mode), None);
-        }
-        let requested = crate::tool::CURRENT_SESSION_ID
-            .try_with(|session_id| {
-                (
-                    self.session_permission_mode(session_id),
-                    self.session_sandbox_mode(session_id),
-                )
+        let session_id = crate::tool::CURRENT_SESSION_ID.try_with(Clone::clone).ok();
+        let request_mode = CURRENT_REQUEST_PERMISSION_MODE
+            .try_with(|(scope, mode)| {
+                let same_session = session_id
+                    .as_deref()
+                    .map(|sid| sid == scope)
+                    .unwrap_or(true);
+                mode.filter(|_| same_session)
             })
-            .unwrap_or((None, None));
-        self.profile_with_overrides(requested.0, requested.1)
+            .ok()
+            .flatten();
+        self.resolve_effective_profile(session_id.as_deref(), None, request_mode)
     }
 
     fn profile_with_edge_override(
@@ -800,18 +994,12 @@ impl PermissionBroker {
         session_id: &str,
         mode: Option<PermissionMode>,
     ) -> Arc<PermissionProfile> {
-        if let Some(mode) = mode {
-            return self.profile_with_overrides(Some(mode), None);
-        }
-        self.session_profile(session_id)
+        self.resolve_effective_profile(Some(session_id), None, mode)
     }
 
     /// The standing policy for resources that outlive a single request.
     pub(crate) fn session_profile(&self, session_id: &str) -> Arc<PermissionProfile> {
-        self.profile_with_overrides(
-            self.session_permission_mode(session_id),
-            self.session_sandbox_mode(session_id),
-        )
+        self.resolve_effective_profile(Some(session_id), None, None)
     }
 
     fn profile_with_overrides(
@@ -2066,5 +2254,93 @@ mod tests {
             secret.protected,
             "expected secrets/api.key to match relative protected_paths glob 'secrets/*'"
         );
+    }
+
+    #[tokio::test]
+    async fn principal_policy_is_ceiling_with_downward_only_narrowing_and_isolation() {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = root.path().join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let config = PermissionConfig {
+            workspace_root: workspace.to_string_lossy().into_owned(),
+            mode: PermissionMode::RequestApproval,
+            ..Default::default()
+        };
+        let broker = PermissionBroker::new(
+            Arc::new(PermissionProfile::from_config(&config).unwrap()),
+            Arc::new(DenyAllApprovalProvider::new("deny")),
+        );
+
+        let agent = "agent-1";
+        let owner = "morphz:owner:0123456789abcdef";
+        let collab = "morphz:collab:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let shared = "morphz:shared:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+        broker.set_session_agent("sess-owner-desk", agent);
+        broker.set_session_sole_principal("sess-owner-desk", Some(owner));
+        broker.set_session_agent("sess-owner-narrow", agent);
+        broker.set_session_sole_principal("sess-owner-narrow", Some(owner));
+        broker.set_session_permission_mode(
+            "sess-owner-narrow",
+            Some(PermissionMode::RequestApproval),
+        );
+        broker.set_session_agent("sess-collab", agent);
+        broker.set_session_sole_principal("sess-collab", Some(collab));
+        broker.set_session_agent("sess-shared", agent);
+        broker.set_session_sole_principal("sess-shared", Some(shared));
+        broker.set_session_agent("sess-multi", agent);
+        broker.set_session_sole_principal("sess-multi", None);
+
+        // Owner policy = FullAccess
+        broker.set_principal_policy(agent, owner, Some(PermissionMode::FullAccess), None);
+
+        // 1. Inherited owner session gets FullAccess
+        assert_eq!(
+            broker.profile_for_session("sess-owner-desk").effective_mode(),
+            PermissionMode::FullAccess
+        );
+        // 2. Narrowed owner session stays RequestApproval (downward narrowing)
+        assert_eq!(
+            broker.profile_for_session("sess-owner-narrow").effective_mode(),
+            PermissionMode::RequestApproval
+        );
+        // 3. Collaborator and shared member NEVER inherit Owner's FullAccess
+        assert_eq!(
+            broker.profile_for_session("sess-collab").effective_mode(),
+            PermissionMode::RequestApproval
+        );
+        assert_eq!(
+            broker.profile_for_session("sess-shared").effective_mode(),
+            PermissionMode::RequestApproval
+        );
+        // 4. Multi-principal session without explicit CURRENT_PRINCIPAL_ID stays safe default
+        assert_eq!(
+            broker.profile_for_session("sess-multi").effective_mode(),
+            PermissionMode::RequestApproval
+        );
+        // With explicit owner CURRENT_PRINCIPAL_ID, resolves Owner policy
+        let explicit_owner_mode = crate::tool::CURRENT_PRINCIPAL_ID
+            .scope(Some(owner.to_string()), async {
+                broker.profile_for_session("sess-multi").effective_mode()
+            })
+            .await;
+        assert_eq!(explicit_owner_mode, PermissionMode::FullAccess);
+
+        // 5. Revoke Owner policy to RequestApproval -> cannot widen via session OR stale request mode!
+        broker.set_principal_policy(agent, owner, Some(PermissionMode::RequestApproval), None);
+        broker.set_session_permission_mode("sess-owner-desk", Some(PermissionMode::FullAccess));
+        assert_eq!(
+            broker.profile_for_session("sess-owner-desk").effective_mode(),
+            PermissionMode::RequestApproval
+        );
+        let stale_req_mode = CURRENT_REQUEST_PERMISSION_MODE
+            .scope(
+                ("sess-owner-desk".to_string(), Some(PermissionMode::FullAccess)),
+                async {
+                    broker.profile_for_session("sess-owner-desk").effective_mode()
+                },
+            )
+            .await;
+        assert_eq!(stale_req_mode, PermissionMode::RequestApproval);
     }
 }

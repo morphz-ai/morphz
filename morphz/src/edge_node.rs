@@ -271,6 +271,9 @@ impl EdgeLocalCapabilityLeaseStore {
                         CapabilityLeaseScope::Session => {
                             lease.effective_scope_id() == scope.session_id
                         }
+                        CapabilityLeaseScope::Principal => {
+                            lease.effective_scope_id() == scope.agent_id
+                        }
                     }
                     && lease.policy_digest == policy_digest
                     && requested.is_subset_of(&lease.requested)

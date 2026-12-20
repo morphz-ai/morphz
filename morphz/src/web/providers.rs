@@ -195,6 +195,7 @@ pub(super) async fn handle_secret_scope_options(
         context_id: query.context_id,
         thread_id: None,
         target_id: None,
+        scope: None,
         active_only: true,
         cursor: query.cursor,
         limit,

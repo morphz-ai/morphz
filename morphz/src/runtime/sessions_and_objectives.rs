@@ -18,6 +18,19 @@ impl MorphzRuntime {
         self.inner
             .orchestrator
             .register_session_context(&session.id, &session.context_id);
+        self.inner
+            .permissions
+            .set_session_agent(&session.id, &session.agent_id);
+        let bindings = self
+            .inner
+            .store
+            .list_session_principals(&session.id)
+            .await
+            .unwrap_or_default();
+        self.inner.permissions.set_session_sole_principal(
+            &session.id,
+            (bindings.len() == 1).then(|| bindings[0].principal_id.as_str()),
+        );
         Ok(session)
     }
 
@@ -102,6 +115,19 @@ impl MorphzRuntime {
         self.inner
             .orchestrator
             .register_session_context(&session.id, &session.context_id);
+        self.inner
+            .permissions
+            .set_session_agent(&session.id, &session.agent_id);
+        let bindings = self
+            .inner
+            .store
+            .list_session_principals(&session.id)
+            .await
+            .unwrap_or_default();
+        self.inner.permissions.set_session_sole_principal(
+            &session.id,
+            (bindings.len() == 1).then(|| bindings[0].principal_id.as_str()),
+        );
         Ok(session)
     }
 
@@ -158,6 +184,9 @@ impl MorphzRuntime {
             {
                 self.invalidate_cognitive_versions();
             }
+            self.inner
+                .permissions
+                .set_session_agent(&current.id, &current.agent_id);
             self.inner
                 .permissions
                 .set_session_permission_mode(&current.id, current.permission_mode);
@@ -1839,6 +1868,19 @@ impl MorphzRuntime {
     ) -> Result<(), String> {
         self.allow_approval_capability_scope(approval_id, CapabilityLeaseScope::Session, rationale)
             .await
+    }
+
+    pub async fn allow_approval_principal_capability(
+        &self,
+        approval_id: &str,
+        rationale: String,
+    ) -> Result<(), String> {
+        self.allow_approval_capability_scope(
+            approval_id,
+            CapabilityLeaseScope::Principal,
+            rationale,
+        )
+        .await
     }
 
     pub fn cancel_session(&self, session_id: &str) -> bool {

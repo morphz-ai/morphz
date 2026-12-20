@@ -6329,6 +6329,19 @@ export class ApplicationSession {
     ))
       throw new DomainError("conflict", "同步偏好已在另一端更新，请重试。");
     this.application.notifyComposerPreferences(this.access.principalId);
+    if (field === "approval" && this.canChooseRequestApproval()) {
+      try {
+        const runtime = this.runtime();
+        void runtime
+          .syncPrincipalPolicy(
+            this.access,
+            next.sync.approval ? (next.values.approval ?? null) : null,
+          )
+          .catch(() => {});
+      } catch {
+        // Runtime may not be configured in offline/isolated workspaces.
+      }
+    }
     return next;
   }
   async readSessionPermissions(raw: unknown) {

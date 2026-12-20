@@ -45,6 +45,7 @@ pub const CAPABILITY_LEASE_OBJECTIVE_REQUEST_KEY: &str = "_morphz_capability_lea
 pub const CAPABILITY_LEASE_THREAD_SCOPE_RISK_TAG: &str = "capability-lease-scope:thread";
 pub const CAPABILITY_LEASE_OBJECTIVE_SCOPE_RISK_TAG: &str = "capability-lease-scope:objective";
 pub const CAPABILITY_LEASE_SESSION_SCOPE_RISK_TAG: &str = "capability-lease-scope:session";
+pub const CAPABILITY_LEASE_PRINCIPAL_SCOPE_RISK_TAG: &str = "capability-lease-scope:principal";
 const CAPABILITY_LEASE_DURATION_RISK_TAG_PREFIX: &str = "capability-lease-duration-secs:";
 
 /// Explanatory Reviewer tags cannot turn an allow-once decision into a lease.
@@ -138,6 +139,11 @@ pub fn capability_lease_scope(
 ) -> CapabilityLeaseScope {
     if risk_tags
         .iter()
+        .any(|tag| tag == CAPABILITY_LEASE_PRINCIPAL_SCOPE_RISK_TAG)
+    {
+        CapabilityLeaseScope::Principal
+    } else if risk_tags
+        .iter()
         .any(|tag| tag == CAPABILITY_LEASE_SESSION_SCOPE_RISK_TAG)
     {
         CapabilityLeaseScope::Session
@@ -161,12 +167,13 @@ pub fn capability_lease_scope_risk_tag(scope: CapabilityLeaseScope) -> &'static 
         CapabilityLeaseScope::Thread => CAPABILITY_LEASE_THREAD_SCOPE_RISK_TAG,
         CapabilityLeaseScope::Objective => CAPABILITY_LEASE_OBJECTIVE_SCOPE_RISK_TAG,
         CapabilityLeaseScope::Session => CAPABILITY_LEASE_SESSION_SCOPE_RISK_TAG,
+        CapabilityLeaseScope::Principal => CAPABILITY_LEASE_PRINCIPAL_SCOPE_RISK_TAG,
     }
 }
 
 /// Bind an automatic review result to the scope Runtime actually offered.
 /// Reviewer-provided risk tags are explanatory text, not authority to widen a
-/// Thread request into an Objective or Session lease.
+/// Thread request into an Objective, Session, or Principal lease.
 pub fn bind_capability_lease_scope_risk_tags(
     mut risk_tags: Vec<String>,
     scope: CapabilityLeaseScope,
@@ -175,6 +182,7 @@ pub fn bind_capability_lease_scope_risk_tags(
         tag != CAPABILITY_LEASE_THREAD_SCOPE_RISK_TAG
             && tag != CAPABILITY_LEASE_OBJECTIVE_SCOPE_RISK_TAG
             && tag != CAPABILITY_LEASE_SESSION_SCOPE_RISK_TAG
+            && tag != CAPABILITY_LEASE_PRINCIPAL_SCOPE_RISK_TAG
     });
     risk_tags.push(capability_lease_scope_risk_tag(scope).to_string());
     risk_tags
@@ -337,6 +345,7 @@ pub enum ApprovalScope {
     Thread,
     Objective,
     Session,
+    Principal,
 }
 
 impl ApprovalScope {
@@ -346,6 +355,7 @@ impl ApprovalScope {
             Self::Thread => "thread",
             Self::Objective => "objective",
             Self::Session => "session",
+            Self::Principal => "principal",
         }
     }
 
@@ -355,6 +365,7 @@ impl ApprovalScope {
             Self::Thread => Some(CapabilityLeaseScope::Thread),
             Self::Objective => Some(CapabilityLeaseScope::Objective),
             Self::Session => Some(CapabilityLeaseScope::Session),
+            Self::Principal => Some(CapabilityLeaseScope::Principal),
         }
     }
 }

@@ -926,6 +926,14 @@ impl Server {
             )
             .route("/api/principal/self", post(handle_ensure_self_principal))
             .route(
+                "/api/principal/policy",
+                get(handle_get_principal_policy).patch(handle_update_principal_policy),
+            )
+            .route(
+                "/api/principal/capability-leases/revoke",
+                post(handle_revoke_principal_capability_leases),
+            )
+            .route(
                 "/api/admin/principals/:principal_id/sessions",
                 get(handle_list_operator_principal_sessions),
             )

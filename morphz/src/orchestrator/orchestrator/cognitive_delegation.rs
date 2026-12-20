@@ -56,6 +56,9 @@ impl Orchestrator {
                         .ok_or("no child")?;
                     services
                         .broker
+                        .set_session_agent(&child.id, &child.agent_id);
+                    services
+                        .broker
                         .set_session_permission_mode(&child.id, child.permission_mode);
                     services
                         .broker

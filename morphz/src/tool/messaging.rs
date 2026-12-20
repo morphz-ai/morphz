@@ -287,6 +287,29 @@ impl Tool for SessionSignalTool {
                     .into(),
             );
         }
+        let initiating_principal_id = CURRENT_PRINCIPAL_ID.try_with(Clone::clone).ok().flatten();
+        if let Some(sender_principal) = initiating_principal_id.as_deref() {
+            if !self
+                .sessions
+                .verify_session_principal(&source.id, sender_principal)
+                .await?
+            {
+                return Err(format!(
+                    "Principal '{sender_principal}' is not bound to source Session '{source_session_id}'"
+                )
+                .into());
+            }
+            if !self
+                .sessions
+                .verify_session_principal(&target.id, sender_principal)
+                .await?
+            {
+                return Err(format!(
+                    "Principal '{sender_principal}' may not signal target Session '{target_session_id}'"
+                )
+                .into());
+            }
+        }
 
         let digest = sha256_hex(
             format!(
@@ -318,7 +341,6 @@ impl Tool for SessionSignalTool {
             .and_then(serde_json::Value::as_str)
             .map(ToOwned::to_owned)
             .unwrap_or_else(|| event_id.clone());
-        let initiating_principal_id = CURRENT_PRINCIPAL_ID.try_with(Clone::clone).ok().flatten();
         let mut payload = serde_json::Map::from_iter([
             ("agent_id".to_string(), serde_json::json!(&target.agent_id)),
             (

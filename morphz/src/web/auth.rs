@@ -669,6 +669,186 @@ pub(super) async fn handle_ensure_self_principal(
     }
 }
 
+pub(super) async fn handle_get_principal_policy(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<PrincipalPolicyQuery>,
+) -> axum::response::Response {
+    if !is_authorized(&state, &headers) {
+        return unauthorized_response();
+    }
+    let principal = match request_principal(&state, &headers, None) {
+        Ok(principal) => principal,
+        Err(error) => return sdk_error_response(error),
+    };
+    let agent_id = query
+        .agent_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| state.runtime.default_agent_id().to_string());
+    let record = match state
+        .runtime
+        .get_principal_policy(&agent_id, &principal.principal_id)
+        .await
+    {
+        Ok(record) => record,
+        Err(error) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
+    };
+    let effective = state
+        .runtime
+        .profile_for_principal(&agent_id, &principal.principal_id);
+    Json(serde_json::json!({
+        "agent_id": agent_id,
+        "principal_id": principal.principal_id,
+        "permission_mode": record.as_ref().and_then(|r| r.permission_mode).map(|m| m.as_str()),
+        "sandbox_mode": record.as_ref().and_then(|r| r.sandbox_mode).map(|m| m.as_str()),
+        "effective_permission_mode": effective.effective_mode().as_str(),
+        "effective_sandbox_mode": effective.sandbox_mode.as_str(),
+        "effective_reviewer": effective.reviewer,
+        "revision": record.as_ref().map(|r| r.revision).unwrap_or(0),
+        "updated_at": record.as_ref().map(|r| r.updated_at.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true)),
+    }))
+    .into_response()
+}
+
+pub(super) async fn handle_update_principal_policy(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(request): Json<UpdatePrincipalPolicyRequest>,
+) -> axum::response::Response {
+    if !is_authorized(&state, &headers) {
+        return unauthorized_response();
+    }
+    let principal = match request_principal(&state, &headers, None) {
+        Ok(principal) => principal,
+        Err(error) => return sdk_error_response(error),
+    };
+    if !is_delegated_operator_authorized(&state, &headers) {
+        return error_response(
+            StatusCode::FORBIDDEN,
+            "Principal permission policy updates require Runtime operator authority",
+        );
+    }
+    let permission_mode = match request.permission_mode {
+        None => None,
+        Some(SessionPermissionModePatch::Inherit) => Some(None),
+        Some(SessionPermissionModePatch::RequestApproval) => {
+            Some(Some(crate::permission::PermissionMode::RequestApproval))
+        }
+        Some(SessionPermissionModePatch::AutoReview) => {
+            Some(Some(crate::permission::PermissionMode::AutoReview))
+        }
+        Some(SessionPermissionModePatch::FullAccess) => {
+            Some(Some(crate::permission::PermissionMode::FullAccess))
+        }
+        Some(SessionPermissionModePatch::Custom) => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "Principal permission policies do not accept custom mode without a complete custom policy",
+            );
+        }
+    };
+    let agent_id = request
+        .agent_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| state.runtime.default_agent_id().to_string());
+    if let Err(error) = state
+        .sdk
+        .ensure_authenticated_principal(principal.clone())
+        .await
+    {
+        return sdk_error_response(error);
+    }
+    let update = crate::memory::PrincipalPolicyUpdate {
+        permission_mode,
+        sandbox_mode: request.sandbox_mode.map(Some),
+        expected_revision: request.expected_revision,
+    };
+    match state
+        .runtime
+        .set_principal_policy(
+            &agent_id,
+            &principal.principal_id,
+            update,
+            request.revoke_principal_leases,
+        )
+        .await
+    {
+        Ok(crate::memory::PrincipalPolicyMutation::Updated(record)) => {
+            let effective = state
+                .runtime
+                .profile_for_principal(&record.agent_id, &record.principal_id);
+            Json(serde_json::json!({
+                "agent_id": record.agent_id,
+                "principal_id": record.principal_id,
+                "permission_mode": record.permission_mode.map(|m| m.as_str()),
+                "sandbox_mode": record.sandbox_mode.map(|m| m.as_str()),
+                "effective_permission_mode": effective.effective_mode().as_str(),
+                "effective_sandbox_mode": effective.sandbox_mode.as_str(),
+                "effective_reviewer": effective.reviewer,
+                "revision": record.revision,
+                "updated_at": record.updated_at.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true),
+            }))
+            .into_response()
+        }
+        Ok(crate::memory::PrincipalPolicyMutation::Conflict { current }) => (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({
+                "error": "Principal policy revision conflict",
+                "current_revision": current.as_ref().map(|r| r.revision).unwrap_or(0),
+            })),
+        )
+            .into_response(),
+        Err(error) => error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
+    }
+}
+
+pub(super) async fn handle_revoke_principal_capability_leases(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(request): Json<RevokePrincipalCapabilityLeasesRequest>,
+) -> axum::response::Response {
+    if !is_authorized(&state, &headers) {
+        return unauthorized_response();
+    }
+    let principal = match request_principal(&state, &headers, None) {
+        Ok(principal) => principal,
+        Err(error) => return sdk_error_response(error),
+    };
+    let agent_id = request
+        .agent_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| state.runtime.default_agent_id().to_string());
+    let reason = request
+        .reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("revoked_by_principal");
+    match state
+        .runtime
+        .revoke_principal_capability_leases(&agent_id, &principal.principal_id, reason, 500)
+        .await
+    {
+        Ok((revoked_count, has_more)) => Json(serde_json::json!({
+            "agent_id": agent_id,
+            "principal_id": principal.principal_id,
+            "revoked_count": revoked_count,
+            "has_more": has_more,
+        }))
+        .into_response(),
+        Err(error) => error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
+    }
+}
+
 // Axum handlers use `Response` directly as their rejection type throughout this boundary.
 #[allow(clippy::result_large_err)]
 pub(super) fn edge_claim_token(headers: &HeaderMap) -> Result<&str, Response> {

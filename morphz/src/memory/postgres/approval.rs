@@ -79,7 +79,7 @@ pub(super) async fn migrate(pool: &PgPool) -> Result<(), StoreError> {
             revision BIGINT NOT NULL DEFAULT 1 CHECK(revision >= 1),
             principal_id TEXT NOT NULL,
             agent_id TEXT NOT NULL,
-            scope TEXT NOT NULL DEFAULT 'thread' CHECK(scope IN ('thread', 'objective', 'session')),
+            scope TEXT NOT NULL DEFAULT 'thread' CHECK(scope IN ('thread', 'objective', 'session', 'principal')),
             session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
             thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
             scope_id TEXT NOT NULL,
@@ -116,7 +116,7 @@ pub(super) async fn migrate(pool: &PgPool) -> Result<(), StoreError> {
         r#"ALTER TABLE capability_leases
            DROP CONSTRAINT IF EXISTS capability_leases_scope_check"#,
         r#"ALTER TABLE capability_leases
-           ADD CONSTRAINT capability_leases_scope_check CHECK(scope IN ('thread', 'objective', 'session'))"#,
+           ADD CONSTRAINT capability_leases_scope_check CHECK(scope IN ('thread', 'objective', 'session', 'principal'))"#,
         r#"CREATE INDEX IF NOT EXISTS idx_capability_leases_causal_scope
             ON capability_leases(principal_id, scope, scope_id, target_id, status, expires_at)"#,
         r#"CREATE INDEX IF NOT EXISTS idx_capability_leases_session_scope

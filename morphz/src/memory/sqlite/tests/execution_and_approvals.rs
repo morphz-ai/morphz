@@ -4697,3 +4697,259 @@ async fn round8_park_running_job_for_edge_approval_preserves_consumed_single_use
         other => panic!("expected Existing preserving consumed grant, got: {other:?}"),
     }
 }
+
+#[tokio::test]
+async fn principal_policies_cas_query_plans_and_objective_scope_rebuild() {
+    use crate::memory::{PrincipalPolicyMutation, PrincipalPolicyUpdate};
+
+    let tmp = TempSqliteDb::new().unwrap();
+    let path = tmp.path().to_path_buf();
+    let store = SqliteStore::new(path.to_string_lossy().as_ref())
+        .await
+        .unwrap();
+
+    let job = seed_execution_job(
+        &store,
+        "principal-policy-rebuild",
+        false,
+        ExecutionRetrySafety::Idempotent,
+    )
+    .await;
+    let owner = "morphz:owner:0123456789abcdef";
+    let collab = "morphz:collab:11111111111111111111111111111111";
+    for pid in [owner, collab] {
+        store
+            .ensure_principal(NewPrincipal {
+                id: pid.to_string(),
+                provider_id: "test".to_string(),
+                assurance: "verified".to_string(),
+                display_name: None,
+            })
+            .await
+            .unwrap();
+    }
+
+    // 1. Custom mode is rejected
+    let custom_err = store
+        .upsert_principal_policy(
+            &job.agent_id,
+            owner,
+            PrincipalPolicyUpdate {
+                permission_mode: Some(Some(crate::permission::PermissionMode::Custom)),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(custom_err.contains("Custom"), "unexpected err: {custom_err}");
+
+    // 2. First insert -> revision 1
+    let inserted = match store
+        .upsert_principal_policy(
+            &job.agent_id,
+            owner,
+            PrincipalPolicyUpdate {
+                permission_mode: Some(Some(crate::permission::PermissionMode::FullAccess)),
+                expected_revision: Some(0),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+    {
+        PrincipalPolicyMutation::Updated(rec) => rec,
+        other => panic!("expected Updated, got {other:?}"),
+    };
+    assert_eq!(inserted.revision, 1);
+    assert_eq!(
+        inserted.permission_mode,
+        Some(crate::permission::PermissionMode::FullAccess)
+    );
+    assert_eq!(inserted.sandbox_mode, None);
+
+    // 3. Stale CAS revision -> Conflict
+    match store
+        .upsert_principal_policy(
+            &job.agent_id,
+            owner,
+            PrincipalPolicyUpdate {
+                permission_mode: Some(Some(crate::permission::PermissionMode::RequestApproval)),
+                expected_revision: Some(0),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+    {
+        PrincipalPolicyMutation::Conflict { current } => {
+            assert_eq!(current.unwrap().revision, 1);
+        }
+        other => panic!("expected Conflict, got {other:?}"),
+    }
+
+    // 4. Setting sandbox_mode clears permission_mode mutually
+    let sandbox_updated = match store
+        .upsert_principal_policy(
+            &job.agent_id,
+            owner,
+            PrincipalPolicyUpdate {
+                sandbox_mode: Some(Some(crate::permission::SandboxMode::WorkspaceWrite)),
+                expected_revision: Some(1),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+    {
+        PrincipalPolicyMutation::Updated(rec) => rec,
+        other => panic!("expected Updated, got {other:?}"),
+    };
+    assert_eq!(sandbox_updated.revision, 2);
+    assert_eq!(sandbox_updated.permission_mode, None);
+    assert_eq!(
+        sandbox_updated.sandbox_mode,
+        Some(crate::permission::SandboxMode::WorkspaceWrite)
+    );
+
+    // 5. Verify EXPLAIN QUERY PLAN uses indexes (no full table SCAN)
+    let pk_plan = sqlx::query("EXPLAIN QUERY PLAN SELECT * FROM principal_policies WHERE agent_id = ? AND principal_id = ?")
+        .bind(&job.agent_id)
+        .bind(owner)
+        .fetch_all(&store.pool)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| r.get::<String, _>("detail"))
+        .collect::<Vec<_>>()
+        .join(" | ");
+    assert!(pk_plan.contains("SEARCH"), "expected indexed PK search, got: {pk_plan}");
+
+    let principal_plan = sqlx::query("EXPLAIN QUERY PLAN SELECT * FROM principal_policies WHERE principal_id = ? ORDER BY agent_id ASC, principal_id ASC LIMIT 50")
+        .bind(owner)
+        .fetch_all(&store.pool)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| r.get::<String, _>("detail"))
+        .collect::<Vec<_>>()
+        .join(" | ");
+    assert!(
+        principal_plan.contains("idx_principal_policies_principal"),
+        "expected idx_principal_policies_principal, got: {principal_plan}"
+    );
+
+    let lease_plan = sqlx::query("EXPLAIN QUERY PLAN SELECT * FROM capability_leases WHERE principal_id = ? AND scope = 'principal' AND scope_id = ? AND target_id = ? AND status = 'active' AND expires_at > ?")
+        .bind(owner)
+        .bind(&job.agent_id)
+        .bind(&job.target_id)
+        .bind("2026-12-20T00:00:00Z")
+        .fetch_all(&store.pool)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| r.get::<String, _>("detail"))
+        .collect::<Vec<_>>()
+        .join(" | ");
+    assert!(
+        lease_plan.contains("idx_capability_leases_scope"),
+        "expected idx_capability_leases_scope, got: {lease_plan}"
+    );
+
+    // 6. Legacy capability_leases rebuild preserves existing objective scope_id verbatim
+    let expires = Utc::now() + chrono::Duration::hours(1);
+    store
+        .ensure_capability_lease(NewCapabilityLease {
+            id: "lease-obj-preserve".to_string(),
+            principal_id: owner.to_string(),
+            agent_id: job.agent_id.clone(),
+            scope: CapabilityLeaseScope::Objective,
+            session_id: job.session_id.clone(),
+            thread_id: job.thread_id.clone(),
+            scope_id: "obj-preserve-1".to_string(),
+            target_id: job.target_id.clone(),
+            capabilities: vec!["filesystem.read".to_string()],
+            requested: serde_json::json!({ "read_paths": ["/tmp/a"] }),
+            policy_digest: "sha256:test".to_string(),
+            issued_by_approval_id: None,
+            expires_at: expires,
+        })
+        .await
+        .unwrap();
+
+    // Downgrade CHECK constraint to pre-principal schema while keeping scope_id column
+    sqlx::raw_sql(
+        r#"
+        ALTER TABLE capability_leases RENAME TO capability_leases_new;
+        CREATE TABLE capability_leases (
+            id TEXT PRIMARY KEY,
+            revision INTEGER NOT NULL DEFAULT 1 CHECK(revision >= 1),
+            principal_id TEXT NOT NULL,
+            agent_id TEXT NOT NULL,
+            scope TEXT NOT NULL DEFAULT 'thread' CHECK(scope IN ('thread', 'objective', 'session')),
+            session_id TEXT NOT NULL,
+            thread_id TEXT NOT NULL,
+            scope_id TEXT NOT NULL,
+            target_id TEXT NOT NULL,
+            capabilities_json TEXT NOT NULL,
+            requested_json TEXT NOT NULL,
+            policy_digest TEXT NOT NULL,
+            status TEXT NOT NULL CHECK(status IN ('active', 'revoked')),
+            issued_by_approval_id TEXT,
+            issued_at TEXT NOT NULL,
+            expires_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            revoked_at TEXT,
+            revoke_reason TEXT,
+            FOREIGN KEY(session_id) REFERENCES sessions(id) ON DELETE CASCADE,
+            FOREIGN KEY(thread_id) REFERENCES threads(id) ON DELETE CASCADE,
+            FOREIGN KEY(target_id) REFERENCES execution_targets(id),
+            FOREIGN KEY(issued_by_approval_id) REFERENCES approval_requests(id)
+        );
+        INSERT INTO capability_leases SELECT * FROM capability_leases_new;
+        DROP TABLE capability_leases_new;
+        "#,
+    )
+    .execute(&store.pool)
+    .await
+    .unwrap();
+    drop(store);
+
+    let rebuilt = SqliteStore::new(path.to_string_lossy().as_ref())
+        .await
+        .unwrap();
+    let preserved = rebuilt
+        .get_capability_lease("lease-obj-preserve")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(preserved.scope, CapabilityLeaseScope::Objective);
+    assert_eq!(preserved.scope_id, "obj-preserve-1");
+
+    // Verify 'principal' scope now inserts cleanly
+    match rebuilt
+        .ensure_capability_lease(NewCapabilityLease {
+            id: "lease-principal-1".to_string(),
+            principal_id: owner.to_string(),
+            agent_id: job.agent_id.clone(),
+            scope: CapabilityLeaseScope::Principal,
+            session_id: job.session_id.clone(),
+            thread_id: job.thread_id.clone(),
+            scope_id: job.agent_id.clone(),
+            target_id: job.target_id.clone(),
+            capabilities: vec!["filesystem.read".to_string()],
+            requested: serde_json::json!({ "read_paths": ["/tmp/b"] }),
+            policy_digest: "sha256:test".to_string(),
+            issued_by_approval_id: None,
+            expires_at: expires,
+        })
+        .await
+        .unwrap()
+    {
+        CapabilityLeaseMutation::Created(rec) => {
+            assert_eq!(rec.scope, CapabilityLeaseScope::Principal);
+            assert_eq!(rec.scope_id, job.agent_id);
+        }
+        other => panic!("expected Created principal lease, got {other:?}"),
+    }
+}

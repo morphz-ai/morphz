@@ -2,7 +2,8 @@ use super::{now_text, parse_time, PostgresStore, StoreError};
 use crate::memory::{
     AgentBootstrapRecord, AgentRecord, CognitiveContextRecord, ContextSessionCount,
     ContextTokenBudgetMutation, ContextUpdate, NewAgent, NewCognitiveContext, NewPrincipal,
-    NewSession, PrincipalDirectoryEntry, PrincipalDirectoryPage, PrincipalRecord,
+    NewSession, PrincipalDirectoryEntry, PrincipalDirectoryPage, PrincipalPolicyMutation,
+    PrincipalPolicyRecord, PrincipalPolicyUpdate, PrincipalRecord,
     SessionAttentionState, SessionAttentionUpdate, SessionContextSharing, SessionDirectoryStore,
     SessionMountKind, SessionPrincipalBinding, SessionRecord, SessionStatus, SessionUpdate,
 };
@@ -1388,6 +1389,216 @@ impl SessionDirectoryStore for PostgresStore {
         }
         self.get_session(&update.session_id).await
     }
+
+    async fn get_principal_policy(
+        &self,
+        agent_id: &str,
+        principal_id: &str,
+    ) -> Result<Option<PrincipalPolicyRecord>, StoreError> {
+        let row = sqlx::query(
+            r#"SELECT agent_id, principal_id, permission_mode, sandbox_mode,
+                      revision, created_at, updated_at
+               FROM principal_policies
+               WHERE agent_id = $1 AND principal_id = $2"#,
+        )
+        .bind(agent_id)
+        .bind(principal_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.map(principal_policy_from_row).transpose()
+    }
+
+    async fn list_principal_policies(
+        &self,
+        agent_id: Option<&str>,
+        principal_id: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<PrincipalPolicyRecord>, StoreError> {
+        let bounded = i64::try_from(limit.clamp(1, 10_000)).unwrap_or(10_000);
+        let mut qb = sqlx::QueryBuilder::<sqlx::Postgres>::new(
+            "SELECT agent_id, principal_id, permission_mode, sandbox_mode, revision, created_at, updated_at FROM principal_policies WHERE 1 = 1",
+        );
+        if let Some(agent_id) = agent_id {
+            qb.push(" AND agent_id = ").push_bind(agent_id);
+        }
+        if let Some(principal_id) = principal_id {
+            qb.push(" AND principal_id = ").push_bind(principal_id);
+        }
+        qb.push(" ORDER BY agent_id ASC, principal_id ASC LIMIT ")
+            .push_bind(bounded);
+        let rows = qb.build().fetch_all(&self.pool).await?;
+        rows.into_iter().map(principal_policy_from_row).collect()
+    }
+
+    async fn upsert_principal_policy(
+        &self,
+        agent_id: &str,
+        principal_id: &str,
+        update: PrincipalPolicyUpdate,
+    ) -> Result<PrincipalPolicyMutation, StoreError> {
+        if matches!(
+            update.permission_mode,
+            Some(Some(crate::permission::PermissionMode::Custom))
+        ) {
+            return Err("Custom permission mode cannot be persisted as a Principal policy".into());
+        }
+        let mut tx = self.pool.begin().await?;
+        let current = sqlx::query(
+            r#"SELECT agent_id, principal_id, permission_mode, sandbox_mode,
+                      revision, created_at, updated_at
+               FROM principal_policies
+               WHERE agent_id = $1 AND principal_id = $2
+               FOR UPDATE"#,
+        )
+        .bind(agent_id)
+        .bind(principal_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .map(principal_policy_from_row)
+        .transpose()?;
+
+        let current_revision = current.as_ref().map(|r| r.revision).unwrap_or(0);
+        if let Some(expected) = update.expected_revision {
+            if expected != current_revision {
+                tx.rollback().await?;
+                return Ok(PrincipalPolicyMutation::Conflict { current });
+            }
+        }
+
+        let mut next_permission = current.as_ref().and_then(|r| r.permission_mode);
+        let mut next_sandbox = current.as_ref().and_then(|r| r.sandbox_mode);
+        if let Some(pm) = update.permission_mode {
+            next_permission = pm;
+            if pm.is_some() {
+                next_sandbox = None;
+            }
+        }
+        if let Some(sm) = update.sandbox_mode {
+            next_sandbox = sm;
+            if sm.is_some() {
+                next_permission = None;
+            }
+        }
+
+        let now = now_text();
+        let next_permission_str = next_permission.map(|m| m.as_str());
+        let next_sandbox_str = next_sandbox.map(|m| m.as_str());
+        let record = if let Some(existing) = current {
+            let next_revision = existing.revision + 1;
+            let affected = sqlx::query(
+                r#"UPDATE principal_policies
+                   SET permission_mode = $1, sandbox_mode = $2, revision = $3, updated_at = $4
+                   WHERE agent_id = $5 AND principal_id = $6 AND revision = $7"#,
+            )
+            .bind(next_permission_str)
+            .bind(next_sandbox_str)
+            .bind(i64::try_from(next_revision).unwrap_or(i64::MAX))
+            .bind(&now)
+            .bind(agent_id)
+            .bind(principal_id)
+            .bind(i64::try_from(existing.revision).unwrap_or(i64::MAX))
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+            if affected == 0 {
+                let latest = sqlx::query(
+                    r#"SELECT agent_id, principal_id, permission_mode, sandbox_mode,
+                              revision, created_at, updated_at
+                       FROM principal_policies
+                       WHERE agent_id = $1 AND principal_id = $2"#,
+                )
+                .bind(agent_id)
+                .bind(principal_id)
+                .fetch_optional(&mut *tx)
+                .await?
+                .map(principal_policy_from_row)
+                .transpose()?;
+                tx.rollback().await?;
+                return Ok(PrincipalPolicyMutation::Conflict { current: latest });
+            }
+            let updated_at = chrono::DateTime::parse_from_rfc3339(&now)?.with_timezone(&Utc);
+            PrincipalPolicyRecord {
+                agent_id: existing.agent_id,
+                principal_id: existing.principal_id,
+                permission_mode: next_permission,
+                sandbox_mode: next_sandbox,
+                revision: next_revision,
+                created_at: existing.created_at,
+                updated_at,
+            }
+        } else {
+            let inserted = sqlx::query(
+                r#"INSERT INTO principal_policies
+                   (agent_id, principal_id, permission_mode, sandbox_mode, revision, created_at, updated_at)
+                   VALUES ($1, $2, $3, $4, 1, $5, $5)
+                   ON CONFLICT (agent_id, principal_id) DO NOTHING"#,
+            )
+            .bind(agent_id)
+            .bind(principal_id)
+            .bind(next_permission_str)
+            .bind(next_sandbox_str)
+            .bind(&now)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+            if inserted == 0 {
+                let latest = sqlx::query(
+                    r#"SELECT agent_id, principal_id, permission_mode, sandbox_mode,
+                              revision, created_at, updated_at
+                       FROM principal_policies
+                       WHERE agent_id = $1 AND principal_id = $2"#,
+                )
+                .bind(agent_id)
+                .bind(principal_id)
+                .fetch_optional(&mut *tx)
+                .await?
+                .map(principal_policy_from_row)
+                .transpose()?;
+                tx.rollback().await?;
+                return Ok(PrincipalPolicyMutation::Conflict { current: latest });
+            }
+            let ts = chrono::DateTime::parse_from_rfc3339(&now)?.with_timezone(&Utc);
+            PrincipalPolicyRecord {
+                agent_id: agent_id.to_string(),
+                principal_id: principal_id.to_string(),
+                permission_mode: next_permission,
+                sandbox_mode: next_sandbox,
+                revision: 1,
+                created_at: ts,
+                updated_at: ts,
+            }
+        };
+        tx.commit().await?;
+        Ok(PrincipalPolicyMutation::Updated(record))
+    }
+}
+
+fn principal_policy_from_row(
+    row: sqlx::postgres::PgRow,
+) -> Result<PrincipalPolicyRecord, StoreError> {
+    let permission_mode = row
+        .get::<Option<String>, _>("permission_mode")
+        .map(|value| crate::permission::PermissionMode::parse(&value))
+        .transpose()?;
+    let sandbox_mode = row
+        .get::<Option<String>, _>("sandbox_mode")
+        .map(|value| crate::permission::SandboxMode::parse(&value))
+        .transpose()?;
+    let revision = u64::try_from(row.get::<i64, _>("revision"))
+        .map_err(|_| "Principal policy revision is negative")?;
+    let created_at =
+        chrono::DateTime::parse_from_rfc3339(&row.get::<String, _>("created_at"))?.with_timezone(&Utc);
+    let updated_at =
+        chrono::DateTime::parse_from_rfc3339(&row.get::<String, _>("updated_at"))?.with_timezone(&Utc);
+    Ok(PrincipalPolicyRecord {
+        agent_id: row.get("agent_id"),
+        principal_id: row.get("principal_id"),
+        permission_mode,
+        sandbox_mode,
+        revision,
+        created_at,
+        updated_at,
+    })
 }
 
 #[cfg(test)]

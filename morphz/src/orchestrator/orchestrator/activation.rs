@@ -731,7 +731,9 @@ impl Orchestrator {
             .context_engine
             .session_store()
             .ok_or("Thread Activation requires a persistent SessionStore")?;
-        let asserted_principal_id = (crate::event::is_input_event(event))
+        let enforces_principal_binding = crate::event::is_input_event(event)
+            || event.event_type == crate::event::TYPE_SESSION_SIGNAL;
+        let asserted_principal_id = enforces_principal_binding
             .then(|| {
                 event
                     .payload
@@ -760,11 +762,11 @@ impl Orchestrator {
         // adapters can publish Events directly.  Legacy/system-generated user
         // Events without a Principal remain readable as unattributed facts;
         // an explicit, conflicting Principal is never evaluated.
-        if crate::event::is_input_event(event) {
+        if enforces_principal_binding {
             if let Some(principal_id) = asserted_principal_id {
                 if !principal_verified {
                     return Err(format!(
-                        "User Message Event '{}' claims Principal '{}', which is not bound to Session '{}'; Activation creation was rejected",
+                        "Event '{}' claims Principal '{}', which is not bound to Session '{}'; Activation creation was rejected",
                         event.id, principal_id, session_id
                     )
                     .into());

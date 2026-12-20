@@ -821,6 +821,7 @@ export class ExecutionControls {
         "allow-thread": "thread",
         "allow-objective": "objective",
         "allow-session": "session",
+        "allow-principal": "principal",
         "allow-once": null,
         deny: null,
       } as const
@@ -870,6 +871,7 @@ export class ExecutionControls {
               "allow-thread": "allow_thread",
               "allow-objective": "allow_objective",
               "allow-session": "allow_session",
+              "allow-principal": "allow_principal",
             }[action.type],
             ...(action.type === "allow-thread" && action.appInteraction
               ? { app_interaction: true }

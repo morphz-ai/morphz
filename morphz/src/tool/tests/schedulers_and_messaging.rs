@@ -1150,6 +1150,137 @@ async fn session_signal_commits_one_target_dialogue_turn_and_is_idempotent() {
 }
 
 #[tokio::test]
+async fn session_signal_enforces_same_principal_rejects_missing_and_backfills_sequence() {
+    use crate::memory::DeliveryIngressStore;
+    let database = TempSqliteDb::new().unwrap();
+    let store = Arc::new(
+        SqliteStore::new(database.path().to_string_lossy().as_ref())
+            .await
+            .unwrap(),
+    );
+    store
+        .ensure_agent(NewAgent {
+            id: "agent-sig-p".to_string(),
+            title: "Signal P Agent".to_string(),
+            root_context_id: "ctx-sig-p".to_string(),
+        })
+        .await
+        .unwrap();
+    store
+        .ensure_context(NewCognitiveContext {
+            id: "ctx-sig-p".to_string(),
+            agent_id: "agent-sig-p".to_string(),
+            title: "ctx-sig-p".to_string(),
+        })
+        .await
+        .unwrap();
+    let owner = "morphz:owner:0123456789abcdef";
+    let shared = "morphz:shared:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    let collab = "morphz:collab:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    for pid in [owner, shared, collab] {
+        store
+            .ensure_principal(NewPrincipal {
+                id: pid.to_string(),
+                provider_id: "test".to_string(),
+                assurance: "verified".to_string(),
+                display_name: None,
+            })
+            .await
+            .unwrap();
+    }
+    for (sid, pid) in [
+        ("sess-sig-owner-a", owner),
+        ("sess-sig-owner-b", owner),
+        ("sess-sig-shared", shared),
+        ("sess-sig-collab", collab),
+    ] {
+        store
+            .create_session_for_principal(
+                NewSession {
+                    id: sid.to_string(),
+                    agent_id: "agent-sig-p".to_string(),
+                    context_id: "ctx-sig-p".to_string(),
+                    parent_session_id: None,
+                    title: sid.to_string(),
+                    mount_kind: SessionMountKind::ExistingContext,
+                },
+                pid,
+            )
+            .await
+            .unwrap();
+    }
+
+    // 1. Same principal signal succeeds and backfills sequence
+    let make_signal = |id: &str, source: &str, target: &str, principal: Option<&str>| {
+        let mut payload = serde_json::Map::from_iter([
+            ("agent_id".to_string(), serde_json::json!("agent-sig-p")),
+            ("context_id".to_string(), serde_json::json!("ctx-sig-p")),
+            ("session_id".to_string(), serde_json::json!(target)),
+            ("source_context_id".to_string(), serde_json::json!("ctx-sig-p")),
+            ("source_session_id".to_string(), serde_json::json!(source)),
+            ("source_attempt_id".to_string(), serde_json::json!("att-1")),
+            ("source_activation_id".to_string(), serde_json::json!("act-1")),
+            ("source_root_turn_id".to_string(), serde_json::json!("root-1")),
+            ("source_trigger_event_id".to_string(), serde_json::json!("trig-1")),
+            ("correlation_id".to_string(), serde_json::json!(id)),
+            ("dedupe_id".to_string(), serde_json::json!(id)),
+            ("text".to_string(), serde_json::json!("sync ping")),
+            ("cross_context".to_string(), serde_json::json!(false)),
+        ]);
+        if let Some(p) = principal {
+            payload.insert("principal_id".to_string(), serde_json::json!(p));
+        }
+        Event::new(
+            id.to_string(),
+            "Agent-SessionSignal".to_string(),
+            TYPE_SESSION_SIGNAL.to_string(),
+            "chat/session_signal".to_string(),
+            payload,
+        )
+    };
+    match store
+        .claim_session_signal(&make_signal("sig-ok-1", "sess-sig-owner-a", "sess-sig-owner-b", Some(owner)))
+        .await
+        .unwrap()
+    {
+        SessionSignalClaim::Accepted { event } => {
+            assert!(event.sequence.is_some(), "accepted session_signal must backfill sequence");
+            assert_eq!(event.payload["principal_id"], owner);
+        }
+        other => panic!("expected Accepted, got {other:?}"),
+    }
+
+    // 2. Cross-principal signals are rejected
+    for (id, source, target, p) in [
+        ("sig-deny-1", "sess-sig-owner-a", "sess-sig-shared", owner),
+        ("sig-deny-2", "sess-sig-collab", "sess-sig-owner-b", collab),
+    ] {
+        match store
+            .claim_session_signal(&make_signal(id, source, target, Some(p)))
+            .await
+            .unwrap()
+        {
+            SessionSignalClaim::ForbiddenPrincipal { .. } => {}
+            other => panic!("expected ForbiddenPrincipal for {id}, got {other:?}"),
+        }
+        assert!(store.get_thread_by_root(id).await.unwrap().is_none());
+    }
+
+    // 3. Missing principal_id targeting a principal-bound session is rejected
+    match store
+        .claim_session_signal(&make_signal("sig-deny-missing", "sess-sig-owner-a", "sess-sig-owner-b", None))
+        .await
+        .unwrap()
+    {
+        SessionSignalClaim::ForbiddenPrincipal { principal_id } => {
+            assert_eq!(principal_id, "<missing>");
+        }
+        other => panic!("expected ForbiddenPrincipal for missing principal, got {other:?}"),
+    }
+    assert!(store.get_thread_by_root("sig-deny-missing").await.unwrap().is_none());
+}
+
+#[tokio::test]
 async fn schedule_tx_persists_and_dispatches_a_timed_spawn_once() {
     let database = TempSqliteDb::new().unwrap();
     let store = Arc::new(

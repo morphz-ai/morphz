@@ -864,6 +864,21 @@ impl SqliteStore {
         CREATE INDEX IF NOT EXISTS idx_session_principal_bindings_principal
             ON session_principal_bindings(principal_id, unbound_at, session_id);
 
+        CREATE TABLE IF NOT EXISTS principal_policies (
+            agent_id TEXT NOT NULL,
+            principal_id TEXT NOT NULL,
+            permission_mode TEXT CHECK(permission_mode IN ('request_approval', 'auto_review', 'full_access')),
+            sandbox_mode TEXT CHECK(sandbox_mode IN ('workspace-write', 'danger-full-access')),
+            revision INTEGER NOT NULL DEFAULT 1 CHECK(revision >= 1),
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (agent_id, principal_id),
+            FOREIGN KEY (agent_id) REFERENCES agents(id) ON DELETE CASCADE,
+            FOREIGN KEY (principal_id) REFERENCES principals(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_principal_policies_principal
+            ON principal_policies(principal_id, agent_id);
+
         CREATE TABLE IF NOT EXISTS principal_context_encounters (
             context_id TEXT NOT NULL,
             principal_id TEXT NOT NULL,
@@ -1464,7 +1479,7 @@ impl SqliteStore {
             revision INTEGER NOT NULL DEFAULT 1 CHECK(revision >= 1),
             principal_id TEXT NOT NULL,
             agent_id TEXT NOT NULL,
-            scope TEXT NOT NULL DEFAULT 'thread' CHECK(scope IN ('thread', 'objective', 'session')),
+            scope TEXT NOT NULL DEFAULT 'thread' CHECK(scope IN ('thread', 'objective', 'session', 'principal')),
             session_id TEXT NOT NULL,
             thread_id TEXT NOT NULL,
             scope_id TEXT NOT NULL,
@@ -1733,7 +1748,13 @@ impl SqliteStore {
         .await?;
         if !capability_lease_columns.contains("scope_id")
             || !capability_lease_table_sql.contains("'objective'")
+            || !capability_lease_table_sql.contains("'principal'")
         {
+            let scope_id_expr = if capability_lease_columns.contains("scope_id") {
+                "scope_id"
+            } else {
+                "CASE WHEN scope = 'session' THEN session_id ELSE thread_id END"
+            };
             let mut tx = pool.begin().await?;
             sqlx::query("ALTER TABLE capability_leases RENAME TO capability_leases_legacy_scope")
                 .execute(&mut *tx)
@@ -1744,7 +1765,7 @@ impl SqliteStore {
                     revision INTEGER NOT NULL DEFAULT 1 CHECK(revision >= 1),
                     principal_id TEXT NOT NULL,
                     agent_id TEXT NOT NULL,
-                    scope TEXT NOT NULL DEFAULT 'thread' CHECK(scope IN ('thread', 'objective', 'session')),
+                    scope TEXT NOT NULL DEFAULT 'thread' CHECK(scope IN ('thread', 'objective', 'session', 'principal')),
                     session_id TEXT NOT NULL,
                     thread_id TEXT NOT NULL,
                     scope_id TEXT NOT NULL,
@@ -1767,17 +1788,17 @@ impl SqliteStore {
             )
             .execute(&mut *tx)
             .await?;
-            sqlx::query(
+            sqlx::query(&format!(
                 r#"INSERT INTO capability_leases
                    (id, revision, principal_id, agent_id, scope, session_id, thread_id, scope_id,
                     target_id, capabilities_json, requested_json, policy_digest, status,
                     issued_by_approval_id, issued_at, expires_at, updated_at, revoked_at, revoke_reason)
                    SELECT id, revision, principal_id, agent_id, scope, session_id, thread_id,
-                          CASE WHEN scope = 'session' THEN session_id ELSE thread_id END,
+                          {scope_id_expr},
                           target_id, capabilities_json, requested_json, policy_digest, status,
                           issued_by_approval_id, issued_at, expires_at, updated_at, revoked_at, revoke_reason
-                   FROM capability_leases_legacy_scope"#,
-            )
+                   FROM capability_leases_legacy_scope"#
+            ))
             .execute(&mut *tx)
             .await?;
             sqlx::query("DROP TABLE capability_leases_legacy_scope")

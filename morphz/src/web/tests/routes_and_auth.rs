@@ -4590,3 +4590,135 @@ async fn update_inference_does_not_persist_managed_config_when_runtime_rejects_c
         "failed inference update must not write managed.toml"
     );
 }
+
+#[tokio::test]
+async fn principal_policy_and_lease_revoke_endpoints_enforce_delegated_operator_and_isolation() {
+    async fn read_json(res: axum::response::Response) -> serde_json::Value {
+        let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+    let (_database, default_state, runtime) = test_state().await;
+    let state = Arc::new(AppState {
+        runtime: runtime.clone(),
+        sdk: MorphzSdk::new(runtime.clone()),
+        broadcast_tx: default_state.broadcast_tx.clone(),
+        auth_token: Some("dashboard-secret".to_string()),
+        gateway_token: Some("gateway-secret".to_string()),
+        default_agent_id: "agent-test".to_string(),
+        default_context_id: "context-test".to_string(),
+        identity: ServerIdentityConfig {
+            mode: ServerIdentityMode::TrustedGateway,
+            provider_id: "morphz-host".to_string(),
+            service_token_env: "MORPHZ_API_TOKEN".to_string(),
+        },
+        core_config_path: default_state.core_config_path.clone(),
+        managed_config_path: default_state.managed_config_path.clone(),
+        auth_tickets: Arc::new(AuthTicketStore::default()),
+        shutting_down: Arc::new(AtomicBool::new(false)),
+    });
+
+    // 1. Gateway caller WITHOUT X-Morphz-Operator-Token cannot PATCH /api/principal/policy
+    let denied = handle_update_principal_policy(
+        State(Arc::clone(&state)),
+        gateway_headers(Some("owner-p")),
+        Json(UpdatePrincipalPolicyRequest {
+            agent_id: None,
+            permission_mode: Some(SessionPermissionModePatch::FullAccess),
+            sandbox_mode: None,
+            expected_revision: Some(0),
+            revoke_principal_leases: false,
+        }),
+    )
+    .await;
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+
+    // 2. Owner WITH delegated operator token updates policy -> 200 rev 1
+    let mut op_headers = gateway_headers(Some("owner-p"));
+    op_headers.insert("x-morphz-operator-token", "dashboard-secret".parse().unwrap());
+    let custom_rejected = handle_update_principal_policy(
+        State(Arc::clone(&state)),
+        op_headers.clone(),
+        Json(UpdatePrincipalPolicyRequest {
+            agent_id: None,
+            permission_mode: Some(SessionPermissionModePatch::Custom),
+            sandbox_mode: None,
+            expected_revision: Some(0),
+            revoke_principal_leases: false,
+        }),
+    )
+    .await;
+    assert_eq!(custom_rejected.status(), StatusCode::BAD_REQUEST);
+
+    let updated = handle_update_principal_policy(
+        State(Arc::clone(&state)),
+        op_headers.clone(),
+        Json(UpdatePrincipalPolicyRequest {
+            agent_id: None,
+            permission_mode: Some(SessionPermissionModePatch::FullAccess),
+            sandbox_mode: None,
+            expected_revision: Some(0),
+            revoke_principal_leases: false,
+        }),
+    )
+    .await;
+    assert_eq!(updated.status(), StatusCode::OK);
+    let updated_json = read_json(updated).await;
+    assert_eq!(updated_json["revision"], 1);
+    assert_eq!(updated_json["permission_mode"], "full_access");
+    assert_eq!(updated_json["effective_permission_mode"], "full_access");
+
+    // 3. Stale CAS revision -> 409 Conflict
+    let conflict = handle_update_principal_policy(
+        State(Arc::clone(&state)),
+        op_headers,
+        Json(UpdatePrincipalPolicyRequest {
+            agent_id: None,
+            permission_mode: Some(SessionPermissionModePatch::RequestApproval),
+            sandbox_mode: None,
+            expected_revision: Some(0),
+            revoke_principal_leases: false,
+        }),
+    )
+    .await;
+    assert_eq!(conflict.status(), StatusCode::CONFLICT);
+
+    // 4. GET reflects owner's FullAccess while another principal remains RequestApproval
+    let owner_get = handle_get_principal_policy(
+        State(Arc::clone(&state)),
+        gateway_headers(Some("owner-p")),
+        Query(PrincipalPolicyQuery::default()),
+    )
+    .await;
+    assert_eq!(owner_get.status(), StatusCode::OK);
+    let owner_json = read_json(owner_get).await;
+    assert_eq!(owner_json["effective_permission_mode"], "full_access");
+
+    let other_get = handle_get_principal_policy(
+        State(Arc::clone(&state)),
+        gateway_headers(Some("collab-p")),
+        Query(PrincipalPolicyQuery::default()),
+    )
+    .await;
+    assert_eq!(other_get.status(), StatusCode::OK);
+    let other_json = read_json(other_get).await;
+    assert_eq!(other_json["effective_permission_mode"], "auto_review");
+    assert_ne!(other_json["effective_permission_mode"], "full_access");
+    assert_eq!(other_json["revision"], 0);
+
+    // 5. Revoke principal leases endpoint returns cleanly and isolates caller
+    let revoke = handle_revoke_principal_capability_leases(
+        State(Arc::clone(&state)),
+        gateway_headers(Some("owner-p")),
+        Json(RevokePrincipalCapabilityLeasesRequest {
+            agent_id: None,
+            reason: Some("test_revoke".to_string()),
+        }),
+    )
+    .await;
+    assert_eq!(revoke.status(), StatusCode::OK);
+    let revoke_json = read_json(revoke).await;
+    assert_eq!(revoke_json["principal_id"], "owner-p");
+    assert_eq!(revoke_json["revoked_count"], 0);
+}

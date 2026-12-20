@@ -80,7 +80,7 @@ macro_rules! related_pages {
         }
         assert_eq!(seen,(0..85).collect::<Vec<_>>());
         assert!(store.read_group_member_page("paged-group",Some("malformed".into()),7).await.is_err());
-        let mut request=RuntimeInventoryQuery{kind:RuntimeInventoryKind::Targets,principal_id:"dir-human-a".into(),context_id:None,thread_id:None,target_id:None,active_only:false,cursor:None,limit:7};
+        let mut request=RuntimeInventoryQuery{kind:RuntimeInventoryKind::Targets,principal_id:"dir-human-a".into(),context_id:None,thread_id:None,target_id:None,scope:None,active_only:false,cursor:None,limit:7};
         let mut seen=std::collections::HashSet::new();
         loop {
             let page=store.read_operator_inventory_page(request.clone()).await.unwrap();

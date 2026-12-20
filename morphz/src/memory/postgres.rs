@@ -844,6 +844,46 @@ impl PostgresStore {
                     store.migrate_terminal_delivery_observations(),
                 )
                 .await?;
+            store
+                .run_versioned_migration(
+                    "20261220_01_principal_policies_and_leases",
+                    async {
+                        sqlx::query(
+                            r#"CREATE TABLE IF NOT EXISTS principal_policies (
+                                agent_id TEXT NOT NULL,
+                                principal_id TEXT NOT NULL,
+                                permission_mode TEXT CHECK(permission_mode IN ('request_approval', 'auto_review', 'full_access')),
+                                sandbox_mode TEXT CHECK(sandbox_mode IN ('workspace-write', 'danger-full-access')),
+                                revision BIGINT NOT NULL DEFAULT 1 CHECK(revision >= 1),
+                                created_at TEXT NOT NULL,
+                                updated_at TEXT NOT NULL,
+                                PRIMARY KEY (agent_id, principal_id),
+                                FOREIGN KEY (agent_id) REFERENCES agents(id) ON DELETE CASCADE,
+                                FOREIGN KEY (principal_id) REFERENCES principals(id) ON DELETE CASCADE
+                            )"#,
+                        )
+                        .execute(&store.pool)
+                        .await?;
+                        sqlx::query(
+                            r#"CREATE INDEX IF NOT EXISTS idx_pg_principal_policies_principal
+                               ON principal_policies(principal_id, agent_id)"#,
+                        )
+                        .execute(&store.pool)
+                        .await?;
+                        sqlx::query(
+                            "ALTER TABLE capability_leases DROP CONSTRAINT IF EXISTS capability_leases_scope_check",
+                        )
+                        .execute(&store.pool)
+                        .await?;
+                        sqlx::query(
+                            "ALTER TABLE capability_leases ADD CONSTRAINT capability_leases_scope_check CHECK (scope IN ('thread', 'objective', 'session', 'principal'))",
+                        )
+                        .execute(&store.pool)
+                        .await?;
+                        Ok::<(), StoreError>(())
+                    },
+                )
+                .await?;
             Ok::<Self, StoreError>(store)
         }
         .await;

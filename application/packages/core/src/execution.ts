@@ -126,7 +126,7 @@ export const approvalSchema = z.object({
         agent_id: z.string(),
         session_id: z.string(),
         thread_id: z.string(),
-        scope: z.enum(["thread", "objective", "session"]),
+        scope: z.enum(["thread", "objective", "session", "principal"]),
         scope_id: z.string(),
         objective_id: z.string().optional(),
         target_id: z.string(),
@@ -249,6 +249,7 @@ export const executionControlSchema = z
             "deny",
             "allow-objective",
             "allow-session",
+            "allow-principal",
           ]),
           approvalId: id,
           fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
@@ -385,7 +386,7 @@ export function computerApproval(
 export function reusableApprovalScopes(
   approval: z.infer<typeof approvalSchema>,
   jobs: z.infer<typeof jobSchema>[] = [],
-): ("thread" | "objective" | "session")[] {
+): ("thread" | "objective" | "session" | "principal")[] {
   const request = approval.request,
     offer = request.lease_offer;
   if (
@@ -425,7 +426,9 @@ export function reusableApprovalScopes(
         !!value._morphz_capability_lease_objective_id
       );
     });
-  return objective ? ["objective", "session"] : ["session"];
+  return objective
+    ? ["objective", "session", "principal"]
+    : ["session", "principal"];
 }
 export const jobStatusLabel: Record<
   z.infer<typeof jobSchema>["status"],

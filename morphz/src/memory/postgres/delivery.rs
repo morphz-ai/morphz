@@ -2482,26 +2482,46 @@ impl DeliveryIngressStore for PostgresStore {
             });
         }
 
-        if let Some(principal_id) = event
+        match event
             .payload
             .get("principal_id")
             .and_then(JsonValue::as_str)
+            .filter(|id| !id.is_empty())
         {
-            let principal_is_bound = sqlx::query_scalar::<_, String>(
-                r#"SELECT principal_id FROM session_principal_bindings
-                   WHERE session_id = $1 AND principal_id = $2 AND unbound_at IS NULL
-                   FOR SHARE"#,
-            )
-            .bind(target_session_id)
-            .bind(principal_id)
-            .fetch_optional(&mut *tx)
-            .await?
-            .is_some();
-            if !principal_is_bound {
-                tx.rollback().await?;
-                return Ok(SessionSignalClaim::ForbiddenPrincipal {
-                    principal_id: principal_id.to_string(),
-                });
+            Some(principal_id) => {
+                let principal_is_bound = sqlx::query_scalar::<_, String>(
+                    r#"SELECT principal_id FROM session_principal_bindings
+                       WHERE session_id = $1 AND principal_id = $2 AND unbound_at IS NULL
+                       FOR SHARE"#,
+                )
+                .bind(target_session_id)
+                .bind(principal_id)
+                .fetch_optional(&mut *tx)
+                .await?
+                .is_some();
+                if !principal_is_bound {
+                    tx.rollback().await?;
+                    return Ok(SessionSignalClaim::ForbiddenPrincipal {
+                        principal_id: principal_id.to_string(),
+                    });
+                }
+            }
+            None => {
+                let target_has_principal = sqlx::query_scalar::<_, bool>(
+                    r#"SELECT EXISTS(
+                         SELECT 1 FROM session_principal_bindings
+                         WHERE session_id = $1 AND unbound_at IS NULL
+                       )"#,
+                )
+                .bind(target_session_id)
+                .fetch_one(&mut *tx)
+                .await?;
+                if target_has_principal {
+                    tx.rollback().await?;
+                    return Ok(SessionSignalClaim::ForbiddenPrincipal {
+                        principal_id: "<missing>".to_string(),
+                    });
+                }
             }
         }
 
@@ -2530,8 +2550,10 @@ impl DeliveryIngressStore for PostgresStore {
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;
+        let mut accepted_event = event.clone();
+        accepted_event.sequence = u64::try_from(appended.sequence).ok();
         Ok(SessionSignalClaim::Accepted {
-            event: event.clone(),
+            event: accepted_event,
         })
     }
 

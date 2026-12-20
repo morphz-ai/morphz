@@ -1201,4 +1201,21 @@ pub trait SessionDirectoryStore: Send + Sync {
         &self,
         update: SessionAttentionUpdate,
     ) -> Result<Option<SessionRecord>, Box<dyn std::error::Error + Send + Sync>>;
+    async fn get_principal_policy(
+        &self,
+        agent_id: &str,
+        principal_id: &str,
+    ) -> Result<Option<PrincipalPolicyRecord>, Box<dyn std::error::Error + Send + Sync>>;
+    async fn list_principal_policies(
+        &self,
+        agent_id: Option<&str>,
+        principal_id: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<PrincipalPolicyRecord>, Box<dyn std::error::Error + Send + Sync>>;
+    async fn upsert_principal_policy(
+        &self,
+        agent_id: &str,
+        principal_id: &str,
+        update: PrincipalPolicyUpdate,
+    ) -> Result<PrincipalPolicyMutation, Box<dyn std::error::Error + Send + Sync>>;
 }
