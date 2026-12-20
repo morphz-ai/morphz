@@ -4,6 +4,8 @@ import { open } from "node:fs/promises";
 import { basename, join, sep } from "node:path";
 import { maxMessageAttachmentBytes } from "../../core/src/message-attachment-policy.js";
 import { sessionPermissionPresetSchema } from "../../core/src/session-permissions.js";
+import type { DirectoryGrant } from "../../core/src/local-files.js";
+import type { z } from "zod";
 import { ApplicationUnavailable } from "../../core/src/application-api.js";
 import {
   STATIC_CHANNEL_CATALOG,
@@ -233,13 +235,61 @@ function singleLineTruncated(text: string, maxLen: number): string {
   return clean.length > maxLen ? `${clean.slice(0, Math.max(1, maxLen - 1))}…` : clean;
 }
 
+const APP_INTERACTION_VERBS = new Set([
+  "observe_control",
+  "focus",
+  "click",
+  "double_click",
+  "right_click",
+  "hover",
+  "scroll",
+  "horizontal_scroll",
+  "press",
+  "show_menu",
+  "set_scroll",
+]);
+
+function isEmptyApprovalDelta(requested: Record<string, unknown>): boolean {
+  if (requested.network === true) return false;
+  for (const key of ["read_roots", "write_roots", "secret_env"]) {
+    const val = requested[key];
+    if (Array.isArray(val) && val.length > 0) return false;
+  }
+  return true;
+}
+
+export function isComputerUseAppInteractionApproval(
+  view: ChannelSessionApprovalView,
+): boolean {
+  if (
+    view.action.kind !== "tool_operation" ||
+    view.action.tool !== "computer_use" ||
+    typeof view.action.operation !== "string"
+  ) {
+    return false;
+  }
+  const colonIdx = view.action.operation.indexOf(":");
+  const verb = colonIdx >= 0 ? view.action.operation.slice(0, colonIdx) : view.action.operation;
+  return APP_INTERACTION_VERBS.has(verb) && isEmptyApprovalDelta(view.requested);
+}
+
 export function parseWeChatApprovalCommand(
   text: string,
-): { decision: "allow_once" | "deny"; code: string } | null {
+): { decision: "allow_once" | "allow_principal" | "deny"; code: string } | null {
   const normalized = text
     .replace(/\u3000/g, " ")
     .replace(/[０-９]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
     .trim();
+  const principalMatch =
+    /^(全局同意|总是同意|永久同意|全局允许|总是允许|永久允许)\s*([0-9]{4})$/u.exec(
+      normalized,
+    );
+  if (principalMatch) {
+    return {
+      decision: "allow_principal",
+      code: principalMatch[2]!,
+    };
+  }
   const match = /^(同意|允许|批准|拒绝|不同意|取消)\s*([0-9]{4})$/u.exec(
     normalized,
   );
@@ -252,6 +302,42 @@ export function parseWeChatApprovalCommand(
         : "deny",
     code: code!,
   };
+}
+
+export type WeChatOwnerPolicyCommand =
+  | "status"
+  | "full_access"
+  | "request_approval"
+  | "revoke_all";
+
+export function parseWeChatOwnerPolicyCommand(
+  text: string,
+): WeChatOwnerPolicyCommand | null {
+  const normalized = text.replace(/\u3000/g, " ").trim();
+  switch (normalized) {
+    case "/权限":
+    case "查看权限":
+    case "当前权限":
+      return "status";
+    case "/完全访问":
+    case "开启完全访问":
+    case "打开完全访问":
+    case "切换完全访问":
+      return "full_access";
+    case "/普通审批":
+    case "关闭完全访问":
+    case "开启普通审批":
+    case "切换普通审批":
+    case "切换逐次确认":
+      return "request_approval";
+    case "/撤销全部权限":
+    case "撤销全部权限":
+    case "撤销全部授权":
+    case "清空全局授权":
+      return "revoke_all";
+    default:
+      return null;
+  }
 }
 
 export function computeChannelApprovalFingerprint(
@@ -317,7 +403,7 @@ export function formatChannelApprovalItemSummary(
 }
 
 export function formatWeChatApprovalPrompt(
-  items: readonly { summary: string }[],
+  items: readonly { summary: string; canAllowPrincipal?: boolean }[],
   code: string,
 ): string {
   const header =
@@ -328,8 +414,13 @@ export function formatWeChatApprovalPrompt(
   if (items.length > 5) {
     lines.push(`• 等共 ${items.length} 项`);
   }
-  const footer =
-    items.length === 1
+  const allPrincipal =
+    items.length > 0 && items.every((item) => item.canAllowPrincipal === true);
+  const footer = allPrincipal
+    ? items.length === 1
+      ? `回复「同意 ${code}」（仅本次）、「全局同意 ${code}」（本人持久允许）或「拒绝 ${code}」（15 分钟内有效，仅本人私聊可用，也可在客户端处理）。`
+      : `回复「同意 ${code}」（仅本次全部允许）、「全局同意 ${code}」（本人持久全部允许）或「拒绝 ${code}」（全部拒绝，15 分钟内有效，仅本人私聊可用，也可在客户端处理）。`
+    : items.length === 1
       ? `回复「同意 ${code}」仅本次允许，回复「拒绝 ${code}」拒绝（15 分钟内有效，仅本人私聊可用，也可在客户端处理）。`
       : `回复「同意 ${code}」仅本次全部允许，回复「拒绝 ${code}」全部拒绝（15 分钟内有效，仅本人私聊可用，也可在客户端处理）。`;
   return [header, ...lines, footer].join("\n");
@@ -356,6 +447,11 @@ export type ChannelRouterOptions = {
   approvalCoalesceMs?: number;
   approvalChallengeTtlMs?: number;
   ownerApproval?: (principalId: string) => Promise<unknown>;
+  ownerDirectories?: (access: AccessContext) => DirectoryGrant[];
+  updateOwnerApproval?: (
+    access: AccessContext,
+    preset: z.infer<typeof sessionPermissionPresetSchema>,
+  ) => Promise<{ revision: number; approval: z.infer<typeof sessionPermissionPresetSchema> }>;
   resolveOwnerAccess: (principalId: string) => AccessContext | null;
   humanIsCurrent: (access: AccessContext) => boolean | Promise<boolean>;
   retryDelaysMs?: readonly number[];
@@ -2177,6 +2273,7 @@ export class ChannelRouter {
         let decided = 0;
         let alreadyResolved = 0;
         let changed = 0;
+        let unsupportedPrincipal = 0;
         let failed = 0;
         for (const item of claim.challenge.items) {
           try {
@@ -2196,12 +2293,22 @@ export class ChannelRouter {
               changed += 1;
               continue;
             }
+            if (
+              approvalCmd.decision === "allow_principal" &&
+              !live.available_scopes.includes("principal")
+            ) {
+              unsupportedPrincipal += 1;
+              continue;
+            }
             await this.options.runtime.decideChannelSessionApproval(
               claim.challenge.sessionId,
               item.approvalId,
               live.revision,
               approvalCmd.decision,
               ownerAccess,
+              approvalCmd.decision === "allow_principal"
+                ? item.isAppInteraction === true
+                : undefined,
             );
             decided += 1;
           } catch {
@@ -2221,7 +2328,11 @@ export class ChannelRouter {
         }
         const total = claim.challenge.items.length;
         const actionText =
-          approvalCmd.decision === "allow_once" ? "已允许一次" : "已拒绝";
+          approvalCmd.decision === "allow_principal"
+            ? "已为你的身份全局允许"
+            : approvalCmd.decision === "allow_once"
+              ? "已允许一次"
+              : "已拒绝";
         let receiptText: string;
         if (decided === total) {
           receiptText =
@@ -2236,10 +2347,14 @@ export class ChannelRouter {
           const parts: string[] = [];
           if (decided > 0) parts.push(`${actionText} ${decided} 项`);
           if (alreadyResolved > 0) parts.push(`已提前处理 ${alreadyResolved} 项`);
+          if (unsupportedPrincipal > 0)
+            parts.push(`不支持全局允许 ${unsupportedPrincipal} 项`);
           if (changed > 0) parts.push(`请求内容已变更未提交 ${changed} 项`);
           if (failed > 0) parts.push(`提交失败 ${failed} 项`);
           receiptText = `审批处理结果：${parts.join("，")}。${
-            changed > 0 || failed > 0 ? "未完成的项请在 Morphz 客户端核对处理。" : ""
+            unsupportedPrincipal > 0 || changed > 0 || failed > 0
+              ? "未完成的项请在 Morphz 客户端核对处理。"
+              : ""
           }`;
         }
         await this.options.supervisor
@@ -2251,6 +2366,136 @@ export class ChannelRouter {
             chat_kind: "dm",
             mode: "proactive_text",
             text: receiptText,
+            ...replyOpts,
+          })
+          .catch(() => {});
+        return;
+      }
+    }
+
+    // Step B2: Owner DM explicit policy management commands (strict exact phrases only).
+    if (
+      msg.attachments.length === 0 &&
+      this.isPersonalOwnerWeChatDm(
+        account,
+        ownerAccess,
+        msg.peer_id,
+        msg.chat_kind,
+        isSharedMemberRoute,
+      )
+    ) {
+      const policyCmd = parseWeChatOwnerPolicyCommand(msg.text);
+      if (policyCmd) {
+        const inbound = await this.options.platform.recordInboundChannelDelivery(
+          this.options.tenantId,
+          {
+            accountId: account.accountId,
+            conversationId: account.conversationId,
+            peerId: msg.peer_id,
+            externalMessageId: msg.external_message_id ?? null,
+            replyToMessageId: msg.reply_turn_id || null,
+          },
+        );
+        if (!inbound.inserted) {
+          this.diagnostics.deduplicatedInbound += 1;
+          return;
+        }
+        if (!(await this.options.humanIsCurrent(ownerAccess))) return;
+        const replyOpts = {
+          ...(account.channel === "wechat" ? { keep_reply_context: true } : {}),
+          ...(msg.reply_turn_id
+            ? { reply_to_message_id: msg.reply_turn_id }
+            : {}),
+        };
+        const modeLabel = (mode: string | null | undefined) =>
+          mode === "full_access"
+            ? "完全访问"
+            : mode === "auto_review"
+              ? "自动审查"
+              : mode === "request_approval"
+                ? "普通审批"
+                : mode === "custom"
+                  ? "自定义"
+                  : "未设置";
+        let text: string | undefined;
+        try {
+          if (policyCmd === "status") {
+            const [pref, policy, leasesPage] = await Promise.all([
+              this.options.ownerApproval?.(ownerAccess.principalId).catch(() => undefined),
+              typeof this.options.runtime.readPrincipalPolicy === "function"
+                ? this.options.runtime.readPrincipalPolicy(ownerAccess).catch(() => null)
+                : Promise.resolve(null),
+              typeof this.options.runtime.listPrincipalCapabilityLeases === "function"
+                ? this.options.runtime
+                    .listPrincipalCapabilityLeases(ownerAccess, {
+                      activeOnly: true,
+                      limit: 50,
+                    })
+                    .catch(() => null)
+                : Promise.resolve(null),
+            ]);
+            const dirs = this.options.ownerDirectories?.(ownerAccess) ?? [];
+            const effectiveMode =
+              policy?.effective_permission_mode ??
+              (typeof pref === "string" ? pref : undefined);
+            const leaseText =
+              leasesPage && leasesPage.supported
+                ? `${leasesPage.leases.length}${leasesPage.hasMore ? "+" : ""} 条有效`
+                : "暂不可用";
+            const dirText =
+              dirs.length > 0
+                ? `${dirs.length} 个（${dirs.slice(0, 3).map((d) => d.name).join("、")}${dirs.length > 3 ? " 等" : ""}）`
+                : "0 个";
+            text = [
+              `当前身份权限：${modeLabel(effectiveMode)}（桌面端与微信本人私聊统一生效）`,
+              `身份全局租约：${leaseText}`,
+              `身份全局目录：${dirText}`,
+              "常用指令：开启完全访问、关闭完全访问、撤销全部权限",
+            ].join("\n");
+          } else if (policyCmd === "full_access" || policyCmd === "request_approval") {
+            if (!this.options.updateOwnerApproval) {
+              text = "当前运行环境不支持从微信修改默认审批策略，请在 Morphz 桌面端「设置 → 身份权限」调整。";
+            } else {
+              await this.options.updateOwnerApproval(ownerAccess, policyCmd);
+              text =
+                policyCmd === "full_access"
+                  ? "已开启「完全访问」，桌面端与微信本人私聊已同步生效。"
+                  : "已切换为「普通审批」，桌面端与微信本人私聊已同步生效。";
+            }
+          } else {
+            let totalRevoked = 0;
+            let hasMore = false;
+            if (typeof this.options.runtime.revokePrincipalCapabilityLeases === "function") {
+              for (let page = 0; page < 5; page++) {
+                const res = await this.options.runtime.revokePrincipalCapabilityLeases(
+                  ownerAccess,
+                  "revoked_from_wechat_owner_dm",
+                );
+                if (!res.supported) {
+                  text = "当前 Runtime 不支持撤销全局租约，请升级或在桌面端操作。";
+                  break;
+                }
+                totalRevoked += res.revokedCount ?? 0;
+                hasMore = res.hasMore === true;
+                if (!hasMore) break;
+              }
+            }
+            text ??= `已撤销 ${totalRevoked} 条有效身份全局授权租约${
+              hasMore ? "（仍有剩余，可再次发送「撤销全部权限」继续清理）" : ""
+            }。身份全局目录仍可在桌面端「设置 → 身份权限」管理。`;
+          }
+        } catch (error) {
+          text = `权限操作未完成：${error instanceof Error ? error.message : "请稍后在 Morphz 桌面端重试。"}`;
+        }
+        await this.options.supervisor
+          .deliverOutbound({
+            delivery_id: `polc_${randomUUID().slice(0, 12)}`,
+            channel: account.channel,
+            external_account_id: account.externalAccountId,
+            peer_id: msg.peer_id,
+            chat_kind: "dm",
+            mode: "proactive_text",
+            text: text!,
             ...replyOpts,
           })
           .catch(() => {});
@@ -2379,6 +2624,12 @@ export class ChannelRouter {
           await this.options.ownerApproval?.(ownerAccess.principalId),
         )
       : undefined;
+    const ownerDirectories =
+      ownerDM &&
+      typeof this.options.runtime.canAttachLocalDirectories === "function" &&
+      this.options.runtime.canAttachLocalDirectories(ownerAccess, undefined)
+        ? (this.options.ownerDirectories?.(ownerAccess) ?? []).slice(0, 8)
+        : [];
     const inputId = `chin_${randomUUID().replace(/-/g, "")}`;
     const inputRecord: Workspace["inputs"][number] = {
       id: inputId,
@@ -2389,6 +2640,7 @@ export class ChannelRouter {
       selection: "",
       body,
       ...(attachments.length ? { attachments } : {}),
+      ...(ownerDirectories.length ? { directories: ownerDirectories } : {}),
       ...(approval?.success ? { permissionMode: approval.data } : {}),
       author: routeAccess,
       targetActantId: morphzAgentAccess.actantId,
@@ -2737,6 +2989,8 @@ export class ChannelRouter {
                   expectedRevision: view.revision,
                   fingerprint: computeChannelApprovalFingerprint(view),
                   summary: formatChannelApprovalItemSummary(view),
+                  canAllowPrincipal: view.available_scopes.includes("principal"),
+                  isAppInteraction: isComputerUseAppInteractionApproval(view),
                 };
                 let batch = this.pendingApprovalBatches.get(batchKey);
                 if (!batch) {

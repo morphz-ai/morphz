@@ -144,10 +144,16 @@ pub(crate) async fn covering_capability_lease_grant(
     Ok(leases.into_iter().find_map(|lease| {
         // Only a newly approved interaction lease covers different operations.
         // Historic exact-action grants, including observe, remain exact.
-        let app_control = lease.scope == CapabilityLeaseScope::Thread
+        let app_control = match lease.scope {
+            CapabilityLeaseScope::Thread => {
+                lease.session_id == thread.session_id
+                    && lease.thread_id == thread.id
+                    && lease.scope_id == thread.id
+            }
+            CapabilityLeaseScope::Principal => lease.scope_id == thread.agent_id,
+            _ => false,
+        }
             && lease.agent_id == thread.agent_id
-            && lease.session_id == thread.session_id
-            && lease.thread_id == thread.id
             && requirement.requested.is_empty()
             && requirement
                 .action
@@ -173,9 +179,7 @@ pub(crate) async fn covering_capability_lease_grant(
                     objective_scope_id != Some(lease.scope_id.as_str())
                 }
                 CapabilityLeaseScope::Session => lease.scope_id != thread.session_id,
-                CapabilityLeaseScope::Principal => {
-                    lease.scope_id != thread.agent_id || requirement.action.navigation_app().is_some()
-                }
+                CapabilityLeaseScope::Principal => lease.scope_id != thread.agent_id,
             }
         {
             return None;
@@ -395,11 +399,13 @@ pub(crate) async fn ensure_approved_capability_lease(
             scope_id,
             target_id: offer.target_id.clone(),
             capabilities: if offer.offers_app_interaction()
-                && (scope != CapabilityLeaseScope::Thread
-                    || !approval
-                        .risk_tags
-                        .iter()
-                        .any(|t| t == crate::approval::APP_INTERACTION_TAG))
+                && (!matches!(
+                    scope,
+                    CapabilityLeaseScope::Thread | CapabilityLeaseScope::Principal
+                ) || !approval
+                    .risk_tags
+                    .iter()
+                    .any(|t| t == crate::approval::APP_INTERACTION_TAG))
             {
                 // A legacy client (or a pre-upgrade durable decision) agreed
                 // only to the requested operation. Never widen it on replay.

@@ -534,8 +534,8 @@ pub struct CapabilityLeaseOffer {
 
 impl CapabilityLeaseOffer {
     pub(crate) fn offers_app_interaction(&self) -> bool {
-        self.scope == CapabilityLeaseScope::Thread
-            && self.scope_id == self.thread_id
+        ((self.scope == CapabilityLeaseScope::Thread && self.scope_id == self.thread_id)
+            || (self.scope == CapabilityLeaseScope::Principal && self.scope_id == self.agent_id))
             && self.requested.is_empty()
             && matches!(self.capabilities.as_slice(), [only] if only.starts_with("computer_use:app_interaction:"))
     }

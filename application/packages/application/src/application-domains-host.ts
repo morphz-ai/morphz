@@ -46,7 +46,10 @@ import type { RuntimeBridge } from "./runtime.js";
 import type { LocalFiles } from "./local-files.js";
 import { RuntimePlatformAuthority } from "./runtime-platform-authority.js";
 import { PlatformTaskRunDispatcher } from "./platform-task-run-dispatcher.js";
-import type { WorkspaceStore } from "./store.js";
+import {
+  updateOwnerComposerApprovalPreference,
+  type WorkspaceStore,
+} from "./store.js";
 import { Notifications } from "./notifications.js";
 import { PlatformWorkService } from "./platform-work-service.js";
 import { ReaderService, platformReaderAuthority } from "./reader-service.js";
@@ -619,6 +622,7 @@ export async function openApplicationDomainsHost(
       return false;
     },
   };
+  let notifyComposerPreferences: ((principalId: string) => void) | undefined;
   let activeAgent:
     | {
         runtime: RuntimeBridge;
@@ -1659,6 +1663,11 @@ export async function openApplicationDomainsHost(
           runtimeStatus: runtime?.taskRunStatusReader(),
         };
       },
+      setComposerPreferencesNotifier(
+        notifier: ((principalId: string) => void) | undefined,
+      ) {
+        notifyComposerPreferences = notifier;
+      },
       bindRuntime(runtime: RuntimeBridge, localFiles?: LocalFiles) {
         work.bindRetirementRuntime(runtime);
         runtime.bindMessageAttachments(contentMessageAttachments);
@@ -2212,6 +2221,30 @@ export async function openApplicationDomainsHost(
                 return readOwnerApproval
                   ? readOwnerApproval(tenantId, principalId)
                   : undefined;
+              }
+            : undefined,
+          ownerDirectories:
+            !identity && localFiles
+              ? (access) => localFiles.principalDirectories(access)
+              : undefined,
+          updateOwnerApproval: !identity
+            ? async (access, preset) => {
+                const updated = await updateOwnerComposerApprovalPreference({
+                  store: workspace,
+                  principalId: access.principalId,
+                  approval: preset,
+                  notify: (principalId) =>
+                    notifyComposerPreferences?.(principalId),
+                  syncRuntime: async (approval) => {
+                    await runtime
+                      .syncPrincipalPolicy(access, approval)
+                      .catch(() => {});
+                  },
+                });
+                return {
+                  revision: updated.revision,
+                  approval: updated.approval,
+                };
               }
             : undefined,
           resolveOwnerAccess: (principalId) =>

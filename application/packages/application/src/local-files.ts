@@ -36,6 +36,8 @@ import { readTextEnd } from "./read-text-end.js";
 import { extractPdf } from "./pdf.js";
 import type { BigIntStats, Stats } from "node:fs";
 
+export const PRINCIPAL_DIRECTORY_PROJECT_ID = "__principal__";
+
 const grantSchema = z
   .object({
     id: z.uuid(),
@@ -47,6 +49,7 @@ const grantSchema = z
     inode: z.number(),
     conversationId: z.string().min(1).max(100).optional(),
     projectScope: z.literal(true).optional(),
+    principalScope: z.literal(true).optional(),
     access: z.literal("read-write").optional(),
   })
   .strict();
@@ -92,7 +95,7 @@ export type WorkspaceDirectoryGrant = {
   grantId: string;
   root: string;
   name: string;
-  scope: "project" | "conversation";
+  scope: "principal" | "project" | "conversation";
   projectId: string;
   conversationId?: string;
 };
@@ -207,43 +210,50 @@ export class LocalFiles {
     access: AccessContext,
     conversationId?: string,
     projectScope = false,
+    principalScope = false,
   ): LocalFileView {
-    const writing = conversationId !== undefined || projectScope;
+    const writing = conversationId !== undefined || projectScope || principalScope;
     if (!isAbsolute(path) || lstatSync(path).isSymbolicLink())
       throw new Error("请直接选择原文件或目录。");
     const root = realpathSync(path),
       info = lstatSync(root);
     if (
       (!info.isFile() && !info.isDirectory()) ||
-      ((conversationId !== undefined || projectScope) && !info.isDirectory()) ||
+      (writing && !info.isDirectory()) ||
       (!writing && !permitted(root)) ||
       (writing && !validWritePath(root)) ||
       broadRoot(root)
     )
       throw new Error("请选择具体的工作文件或目录，不开放系统目录或凭据。");
+    const effectiveProjectId = principalScope
+      ? PRINCIPAL_DIRECTORY_PROJECT_ID
+      : projectId;
     const existing = this.saved.grants.find(
       (g) =>
         g.root === root &&
-        g.projectId === projectId &&
+        g.projectId === effectiveProjectId &&
         g.principalId === access.principalId &&
         g.conversationId === conversationId &&
         Boolean(g.projectScope) === projectScope &&
+        Boolean(g.principalScope) === principalScope &&
         g.device === info.dev &&
         g.inode === info.ino,
     );
     const grant = existing ?? {
       id: randomUUID(),
       root,
-      projectId,
+      projectId: effectiveProjectId,
       principalId: access.principalId,
       directory: info.isDirectory(),
       device: info.dev,
       inode: info.ino,
-      ...(projectScope
-        ? { projectScope: true as const, access: "read-write" as const }
-        : conversationId !== undefined
-          ? { conversationId, access: "read-write" as const }
-          : {}),
+      ...(principalScope
+        ? { principalScope: true as const, access: "read-write" as const }
+        : projectScope
+          ? { projectScope: true as const, access: "read-write" as const }
+          : conversationId !== undefined
+            ? { conversationId, access: "read-write" as const }
+            : {}),
     };
     if (!existing) {
       if (this.saved.grants.length >= 200)
@@ -278,8 +288,40 @@ export class LocalFiles {
       name: basename(grant.root),
       path: grant.root,
       access: "read-write",
-      ...(grant.projectScope ? { scope: "project" as const } : {}),
+      ...(grant.principalScope
+        ? { scope: "principal" as const }
+        : grant.projectScope
+          ? { scope: "project" as const }
+          : {}),
     };
+  }
+  principalDirectories(access: AccessContext): DirectoryGrant[] {
+    const result: DirectoryGrant[] = [];
+    for (const g of this.saved.grants) {
+      if (
+        g.principalScope !== true ||
+        g.principalId !== access.principalId ||
+        g.access !== "read-write" ||
+        !g.directory
+      ) {
+        continue;
+      }
+      try {
+        const info = lstatSync(g.root);
+        if (
+          info.isSymbolicLink() ||
+          realpathSync(g.root) !== g.root ||
+          info.dev !== g.device ||
+          info.ino !== g.inode
+        ) {
+          continue;
+        }
+        result.push(this.directoryView(g));
+      } catch {
+        // Skip deleted or inaccessible grants so chat continues gracefully.
+      }
+    }
+    return result;
   }
   projectDirectories(projectId: string, access: AccessContext) {
     return this.saved.grants
@@ -287,6 +329,7 @@ export class LocalFiles {
         (g) =>
           g.projectId === projectId &&
           g.projectScope === true &&
+          !g.principalScope &&
           g.principalId === access.principalId &&
           g.access === "read-write",
       )
@@ -297,21 +340,85 @@ export class LocalFiles {
     conversationId: string | undefined,
     access: AccessContext,
   ) {
-    const projectGrants = this.projectDirectories(projectId, access);
-    if (!conversationId) return projectGrants;
-    const seen = new Set(projectGrants.map((g) => g.path));
+    const principalGrants = this.principalDirectories(access);
+    const seen = new Set(principalGrants.map((g) => g.path));
+    const projectGrants = this.projectDirectories(projectId, access).filter(
+      (g) => {
+        if (seen.has(g.path)) return false;
+        seen.add(g.path);
+        return true;
+      },
+    );
+    const merged = [...principalGrants, ...projectGrants];
+    if (!conversationId) return merged;
     const conversationGrants = this.saved.grants
       .filter(
         (g) =>
           g.projectId === projectId &&
           g.conversationId === conversationId &&
           !g.projectScope &&
+          !g.principalScope &&
           !seen.has(g.root) &&
           g.principalId === access.principalId &&
           g.access === "read-write",
       )
       .map((g) => this.directoryView(g));
-    return [...projectGrants, ...conversationGrants];
+    return [...merged, ...conversationGrants];
+  }
+  selectPrincipalDirectories(paths: string[], access: AccessContext) {
+    if (!paths.length || paths.length > 8)
+      throw new Error("一次请选择 1 到 8 个目录。");
+    const saved = this.saved.grants;
+    this.saved.grants = saved.slice();
+    try {
+      const selected: DirectoryGrant[] = [];
+      for (const path of paths) {
+        const view = this.remember(
+          path,
+          PRINCIPAL_DIRECTORY_PROJECT_ID,
+          access,
+          undefined,
+          false,
+          true,
+        );
+        const grant = this.grant(
+          view.reference.grantId,
+          PRINCIPAL_DIRECTORY_PROJECT_ID,
+          access,
+        );
+        if (!selected.some((row) => row.path === grant.root))
+          selected.push(this.directoryView(grant));
+      }
+      if (this.principalDirectories(access).length > 8)
+        throw new Error(
+          "身份全局目录最多可配置 8 个，请先移除不再使用的目录。",
+        );
+      this.save();
+      return selected;
+    } catch (error) {
+      this.saved.grants = saved;
+      throw error;
+    }
+  }
+  revokePrincipalDirectory(id: string, access: AccessContext) {
+    if (
+      !this.saved.grants.some(
+        (g) =>
+          g.id === id &&
+          g.principalScope === true &&
+          g.access === "read-write" &&
+          g.principalId === access.principalId,
+      )
+    )
+      throw new DomainError("forbidden", "身份全局目录不属于当前身份。");
+    const before = this.saved.grants;
+    this.saved.grants = before.filter((g) => g.id !== id);
+    try {
+      this.save();
+    } catch (error) {
+      this.saved.grants = before;
+      throw error;
+    }
   }
   authorizeProjectDirectory(
     path: string,
@@ -384,11 +491,15 @@ export class LocalFiles {
   ) {
     const ref = directoryGrantSchema.parse(raw),
       g = this.grant(ref.grantId, projectId, access);
-    const actualScope = g.projectScope ? "project" : "conversation";
+    const actualScope = g.principalScope
+      ? "principal"
+      : g.projectScope
+        ? "project"
+        : "conversation";
     const view = this.directoryView(g);
     if (
       g.access !== "read-write" ||
-      (!g.projectScope && g.conversationId !== conversationId) ||
+      (!g.principalScope && !g.projectScope && g.conversationId !== conversationId) ||
       !g.directory ||
       view.grantId !== ref.grantId ||
       view.name !== ref.name ||
@@ -406,7 +517,7 @@ export class LocalFiles {
     const grant = this.saved.grants.find(
       (g) =>
         g.id === id &&
-        g.projectId === projectId &&
+        (g.principalScope === true || g.projectId === projectId) &&
         g.principalId === access.principalId,
     );
     if (!grant)
@@ -434,7 +545,7 @@ export class LocalFiles {
     if (
       grant.access !== "read-write" ||
       !grant.directory ||
-      (!grant.projectScope && grant.conversationId !== conversationId)
+      (!grant.principalScope && !grant.projectScope && grant.conversationId !== conversationId)
     ) {
       throw new DomainError(
         "forbidden",
@@ -445,7 +556,11 @@ export class LocalFiles {
       grantId: grant.id,
       root: grant.root,
       name: basename(grant.root) || grant.root,
-      scope: grant.projectScope ? "project" : "conversation",
+      scope: grant.principalScope
+        ? "principal"
+        : grant.projectScope
+          ? "project"
+          : "conversation",
       projectId: grant.projectId,
       ...(grant.conversationId ? { conversationId: grant.conversationId } : {}),
     };
@@ -474,7 +589,11 @@ export class LocalFiles {
           grantId: g.id,
           root: g.root,
           name: basename(g.root) || g.root,
-          scope: g.projectScope ? "project" : "conversation",
+          scope: g.principalScope
+            ? "principal"
+            : g.projectScope
+              ? "project"
+              : "conversation",
           projectId: g.projectId,
           ...(g.conversationId ? { conversationId: g.conversationId } : {}),
         });

@@ -808,6 +808,95 @@ pub(super) async fn handle_update_principal_policy(
     }
 }
 
+pub(super) async fn handle_list_principal_capability_leases(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<PrincipalCapabilityLeasesQuery>,
+) -> axum::response::Response {
+    if !is_authorized(&state, &headers) {
+        return unauthorized_response();
+    }
+    let principal = match request_principal(&state, &headers, None) {
+        Ok(principal) => principal,
+        Err(error) => return sdk_error_response(error),
+    };
+    let agent_id = query
+        .agent_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| state.runtime.default_agent_id().to_string());
+    let limit = query.limit.unwrap_or(50).clamp(1, 200);
+    let request = crate::memory::RuntimeInventoryQuery {
+        kind: crate::memory::RuntimeInventoryKind::Leases,
+        principal_id: principal.principal_id.clone(),
+        context_id: None,
+        thread_id: None,
+        target_id: None,
+        scope: Some(crate::memory::CapabilityLeaseScope::Principal),
+        scope_id: Some(agent_id),
+        active_only: query.active_only,
+        cursor: query.cursor,
+        limit,
+    };
+    if let Err(error) = request.validate() {
+        return error_response(StatusCode::BAD_REQUEST, error.to_string());
+    }
+    match state.runtime.read_operator_inventory_page(request).await {
+        Ok(page) => Json(serde_json::json!({
+            "leases": page.leases,
+            "has_more": page.has_more,
+            "next_cursor": page.next_cursor,
+        }))
+        .into_response(),
+        Err(error) => error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
+    }
+}
+
+pub(super) async fn handle_revoke_principal_capability_lease(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(lease_id): Path<String>,
+    Query(query): Query<RevokePrincipalCapabilityLeaseQuery>,
+) -> axum::response::Response {
+    if !is_authorized(&state, &headers) {
+        return unauthorized_response();
+    }
+    let principal = match request_principal(&state, &headers, None) {
+        Ok(principal) => principal,
+        Err(error) => return sdk_error_response(error),
+    };
+    let existing = match state
+        .runtime
+        .get_owned_capability_lease(&lease_id, &principal.principal_id)
+        .await
+    {
+        Ok(Some(lease)) if lease.scope == crate::memory::CapabilityLeaseScope::Principal => lease,
+        Ok(_) => return error_response(StatusCode::NOT_FOUND, "Capability Lease not found"),
+        Err(error) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
+    };
+    let reason = query
+        .reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("revoked_by_principal");
+    match state
+        .sdk
+        .revoke_capability_lease(
+            &existing.principal_id,
+            &existing.id,
+            query.expected_revision,
+            reason,
+        )
+        .await
+    {
+        Ok(lease) => Json(lease).into_response(),
+        Err(error) => sdk_error_response(error),
+    }
+}
+
 pub(super) async fn handle_revoke_principal_capability_leases(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,

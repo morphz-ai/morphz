@@ -368,6 +368,7 @@ impl MorphzSdk {
             thread_id,
             target_id,
             scope: None,
+            scope_id: None,
             active_only,
             cursor,
             limit,
@@ -405,6 +406,12 @@ impl MorphzSdk {
                     format!("Capability Lease '{lease_id}' does not exist"),
                 )
             })?;
+        let reason = reason.trim();
+        if current.status == crate::memory::CapabilityLeaseStatus::Revoked
+            && current.revoke_reason.as_deref() == Some(reason)
+        {
+            return Ok(current);
+        }
         if current.revision != expected_revision {
             return Err(SdkError::new(
                 SdkErrorCode::Conflict,

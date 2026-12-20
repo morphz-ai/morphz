@@ -1953,6 +1953,35 @@ else {
           );
         },
       );
+      ipcMain.handle("directories:choosePrincipal", async (event) => {
+        requireMain(event);
+        if (connection?.mode !== "local" || !host)
+          throw new Error("身份全局目录授权仅在本机桌面应用可用。");
+        const before = await application.call("platform.bootstrap");
+        const result = await dialog.showOpenDialog(window, {
+          title: "添加身份全局读写目录",
+          buttonLabel: "允许读写",
+          message:
+            "授权后，你本人从桌面端或微信发起的本机对话都可直接读写所选目录。可随时在「设置 → 身份权限」撤销。",
+          properties: ["openDirectory", "multiSelections"],
+        });
+        requireMain(event);
+        if (result.canceled || !result.filePaths[0]) return null;
+        const current = await application.call("platform.bootstrap");
+        if (
+          current.csrfToken !== before.csrfToken ||
+          current.principalId !== before.principalId
+        )
+          throw new Error("身份已切换，请重新授权目录。");
+        const access = {
+          principalId: current.principalId,
+          actantId: current.actantId,
+        };
+        return host.localFiles.selectPrincipalDirectories(
+          result.filePaths,
+          access,
+        );
+      });
       ipcMain.handle("files:choose", async (event, projectId, kind) => {
         requireMain(event);
         if (

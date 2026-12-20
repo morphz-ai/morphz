@@ -939,7 +939,9 @@ export class ExecutionControls {
       if (!reusableApprovalScopes(approval, records?.jobs).includes(desired))
         throw new DomainError("conflict", "持续授权范围不可用，请重新查看。");
       if (
-        action.type === "allow-thread" &&
+        (action.type === "allow-thread" ||
+          (action.type === "allow-principal" &&
+            action.appInteraction !== undefined)) &&
         action.appInteraction !==
           (computerApproval(approval) === "app_interaction")
       )
@@ -964,7 +966,9 @@ export class ExecutionControls {
               "allow-session": "allow_session",
               "allow-principal": "allow_principal",
             }[action.type],
-            ...(action.type === "allow-thread" && action.appInteraction
+            ...((action.type === "allow-thread" ||
+              action.type === "allow-principal") &&
+            action.appInteraction
               ? { app_interaction: true }
               : {}),
             rationale: "用户通过 Morphz 明确决定此次操作",

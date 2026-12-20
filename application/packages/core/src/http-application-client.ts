@@ -1335,6 +1335,24 @@ export class HttpApplicationClient {
         path = "/api/composer-preferences";
         post(params);
         break;
+      case "principal-authority.read":
+        path = "/api/principal-authority";
+        break;
+      case "principal-authority.update-policy":
+        path = "/api/principal-authority/policy";
+        post(params);
+        break;
+      case "principal-authority.leases.list":
+        path = "/api/principal-authority/leases?" + query(fields(params));
+        break;
+      case "principal-authority.leases.revoke":
+        path = "/api/principal-authority/leases/revoke";
+        post(params);
+        break;
+      case "principal-authority.leases.revoke-all":
+        path = "/api/principal-authority/leases/revoke-all";
+        post(params);
+        break;
       case "session-permissions.read":
         path = "/api/session-permissions?" + query(fields(params));
         break;

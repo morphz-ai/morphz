@@ -7,6 +7,7 @@ import {
   MessageSquare,
   Palette,
   Settings,
+  ShieldCheck,
   SlidersHorizontal,
   UserRound,
   Wrench,
@@ -19,6 +20,7 @@ export type CanonicalSettingsSection =
   | "appearance"
   | "input"
   | "profile"
+  | "authority"
   | "models"
   | "capabilities"
   | "channels"
@@ -50,6 +52,7 @@ export type SettingsNavItem = {
     | "settings.dialog.nav.appearance"
     | "settings.dialog.nav.input"
     | "settings.dialog.nav.profile"
+    | "settings.dialog.nav.authority"
     | "settings.dialog.nav.models"
     | "settings.dialog.nav.capabilities"
     | "settings.dialog.nav.channels"
@@ -79,6 +82,7 @@ export const ALL_SETTINGS_NAV_ITEMS: readonly SettingsNavItem[] = [
   { id: "appearance", group: "preferences", labelKey: "settings.dialog.nav.appearance", icon: Palette },
   { id: "input", group: "preferences", labelKey: "settings.dialog.nav.input", icon: Keyboard },
   { id: "profile", group: "identity", labelKey: "settings.dialog.nav.profile", icon: UserRound },
+  { id: "authority", group: "identity", labelKey: "settings.dialog.nav.authority", icon: ShieldCheck },
   { id: "models", group: "identity", labelKey: "settings.dialog.nav.models", icon: Cpu },
   { id: "capabilities", group: "identity", labelKey: "settings.dialog.nav.capabilities", icon: Wrench },
   { id: "channels", group: "connections", labelKey: "settings.dialog.nav.channels", icon: MessageSquare },
@@ -108,6 +112,7 @@ export function resolveSettingsTarget(
     case "appearance":
     case "input":
     case "profile":
+    case "authority":
     case "models":
     case "capabilities":
     case "channels":

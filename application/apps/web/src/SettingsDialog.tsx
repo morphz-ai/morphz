@@ -18,6 +18,7 @@ import { visibleProfileMenuTrigger } from "./profile-menu-focus.js";
 import { AppearanceChoices } from "./AppearanceControls.js";
 import { CloudWorkspaceSettings } from "./CloudWorkspaceSettings.js";
 import { ExecutionNodesSettings } from "./features/settings/ExecutionNodesSettings.js";
+import { PrincipalAuthoritySettings } from "./features/settings/PrincipalAuthoritySettings.js";
 import { StorageCleanupPanel } from "./features/settings/StorageCleanupPanel.js";
 import {
   SettingsGroup,
@@ -890,6 +891,18 @@ export function SettingsDialog({
                   onBusy={setAgentProfileBusy}
                 />
               </SettingsGroup>
+            </section>
+          )}
+          {visited.includes("authority") && (
+            <section
+              hidden={active !== "authority"}
+              className="settings-stack"
+              aria-label={t("settings.dialog.panelAria.authority")}
+            >
+              <PrincipalAuthoritySettings
+                client={client}
+                active={active === "authority"}
+              />
             </section>
           )}
           {visited.includes("models") && (

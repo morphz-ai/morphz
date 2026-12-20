@@ -617,7 +617,6 @@ function usesChannelInputFormat(
     !input.reading &&
     !input.scriptGeneration &&
     !input.continuation &&
-    !input.directories?.length &&
     !input.localFile
   );
 }
@@ -729,7 +728,7 @@ export function workInputData(
           })),
         }
       : {}),
-    ...(input.directories?.length
+    ...(!includeChannelOrigin && input.directories?.length
       ? {
           directories: input.directories.map(
             ({ grantId, name, path, access }) => ({
@@ -781,7 +780,7 @@ export function workInputRequest(
       input.scriptGeneration ||
       input.application?.harness ||
       input.localFile ||
-      input.directories?.length ||
+      input.directories?.some((directory) => directory.scope !== "principal") ||
       input.executionFiles?.length ||
       input.attachments?.length ||
       input.cognitiveObject ||
@@ -820,12 +819,12 @@ export function workInputRequest(
                       ? questionReplyInputFormat.version
                       : input.continuation
                         ? "4"
-                        : input.directories?.length
-                          ? "3"
-                          : input.localFile
-                            ? localFileInputFormat.version
-                            : usesChannelInputFormat(input, options)
-                              ? channelInputFormat.version
+                        : usesChannelInputFormat(input, options)
+                          ? channelInputFormat.version
+                          : input.directories?.length
+                            ? "3"
+                            : input.localFile
+                              ? localFileInputFormat.version
                               : workInputFormat.version,
       },
       content: {

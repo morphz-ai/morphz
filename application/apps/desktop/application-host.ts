@@ -243,6 +243,9 @@ export async function openEmbeddedApplication(
       platformTaskRuns: domains.taskRuns(runtime),
       collaboratorInvoker,
     });
+    domains.setComposerPreferencesNotifier((principalId) =>
+      application.notifyComposerPreferences(principalId),
+    );
     const authentication = authenticationFile(profile, store.identity());
     let cookie = authentication.read();
     if (identity && !authentication.exists() && legacyAuthentication) {

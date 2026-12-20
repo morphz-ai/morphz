@@ -120,14 +120,19 @@ export function CodeSidebarList({
         ws?.grants && ws.grants.length > 0
           ? ws.grants
           : pinnedId === controller.projectId && controller.grants.length > 0
-            ? controller.grants.map((g) => ({
-                grantId: g.grantId,
-                name: g.name,
-                path: g.path,
-                scope: g.scope ?? "project",
-                projectId: pinnedId,
-                conversationId: controller.conversationId ?? pinnedId,
-              }))
+            ? controller.grants
+                .filter(
+                  (g): g is typeof g & { scope?: "project" | "conversation" } =>
+                    g.scope !== "principal",
+                )
+                .map((g) => ({
+                  grantId: g.grantId,
+                  name: g.name,
+                  path: g.path,
+                  scope: g.scope ?? "project",
+                  projectId: pinnedId,
+                  conversationId: controller.conversationId ?? pinnedId,
+                }))
             : [];
       result.push({
         kind: "project",
@@ -155,14 +160,19 @@ export function CodeSidebarList({
         projectTitle: controller.grants[0]!.name,
         contextMode: "shared",
         conversationId: controller.conversationId ?? controller.projectId,
-        grants: controller.grants.map((g) => ({
-          grantId: g.grantId,
-          name: g.name,
-          path: g.path,
-          scope: g.scope ?? "project",
-          projectId: controller.projectId,
-          conversationId: controller.conversationId ?? null,
-        })),
+        grants: controller.grants
+          .filter(
+            (g): g is typeof g & { scope?: "project" | "conversation" } =>
+              g.scope !== "principal",
+          )
+          .map((g) => ({
+            grantId: g.grantId,
+            name: g.name,
+            path: g.path,
+            scope: g.scope ?? "project",
+            projectId: controller.projectId,
+            conversationId: controller.conversationId ?? null,
+          })),
       });
     }
     return result;

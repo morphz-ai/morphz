@@ -930,6 +930,14 @@ impl Server {
                 get(handle_get_principal_policy).patch(handle_update_principal_policy),
             )
             .route(
+                "/api/principal/capability-leases",
+                get(handle_list_principal_capability_leases),
+            )
+            .route(
+                "/api/principal/capability-leases/:lease_id",
+                delete(handle_revoke_principal_capability_lease),
+            )
+            .route(
                 "/api/principal/capability-leases/revoke",
                 post(handle_revoke_principal_capability_leases),
             )

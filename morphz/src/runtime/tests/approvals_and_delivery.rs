@@ -1103,8 +1103,7 @@ async fn session_approval_creates_a_restricted_rule_without_enabling_full_access
         &approval_id,
         SessionApprovalCommand {
             expected_revision: page.approvals[0].revision,
-            decision: SessionApprovalChoice::AllowSession,
-        },
+            decision: SessionApprovalChoice::AllowSession, app_interaction: false, },
     )
     .await
     .unwrap();

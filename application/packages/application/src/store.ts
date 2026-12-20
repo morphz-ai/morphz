@@ -5,13 +5,73 @@ import { dirname, join } from "node:path";
 import { z } from "zod";
 import { RuntimeLedger, type BridgeDeliveryChanges } from "./runtime-ledger.js";
 import { BrowserControlJournal } from "./browser-control-journal.js";
+import {
+  defaultSharedComposerPreferences,
+  sharedComposerPreferencesSchema,
+  type SharedComposerPreferences,
+} from "../../core/src/composer-preferences.js";
+import { DomainError } from "../../core/src/model.js";
+import type { sessionPermissionPresetSchema } from "../../core/src/session-permissions.js";
 
 export type ChannelApprovalChallengeItem = {
   approvalId: string;
   expectedRevision: number;
   fingerprint: string;
   summary: string;
+  canAllowPrincipal?: boolean;
+  isAppInteraction?: boolean;
 };
+
+export type OwnerApprovalPreset = z.infer<typeof sessionPermissionPresetSchema>;
+
+export async function updateOwnerComposerApprovalPreference(params: {
+  store: Pick<WorkspaceStore, "serviceState" | "replaceComposerPreferences">;
+  principalId: string;
+  approval: OwnerApprovalPreset;
+  expectedRevision?: number;
+  notify?: (principalId: string) => void;
+  syncRuntime?: (approval: OwnerApprovalPreset) => Promise<void>;
+}): Promise<{
+  preferences: SharedComposerPreferences;
+  revision: number;
+  approval: OwnerApprovalPreset;
+}> {
+  const key = `composer-preferences:${params.principalId}`;
+  const stored = params.store.serviceState(key);
+  const current =
+    stored != null
+      ? sharedComposerPreferencesSchema.parse(stored)
+      : sharedComposerPreferencesSchema.parse({
+          ...defaultSharedComposerPreferences,
+          sync: {
+            ...defaultSharedComposerPreferences.sync,
+            approval: true,
+          },
+        });
+  if (
+    params.expectedRevision !== undefined &&
+    current.revision !== params.expectedRevision
+  ) {
+    throw new DomainError("conflict", "同步偏好已在另一端更新，请重试。");
+  }
+  const next = sharedComposerPreferencesSchema.parse({
+    revision: current.revision + 1,
+    sync: { ...current.sync, approval: true },
+    values: { ...current.values, approval: params.approval },
+  });
+  if (!params.store.replaceComposerPreferences(key, current.revision, next)) {
+    throw new DomainError("conflict", "同步偏好已在另一端更新，请重试。");
+  }
+  params.notify?.(params.principalId);
+  if (params.syncRuntime) {
+    await params.syncRuntime(params.approval);
+  }
+  return {
+    preferences: next,
+    revision: next.revision,
+    approval: params.approval,
+  };
+}
 
 export type ChannelApprovalChallengeRecord = {
   challengeId: string;

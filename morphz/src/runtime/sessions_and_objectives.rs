@@ -1646,9 +1646,12 @@ impl MorphzRuntime {
                             &risk_tags,
                             CapabilityLeaseScope::Thread,
                         );
-                        if scope != CapabilityLeaseScope::Thread {
+                        if !matches!(
+                            scope,
+                            CapabilityLeaseScope::Thread | CapabilityLeaseScope::Principal
+                        ) {
                             return Err(
-                                "Window access requires an offered task-scoped grant".into()
+                                "Window access requires an offered task or principal grant".into(),
                             );
                         }
                     }
@@ -1809,14 +1812,18 @@ impl MorphzRuntime {
                 .map_err(|error| error.to_string())?
                 .ok_or_else(|| format!("Approval '{}' is not pending", approval.id))?;
             if app_interaction
-                && (scope != CapabilityLeaseScope::Thread
-                    || !pending
-                        .request
-                        .lease_offer
-                        .as_ref()
-                        .is_some_and(|offer| offer.offers_app_interaction()))
+                && (!matches!(
+                    scope,
+                    CapabilityLeaseScope::Thread | CapabilityLeaseScope::Principal
+                ) || !pending
+                    .request
+                    .lease_offer
+                    .as_ref()
+                    .is_some_and(|offer| offer.offers_app_interaction()))
             {
-                return Err("This request does not offer app interaction for this task".into());
+                return Err(
+                    "This request does not offer app interaction for this scope".into(),
+                );
             }
             if pending.request.lease_offer.is_none() {
                 return Err(format!(

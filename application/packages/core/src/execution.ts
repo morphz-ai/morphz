@@ -249,10 +249,17 @@ export const executionControlSchema = z
             "deny",
             "allow-objective",
             "allow-session",
-            "allow-principal",
           ]),
           approvalId: id,
           fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+        })
+        .strict(),
+      z
+        .object({
+          type: z.literal("allow-principal"),
+          approvalId: id,
+          fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+          appInteraction: z.boolean().optional(),
         })
         .strict(),
       z
@@ -569,7 +576,7 @@ export function reusableApprovalScopes(
     !(offer.duration_secs > 0)
   )
     return [];
-  if (computerApproval(approval)) return ["thread"];
+  if (computerApproval(approval)) return ["thread", "principal"];
   const subject = computerApprovalSubject(request);
   // Reject inconsistent or overbroad offers instead of falling through
   // to the general Objective/Session controls.

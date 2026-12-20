@@ -185,7 +185,10 @@ import {
   type ApplicationFailure,
 } from "../../../packages/core/src/application-api.js";
 import type { ConversationStream } from "../../../packages/core/src/live-conversation.js";
-import type { WorkspaceStore } from "./store.js";
+import {
+  updateOwnerComposerApprovalPreference,
+  type WorkspaceStore,
+} from "./store.js";
 import {
   RuntimeConversationHistoryUnavailable,
   RuntimeInputAdmissionUnconfirmed,
@@ -4541,7 +4544,36 @@ export class ApplicationSession {
       ...(op.scriptGeneration ? { scriptGeneration: op.scriptGeneration } : {}),
       ...(op.browser ? { browser: op.browser } : {}),
       ...(op.localFile ? { localFile: op.localFile } : {}),
-      ...(op.directories?.length ? { directories: op.directories } : {}),
+      ...(() => {
+        const explicit = op.directories ?? [];
+        const canAttach =
+          !op.continuation &&
+          !!this.options.localFiles &&
+          (typeof runtime.canAttachLocalDirectories === "function"
+            ? runtime.canAttachLocalDirectories(
+                this.access,
+                op.executionTargetId,
+              )
+            : false);
+        if (!canAttach) {
+          return explicit.length ? { directories: explicit } : {};
+        }
+        const principal = this.options.localFiles!.principalDirectories(
+          this.access,
+        );
+        if (!principal.length) {
+          return explicit.length ? { directories: explicit } : {};
+        }
+        const merged: typeof explicit = [];
+        const seen = new Set<string>();
+        for (const grant of [...principal, ...explicit]) {
+          if (seen.has(grant.path)) continue;
+          seen.add(grant.path);
+          merged.push(grant);
+          if (merged.length >= 8) break;
+        }
+        return merged.length ? { directories: merged } : {};
+      })(),
       createdAt: new Date().toISOString(),
     };
     if (op.scriptGeneration) {
@@ -4895,12 +4927,27 @@ export class ApplicationSession {
           .directories(request.projectId, request.conversationId, this.access)
           .find((g) => g.grantId === request.grantId);
         if (!match) throw new DomainError("forbidden", "目录不属于此对话。");
+        if (match.scope === "principal")
+          throw new DomainError(
+            "forbidden",
+            "这是身份全局目录，请在「设置 → 身份权限」中移除。",
+          );
         if (match.scope === "project")
           throw new DomainError(
             "forbidden",
             "这是项目默认目录，请在「项目概览」中移除。",
           );
       } else {
+        if (
+          files
+            .principalDirectories(this.access)
+            .some((g) => g.grantId === request.grantId)
+        ) {
+          throw new DomainError(
+            "forbidden",
+            "这是身份全局目录，请在「设置 → 身份权限」中移除。",
+          );
+        }
         const match = files
           .projectDirectories(request.projectId, this.access)
           .find((g) => g.grantId === request.grantId);
@@ -5428,11 +5475,16 @@ export class ApplicationSession {
     ]);
     this.active();
     const allGrants = files.allDirectoriesForPrincipal(this.access);
-    const byProject = new Map<string, typeof allGrants>();
+    type ScopedGrant = (typeof allGrants)[number] & {
+      scope: "project" | "conversation";
+    };
+    const byProject = new Map<string, ScopedGrant[]>();
     for (const grant of allGrants) {
-      const list = byProject.get(grant.projectId) ?? [];
-      list.push(grant);
-      byProject.set(grant.projectId, list);
+      if (grant.scope === "principal") continue;
+      const scoped: ScopedGrant = { ...grant, scope: grant.scope };
+      const list = byProject.get(scoped.projectId) ?? [];
+      list.push(scoped);
+      byProject.set(scoped.projectId, list);
     }
 
     const knownIds = new Set(projects.map((p) => p.id));
@@ -6343,6 +6395,160 @@ export class ApplicationSession {
       }
     }
     return next;
+  }
+  async readPrincipalAuthority() {
+    this.active();
+    const prefs = this.readComposerPreferences();
+    const canManage =
+      !this.authContext?.collaborator &&
+      this.authContext?.authMode !== "bearer" &&
+      this.canChooseRequestApproval();
+    const files = this.options.localFiles;
+    const directories = files ? files.principalDirectories(this.access) : [];
+    let runtime: RuntimeBridge | undefined;
+    try {
+      runtime = this.runtime();
+    } catch {
+      runtime = undefined;
+    }
+    const [principalPolicy, leasesPage] = await Promise.all([
+      runtime && typeof runtime.readPrincipalPolicy === "function"
+        ? runtime.readPrincipalPolicy(this.access).catch(() => null)
+        : Promise.resolve(null),
+      runtime && typeof runtime.listPrincipalCapabilityLeases === "function"
+        ? runtime
+            .listPrincipalCapabilityLeases(this.access, {
+              activeOnly: true,
+              limit: 20,
+            })
+            .catch(() => null)
+        : Promise.resolve(null),
+    ]);
+    this.active();
+    return {
+      canManage,
+      approvalMode: prefs.values.approval ?? "request_approval",
+      syncApproval: prefs.sync.approval,
+      preferencesRevision: prefs.revision,
+      principalPolicy,
+      directories,
+      desktopDirectoryPickerSupported: Boolean(files),
+      leasesSupported: Boolean(leasesPage?.supported),
+      activeLeasesPreview: leasesPage?.supported ? leasesPage.leases : [],
+      hasMoreLeases: Boolean(leasesPage?.supported && leasesPage.hasMore),
+      nextLeaseCursor: leasesPage?.supported ? leasesPage.nextCursor : null,
+    };
+  }
+  async updatePrincipalAuthorityPolicy(raw: unknown) {
+    this.assertForegroundHuman();
+    if (!this.canChooseRequestApproval())
+      throw new DomainError("forbidden", "当前身份不能修改默认审批策略。");
+    const request = z
+      .object({
+        mode: z.enum(["request_approval", "auto_review", "full_access"]),
+        expectedRevision: z.number().int().nonnegative().optional(),
+        revokePrincipalLeases: z.boolean().optional(),
+      })
+      .strict()
+      .parse(raw);
+    let runtime: RuntimeBridge | undefined;
+    try {
+      runtime = this.runtime();
+    } catch {
+      runtime = undefined;
+    }
+    const updated = await updateOwnerComposerApprovalPreference({
+      store: this.store,
+      principalId: this.access.principalId,
+      approval: request.mode,
+      expectedRevision: request.expectedRevision,
+      notify: (principalId) =>
+        this.application.notifyComposerPreferences(principalId),
+      syncRuntime: runtime
+        ? async (approval) => {
+            await runtime!
+              .syncPrincipalPolicy(this.access, approval, {
+                revokePrincipalLeases: request.revokePrincipalLeases,
+              })
+              .catch(() => {});
+          }
+        : undefined,
+    });
+    return {
+      approvalMode: updated.approval,
+      syncApproval: true,
+      preferencesRevision: updated.revision,
+    };
+  }
+  async listPrincipalAuthorityLeases(raw: unknown) {
+    this.active();
+    const request = z
+      .object({
+        activeOnly: z.boolean().optional(),
+        cursor: z.string().min(1).max(2048).optional(),
+        limit: z.number().int().min(1).max(100).optional(),
+      })
+      .strict()
+      .parse(raw ?? {});
+    const runtime = this.runtime();
+    return runtime.listPrincipalCapabilityLeases(this.access, {
+      activeOnly: request.activeOnly ?? true,
+      cursor: request.cursor,
+      limit: request.limit ?? 20,
+    });
+  }
+  async revokePrincipalAuthorityLease(raw: unknown) {
+    this.assertForegroundHuman();
+    const request = z
+      .object({
+        leaseId: z.string().min(1).max(200),
+        expectedRevision: z.number().int().nonnegative(),
+        reason: z.string().min(1).max(200).optional(),
+      })
+      .strict()
+      .parse(raw);
+    const runtime = this.runtime();
+    return runtime.revokePrincipalCapabilityLease(
+      request.leaseId,
+      request.expectedRevision,
+      this.access,
+      request.reason ?? "revoked_by_principal_settings",
+    );
+  }
+  async revokeAllPrincipalAuthorityLeases(raw: unknown) {
+    this.assertForegroundHuman();
+    const request = z
+      .object({
+        reason: z.string().min(1).max(200).optional(),
+      })
+      .strict()
+      .parse(raw ?? {});
+    const runtime = this.runtime();
+    return runtime.revokePrincipalCapabilityLeases(
+      this.access,
+      request.reason ?? "revoked_all_by_principal_settings",
+    );
+  }
+  async revokePrincipalAuthorityDirectory(raw: unknown) {
+    this.assertForegroundHuman();
+    const files = this.options.localFiles;
+    if (!files)
+      throw new DomainError("invalid", "身份全局目录仅在本机桌面应用可用。");
+    const request = z
+      .object({
+        grantId: z.string().uuid(),
+      })
+      .strict()
+      .parse(raw);
+    await this.runtime().removeDirectorySelection(
+      request.grantId,
+      this.access,
+      () => {
+        this.active();
+        files.revokePrincipalDirectory(request.grantId, this.access);
+      },
+    );
+    return files.principalDirectories(this.access);
   }
   async readSessionPermissions(raw: unknown) {
     this.active();
@@ -8999,6 +9205,18 @@ export function invokeApplication(
       return session.readComposerPreferences();
     case "composer-preferences.update":
       return session.updateComposerPreferences(params);
+    case "principal-authority.read":
+      return session.readPrincipalAuthority();
+    case "principal-authority.update-policy":
+      return session.updatePrincipalAuthorityPolicy(params);
+    case "principal-authority.leases.list":
+      return session.listPrincipalAuthorityLeases(params);
+    case "principal-authority.leases.revoke":
+      return session.revokePrincipalAuthorityLease(params);
+    case "principal-authority.leases.revoke-all":
+      return session.revokeAllPrincipalAuthorityLeases(params);
+    case "principal-authority.directories.revoke":
+      return session.revokePrincipalAuthorityDirectory(params);
     case "session-permissions.read":
       return session.readSessionPermissions(params);
     case "session-permissions.update":

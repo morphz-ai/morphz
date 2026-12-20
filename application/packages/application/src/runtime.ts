@@ -2077,6 +2077,124 @@ export class RuntimeBridge {
       throw error;
     }
   }
+  async listPrincipalCapabilityLeases(
+    access: AccessContext,
+    options?: { activeOnly?: boolean; cursor?: string; limit?: number },
+  ): Promise<{
+    supported: boolean;
+    leases: {
+      id: string;
+      revision: number;
+      agentId: string;
+      scope: string;
+      scopeId: string;
+      targetId: string;
+      capabilities: string[];
+      requested: Record<string, unknown>;
+      status: string;
+      issuedAt: string;
+      expiresAt: string;
+      revokedAt?: string | null;
+      revokeReason?: string | null;
+    }[];
+    hasMore: boolean;
+    nextCursor: string | null;
+  }> {
+    try {
+      const query = new URLSearchParams();
+      if (options?.activeOnly !== undefined)
+        query.set("active_only", String(options.activeOnly));
+      if (options?.cursor) query.set("cursor", options.cursor);
+      if (options?.limit !== undefined)
+        query.set("limit", String(Math.max(1, Math.min(200, options.limit))));
+      const qs = query.toString();
+      const raw = await this.request(
+        `/api/principal/capability-leases${qs ? `?${qs}` : ""}`,
+        "GET",
+        undefined,
+        access,
+        undefined,
+        "json",
+        true,
+      );
+      const parsed = z
+        .object({
+          leases: z.array(
+            z
+              .object({
+                id: z.string(),
+                revision: z.number().int().nonnegative(),
+                agent_id: z.string(),
+                scope: z.string(),
+                scope_id: z.string(),
+                target_id: z.string(),
+                capabilities: z.array(z.string()).default([]),
+                requested: z.record(z.string(), z.unknown()).default({}),
+                status: z.string(),
+                issued_at: z.string(),
+                expires_at: z.string(),
+                revoked_at: z.string().nullish(),
+                revoke_reason: z.string().nullish(),
+              })
+              .passthrough(),
+          ),
+          has_more: z.boolean(),
+          next_cursor: z.string().nullish(),
+        })
+        .passthrough()
+        .parse(raw);
+      return {
+        supported: true,
+        leases: parsed.leases.map((lease) => ({
+          id: lease.id,
+          revision: lease.revision,
+          agentId: lease.agent_id,
+          scope: lease.scope,
+          scopeId: lease.scope_id,
+          targetId: lease.target_id,
+          capabilities: lease.capabilities,
+          requested: lease.requested,
+          status: lease.status,
+          issuedAt: lease.issued_at,
+          expiresAt: lease.expires_at,
+          revokedAt: lease.revoked_at ?? null,
+          revokeReason: lease.revoke_reason ?? null,
+        })),
+        hasMore: parsed.has_more,
+        nextCursor: parsed.next_cursor ?? null,
+      };
+    } catch (error) {
+      if (error instanceof UpstreamError && [404, 405].includes(error.status))
+        return { supported: false, leases: [], hasMore: false, nextCursor: null };
+      throw error;
+    }
+  }
+  async revokePrincipalCapabilityLease(
+    leaseId: string,
+    expectedRevision: number,
+    access: AccessContext,
+    reason?: string,
+  ): Promise<{ id: string; revision: number; status: string }> {
+    const query = new URLSearchParams({
+      expected_revision: String(expectedRevision),
+    });
+    if (reason) query.set("reason", reason);
+    const raw = await this.request(
+      `/api/principal/capability-leases/${encodeURIComponent(leaseId)}?${query.toString()}`,
+      "DELETE",
+      undefined,
+      access,
+    );
+    const parsed = z
+      .object({
+        id: z.string(),
+        revision: z.number().int().nonnegative(),
+        status: z.string(),
+      })
+      .passthrough()
+      .parse(raw);
+    return parsed;
+  }
   async revokePrincipalCapabilityLeases(
     access: AccessContext,
     reason?: string,
@@ -2132,13 +2250,18 @@ export class RuntimeBridge {
     sessionId: string,
     approvalId: string,
     expectedRevision: number,
-    decision: "allow_once" | "deny",
+    decision: "allow_once" | "allow_principal" | "deny",
     access: AccessContext,
+    appInteraction?: boolean,
   ): Promise<ChannelSessionApprovalView> {
     const raw = await this.request(
       `/api/sessions/${encodeURIComponent(sessionId)}/approvals/${encodeURIComponent(approvalId)}`,
       "POST",
-      { expected_revision: expectedRevision, decision },
+      {
+        expected_revision: expectedRevision,
+        decision,
+        ...(appInteraction ? { app_interaction: true } : {}),
+      },
       access,
     );
     return channelSessionApprovalViewSchema.parse(raw);
@@ -5569,19 +5692,29 @@ export class RuntimeBridge {
   }
 
   private checkDirectoryTarget(author: AccessContext, target?: string) {
-    const endpoint = new URL(this.config.url);
+    if (!this.canAttachLocalDirectories(author, target))
+      throw new DomainError(
+        "forbidden",
+        "读写目录仅适用于本机执行节点，未发送。",
+      );
+  }
+
+  canAttachLocalDirectories(author: AccessContext, target?: string): boolean {
     if (
       !this.directorySelections ||
       !this.canAuthorizeRequestApproval ||
       author.principalId !== localAccess.principalId ||
       author.actantId !== localAccess.actantId ||
-      !["127.0.0.1", "localhost", "[::1]"].includes(endpoint.hostname) ||
       (target !== undefined && target !== "target-default")
-    )
-      throw new DomainError(
-        "forbidden",
-        "读写目录仅适用于本机执行节点，未发送。",
-      );
+    ) {
+      return false;
+    }
+    try {
+      const endpoint = new URL(this.config.url);
+      return ["127.0.0.1", "localhost", "[::1]"].includes(endpoint.hostname);
+    } catch {
+      return false;
+    }
   }
 
   private verifyDroppedRoots(

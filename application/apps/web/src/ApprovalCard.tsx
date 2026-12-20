@@ -720,6 +720,7 @@ export function ApprovalActions({
   if (approval.status !== "pending_human") return null;
   if (access) {
     const interaction = access === "app_interaction";
+    const allowPrincipal = scopes.includes("principal");
     return (
       <div
         className="approval-computer"
@@ -747,6 +748,23 @@ export function ApprovalActions({
           >
             {t("common.approval.deny")}
           </Button>
+          {allowPrincipal && (
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={disabled}
+              onClick={() => {
+                void onDecide({
+                  type: "allow-principal",
+                  approvalId: approval.request.approval_id,
+                  fingerprint: approval.fingerprint,
+                  appInteraction: interaction,
+                });
+              }}
+            >
+              {t("common.approval.allowPrincipal")}
+            </Button>
+          )}
           <Button
             size="sm"
             variant="secondary"

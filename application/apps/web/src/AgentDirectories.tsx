@@ -8,6 +8,10 @@ import {
 } from "../../../packages/core/src/local-files.js";
 import { applicationCall } from "./application-transport.js";
 import { directoriesListCache } from "./cache/workspace-caches.js";
+
+export function invalidateDirectoriesListCache() {
+  directoriesListCache.lists.clear();
+}
 import { restoreInputToolFocus } from "./input-tool-focus.js";
 import { Button } from "./components/ui/index.js";
 import { t, useLocale } from "./i18n/index.js";
@@ -195,35 +199,44 @@ export function AgentDirectories({
           : t("common.agentDirectories.conversationScopeLabel")}
       </span>
       {grants.map((grant) => {
+        const inheritedPrincipal = grant.scope === "principal";
         const inheritedInConversation =
-          !projectMode && grant.scope === "project";
+          inheritedPrincipal || (!projectMode && grant.scope === "project");
         return (
           <span className="directory-grant" key={grant.grantId}>
             <span
               title={
-                projectMode
-                  ? t("common.agentDirectories.projectGrantTitle", {
-                      path: grant.path,
-                    })
-                  : inheritedInConversation
-                    ? t("common.agentDirectories.inheritedGrantTitle", {
+                inheritedPrincipal
+                  ? `身份全局目录：${grant.path}`
+                  : projectMode
+                    ? t("common.agentDirectories.projectGrantTitle", {
                         path: grant.path,
                       })
-                    : t("common.agentDirectories.conversationGrantTitle", {
-                        path: grant.path,
-                      })
+                    : inheritedInConversation
+                      ? t("common.agentDirectories.inheritedGrantTitle", {
+                          path: grant.path,
+                        })
+                      : t("common.agentDirectories.conversationGrantTitle", {
+                          path: grant.path,
+                        })
               }
             >
               {variant === "settings" ? (
                 <>
                   <strong>{grant.name}</strong>
-                  {inheritedInConversation && (
-                    <small>
-                      {t("common.agentDirectories.projectDefaultTag")}
-                    </small>
+                  {inheritedPrincipal ? (
+                    <small>身份全局</small>
+                  ) : (
+                    inheritedInConversation && (
+                      <small>
+                        {t("common.agentDirectories.projectDefaultTag")}
+                      </small>
+                    )
                   )}
                   <small>{grant.path}</small>
                 </>
+              ) : inheritedPrincipal ? (
+                `${grant.name} · 身份全局`
               ) : inheritedInConversation ? (
                 t("common.agentDirectories.inheritedShort", {
                   name: grant.name,

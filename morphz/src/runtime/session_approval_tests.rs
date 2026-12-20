@@ -305,8 +305,7 @@ async fn conformance(runtime: &MorphzRuntime, sdk: &MorphzSdk) {
     );
     let allow = SessionApprovalCommand {
         expected_revision: approval.revision,
-        decision: SessionApprovalChoice::AllowSession,
-    };
+        decision: SessionApprovalChoice::AllowSession, app_interaction: false, };
     assert_eq!(
         sdk.decide_session_approval(
             &principal("bob"),
@@ -321,8 +320,7 @@ async fn conformance(runtime: &MorphzRuntime, sdk: &MorphzSdk) {
     );
     let wrong_revision = SessionApprovalCommand {
         expected_revision: approval.revision + 1,
-        ..allow.clone()
-    };
+        ..allow.clone() };
     assert_eq!(
         sdk.decide_session_approval(
             &principal("alice"),
@@ -376,8 +374,7 @@ async fn conformance(runtime: &MorphzRuntime, sdk: &MorphzSdk) {
             &approval.id,
             SessionApprovalCommand {
                 expected_revision: allowed.revision,
-                decision: SessionApprovalChoice::Deny
-            }
+                decision: SessionApprovalChoice::Deny, app_interaction: false, }
         )
         .await
         .unwrap_err()
@@ -432,8 +429,7 @@ async fn conformance(runtime: &MorphzRuntime, sdk: &MorphzSdk) {
         let (job, approval) = seed(runtime, suffix, ApprovalStatus::PendingHuman, scope).await;
         let decision = SessionApprovalCommand {
             expected_revision: approval.revision,
-            decision: choice,
-        };
+            decision: choice, app_interaction: false, };
         let view = sdk
             .session_approval("alice", &job.session_id, &approval.id)
             .await
@@ -491,8 +487,7 @@ async fn conformance(runtime: &MorphzRuntime, sdk: &MorphzSdk) {
             &approval.id,
             SessionApprovalCommand {
                 expected_revision: approval.revision,
-                decision: SessionApprovalChoice::Deny
-            }
+                decision: SessionApprovalChoice::Deny, app_interaction: false, }
         )
         .await
         .unwrap_err()
@@ -519,8 +514,7 @@ async fn conformance(runtime: &MorphzRuntime, sdk: &MorphzSdk) {
             &approval.id,
             SessionApprovalCommand {
                 expected_revision: approval.revision,
-                decision: SessionApprovalChoice::AllowOnce
-            }
+                decision: SessionApprovalChoice::AllowOnce, app_interaction: false, }
         )
         .await
         .unwrap_err()
@@ -626,7 +620,11 @@ async fn computer_use_sqlite_app_interaction_requires_explicit_thread_approval()
         assert_eq!(view.requested_scope, ApprovalScope::Thread);
         assert_eq!(
             view.available_scopes,
-            [ApprovalScope::Once, ApprovalScope::Thread]
+            [
+                ApprovalScope::Once,
+                ApprovalScope::Thread,
+                ApprovalScope::Principal,
+            ]
         );
         let pending = runtime
             .get_pending_human_approval(id)
@@ -652,8 +650,7 @@ async fn computer_use_sqlite_app_interaction_requires_explicit_thread_approval()
                 id,
                 SessionApprovalCommand {
                     expected_revision: approval.revision,
-                    decision: SessionApprovalChoice::AllowSession,
-                }
+                    decision: SessionApprovalChoice::AllowSession, app_interaction: false, }
             )
             .await
             .unwrap_err()
@@ -757,6 +754,131 @@ async fn computer_use_sqlite_app_interaction_requires_explicit_thread_approval()
             .unwrap();
             assert_eq!(grant.is_some(), covered, "{suffix} {operation} {owner}");
         }
+    }
+}
+
+#[tokio::test]
+async fn computer_use_principal_scope_reuses_across_sessions_and_isolates_other_principals() {
+    use crate::approval::{stable_capability_lease_id, APP_INTERACTION_TAG};
+    use crate::memory::{CapabilityLeaseStore, ThreadStore};
+    use crate::orchestrator::orchestrator::{
+        covering_capability_lease_grant, ensure_approved_capability_lease,
+    };
+
+    let db = crate::test_sqlite::TempSqliteDb::new().unwrap();
+    let store = Arc::new(SqliteStore::new(db.path().to_str().unwrap()).await.unwrap());
+    let (runtime, sdk) = fixture(store.clone()).await;
+    let services = DurableApprovalServices::new(
+        runtime.inner.permissions.clone(),
+        store.clone(),
+        store.clone(),
+        store.clone(),
+        runtime.inner.human_approval_hub.clone(),
+        true,
+        runtime
+            .inner
+            .config
+            .edge_execution
+            .capability_leases_enabled,
+        runtime
+            .inner
+            .config
+            .edge_execution
+            .capability_lease_ttl
+            .as_secs(),
+    );
+    let (job_a, approval_a) = seed_operation(
+        &runtime,
+        "principal-a",
+        ApprovalStatus::PendingHuman,
+        ApprovalScope::Principal,
+        Some("focus"),
+    )
+    .await;
+    let (job_b, _) = seed_operation(
+        &runtime,
+        "principal-b",
+        ApprovalStatus::PendingHuman,
+        ApprovalScope::Principal,
+        Some("click"),
+    )
+    .await;
+    let pending = runtime
+        .get_pending_human_approval(&approval_a.id)
+        .await
+        .unwrap()
+        .unwrap();
+    let offer = pending.request.lease_offer.unwrap();
+
+    // Approve via SessionApprovalCommand with AllowPrincipal + app_interaction: true
+    let decided = sdk
+        .decide_session_approval(
+            &principal("alice"),
+            &job_a.session_id,
+            &approval_a.id,
+            SessionApprovalCommand {
+                expected_revision: approval_a.revision,
+                decision: SessionApprovalChoice::AllowPrincipal,
+                app_interaction: true,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(decided.status, ApprovalStatus::Allowed);
+
+    let record = store.get_approval(&approval_a.id).await.unwrap().unwrap();
+    assert!(record.risk_tags.iter().any(|t| t == APP_INTERACTION_TAG));
+    ensure_approved_capability_lease(&services, &record, Some(&offer), None)
+        .await
+        .unwrap();
+
+    let lease = store
+        .get_capability_lease(&stable_capability_lease_id(&approval_a.id))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(lease.scope, CapabilityLeaseScope::Principal);
+    assert_eq!(lease.scope_id, job_a.agent_id);
+    assert_eq!(
+        lease.capabilities,
+        ["computer_use:app_interaction:400-123-456"]
+    );
+
+    let thread_b = store.get_thread(&job_b.thread_id).await.unwrap().unwrap();
+    let target_b = store
+        .get_execution_target(&job_b.target_id)
+        .await
+        .unwrap()
+        .unwrap();
+    for (operation, owner, covered) in [
+        ("click:53-400-123-456", "alice", true),
+        ("observe:53-400-123-456", "alice", true),
+        ("click:53-400-123-457", "alice", false),
+        ("click:53-401-123-456", "alice", false),
+        ("click:53-400-123-456", "bob", false),
+        ("type:52-400-123-456", "alice", false),
+    ] {
+        let requirement = ApprovalRequirement {
+            action: ApprovalAction::ToolOperation {
+                tool: "computer_use".into(),
+                operation: operation.into(),
+                target: None,
+            },
+            requested: CapabilityDelta::default(),
+            requested_scope: ApprovalScope::Thread,
+            justification: "cross-session test".into(),
+        };
+        let grant = covering_capability_lease_grant(
+            &services,
+            &requirement,
+            owner,
+            &thread_b,
+            None,
+            &target_b,
+        )
+        .await
+        .unwrap();
+        assert_eq!(grant.is_some(), covered, "{operation} {owner}");
     }
 }
 
@@ -872,8 +994,7 @@ async fn delayed_human_approval_starts_its_finite_lifetime_at_the_durable_decisi
         .contains(&ApprovalScope::Session));
     let command = SessionApprovalCommand {
         expected_revision: approval.revision,
-        decision: SessionApprovalChoice::AllowSession,
-    };
+        decision: SessionApprovalChoice::AllowSession, app_interaction: false, };
     let receipt = sdk
         .decide_session_approval(
             &principal("alice"),
@@ -1099,8 +1220,7 @@ async fn session_approval_sqlite_contract_and_recovery() {
     );
     let command = SessionApprovalCommand {
         expected_revision: approval.revision,
-        decision: SessionApprovalChoice::AllowOnce,
-    };
+        decision: SessionApprovalChoice::AllowOnce, app_interaction: false, };
     let receipt = sdk
         .decide_session_approval(
             &principal("alice"),
@@ -1294,8 +1414,7 @@ async fn approval_lease_offer_matches_covering_lease_when_session_or_request_mod
         &approval.id,
         SessionApprovalCommand {
             expected_revision: approval.revision,
-            decision: SessionApprovalChoice::AllowThread,
-        },
+            decision: SessionApprovalChoice::AllowThread, app_interaction: false, },
     )
     .await
     .unwrap();
@@ -1486,8 +1605,7 @@ async fn principal_scoped_capability_lease_reuses_across_sessions_isolates_princ
         &approval.id,
         SessionApprovalCommand {
             expected_revision: approval.revision,
-            decision: SessionApprovalChoice::AllowPrincipal,
-        },
+            decision: SessionApprovalChoice::AllowPrincipal, app_interaction: false, },
     )
     .await
     .unwrap();

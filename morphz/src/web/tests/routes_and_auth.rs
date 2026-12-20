@@ -225,8 +225,7 @@ async fn session_approval_http_requires_gateway_auth_before_principal_assertion(
             headers.clone(),
             Json(crate::runtime::SessionApprovalCommand {
                 expected_revision: 1,
-                decision: crate::runtime::SessionApprovalChoice::AllowOnce
-            })
+                decision: crate::runtime::SessionApprovalChoice::AllowOnce, app_interaction: false, })
         )
         .await
         .status(),
@@ -4721,4 +4720,258 @@ async fn principal_policy_and_lease_revoke_endpoints_enforce_delegated_operator_
     let revoke_json = read_json(revoke).await;
     assert_eq!(revoke_json["principal_id"], "owner-p");
     assert_eq!(revoke_json["revoked_count"], 0);
+}
+
+#[tokio::test]
+async fn principal_capability_leases_endpoints_list_paginate_and_revoke_with_isolation() {
+    async fn read_json(res: axum::response::Response) -> serde_json::Value {
+        let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+    use crate::memory::{CapabilityLeaseScope, CapabilityLeaseStore, NewCapabilityLease};
+
+    let (database, default_state, runtime) = test_state().await;
+    let state = Arc::new(AppState {
+        runtime: runtime.clone(),
+        sdk: MorphzSdk::new(runtime.clone()),
+        broadcast_tx: default_state.broadcast_tx.clone(),
+        auth_token: Some("dashboard-secret".to_string()),
+        gateway_token: Some("gateway-secret".to_string()),
+        default_agent_id: "agent-test".to_string(),
+        default_context_id: "context-test".to_string(),
+        identity: ServerIdentityConfig {
+            mode: ServerIdentityMode::TrustedGateway,
+            provider_id: "morphz-host".to_string(),
+            service_token_env: "MORPHZ_API_TOKEN".to_string(),
+        },
+        core_config_path: default_state.core_config_path.clone(),
+        managed_config_path: default_state.managed_config_path.clone(),
+        auth_tickets: Arc::new(AuthTicketStore::default()),
+        shutting_down: Arc::new(AtomicBool::new(false)),
+    });
+    let store = Arc::new(SqliteStore::new(database.path().to_str().unwrap()).await.unwrap());
+    let default_agent = state.runtime.default_agent_id().to_string();
+
+    // Verify SQLite EXPLAIN QUERY PLAN uses our composite principal+scope+scope_id indexes
+    for active_only in [false, true] {
+        let query = crate::memory::RuntimeInventoryQuery {
+            kind: crate::memory::RuntimeInventoryKind::Leases,
+            principal_id: "owner-p".into(),
+            context_id: None,
+            thread_id: None,
+            target_id: None,
+            scope: Some(CapabilityLeaseScope::Principal),
+            scope_id: Some(default_agent.clone()),
+            active_only,
+            cursor: None,
+            limit: 20,
+        };
+        let explain = crate::memory::inventory::inventory_query!(sqlx::Sqlite, &query).unwrap();
+        let plan_sql = explain.sql().to_string();
+        assert!(
+            plan_sql.contains("scope_id="),
+            "expected scope_id predicate in {plan_sql}"
+        );
+        let explain_sql = format!("EXPLAIN QUERY PLAN {plan_sql}");
+        let plan_rows = sqlx::query(&explain_sql)
+            .bind("owner-p")
+            .bind("principal")
+            .bind(&default_agent);
+        let rows = if active_only {
+            plan_rows
+                .bind("2026-12-20T00:00:00Z")
+                .bind(21i64)
+                .bind(21i64)
+                .fetch_all(store.pool())
+                .await
+                .unwrap()
+        } else {
+            plan_rows
+                .bind(21i64)
+                .bind(21i64)
+                .fetch_all(store.pool())
+                .await
+                .unwrap()
+        };
+        let details = rows
+            .iter()
+            .map(|row| sqlx::Row::get::<String, _>(row, "detail"))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        let expected_idx = if active_only {
+            "idx_inventory_leases_principal_scope_status_activity"
+        } else {
+            "idx_inventory_leases_principal_scope_activity"
+        };
+        assert!(
+            details.contains(expected_idx),
+            "expected {expected_idx} in EXPLAIN QUERY PLAN: {details}"
+        );
+    }
+
+    // Seed FK rows (session, thread) matching capability_leases constraints
+    {
+        use crate::memory::{NewSession, NewThread, SessionDirectoryStore, SessionMountKind, ThreadKind, ThreadStore};
+        store
+            .create_session(NewSession {
+                id: "sess-1".into(),
+                agent_id: default_agent.clone(),
+                context_id: "context-test".into(),
+                parent_session_id: None,
+                title: "Principal Lease Test".into(),
+                mount_kind: SessionMountKind::ExistingContext,
+            })
+            .await
+            .unwrap();
+        store
+            .ensure_thread(NewThread {
+                response_annotations: crate::response_annotations::Protocol::Off,
+                model_alias: None,
+                reasoning_effort: None,
+                id: "thr-1".into(),
+                agent_id: default_agent.clone(),
+                context_id: "context-test".into(),
+                session_id: "sess-1".into(),
+                initiating_principal_id: Some("owner-p".into()),
+                root_turn_id: "root-1".into(),
+                kind: ThreadKind::Execution,
+                executor_kind: "plan_infer".into(),
+                executor_id: Some("plan-test".into()),
+                target_id: None,
+                supervision: crate::memory::ThreadSupervision::legacy(),
+            })
+            .await
+            .unwrap();
+    }
+
+    // Seed 3 principal leases for owner-p + 1 thread lease for owner-p + 1 principal lease for other-p
+    let expires = chrono::Utc::now() + chrono::Duration::hours(2);
+    for (id, principal_id, scope, scope_id) in [
+        ("pl-1", "owner-p", CapabilityLeaseScope::Principal, default_agent.as_str()),
+        ("pl-2", "owner-p", CapabilityLeaseScope::Principal, default_agent.as_str()),
+        ("pl-3", "owner-p", CapabilityLeaseScope::Principal, default_agent.as_str()),
+        ("tl-1", "owner-p", CapabilityLeaseScope::Thread, "thr-1"),
+        ("pl-other", "other-p", CapabilityLeaseScope::Principal, default_agent.as_str()),
+    ] {
+        store
+            .ensure_capability_lease(NewCapabilityLease {
+                id: id.into(),
+                principal_id: principal_id.into(),
+                agent_id: default_agent.clone(),
+                scope,
+                session_id: "sess-1".into(),
+                thread_id: "thr-1".into(),
+                scope_id: scope_id.into(),
+                target_id: "target-default".into(),
+                capabilities: vec!["filesystem.read".into()],
+                requested: serde_json::json!({}),
+                policy_digest: "digest-1".into(),
+                issued_by_approval_id: None,
+                expires_at: expires,
+            })
+            .await
+            .unwrap();
+    }
+
+    // List page 1 (limit 2) returns only owner-p's principal leases
+    let page1 = handle_list_principal_capability_leases(
+        State(Arc::clone(&state)),
+        gateway_headers(Some("owner-p")),
+        Query(PrincipalCapabilityLeasesQuery {
+            agent_id: None,
+            active_only: true,
+            cursor: None,
+            limit: Some(2),
+        }),
+    )
+    .await;
+    assert_eq!(page1.status(), StatusCode::OK);
+    let json1 = read_json(page1).await;
+    let leases1 = json1["leases"].as_array().unwrap();
+    assert_eq!(leases1.len(), 2);
+    assert_eq!(json1["has_more"], true);
+    let cursor = json1["next_cursor"].as_str().unwrap().to_string();
+
+    let page2 = handle_list_principal_capability_leases(
+        State(Arc::clone(&state)),
+        gateway_headers(Some("owner-p")),
+        Query(PrincipalCapabilityLeasesQuery {
+            agent_id: None,
+            active_only: true,
+            cursor: Some(cursor),
+            limit: Some(2),
+        }),
+    )
+    .await;
+    assert_eq!(page2.status(), StatusCode::OK);
+    let json2 = read_json(page2).await;
+    let leases2 = json2["leases"].as_array().unwrap();
+    assert_eq!(leases2.len(), 1);
+    assert_eq!(json2["has_more"], false);
+
+    let mut seen_ids = leases1
+        .iter()
+        .chain(leases2.iter())
+        .map(|l| l["id"].as_str().unwrap().to_string())
+        .collect::<Vec<_>>();
+    seen_ids.sort();
+    assert_eq!(seen_ids, vec!["pl-1", "pl-2", "pl-3"]);
+
+    // Cross-principal DELETE and thread-scoped DELETE must return 404
+    let foreign_del = handle_revoke_principal_capability_lease(
+        State(Arc::clone(&state)),
+        gateway_headers(Some("owner-p")),
+        Path("pl-other".into()),
+        Query(RevokePrincipalCapabilityLeaseQuery {
+            expected_revision: 1,
+            reason: Some("steal".into()),
+        }),
+    )
+    .await;
+    assert_eq!(foreign_del.status(), StatusCode::NOT_FOUND);
+
+    let thread_del = handle_revoke_principal_capability_lease(
+        State(Arc::clone(&state)),
+        gateway_headers(Some("owner-p")),
+        Path("tl-1".into()),
+        Query(RevokePrincipalCapabilityLeaseQuery {
+            expected_revision: 1,
+            reason: Some("wrong_scope".into()),
+        }),
+    )
+    .await;
+    assert_eq!(thread_del.status(), StatusCode::NOT_FOUND);
+
+    // Owner DELETE succeeds and replays idempotently with same reason
+    let del1 = handle_revoke_principal_capability_lease(
+        State(Arc::clone(&state)),
+        gateway_headers(Some("owner-p")),
+        Path("pl-1".into()),
+        Query(RevokePrincipalCapabilityLeaseQuery {
+            expected_revision: 1,
+            reason: Some("manual_revoke".into()),
+        }),
+    )
+    .await;
+    assert_eq!(del1.status(), StatusCode::OK);
+    let del1_json = read_json(del1).await;
+    assert_eq!(del1_json["status"], "revoked");
+    assert_eq!(del1_json["revision"], 2);
+
+    let del_replay = handle_revoke_principal_capability_lease(
+        State(Arc::clone(&state)),
+        gateway_headers(Some("owner-p")),
+        Path("pl-1".into()),
+        Query(RevokePrincipalCapabilityLeaseQuery {
+            expected_revision: 1,
+            reason: Some("manual_revoke".into()),
+        }),
+    )
+    .await;
+    assert_eq!(del_replay.status(), StatusCode::OK);
+    let replay_json = read_json(del_replay).await;
+    assert_eq!(replay_json["status"], "revoked");
+    assert_eq!(replay_json["revision"], 2);
 }

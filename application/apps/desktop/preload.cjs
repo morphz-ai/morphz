@@ -224,6 +224,7 @@ contextBridge.exposeInMainWorld(
           projectId,
           conversationId ?? null,
         ),
+      choosePrincipal: () => ipcRenderer.invoke("directories:choosePrincipal"),
     }),
     files: Object.freeze({
       choose: (projectId, kind) =>

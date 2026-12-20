@@ -260,6 +260,10 @@ declare global {
           | import("../../../packages/core/src/local-files.js").DirectoryGrant[]
           | null
         >;
+        choosePrincipal?(): Promise<
+          | import("../../../packages/core/src/local-files.js").DirectoryGrant[]
+          | null
+        >;
       };
       files?: {
         choose(

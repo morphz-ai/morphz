@@ -57,6 +57,8 @@ impl SessionApprovalChoice {
 pub struct SessionApprovalCommand {
     pub expected_revision: u64,
     pub decision: SessionApprovalChoice,
+    #[serde(default)]
+    pub app_interaction: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
@@ -202,8 +204,8 @@ impl MorphzRuntime {
                             available_scopes.push(ApprovalScope::Objective);
                         }
                         available_scopes.push(ApprovalScope::Session);
-                        available_scopes.push(ApprovalScope::Principal);
                     }
+                    available_scopes.push(ApprovalScope::Principal);
                 }
             }
         }
@@ -323,6 +325,26 @@ impl MorphzRuntime {
     ) -> Result<SessionApprovalView, SessionApprovalError> {
         let current = self.session_approval(&authority, id).await?;
         let scope = command.decision.scope();
+        if command.app_interaction {
+            if !matches!(
+                scope,
+                Some(ApprovalScope::Thread | ApprovalScope::Principal)
+            ) {
+                return Err(SessionApprovalError::Conflict(
+                    "App interaction requires a task or principal approval scope".into(),
+                ));
+            }
+            if current.status.is_pending() {
+                let offered = current.action.offered_capabilities(&current.requested);
+                let eligible = current.requested.is_empty()
+                    && matches!(offered.as_slice(), [only] if only.starts_with("computer_use:app_interaction:"));
+                if !eligible {
+                    return Err(SessionApprovalError::Conflict(
+                        "This request does not offer app interaction".into(),
+                    ));
+                }
+            }
+        }
         // Terminal requests still reach the atomic exact-replay check. A lost
         // receipt must not become a failed decision merely because work resumed.
         if current.status.is_pending()
@@ -356,6 +378,9 @@ impl MorphzRuntime {
                     risk_tags.push(CAPABILITY_LEASE_APPROVED_RISK_TAG.into());
                     if let Some(duration) = current.lease_duration_secs {
                         risk_tags = bind_capability_lease_duration(risk_tags, duration);
+                    }
+                    if command.app_interaction {
+                        risk_tags.push(crate::approval::APP_INTERACTION_TAG.into());
                     }
                 }
                 let resolution = ApprovalResolution::Allow {

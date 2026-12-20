@@ -357,6 +357,23 @@ pub(crate) struct RevokePrincipalCapabilityLeasesRequest {
     pub(crate) reason: Option<String>,
 }
 
+#[derive(Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PrincipalCapabilityLeasesQuery {
+    pub(crate) agent_id: Option<String>,
+    #[serde(default)]
+    pub(crate) active_only: bool,
+    pub(crate) cursor: Option<String>,
+    pub(crate) limit: Option<usize>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RevokePrincipalCapabilityLeaseQuery {
+    pub(crate) expected_revision: u64,
+    pub(crate) reason: Option<String>,
+}
+
 #[derive(serde::Serialize, schemars::JsonSchema)]
 pub(crate) struct SessionIoReceipt {
     pub io_version: &'static str,

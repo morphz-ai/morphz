@@ -1360,6 +1360,29 @@ export function createAppServer(
           json(res, 200, business.readComposerPreferences());
           return;
         }
+        if (url.pathname === "/api/principal-authority") {
+          platformQuery(url, []);
+          json(res, 200, await business.readPrincipalAuthority());
+          return;
+        }
+        if (url.pathname === "/api/principal-authority/leases") {
+          const q = platformQuery(url, ["activeOnly", "cursor", "limit"]);
+          const activeOnlyRaw = q.value("activeOnly");
+          const limitRaw = q.value("limit");
+          const cursor = q.value("cursor");
+          json(
+            res,
+            200,
+            await business.listPrincipalAuthorityLeases({
+              ...(activeOnlyRaw !== undefined
+                ? { activeOnly: activeOnlyRaw !== "false" }
+                : {}),
+              ...(cursor !== undefined ? { cursor } : {}),
+              ...(limitRaw !== undefined ? { limit: Number(limitRaw) } : {}),
+            }),
+          );
+          return;
+        }
         if (url.pathname === "/api/platform/bootstrap") {
           const includeStartup = req.headers["x-morphz-startup"] === "1";
           const q = includeStartup
@@ -3396,6 +3419,39 @@ export function createAppServer(
           )
             throw new DomainError("forbidden", "当前连接不能同步审批方式。");
           json(res, 200, business.updateComposerPreferences(request));
+          return;
+        }
+        if (url.pathname === "/api/principal-authority/policy") {
+          if (req.headers["content-type"] !== "application/json") {
+            json(res, 415, { message: "需要 JSON 请求。" });
+            return;
+          }
+          if (!allowCloudOwnerSessionSettings)
+            throw new DomainError("forbidden", "当前连接不能修改默认审批策略。");
+          const request = await jsonBody(req, 2048);
+          json(res, 200, await business.updatePrincipalAuthorityPolicy(request));
+          return;
+        }
+        if (url.pathname === "/api/principal-authority/leases/revoke") {
+          if (req.headers["content-type"] !== "application/json") {
+            json(res, 415, { message: "需要 JSON 请求。" });
+            return;
+          }
+          const request = await jsonBody(req, 2048);
+          json(res, 200, await business.revokePrincipalAuthorityLease(request));
+          return;
+        }
+        if (url.pathname === "/api/principal-authority/leases/revoke-all") {
+          if (req.headers["content-type"] !== "application/json") {
+            json(res, 415, { message: "需要 JSON 请求。" });
+            return;
+          }
+          const request = await jsonBody(req, 2048);
+          json(
+            res,
+            200,
+            await business.revokeAllPrincipalAuthorityLeases(request),
+          );
           return;
         }
         const commentDiscussionOperation =

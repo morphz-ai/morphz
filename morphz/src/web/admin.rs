@@ -257,11 +257,17 @@ pub(super) async fn handle_decide_approval(
         | crate::runtime::SessionApprovalChoice::Deny => None,
     };
     if request.app_interaction
-        && reusable_scope != Some(crate::memory::CapabilityLeaseScope::Thread)
+        && !matches!(
+            reusable_scope,
+            Some(
+                crate::memory::CapabilityLeaseScope::Thread
+                    | crate::memory::CapabilityLeaseScope::Principal
+            )
+        )
     {
         return error_response(
             StatusCode::BAD_REQUEST,
-            "App interaction requires a task grant",
+            "App interaction requires a task or principal grant",
         );
     }
     if let Some(scope) = reusable_scope {

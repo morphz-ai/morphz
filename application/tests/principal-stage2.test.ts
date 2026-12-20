@@ -118,7 +118,10 @@ test("Stage 2: reusableApprovalScopes includes principal for ordinary offers and
       requested: {},
     },
   });
-  assert.deepEqual(reusableApprovalScopes(computerUse), ["thread"]);
+  assert.deepEqual(reusableApprovalScopes(computerUse), [
+    "thread",
+    "principal",
+  ]);
 });
 
 test("Stage 2: ExecutionControls forwards allow-principal to allow_principal and verifies receipt scope", async () => {

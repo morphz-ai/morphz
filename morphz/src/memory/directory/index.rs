@@ -121,6 +121,8 @@ pub(crate) async fn sqlite(pool: &sqlx::SqlitePool) -> Result<(), Error> {
         "CREATE INDEX IF NOT EXISTS idx_inventory_nodes_owner_activity ON execution_nodes(owner_principal_id,updated_at DESC,id)",
         "CREATE INDEX IF NOT EXISTS idx_inventory_leases_principal_activity ON capability_leases(principal_id,issued_at DESC,id)",
         "CREATE INDEX IF NOT EXISTS idx_inventory_leases_principal_status_activity ON capability_leases(principal_id,status,issued_at DESC,id)",
+        "CREATE INDEX IF NOT EXISTS idx_inventory_leases_principal_scope_activity ON capability_leases(principal_id,scope,scope_id,issued_at DESC,id)",
+        "CREATE INDEX IF NOT EXISTS idx_inventory_leases_principal_scope_status_activity ON capability_leases(principal_id,scope,scope_id,status,issued_at DESC,id)",
         "CREATE INDEX IF NOT EXISTS idx_inventory_objectives_activity ON objectives(updated_at DESC,id)",
         "CREATE INDEX IF NOT EXISTS idx_inventory_objectives_context_activity ON objectives(context_id,updated_at DESC,id)",
     ] {sqlx::query(statement).execute(pool).await?;}
@@ -199,6 +201,8 @@ pub(crate) async fn postgres(pool: &sqlx::PgPool) -> Result<(), Error> {
         "CREATE INDEX IF NOT EXISTS idx_inventory_nodes_owner_activity ON execution_nodes(owner_principal_id,updated_at DESC,id)",
         "CREATE INDEX IF NOT EXISTS idx_inventory_leases_principal_activity ON capability_leases(principal_id,issued_at DESC,id)",
         "CREATE INDEX IF NOT EXISTS idx_inventory_leases_principal_status_activity ON capability_leases(principal_id,status,issued_at DESC,id)",
+        "CREATE INDEX IF NOT EXISTS idx_inventory_leases_principal_scope_activity ON capability_leases(principal_id,scope,scope_id,issued_at DESC,id)",
+        "CREATE INDEX IF NOT EXISTS idx_inventory_leases_principal_scope_status_activity ON capability_leases(principal_id,scope,scope_id,status,issued_at DESC,id)",
         "CREATE INDEX IF NOT EXISTS idx_inventory_objectives_activity ON objectives(updated_at DESC,id)",
         "CREATE INDEX IF NOT EXISTS idx_inventory_objectives_context_activity ON objectives(context_id,updated_at DESC,id)",
     ] {sqlx::query(statement).execute(pool).await?;}

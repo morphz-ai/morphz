@@ -20,6 +20,7 @@ pub struct RuntimeInventoryQuery {
     pub thread_id: Option<String>,
     pub target_id: Option<String>,
     pub scope: Option<CapabilityLeaseScope>,
+    pub scope_id: Option<String>,
     pub active_only: bool,
     pub cursor: Option<String>,
     pub limit: usize,
@@ -82,6 +83,7 @@ macro_rules! inventory_query {
    if let Some(id)=request.thread_id.as_deref().filter(|_|request.kind==Leases){q.push(" AND thread_id=").push_bind(id);}
    if let Some(id)=request.target_id.as_deref().filter(|_|request.kind==Leases){q.push(" AND target_id=").push_bind(id);}
    if let Some(scope)=request.scope.filter(|_|request.kind==Leases){q.push(" AND scope=").push_bind(scope.as_str());}
+   if let Some(scope_id)=request.scope_id.as_deref().filter(|_|request.kind==Leases){q.push(" AND scope_id=").push_bind(scope_id);}
    if request.active_only {
     if request.kind==Objectives {q.push(" AND status IN ('active','paused','blocked')");}
     if request.kind==Leases {q.push(" AND status='active' AND expires_at>").push_bind(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos,true));}
