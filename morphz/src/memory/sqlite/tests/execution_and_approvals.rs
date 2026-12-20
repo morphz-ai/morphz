@@ -4700,6 +4700,15 @@ async fn round8_park_running_job_for_edge_approval_preserves_consumed_single_use
 
 #[tokio::test]
 async fn principal_policies_cas_query_plans_and_objective_scope_rebuild() {
+    check_principal_policy_upgrade(false).await;
+}
+
+#[tokio::test]
+async fn guarded_principal_policy_upgrade_preserves_leases_and_reopens() {
+    check_principal_policy_upgrade(true).await;
+}
+
+async fn check_principal_policy_upgrade(guarded: bool) {
     use crate::memory::{PrincipalPolicyMutation, PrincipalPolicyUpdate};
 
     let tmp = TempSqliteDb::new().unwrap();
@@ -4913,11 +4922,30 @@ async fn principal_policies_cas_query_plans_and_objective_scope_rebuild() {
     .execute(&store.pool)
     .await
     .unwrap();
-    drop(store);
-
-    let rebuilt = SqliteStore::new(path.to_string_lossy().as_ref())
-        .await
-        .unwrap();
+    if guarded {
+        sqlx::query("DROP TABLE principal_policies")
+            .execute(&store.pool)
+            .await
+            .unwrap();
+    }
+    store.pool.close().await;
+    let file = path.to_str().unwrap();
+    let rebuilt = if guarded {
+        let old = crate::session_io::fence::install_sqlite(&path).await.unwrap();
+        let first = SqliteStore::new_for_runtime(file, &Default::default(), true)
+            .await
+            .unwrap();
+        first.pool.close().await;
+        let current = crate::session_io::fence::sqlite_status(&path).await.unwrap();
+        assert_eq!(current.protected_tables, old.protected_tables + 1);
+        assert_eq!(current.min_writer_version, old.min_writer_version);
+        assert!(SqliteStore::new(file).await.is_err());
+        SqliteStore::new_for_runtime(file, &Default::default(), true)
+            .await
+            .unwrap()
+    } else {
+        SqliteStore::new(file).await.unwrap()
+    };
     let preserved = rebuilt
         .get_capability_lease("lease-obj-preserve")
         .await

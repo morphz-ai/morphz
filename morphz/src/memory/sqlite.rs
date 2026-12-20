@@ -1665,7 +1665,27 @@ impl SqliteStore {
         );
         "#;
 
-        sqlx::query(ddl).execute(&pool).await?;
+        if has_guard {
+            // A guarded pre-principal database passed the opening fence with
+            // its original manifest. Add the new table and all its writer
+            // checks atomically. Never accept an already divergent manifest.
+            let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+            let add_policies = !sqlite_table_exists(&mut *tx, "principal_policies").await?;
+            sqlx::query(ddl).execute(&mut *tx).await?;
+            if add_policies {
+                crate::session_io::fence::reconcile_sqlite_migration(
+                    &mut tx,
+                    session_io,
+                    &[],
+                    &[],
+                    &["principal_policies"],
+                )
+                .await?;
+            }
+            tx.commit().await?;
+        } else {
+            sqlx::query(ddl).execute(&pool).await?;
+        }
         let mut provider_policy_migration = begin_immediate_sqlite_transaction(&pool).await?;
         for column in ["input_modalities_json", "media_endpoint_hash"] {
             let present: i64 = sqlx::query_scalar(
@@ -1804,6 +1824,9 @@ impl SqliteStore {
             sqlx::query("DROP TABLE capability_leases_legacy_scope")
                 .execute(&mut *tx)
                 .await?;
+            if has_guard {
+                crate::session_io::fence::guard_rebuilt_sqlite_leases(&mut tx, session_io).await?;
+            }
             tx.commit().await?;
         }
         sqlx::query(

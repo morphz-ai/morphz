@@ -291,6 +291,22 @@ pub(crate) async fn drop_sqlite_table_triggers_in_transaction(
     Ok(())
 }
 
+/// SQLite moves the original triggers to the renamed table and removes them
+/// when it is dropped. Only call inside the verified lease rebuild transaction.
+pub(crate) async fn guard_rebuilt_sqlite_leases(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    session_io: bool,
+) -> Result<(), Error> {
+    compatible(session_io)?;
+    for operation in ["INSERT", "UPDATE", "DELETE"] {
+        sqlx::query(&sqlite_trigger("capability_leases", operation))
+            .execute(&mut **transaction)
+            .await?;
+    }
+    sqlite_inspect(transaction).await?;
+    Ok(())
+}
+
 /// Operator-authorized migration only. Rollback requires a pre-install backup.
 pub async fn install_sqlite(path: &Path) -> Result<FenceStatus, Error> {
     compatible(true)?;
