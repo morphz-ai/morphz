@@ -509,7 +509,7 @@ export class WorkspaceCodeService {
       .filter((item) => !ignored.has(item.name))
       .sort((a, b) => {
         if (a.kind !== b.kind) return a.kind === "directory" ? -1 : 1;
-        return a.name.localeCompare(b.name);
+        return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
       })
       .map((item) => ({
         name: item.name,
@@ -842,7 +842,7 @@ export class WorkspaceCodeService {
       }
     }
 
-    allEntries.sort((a, b) => a.path.localeCompare(b.path));
+    allEntries.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 
     let startIndex = 0;
     if (params.cursor) {
@@ -1346,7 +1346,7 @@ export class WorkspaceCodeService {
           removed: counts?.removed ?? 0,
         };
       })
-      .sort((a, b) => a.path.localeCompare(b.path));
+      .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 
     const limit = Math.min(
       Math.max(params.limit ?? 80, 1),

@@ -264,3 +264,59 @@ test("restoreSnapshot preserves regular files larger than MAX_SNAPSHOT_FILE_BYTE
     "restoreSnapshot must not delete >5 MiB files skipped by captureShadowSnapshot",
   );
 });
+
+test("listDir and gitStatus keyset pagination never drop mixed-case entries", async (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "morphz-code-cursor-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const repoDir = join(root, "repo");
+  mkdirSync(repoDir, { recursive: true });
+  git(repoDir, "init", "-b", "main");
+  writeFileSync(join(repoDir, "init.txt"), "0\n", "utf8");
+  git(repoDir, "add", ".");
+  git(repoDir, "commit", "-m", "initial");
+
+  for (const name of ["a.ts", "B.ts", "c.ts", "D.ts"]) {
+    writeFileSync(join(repoDir, name), `export const x = "${name}";\n`, "utf8");
+  }
+
+  const localFiles = new LocalFiles(
+    join(root, "grants.json"),
+    "11111111-1111-4111-8111-111111111111",
+  );
+  const grantRef = localFiles.authorizeProjectDirectory(
+    repoDir,
+    "proj-cursor",
+    localAccess,
+  );
+  const grant = localFiles.resolveWorkspaceDirectoryGrant(
+    grantRef.grantId,
+    "proj-cursor",
+    undefined,
+    localAccess,
+  );
+  const service = new WorkspaceCodeService();
+
+  const seenDir: string[] = [];
+  let cursor: string | undefined;
+  for (let i = 0; i < 20; i++) {
+    const page = await service.listDir(grant, { relativePath: "", limit: 1, cursor });
+    seenDir.push(...page.entries.map((e) => e.name));
+    if (!page.hasMore || !page.nextCursor) break;
+    cursor = page.nextCursor;
+  }
+  for (const name of ["a.ts", "B.ts", "c.ts", "D.ts"]) {
+    assert.ok(seenDir.includes(name), `listDir pagination dropped ${name}: ${JSON.stringify(seenDir)}`);
+  }
+
+  const seenStatus: string[] = [];
+  let statusCursor: string | undefined;
+  for (let i = 0; i < 20; i++) {
+    const page = await service.gitStatus(grant, { limit: 1, cursor: statusCursor });
+    seenStatus.push(...page.entries.map((e) => e.path));
+    if (!page.hasMore || !page.nextCursor) break;
+    statusCursor = page.nextCursor;
+  }
+  for (const name of ["a.ts", "B.ts", "c.ts", "D.ts"]) {
+    assert.ok(seenStatus.includes(name), `gitStatus pagination dropped ${name}: ${JSON.stringify(seenStatus)}`);
+  }
+});
