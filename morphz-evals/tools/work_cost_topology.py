@@ -981,14 +981,19 @@ def check_final_budget(binary):
     denied, _, (_, tail) = probe(
         round((normal["full"] + normal["encoded"]) / 2 / 0.875)
     )
+    # Without a usage measurement our fixture must use the local counter.
+    # Here the old segment already fails *before* binding, even without
+    # the optional tail. Persist a verified replacement while we still can.
+    # The final-only crossing has a separate scripted-counter regression.
     require(
-        denied.get("final_budget") == "critical"
-        and tail["reason"] == "late_budget"
-        and denied["full"]
-        == denied["encoded"]
+        denied.get("initial_budget") == "critical"
+        and tail["reason"] == "budget"
+        and denied["new_seed"]
+        and max(denied["full"], denied["encoded"])
         < denied["critical_at"]
-        <= denied["final_candidate_tokens"],
-        "oversized final candidate did not yield to canonical request",
+        <= denied["initial_candidate_tokens"]
+        and tail["warning"],
+        "known oversized segment did not yield to a safe new seed with warning",
     )
     print("PASS budget/critical safe fallback")
     return len(tasks) * 3

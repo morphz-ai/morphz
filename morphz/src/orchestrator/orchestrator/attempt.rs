@@ -2312,6 +2312,7 @@ impl Orchestrator {
             DeltaReason::UnsupportedShape
         };
         let mut append_execution = false;
+        let mut require_bound_budget = false;
         let (mut initial_budget, mut initial_candidate_tokens) = (None, None);
         // At most one extra local pass to bind a coordinated warning.
         // This includes an earlier Full forecast that had room to wait.
@@ -2499,7 +2500,40 @@ impl Orchestrator {
                 let baseline = request_prompt_measurement.as_ref();
                 let count = self.count_encoding_tokens(&context, &candidate_messages, &tools,
                     &initial_request_policy.model_alias).await;
-                if pass == 0 && split_state {
+                // A stable execution may drop the entire evaluation tail, but
+                // only after binding the physical receipts. Stage it locally
+                // with its canonical fallback. Always recheck the final body,
+                // even if receipt validation prevents the compact encoding.
+                let pressure = &context.pressure;
+                let critical = pressure.hard_limit.saturating_sub(pressure.maintenance_reserve);
+                let mut provisional = count.clone()
+                    .filter(|_| pass == 0 && append_execution && established
+                        && candidate_messages.len() == 2
+                        && structured.prompt_cache_seed_event_id.is_some()
+                        && structured.prompt_cache_seed_event_sequence.is_some()
+                        && baseline.is_some_and(|f| f.tokens < critical))
+                    .and_then(|m| comparable_delta_measurement(baseline, m))
+                    .filter(|m| m.tokens >= pressure.soft_limit);
+                // If even the compact preview cannot fit, take the ordinary
+                // new-seed path now. A late Full fallback cannot persist an
+                // unverified seed and would pin the next turn to the old one.
+                if provisional.as_ref().is_some_and(|m| m.tokens >= critical) {
+                    provisional = if let Some(preview) = append_execution_message(
+                        &candidate_messages[1], &structured.structured_deltas, active_posture,
+                    ) {
+                        let original = std::mem::replace(&mut candidate_messages[1], preview);
+                        let compact = self.count_encoding_tokens(
+                            &context, &candidate_messages, &tools, &initial_request_policy.model_alias,
+                        ).await;
+                        candidate_messages[1] = original;
+                        compact.and_then(|m| comparable_delta_measurement(baseline, m))
+                            .filter(|m| m.tokens < critical)
+                    } else {
+                        None
+                    };
+                }
+                require_bound_budget = provisional.is_some();
+                if pass == 0 && split_state && !require_bound_budget {
                     if let Some(measured) = self.delta_maintenance_measurement(
                         &context, baseline, count.as_ref(), maintenance_assignment,
                     ) {
@@ -2526,8 +2560,8 @@ impl Orchestrator {
                     new.tokens > full.tokens || new.base_estimate_tokens > full.base_estimate_tokens
                 });
                 delta_reason = if count.is_none() { DeltaReason::MissingMeasurement } else { DeltaReason::Budget };
-                let mut measured = count.clone().and_then(|value|
-                    receipt_delta_candidate_measurement(baseline, value, &context.pressure));
+                let mut measured = provisional.or_else(|| count.clone().and_then(|value|
+                    receipt_delta_candidate_measurement(baseline, value, &context.pressure)));
                 // The first step can already refer to the seed. Measure the
                 // ordinary representation first to distinguish a saving from
                 // a pressure rescue. Never turn a rejected step into a larger
@@ -2997,7 +3031,7 @@ impl Orchestrator {
             // change admission *after* the original Context was measured.
             // Compare both encodings with the very same physical suffix.
             if let Some(fallback) = full_fallback.as_ref()
-                .filter(|full| binding_changed || protocol_messages.len() != full.encoded_len)
+                .filter(|full| require_bound_budget || binding_changed || protocol_messages.len() != full.encoded_len)
             {
                 let canonical = fallback.full_request(&protocol_messages);
                 let full_count = remeasure_full(prompt_measurement.as_ref(), self.count_encoding_tokens(
@@ -3064,6 +3098,7 @@ impl Orchestrator {
                         }
                         if candidate.is_some() {
                             final_budget = Some(FinalBudget::Coordinated);
+                            final_candidate_tokens = Some(measured_tokens);
                             maintenance_assignment = assignment;
                             maintenance_lease = lease;
                             context = proposed;

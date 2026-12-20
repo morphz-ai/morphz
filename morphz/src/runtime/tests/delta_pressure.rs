@@ -9,6 +9,9 @@ enum Scenario {
     Headroom,
     NearLimit,
     Critical,
+    FirstCritical,
+    LateCritical,
+    Compact,
     Underestimate,
     Late,
 }
@@ -50,10 +53,13 @@ impl Client for PressureClient {
             (2, Scenario::Underestimate, false) => 202_887,
             (2, Scenario::Underestimate, true) => 204_131,
             (0, _, _) => 209_000,
+            (1, Scenario::FirstCritical, true) => 229_376,
             (1, _, _) => 211_000,
+            (2, Scenario::Compact, true) if !compact => 229_500,
             (2, _, false) => 212_000,
             (2, Scenario::NearLimit, _) => 226_000,
             (2, Scenario::Critical, _) => 229_376,
+            (2, Scenario::LateCritical, _) if compact => 229_376,
             (2, Scenario::Late, _) if compact || text.contains("(level warning)") => 226_000,
             (2, _, _) => 213_000,
             _ => 180_000,
@@ -213,12 +219,40 @@ async fn delta_pressure_warns_on_the_old_seed_then_rebuilds_once_after_retiremen
 
 #[tokio::test]
 async fn delta_pressure_falls_back_at_the_reserve_and_records_the_rejected_candidate() {
+    let (_, views) = run_pressure_case(Scenario::FirstCritical).await;
+    assert_eq!(views[1]["new_seed"], true, "{views:?}");
+    assert_eq!(views[1]["delta_reason"], "budget");
+    assert_eq!(views[1]["initial_budget"], "critical");
+    assert_eq!(views[1]["initial_candidate_tokens"], 229_376);
+
     let (_, views) = run_pressure_case(Scenario::Critical).await;
     assert_eq!(views.len(), 3);
     assert_eq!(views[2]["new_seed"], true, "{views:?}");
     assert_eq!(views[2]["delta_reason"], "budget");
     assert_eq!(views[2]["initial_budget"], "critical");
     assert_eq!(views[2]["initial_candidate_tokens"], 229_376);
+}
+
+#[tokio::test]
+async fn delta_pressure_never_admits_a_critical_final_body_or_persists_an_unverified_seed() {
+    let (_, views) = run_pressure_case(Scenario::LateCritical).await;
+    assert_eq!(views.len(), 3);
+    assert_eq!(views[2]["delta"], false, "{views:?}");
+    assert_eq!(views[2]["new_seed"], false);
+    assert_eq!(views[2]["encoded"], views[2]["full"]);
+    assert_eq!(views[2]["encoded"], 212_000);
+    assert_eq!(views[2]["delta_reason"], "late_budget");
+    assert_eq!(views[2]["final_budget"], "critical");
+    assert_eq!(views[2]["final_candidate_tokens"], 229_376);
+}
+
+#[tokio::test]
+async fn delta_pressure_checks_the_bound_execution_before_discarding_a_seed() {
+    let (requests, views) = run_pressure_case(Scenario::Compact).await;
+    assert_eq!(views[2]["new_seed"], false, "{views:?}");
+    assert_eq!(views[2]["encoded"], 213_000);
+    assert_eq!(views[2]["maintenance_assignment"], "headroom");
+    assert!(!requests[2].contains("(level warning)"));
 }
 
 #[tokio::test]
