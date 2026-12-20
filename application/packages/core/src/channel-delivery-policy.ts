@@ -32,8 +32,8 @@ const CHANNEL_LABELS: Record<ChannelDeliveryPolicyKind, string> = {
   discord: "Discord",
 };
 
-const PART_PROGRESS_PATTERN = /:part=(\d+)\/(\d+)(?:$|:)/;
-const ATTACHMENT_PROGRESS_PATTERN = /:attachment=(\d+)\/(\d+)(?:$|:)/;
+const PART_PROGRESS_PATTERN = /:part=(\d+)(?:\/(\d+))?(?:$|:)/;
+const ATTACHMENT_PROGRESS_PATTERN = /:attachment=(\d+)(?:\/(\d+))?(?:$|:)/;
 
 function isUncertainOutcomeReason(reason: string): boolean {
   return (
@@ -99,20 +99,23 @@ export function channelDeliveryUncertainty(
 
   if (textAlreadySent) {
     if (attachmentPart) {
-      return `${label}已发出回复正文，第 ${attachmentPart[1]} 个附件（共 ${attachmentPart[2]} 个）${uncertain ? "发送结果未知" : "未能发送"}。未重复发送整条消息。`;
+      const totalSuffix = attachmentPart[2] ? `（共 ${attachmentPart[2]} 个）` : "";
+      return `${label}已发出回复正文，第 ${attachmentPart[1]} 个附件${totalSuffix}${uncertain ? "发送结果未知" : "未能发送"}。未重复发送整条消息。`;
     }
     return `${label}已发出回复正文，但附件${uncertain ? "发送结果未知" : "未能完整发送"}。未重复发送整条消息。`;
   }
 
   if (attachmentPart && Number(attachmentPart[1]) > 1) {
     const confirmed = Number(attachmentPart[1]) - 1;
-    return `${label}已确认前 ${confirmed} 个附件，第 ${attachmentPart[1]} 个附件（共 ${attachmentPart[2]} 个）${uncertain ? "发送结果未知" : "未能发送"}。未重复发送整条消息。`;
+    const totalSuffix = attachmentPart[2] ? `（共 ${attachmentPart[2]} 个）` : "";
+    return `${label}已确认前 ${confirmed} 个附件，第 ${attachmentPart[1]} 个附件${totalSuffix}${uncertain ? "发送结果未知" : "未能发送"}。未重复发送整条消息。`;
   }
 
   if (part && Number(part[1]) > 1) {
     const confirmed = Number(part[1]) - 1;
     if (attachmentContext) {
-      return `${label}已确认前 ${confirmed} 项内容，第 ${part[1]} 项（共 ${part[2]} 项）${uncertain ? "发送结果未知" : "未能发送"}。未重复发送整条消息。`;
+      const totalSuffix = part[2] ? `（共 ${part[2]} 项）` : "";
+      return `${label}已确认前 ${confirmed} 项内容，第 ${part[1]} 项${totalSuffix}${uncertain ? "发送结果未知" : "未能发送"}。未重复发送整条消息。`;
     }
     return `${label}已确认前 ${confirmed} 段，第 ${part[1]} 段${uncertain ? "发送结果未知" : "未能发送"}。未重复发送全文。`;
   }

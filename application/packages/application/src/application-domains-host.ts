@@ -2043,7 +2043,7 @@ export async function openApplicationDomainsHost(
         runtime.bindPlatformAgentScope((route, allowDelegatedReader) =>
           authority.withInvocation(
             route,
-            async (_actor, source) => ({
+            async (_actor, source, identity) => ({
               projectId: source.projectId,
               platform: true,
               platformSource: source.kind,
@@ -2052,8 +2052,8 @@ export async function openApplicationDomainsHost(
                 ? { delegatedReaderContextId: source.delegatedOriginContextId }
                 : {}),
               access: {
-                principalId: "morphz-service",
-                actantId: "morphz-agent",
+                principalId: identity.principalId,
+                actantId: identity.humanActantId,
               },
             }),
             allowDelegatedReader ? "reader" : undefined,

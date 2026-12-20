@@ -215,10 +215,26 @@ function truncateUtf8(text: string, maxBytes: number): string {
   return out;
 }
 
+function assertNormalizedRelativePosixPath(relPath: string): void {
+  if (
+    !relPath ||
+    relPath.includes("\\") ||
+    relPath.startsWith("/") ||
+    relPath
+      .split("/")
+      .some((seg) => seg.length === 0 || seg === "." || seg === "..")
+  ) {
+    throw new OutboundAttachmentError(
+      "invalid",
+      "文件路径必须是规范的相对路径（不能以 ./ 开头、不能包含反斜杠或空路径段）。",
+    );
+  }
+}
+
 export function assertSafeScopedPath(
   rawPath: string,
   rootPath?: string,
-): void {
+): string {
   if (typeof rawPath !== "string" || rawPath.length === 0) {
     throw new OutboundAttachmentError("invalid", "文件路径不能为空。");
   }
@@ -246,6 +262,9 @@ export function assertSafeScopedPath(
       throw new OutboundAttachmentError("forbidden", "授权目录路径无效。");
     }
     const resolvedRoot = resolve(rootPath);
+    if (!isAbsolute(rawPath)) {
+      assertNormalizedRelativePosixPath(rawPath);
+    }
     const candidate = isAbsolute(rawPath)
       ? resolve(rawPath)
       : resolve(resolvedRoot, rawPath);
@@ -256,7 +275,18 @@ export function assertSafeScopedPath(
         "目标文件路径超出本次输入的授权目录范围。",
       );
     }
+    const normalizedRel = rel.split(sep).join("/");
+    assertNormalizedRelativePosixPath(normalizedRel);
+    return normalizedRel;
   }
+  if (isAbsolute(rawPath)) {
+    throw new OutboundAttachmentError(
+      "forbidden",
+      "workspace 来源仅允许当前工作区内的相对路径，不允许绝对路径。",
+    );
+  }
+  assertNormalizedRelativePosixPath(rawPath);
+  return rawPath;
 }
 
 export function validateExplicitFilename(filename: string): string {
@@ -773,17 +803,17 @@ export async function resolveApprovedOutboundAttachmentSource(
 }> {
   switch (source.kind) {
     case "workspace": {
-      assertSafeScopedPath(source.path);
+      const normalizedPath = assertSafeScopedPath(source.path);
       if (!deps.readWorkspaceFile) {
         throw new OutboundAttachmentError(
           "forbidden",
           "当前执行节点未提供工作区文件读取权限。",
         );
       }
-      const file = await deps.readWorkspaceFile(source.path, source.sha256);
+      const file = await deps.readWorkspaceFile(normalizedPath, source.sha256);
       return {
         sourceKind: "workspace",
-        sourceRef: source.path,
+        sourceRef: normalizedPath,
         name: file.name,
         bytes: file.bytes,
         expectedSha256: source.sha256 ?? file.sha256,
@@ -799,7 +829,7 @@ export async function resolveApprovedOutboundAttachmentSource(
           "本次输入未授权访问此目录。",
         );
       }
-      assertSafeScopedPath(source.path, grant.path);
+      const normalizedPath = assertSafeScopedPath(source.path, grant.path);
       if (!deps.readWorkspaceFile) {
         throw new OutboundAttachmentError(
           "forbidden",
@@ -807,13 +837,13 @@ export async function resolveApprovedOutboundAttachmentSource(
         );
       }
       const file = await deps.readWorkspaceFile(
-        source.path,
+        normalizedPath,
         source.sha256,
         grant.path,
       );
       return {
         sourceKind: "directory",
-        sourceRef: `${source.grantId}:${source.path}`,
+        sourceRef: `${source.grantId}:${normalizedPath}`,
         name: file.name,
         bytes: file.bytes,
         expectedSha256: source.sha256 ?? file.sha256,

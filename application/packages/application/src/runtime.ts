@@ -3128,7 +3128,7 @@ export class RuntimeBridge {
         ids.length > 64
       )
         return sessionOutput;
-      let first: RootMeta = null;
+      let sharedInputId: string | null | undefined;
       for (const [index, id] of ids.entries()) {
         if (typeof id !== "string" || !id || id.length > 256) return null;
         const { event, input_event } = z
@@ -3154,9 +3154,13 @@ export class RuntimeBridge {
         const meta = parseRootMeta(input_event);
         if (!meta) return null;
         if (meta.origin !== "im") return sessionOutput;
-        first ??= meta;
+        if (sharedInputId === undefined) {
+          sharedInputId = meta.inputId;
+        } else if (sharedInputId !== meta.inputId) {
+          sharedInputId = null;
+        }
       }
-      return ids.length === 1 ? first : { inputId: null, origin: "im" };
+      return { inputId: sharedInputId ?? null, origin: "im" };
     };
     const resolveRootMeta = (
       rootId: string,
@@ -7679,6 +7683,14 @@ export class RuntimeBridge {
   ) {
     const read = async (sha256?: string) => {
       const scope = await this.toolScope(route);
+      if (
+        this.usesTrustedGateway &&
+        this.principalId(scope.access.principalId) !== route.principal_id
+      )
+        throw new DomainError(
+          "forbidden",
+          "当前执行身份与工作区文件读取权限不匹配。",
+        );
       const value = z
         .object({
           name: z.string().min(1).max(4096),
