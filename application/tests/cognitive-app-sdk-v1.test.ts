@@ -282,6 +282,61 @@ test("@morphz/cognitive-app-sdk/theme mirrors host semantic variables cleanly", 
   assert.equal(styles.get("--morphz-accent"), "#0f7b88");
   assert.equal(styles.get("--morphz-on-accent"), "#ffffff");
   assert.equal(styles.get("--morphz-canvas"), "#ffffff");
+  assert.equal(attrs.get("data-ambient-backdrop"), "solid");
+
+  const ambientDark = buildMorphzThemeCssVariables({
+    appearance: "dark",
+    resolvedScheme: "dark",
+    ambientBackdrop: "scenery",
+    accent: "cyan",
+  });
+  assert.equal(ambientDark["--morphz-canvas"], "transparent");
+  assert.equal(ambientDark["--morphz-bg"], "transparent");
+  assert.equal(ambientDark["--morphz-surface"], "rgba(20, 26, 38, 0.54)");
+  assert.equal(ambientDark["--morphz-shell"], "rgba(9, 12, 19, 0.54)");
+
+  const ambientLight = buildMorphzThemeCssVariables({
+    appearance: "light",
+    resolvedScheme: "light",
+    ambientBackdrop: "butterfly",
+    accent: "cyan",
+  });
+  assert.equal(ambientLight["--morphz-canvas"], "transparent");
+  assert.equal(ambientLight["--morphz-bg"], "transparent");
+  assert.equal(ambientLight["--morphz-surface"], "rgba(255, 255, 255, 0.66)");
+  assert.equal(ambientLight["--morphz-shell"], "rgba(240, 243, 248, 0.68)");
+
+  const ambientAttrs = new Map<string, string>();
+  const ambientStyles = new Map<string, string>();
+  applyMorphzTheme(
+    {
+      setAttribute: (k, v) => ambientAttrs.set(k, v),
+      style: { setProperty: (k, v) => ambientStyles.set(k, v) },
+    },
+    { appearance: "dark", resolvedScheme: "dark", ambientBackdrop: "scenery", accent: "cyan" },
+  );
+  assert.equal(ambientAttrs.get("data-ambient-backdrop"), "scenery");
+  assert.equal(ambientStyles.get("--morphz-canvas"), "transparent");
+
+  const ambientReduced = buildMorphzThemeCssVariables({
+    appearance: "dark",
+    resolvedScheme: "dark",
+    ambientBackdrop: "scenery",
+    accent: "cyan",
+    reducedTransparency: true,
+  });
+  assert.equal(ambientReduced["--morphz-canvas"], "#1b1b1f");
+  assert.equal(ambientReduced["--morphz-bg"], "#1b1b1f");
+
+  const ambientHighContrast = buildMorphzThemeCssVariables({
+    appearance: "light",
+    resolvedScheme: "light",
+    ambientBackdrop: "butterfly",
+    accent: "cyan",
+    nativeContrast: true,
+  });
+  assert.equal(ambientHighContrast["--morphz-canvas"], "#ffffff");
+  assert.equal(ambientHighContrast["--morphz-bg"], "#ffffff");
 });
 
 test("@morphz/cognitive-app-sdk/server SQLite ledger, Unix Socket IPC, and Stdio NDJSON roundtrips", async () => {

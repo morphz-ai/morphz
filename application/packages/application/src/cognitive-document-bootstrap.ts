@@ -257,7 +257,7 @@ export async function createCognitiveDocumentBootstrapFromBytes(
   const authorSha256 = Array.from(new Uint8Array(digest), (byte) =>
     byte.toString(16).padStart(2, "0"),
   ).join("");
-  const html = `<!doctype html><html><head><meta charset="utf-8"><style>html,body,iframe{margin:0;border:0;width:100%;height:100%;display:block}</style></head><body><script>
+  const html = `<!doctype html><html><head><meta charset="utf-8"><style>html,body,iframe{margin:0;border:0;width:100%;height:100%;display:block;background:transparent}</style></head><body><script>
 (() => {
   "use strict";
   const proof = ${JSON.stringify(proof)};

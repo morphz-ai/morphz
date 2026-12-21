@@ -125,14 +125,15 @@ export function interfacePreferences(value: unknown): InterfacePreferences {
         ? p.textSize
         : "standard",
     motion: p.motion === "reduce" ? "reduce" : "system",
-    // The reading and editing surfaces must not start a GPU scene unless the
-    // user picked one. Map explicit legacy scene choices to their new names.
+    // Cold start defaults to the lightweight "scenery" backdrop in both dark
+    // and light appearances unless the user explicitly chooses "solid" or
+    // "butterfly" (or the host blocks transparency for accessibility).
     ambientBackdrop:
-      p.ambientBackdrop === "butterfly" || p.ambientBackdrop === "cosmos"
-        ? "butterfly"
-        : p.ambientBackdrop === "scenery" || p.ambientBackdrop === "stars"
-          ? "scenery"
-          : "solid",
+      p.ambientBackdrop === "solid"
+        ? "solid"
+        : p.ambientBackdrop === "butterfly" || p.ambientBackdrop === "cosmos"
+          ? "butterfly"
+          : "scenery",
     butterflyScale,
     backdropIntensity,
     sendShortcut: p.sendShortcut === "mod-enter" ? "mod-enter" : "enter",

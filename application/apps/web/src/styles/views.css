@@ -2070,7 +2070,13 @@ h3 {
   border: 0;
   width: 100%;
   height: max(520px, calc(100dvh - 315px));
-  background: var(--surface);
+  background: transparent;
+}
+.cognitive-application-frame[data-color-scheme="light"] {
+  color-scheme: light;
+}
+.cognitive-application-frame[data-color-scheme="dark"] {
+  color-scheme: dark;
 }
 .message-resources {
   display: flex;

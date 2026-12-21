@@ -170,13 +170,12 @@ test("工作台明暗主题分别保留光影和纯色画布的材质与尺寸",
   await page.getByRole("button", { name: "电光青", exact: true }).click();
   const backdrop = page.getByRole("group", { name: "背景" });
   await expect(
-    backdrop.getByRole("button", { name: "纯色", exact: true }),
+    backdrop.getByRole("button", { name: "光影", exact: true }),
   ).toHaveAttribute("aria-pressed", "true");
-  await expect(page.locator(".app")).not.toHaveAttribute(
+  await expect(page.locator(".app")).toHaveAttribute(
     "data-ambient-backdrop",
-    /.+/,
+    "scenery",
   );
-  await backdrop.getByRole("button", { name: "光影", exact: true }).click();
   await page.keyboard.press("Escape");
   await expect(page.locator(".app")).toHaveAttribute(
     "data-ambient-backdrop",

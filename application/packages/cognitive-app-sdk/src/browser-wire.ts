@@ -86,6 +86,7 @@ const contextShape = z
         appearance: z.enum(["system", "light", "dark"]),
         accent: z.enum(["cyan", "iris", "coral", "mono"]),
         resolvedScheme: z.enum(["light", "dark"]).optional(),
+        ambientBackdrop: z.enum(["solid", "scenery", "butterfly"]).optional(),
         reducedTransparency: z.boolean().optional(),
         nativeContrast: z.boolean().optional(),
         motion: z.enum(["full", "reduced"]).optional(),

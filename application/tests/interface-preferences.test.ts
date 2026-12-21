@@ -14,7 +14,7 @@ test("interface settings normalize absent and invalid stored values without chan
     accent: "cyan",
     textSize: "standard",
     motion: "system",
-    ambientBackdrop: "solid",
+    ambientBackdrop: "scenery",
     butterflyScale: 1,
     backdropIntensity: 1,
     sendShortcut: "enter",

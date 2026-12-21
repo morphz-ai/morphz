@@ -75,6 +75,7 @@ export const MORPHZ_THEME_VARIABLE_NAMES = Object.freeze([
 export type MorphzHostThemeSnapshot = Readonly<{
   appearance: "system" | "light" | "dark";
   resolvedScheme?: "light" | "dark";
+  ambientBackdrop?: "solid" | "scenery" | "butterfly";
   accent: "cyan" | "iris" | "coral" | "mono";
   reducedTransparency?: boolean;
   nativeContrast?: boolean;
@@ -178,31 +179,51 @@ export function buildMorphzThemeCssVariables(
   const reducedMotion = snapshot.motion === "reduced";
   const highContrast = snapshot.nativeContrast === true;
   const solidSurfaces = snapshot.reducedTransparency === true || highContrast;
-  const canvas = isDark ? "#1b1b1f" : "#ffffff";
+  const ambientBackdrop = snapshot.ambientBackdrop ?? "solid";
+  const ambientGlass =
+    !solidSurfaces &&
+    (ambientBackdrop === "scenery" || ambientBackdrop === "butterfly");
+  const canvas = ambientGlass ? "transparent" : isDark ? "#1b1b1f" : "#ffffff";
   const ink = isDark ? "#f4f4f5" : "#18181b";
   const muted = isDark ? "#9898a4" : "#62626b";
   const border = highContrast
     ? isDark
       ? "#8e8e98"
       : "#898992"
-    : isDark
-      ? "rgba(255, 255, 255, 0.08)"
-      : "rgba(24, 24, 27, 0.08)";
+    : ambientGlass
+      ? isDark
+        ? "rgba(204, 228, 255, 0.10)"
+        : "rgba(15, 23, 42, 0.09)"
+      : isDark
+        ? "rgba(255, 255, 255, 0.08)"
+        : "rgba(24, 24, 27, 0.08)";
   const hairline = highContrast
     ? border
-    : isDark
-      ? "rgba(255, 255, 255, 0.06)"
-      : "rgba(24, 24, 27, 0.06)";
+    : ambientGlass
+      ? isDark
+        ? "rgba(204, 228, 255, 0.07)"
+        : "rgba(15, 23, 42, 0.065)"
+      : isDark
+        ? "rgba(255, 255, 255, 0.06)"
+        : "rgba(24, 24, 27, 0.06)";
   const borderStrong = highContrast
     ? ink
-    : isDark
-      ? "rgba(255, 255, 255, 0.12)"
-      : "rgba(24, 24, 27, 0.14)";
+    : ambientGlass
+      ? isDark
+        ? "rgba(204, 228, 255, 0.16)"
+        : "rgba(15, 23, 42, 0.15)"
+      : isDark
+        ? "rgba(255, 255, 255, 0.12)"
+        : "rgba(24, 24, 27, 0.14)";
   const controlBorder = highContrast
     ? ink
-    : isDark
-      ? "rgba(255, 255, 255, 0.14)"
-      : "rgba(24, 24, 27, 0.12)";
+    : ambientGlass
+      ? isDark
+        ? "rgba(204, 228, 255, 0.14)"
+        : "rgba(15, 23, 42, 0.13)"
+      : isDark
+        ? "rgba(255, 255, 255, 0.14)"
+        : "rgba(24, 24, 27, 0.12)";
   const solidDialog = isDark ? "#26262c" : "#ffffff";
 
   return {
@@ -235,35 +256,93 @@ export function buildMorphzThemeCssVariables(
     "--motion-feedback": reducedMotion ? "0ms" : "110ms",
     "--motion-surface": reducedMotion ? "0ms" : "180ms",
     "--motion-reveal": reducedMotion ? "0ms" : "220ms",
-    "--morphz-shell": isDark ? "#121214" : "#f3f3f6",
+    "--morphz-shell": ambientGlass
+      ? isDark
+        ? "rgba(9, 12, 19, 0.54)"
+        : "rgba(240, 243, 248, 0.68)"
+      : isDark
+        ? "#121214"
+        : "#f3f3f6",
     "--morphz-bg": canvas,
     "--morphz-canvas": canvas,
-    "--morphz-surface": isDark ? "#222227" : "#f8f8fa",
-    "--morphz-surface-subtle": isDark ? "#2a2a31" : "#f3f3f7",
-    "--morphz-surface-raised": isDark ? "#28282f" : "#ffffff",
-    "--morphz-hover": isDark ? "#2e2e35" : "#e7e7ec",
-    "--morphz-selection": isDark ? "#36363e" : "#e8e8ee",
-    "--morphz-control-fill": isDark ? "#2b2b31" : "#ffffff",
+    "--morphz-surface": ambientGlass
+      ? isDark
+        ? "rgba(20, 26, 38, 0.54)"
+        : "rgba(255, 255, 255, 0.66)"
+      : isDark
+        ? "#222227"
+        : "#f8f8fa",
+    "--morphz-surface-subtle": ambientGlass
+      ? isDark
+        ? "rgba(26, 33, 48, 0.52)"
+        : "rgba(244, 247, 251, 0.68)"
+      : isDark
+        ? "#2a2a31"
+        : "#f3f3f7",
+    "--morphz-surface-raised": ambientGlass
+      ? isDark
+        ? "rgba(28, 36, 52, 0.72)"
+        : "rgba(255, 255, 255, 0.86)"
+      : isDark
+        ? "#28282f"
+        : "#ffffff",
+    "--morphz-hover": ambientGlass
+      ? isDark
+        ? "rgba(196, 226, 255, 0.085)"
+        : "rgba(15, 23, 42, 0.055)"
+      : isDark
+        ? "#2e2e35"
+        : "#e7e7ec",
+    "--morphz-selection": ambientGlass
+      ? isDark
+        ? "rgba(196, 226, 255, 0.14)"
+        : "rgba(15, 23, 42, 0.09)"
+      : isDark
+        ? "#36363e"
+        : "#e8e8ee",
+    "--morphz-control-fill": ambientGlass
+      ? isDark
+        ? "rgba(22, 28, 42, 0.72)"
+        : "rgba(255, 255, 255, 0.82)"
+      : isDark
+        ? "#2b2b31"
+        : "#ffffff",
     "--morphz-control-glass": solidSurfaces
       ? isDark
         ? "#2b2b31"
         : "#ffffff"
-      : isDark
-        ? "linear-gradient(180deg, rgba(255, 255, 255, 0.08) 0%, rgba(255, 255, 255, 0.032) 100%) #2b2b31"
-        : "linear-gradient(180deg, rgba(255, 255, 255, 0.98) 0%, rgba(242, 244, 248, 0.92) 100%) #ffffff",
+      : ambientGlass
+        ? isDark
+          ? "linear-gradient(180deg, rgba(214, 236, 255, 0.09) 0%, rgba(214, 236, 255, 0.035) 100%) rgba(22, 28, 42, 0.64)"
+          : "linear-gradient(180deg, rgba(255, 255, 255, 0.86) 0%, rgba(246, 249, 253, 0.74) 100%) rgba(255, 255, 255, 0.72)"
+        : isDark
+          ? "linear-gradient(180deg, rgba(255, 255, 255, 0.08) 0%, rgba(255, 255, 255, 0.032) 100%) #2b2b31"
+          : "linear-gradient(180deg, rgba(255, 255, 255, 0.98) 0%, rgba(242, 244, 248, 0.92) 100%) #ffffff",
     "--morphz-control-glass-hover": solidSurfaces
       ? isDark
         ? "#2e2e35"
         : "#e7e7ec"
+      : ambientGlass
+        ? isDark
+          ? "linear-gradient(180deg, rgba(214, 236, 255, 0.14) 0%, rgba(214, 236, 255, 0.06) 100%) rgba(28, 36, 52, 0.78)"
+          : "linear-gradient(180deg, rgba(255, 255, 255, 0.96) 0%, rgba(240, 245, 252, 0.86) 100%) rgba(255, 255, 255, 0.86)"
+        : isDark
+          ? "linear-gradient(180deg, rgba(255, 255, 255, 0.125) 0%, rgba(255, 255, 255, 0.055) 100%) #2e2e35"
+          : "linear-gradient(180deg, rgba(255, 255, 255, 1) 0%, rgba(235, 238, 245, 0.96) 100%) #e7e7ec",
+    "--morphz-segment-track": ambientGlass
+      ? isDark
+        ? "rgba(10, 14, 22, 0.62)"
+        : "rgba(226, 232, 240, 0.72)"
       : isDark
-        ? "linear-gradient(180deg, rgba(255, 255, 255, 0.125) 0%, rgba(255, 255, 255, 0.055) 100%) #2e2e35"
-        : "linear-gradient(180deg, rgba(255, 255, 255, 1) 0%, rgba(235, 238, 245, 0.96) 100%) #e7e7ec",
-    "--morphz-segment-track": isDark
-      ? "rgba(255, 255, 255, 0.06)"
-      : "rgba(24, 24, 27, 0.055)",
-    "--morphz-segment-active": isDark
-      ? "rgba(255, 255, 255, 0.12)"
-      : "#ffffff",
+        ? "rgba(255, 255, 255, 0.06)"
+        : "rgba(24, 24, 27, 0.055)",
+    "--morphz-segment-active": ambientGlass
+      ? isDark
+        ? "rgba(34, 44, 62, 0.82)"
+        : "rgba(255, 255, 255, 0.94)"
+      : isDark
+        ? "rgba(255, 255, 255, 0.12)"
+        : "#ffffff",
     "--morphz-ink": ink,
     "--morphz-ink-secondary": isDark ? "#b3b3bc" : "#4a4a52",
     "--morphz-ink-muted": muted,
@@ -294,14 +373,22 @@ export function buildMorphzThemeCssVariables(
     "--morphz-on-danger": isDark ? "#2e0d10" : "#ffffff",
     "--morphz-surface-dialog": solidSurfaces
       ? solidDialog
-      : isDark
-        ? "rgba(34, 34, 39, 0.88)"
-        : "rgba(255, 255, 255, 0.9)",
+      : ambientGlass
+        ? isDark
+          ? "rgba(13, 18, 28, 0.76)"
+          : "rgba(255, 255, 255, 0.86)"
+        : isDark
+          ? "rgba(34, 34, 39, 0.88)"
+          : "rgba(255, 255, 255, 0.9)",
     "--morphz-surface-popover": solidSurfaces
       ? solidDialog
-      : isDark
-        ? "rgba(34, 34, 39, 0.84)"
-        : "rgba(255, 255, 255, 0.88)",
+      : ambientGlass
+        ? isDark
+          ? "rgba(14, 19, 30, 0.76)"
+          : "rgba(255, 255, 255, 0.84)"
+        : isDark
+          ? "rgba(34, 34, 39, 0.84)"
+          : "rgba(255, 255, 255, 0.88)",
     "--morphz-popup-blur": solidSurfaces ? "none" : "blur(28px) saturate(1.8)",
     "--morphz-backdrop": isDark
       ? "rgba(0, 0, 0, 0.56)"
@@ -339,6 +426,10 @@ export function applyMorphzTheme(
   root.setAttribute("data-scheme", vars["color-scheme"]!);
   root.setAttribute("data-appearance", snapshot.appearance);
   root.setAttribute("data-accent", snapshot.accent);
+  root.setAttribute(
+    "data-ambient-backdrop",
+    snapshot.ambientBackdrop ?? "solid",
+  );
   root.setAttribute(
     "data-reduced-transparency",
     snapshot.reducedTransparency ? "true" : "false",

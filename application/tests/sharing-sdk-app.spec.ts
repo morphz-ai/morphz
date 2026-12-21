@@ -418,7 +418,92 @@ test("io.morphz.sharing 完整第三方 SDK 端到端链路：敏感能力确认
   expect(bodyText).not.toMatch(/\(Air-Gapped\)|\(SDK|\(human-only\)/i);
   expect(bodyText).not.toContain(SECRET_OWNER_MESSAGE);
 
-  // Capture Light Mode screenshot (master-detail with active member).
+  const assertTransparentLayers = async (expectedBackdrop: "scenery" | "butterfly", expectedScheme: "light" | "dark") => {
+    await expect(page.locator(".app")).toHaveAttribute(
+      "data-ambient-backdrop",
+      expectedBackdrop,
+      { timeout: 10_000 },
+    );
+    await expect
+      .poll(async () => frame.locator("html").getAttribute("data-ambient-backdrop"), {
+        timeout: 10_000,
+      })
+      .toBe(expectedBackdrop);
+    await expect
+      .poll(async () => frame.locator("html").getAttribute("data-scheme"), {
+        timeout: 10_000,
+      })
+      .toBe(expectedScheme);
+
+    const outerCheck = await page.locator("iframe.cognitive-application-frame").evaluate((el) => {
+      const outerIframe = el as HTMLIFrameElement;
+      const outerCs = getComputedStyle(outerIframe);
+      const outerDoc = outerIframe.contentDocument;
+      const outerHtmlCs = outerDoc?.documentElement ? getComputedStyle(outerDoc.documentElement) : null;
+      const outerBodyCs = outerDoc?.body ? getComputedStyle(outerDoc.body) : null;
+      const innerIframe = outerDoc?.querySelector("iframe") ?? null;
+      const innerCs = innerIframe ? getComputedStyle(innerIframe) : null;
+      return {
+        outerBg: outerCs.backgroundColor,
+        outerScheme: outerCs.colorScheme,
+        outerHtmlBg: outerHtmlCs?.backgroundColor ?? null,
+        outerHtmlScheme: outerHtmlCs?.colorScheme ?? null,
+        outerBodyBg: outerBodyCs?.backgroundColor ?? null,
+        innerBg: innerCs?.backgroundColor ?? null,
+        innerScheme: innerCs?.colorScheme ?? null,
+      };
+    });
+    expect(outerCheck.outerBg).toBe("rgba(0, 0, 0, 0)");
+    expect(outerCheck.outerScheme).toBe(expectedScheme);
+    expect(outerCheck.outerHtmlBg).toBe("rgba(0, 0, 0, 0)");
+    expect(outerCheck.outerHtmlScheme).toBe(expectedScheme);
+    expect(outerCheck.outerBodyBg).toBe("rgba(0, 0, 0, 0)");
+    expect(outerCheck.innerBg).toBe("rgba(0, 0, 0, 0)");
+    expect(outerCheck.innerScheme).toBe(expectedScheme);
+
+    const innerCheck = await frame.locator("html").evaluate((htmlEl) => {
+      const root = htmlEl as HTMLElement;
+      const body = root.ownerDocument.body;
+      const sharingRoot = root.ownerDocument.querySelector(".sharing-root");
+      const sharingStage = root.ownerDocument.querySelector(".sharing-stage");
+      return {
+        htmlBg: getComputedStyle(root).backgroundColor,
+        htmlScheme: getComputedStyle(root).colorScheme,
+        bodyBg: getComputedStyle(body).backgroundColor,
+        rootBg: sharingRoot ? getComputedStyle(sharingRoot).backgroundColor : null,
+        stageBg: sharingStage ? getComputedStyle(sharingStage).backgroundColor : null,
+      };
+    });
+    expect(innerCheck.htmlBg).toBe("rgba(0, 0, 0, 0)");
+    expect(innerCheck.htmlScheme).toBe(expectedScheme);
+    expect(innerCheck.bodyBg).toBe("rgba(0, 0, 0, 0)");
+    expect(innerCheck.rootBg).toBe("rgba(0, 0, 0, 0)");
+    expect(innerCheck.stageBg).toBe("rgba(0, 0, 0, 0)");
+  };
+
+  // Cold start defaults to ambient Scenery backdrop in Light Mode without any manual switch.
+  await assertTransparentLayers("scenery", "light");
+  await page.waitForTimeout(220);
+  await page.screenshot({
+    path: join(SCREENSHOT_DIR, "sharing-app-ambient-light.png"),
+    fullPage: false,
+    animations: "disabled",
+  });
+
+  // Switch to Solid backdrop and capture Light Mode solid screenshot.
+  await page.getByRole("button", { name: "外观设置", exact: true }).click();
+  await page.getByRole("group", { name: "背景" }).getByRole("button", { name: "纯色", exact: true }).click();
+  await page.keyboard.press("Escape");
+  await expect
+    .poll(async () => frame.locator("html").getAttribute("data-ambient-backdrop"), {
+      timeout: 10_000,
+    })
+    .toBe("solid");
+  await expect
+    .poll(async () =>
+      frame.locator(".sharing-root").evaluate((el) => getComputedStyle(el).backgroundColor),
+    )
+    .toBe("rgb(255, 255, 255)");
   await page.screenshot({
     path: join(SCREENSHOT_DIR, "sharing-app-light.png"),
     fullPage: false,
@@ -501,6 +586,39 @@ test("io.morphz.sharing 完整第三方 SDK 端到端链路：敏感能力确认
     fullPage: false,
     animations: "disabled",
   });
+
+  // Switch to ambient Scenery backdrop in Dark Mode and verify transparent iframe + matching color-scheme.
+  await page.getByRole("button", { name: "外观设置", exact: true }).click();
+  await page.getByRole("group", { name: "背景" }).getByRole("button", { name: "光影", exact: true }).click();
+  await page.keyboard.press("Escape");
+  await assertTransparentLayers("scenery", "dark");
+  await page.waitForTimeout(220);
+  await page.screenshot({
+    path: join(SCREENSHOT_DIR, "sharing-app-ambient-dark.png"),
+    fullPage: false,
+    animations: "disabled",
+  });
+
+  // Verify switching to Butterfly ambient backdrop also keeps transparent glass canvas.
+  await page.getByRole("button", { name: "外观设置", exact: true }).click();
+  await page.getByRole("group", { name: "背景" }).getByRole("button", { name: "蝴蝶", exact: true }).click();
+  await page.keyboard.press("Escape");
+  await assertTransparentLayers("butterfly", "dark");
+
+  // Switch back to Solid backdrop and assert opaque dark canvas returns.
+  await page.getByRole("button", { name: "外观设置", exact: true }).click();
+  await page.getByRole("group", { name: "背景" }).getByRole("button", { name: "纯色", exact: true }).click();
+  await page.keyboard.press("Escape");
+  await expect
+    .poll(async () => frame.locator("html").getAttribute("data-ambient-backdrop"), {
+      timeout: 10_000,
+    })
+    .toBe("solid");
+  await expect
+    .poll(async () =>
+      frame.locator(".sharing-root").evaluate((el) => getComputedStyle(el).backgroundColor),
+    )
+    .toBe("rgb(27, 27, 31)");
 
   // 8. Quota switch -> save -> Pause -> Resume -> Stop sharing via "⋯" menu & confirm dialog.
   await frame.locator('.studio-switch[role="switch"]').click();

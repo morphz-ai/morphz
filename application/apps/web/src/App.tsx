@@ -7686,16 +7686,8 @@ function WorkspaceApp({
                         theme: {
                           appearance: prefs.appearance,
                           accent: prefs.accent,
-                          resolvedScheme:
-                            prefs.appearance === "dark"
-                              ? "dark"
-                              : prefs.appearance === "light"
-                                ? "light"
-                                : typeof window !== "undefined" &&
-                                    window.matchMedia?.("(prefers-color-scheme: dark)")
-                                      .matches
-                                  ? "dark"
-                                  : "light",
+                          resolvedScheme: effectiveDark ? "dark" : "light",
+                          ambientBackdrop: ambientBackdropMode ?? "solid",
                           reducedTransparency: Boolean(
                             typeof document !== "undefined" &&
                               document.documentElement.dataset

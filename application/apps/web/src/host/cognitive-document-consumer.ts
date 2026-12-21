@@ -18,6 +18,21 @@ import { createCognitiveDocumentPort } from "./cognitive-document-port.js";
 
 export type CognitiveDocumentPresentation = CognitiveBrowserPresentation;
 
+function resolveThemeScheme(
+  theme: CognitiveDocumentPresentation["theme"],
+  win?: Window,
+): "light" | "dark" {
+  if (theme.resolvedScheme === "dark" || theme.resolvedScheme === "light") {
+    return theme.resolvedScheme;
+  }
+  if (theme.appearance === "dark" || theme.appearance === "light") {
+    return theme.appearance;
+  }
+  return win?.matchMedia?.("(prefers-color-scheme: dark)").matches
+    ? "dark"
+    : "light";
+}
+
 /** Trusted mount leaf, not an authority or a React/application owner. The caller
  * must capture the real owner generation in current and retire its signal on
  * permission/identity/owner changes. Neither view props nor ready grant access.
@@ -45,6 +60,22 @@ export function createCognitiveDocumentConsumer(options: {
   const iframe = document.createElement("iframe");
   iframe.title = source.manifest.title;
   iframe.referrerPolicy = "no-referrer";
+  let currentScheme = resolveThemeScheme(options.presentation.theme, window);
+  function syncFrameColorScheme(scheme: "light" | "dark") {
+    currentScheme = scheme;
+    iframe.setAttribute("data-color-scheme", scheme);
+    try {
+      const outerDoc = iframe.contentDocument;
+      if (outerDoc?.documentElement) {
+        outerDoc.documentElement.style.colorScheme = scheme;
+        const inner = outerDoc.querySelector("iframe");
+        if (inner?.style) inner.style.colorScheme = scheme;
+      }
+    } catch {
+      /* Outer document may not be accessible before load or across opaque origins. */
+    }
+  }
+  syncFrameColorScheme(currentScheme);
   const resourceUrl = new URL(
     cognitiveAppDocumentResourcePath({
       viewId: source.view.id,
@@ -204,7 +235,8 @@ export function createCognitiveDocumentConsumer(options: {
     // The first actual load is not a parser/SDK handshake. A subsequent load
     // retires this exact endpoint; it never installs a replacement bridge.
     if (!current()) return;
-    if (++loads > 1) retire();
+    if (++loads > 1) return retire();
+    syncFrameColorScheme(currentScheme);
   }
   function peer(event: MessageEvent<unknown>) {
     let descriptors: PropertyDescriptorMap | undefined;
@@ -238,6 +270,7 @@ export function createCognitiveDocumentConsumer(options: {
     )
       return rejectPorts();
     consumed = true;
+    syncFrameColorScheme(currentScheme);
     port = createCognitiveDocumentPort(event.ports[0]!, {
       onWire(text) {
         check();
@@ -273,6 +306,7 @@ export function createCognitiveDocumentConsumer(options: {
     retire,
     async updatePresentation(presentation: CognitiveDocumentPresentation) {
       if (!current()) return;
+      syncFrameColorScheme(resolveThemeScheme(presentation.theme, window));
       await channel!.updatePresentation(presentation);
       current();
     },
