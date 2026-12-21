@@ -56,6 +56,9 @@ const launchable = new Set([
   ".applescript",
   ".workflow",
   ".action",
+  ".scptd",
+  ".rtfd",
+  ".pkgf",
   ".lnk",
   ".url",
   ".webloc",
@@ -564,6 +567,8 @@ function createSessionFileOpener({
 }
 
 module.exports = {
+  expandHomePath,
+  launchable,
   createFileLinkMenu,
   createLocalFileOpener,
   createRemoteFileOpener,

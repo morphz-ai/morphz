@@ -41,6 +41,7 @@ export function SelectionActions({
   onHighlight,
   onQuickHighlight,
   onAddNote,
+  showRead = true,
 }: {
   root: RefObject<HTMLElement | null>;
   onAction(action: "ask" | "annotate" | "read", text: string): void;
@@ -56,6 +57,7 @@ export function SelectionActions({
     anchor: { x: number; y: number; rect?: DOMRect },
     quote: QuoteSelection | null,
   ) => void;
+  showRead?: boolean;
 }) {
   const quotes = useTextQuotes();
   useLocale();
@@ -317,12 +319,16 @@ export function SelectionActions({
                   ],
                 ] as const)
               : []),
-            [
-              "read",
-              t("common_a.selection.read"),
-              t("common_a.selection.read"),
-              Volume2,
-            ],
+            ...(showRead
+              ? ([
+                  [
+                    "read",
+                    t("common_a.selection.read"),
+                    t("common_a.selection.read"),
+                    Volume2,
+                  ],
+                ] as const)
+              : []),
           ] as const
         ).map(([action, label, name, Icon]) => (
           <Button

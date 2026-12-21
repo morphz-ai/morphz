@@ -10,6 +10,7 @@ import {
   ChevronDown,
   Clapperboard,
   FilePlus2,
+  FileText,
   Folder,
   FolderOpen,
   LayoutGrid,
@@ -112,6 +113,12 @@ import {
 } from "./components/ui/index.js";
 import { t, useLocale } from "./i18n/index.js";
 import { intlLocale } from "./i18n/format.js";
+import {
+  LocalLibrarySection,
+  type LibrarySourceFilter,
+} from "./features/local-documents/LocalLibrarySection.js";
+import { isLocalDocumentsAvailable } from "./features/local-documents/local-documents-client.js";
+import { useResourceActions } from "./resource-actions.js";
 
 const listedApps = ["morphz.objects", "morphz.reader", "morphz.script-studio"];
 
@@ -237,7 +244,10 @@ export function ObjectCollection({
   );
   const [surfaceMode, setSurfaceMode] = useState<"list" | "graph">("list");
   const [viewMode, setViewMode] = useState<"all" | "starred" | "archived">("all");
+  const [sourceFilter, setSourceFilter] = useState<LibrarySourceFilter>("all");
   const [searchArchived, setSearchArchived] = useState(false);
+  const resourceActions = useResourceActions();
+  const localDocsAvailable = isLocalDocumentsAvailable();
   const [searchFocused, setSearchFocused] = useState(false);
   const [rowContextMenu, setRowContextMenu] =
     useState<AppShortcutMenuAnchor | null>(null);
@@ -440,7 +450,7 @@ export function ObjectCollection({
       ...(query.trim() ? { query: query.trim() } : {}),
       sort: effectiveSort,
     },
-    surfaceMode === "list",
+    surfaceMode === "list" && sourceFilter !== "local",
     true,
   );
 
@@ -1299,6 +1309,68 @@ export function ObjectCollection({
       role="group"
       aria-label={t("library.collection.createContentAria")}
     >
+      {localDocsAvailable && (
+        <>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            className="library-header-icon-btn hover:bg-hover hover:text-ink"
+            aria-label={t("localDocs.actions.openLocalFile")}
+            title={t("localDocs.actions.openLocalFile")}
+            onClick={() => {
+              const api = window.morphzDesktop?.localDocuments;
+              if (!api) return;
+              void api
+                .choose(project.id, "file")
+                .then((opened) => {
+                  if (opened && resourceActions?.openLocalDocument) {
+                    void resourceActions.openLocalDocument({
+                      localDocId: opened.document.localDocId,
+                    });
+                  }
+                })
+                .catch((err) => {
+                  resourceActions?.notify(
+                    err instanceof Error
+                      ? err.message
+                      : t("localDocs.errors.cannotOpenPath"),
+                  );
+                });
+            }}
+          >
+            <FileText className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            className="library-header-icon-btn hover:bg-hover hover:text-ink"
+            aria-label={t("localDocs.actions.openLocalDirectory")}
+            title={t("localDocs.actions.openLocalDirectory")}
+            onClick={() => {
+              const api = window.morphzDesktop?.localDocuments;
+              if (!api) return;
+              void api
+                .choose(project.id, "directory")
+                .then((opened) => {
+                  if (opened && resourceActions?.openLocalDocument) {
+                    void resourceActions.openLocalDocument({
+                      localDocId: opened.document.localDocId,
+                    });
+                  }
+                })
+                .catch((err) => {
+                  resourceActions?.notify(
+                    err instanceof Error
+                      ? err.message
+                      : t("localDocs.errors.cannotOpenPath"),
+                  );
+                });
+            }}
+          >
+            <FolderOpen className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
+          </Button>
+        </>
+      )}
       <Button
         variant="ghost"
         size="icon-sm"
@@ -1474,6 +1546,31 @@ export function ObjectCollection({
                 <span>{t("library.common.archived")}</span>
               </Button>
             </div>
+            {localDocsAvailable && (
+              <div
+                className="library-view-toggles"
+                role="group"
+                aria-label={t("localDocs.library.sourceAria")}
+              >
+                {(
+                  [
+                    ["all", t("localDocs.library.sourceAll")],
+                    ["managed", t("localDocs.library.sourceManaged")],
+                    ["local", t("localDocs.library.sourceLocal")],
+                  ] as const
+                ).map(([value, label]) => (
+                  <Button
+                    key={value}
+                    unstyled
+                    className={`library-view-toggle${sourceFilter === value ? " is-active" : ""}`}
+                    aria-pressed={sourceFilter === value}
+                    onClick={() => setSourceFilter(value)}
+                  >
+                    <span>{label}</span>
+                  </Button>
+                ))}
+              </div>
+            )}
           </div>
 
           <div className="library-controls">
@@ -1751,6 +1848,48 @@ export function ObjectCollection({
         role="region"
         aria-label={t("library.collection.listAria")}
       >
+        {localDocsAvailable && sourceFilter !== "managed" && (
+          <LocalLibrarySection
+            projectId={catalog && scope === "all" ? undefined : project.id}
+            query={query}
+            tag={selectedTags[0]}
+            starred={isStarredMode}
+            archived={isArchivedMode}
+            layout={layout}
+            getGeneration={() => client.boot?.csrfToken}
+            localDocumentsRevision={
+              client.domainChangeRevisions?.localDocuments ?? 0
+            }
+            sourceFilter={sourceFilter}
+            onOpen={(localDocId) => {
+              void resourceActions?.openLocalDocument?.({ localDocId });
+            }}
+            onNotice={(msg) => resourceActions?.notify(msg)}
+            onPromoted={(artifactId) => onOpen(artifactId)}
+            onChooseLocal={(kind) => {
+              const api = window.morphzDesktop?.localDocuments;
+              if (!api) return;
+              void api
+                .choose(project.id, kind)
+                .then((opened) => {
+                  if (opened && resourceActions?.openLocalDocument) {
+                    void resourceActions.openLocalDocument({
+                      localDocId: opened.document.localDocId,
+                    });
+                  }
+                })
+                .catch((err) => {
+                  resourceActions?.notify(
+                    err instanceof Error
+                      ? err.message
+                      : t("localDocs.errors.cannotOpenPath"),
+                  );
+                });
+            }}
+          />
+        )}
+        {sourceFilter !== "local" && (
+          <>
         <div className="library-caption">
           <div className="library-caption-meta">
             {isArchivedMode && visibleCatalogRows.length > 0 && (
@@ -3143,6 +3282,8 @@ export function ObjectCollection({
           >
             {t("library.common.loadMore")}
           </Button>
+        )}
+          </>
         )}
           </div>
         </>

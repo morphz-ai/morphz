@@ -31,10 +31,18 @@ export const resourceNames = {
   },
 };
 
+export type LocalDocumentOpenRequest = {
+  path?: string;
+  localDocId?: string;
+  projectId?: string;
+  dirLocalDocId?: string;
+};
+
 type ResourceActions = {
   open: (ref: ResourceAddress) => Promise<void>;
   source: (ref:SourceRequest)=>Promise<void>;
   notify: (message: string) => void;
+  openLocalDocument?: (request: LocalDocumentOpenRequest) => Promise<void>;
 };
 
 const Actions = createContext<ResourceActions | null>(null);
@@ -45,15 +53,20 @@ export function ResourceActionsProvider({
   open,
   source,
   notify,
+  openLocalDocument,
 }: ResourceActions & { children: ReactNode }) {
-  const current = useRef({ open, source, notify });
+  const current = useRef({ open, source, notify, openLocalDocument });
   useLayoutEffect(() => {
-    current.current = { open, source, notify };
-  }, [open, source, notify]);
+    current.current = { open, source, notify, openLocalDocument };
+  }, [open, source, notify, openLocalDocument]);
   const [actions] = useState<ResourceActions>(() => ({
     open: (ref) => current.current.open(ref),
     source: (ref) => current.current.source(ref),
     notify: (message) => current.current.notify(message),
+    openLocalDocument: (request) =>
+      current.current.openLocalDocument
+        ? current.current.openLocalDocument(request)
+        : Promise.resolve(),
   }));
   return <Actions.Provider value={actions}>{children}</Actions.Provider>;
 }

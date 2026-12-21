@@ -40,6 +40,12 @@ export type NavigationPreferences = WorkSurfacePreferences &
     collaboration: boolean;
     subjectOpen: boolean;
     localFile?: { projectId: string; reference: LocalFileView["reference"] };
+    localDocument?: {
+      localDocId: string;
+      path: string;
+      entryKind: "file" | "directory";
+      selectedChildPath?: string;
+    } | null;
     cognitiveLocation?: CognitiveNavigationLocation | null;
   };
 export type NavigationPlace = Pick<
@@ -118,7 +124,19 @@ export function mergeNavigationPreferences<P extends NavigationPreferences>(
     "artifactId" in change ||
     "applications" in change ||
     "selectedConversations" in change
-      ? { localFile: undefined }
+      ? { localFile: undefined, localDocument: null }
+      : {}),
+    ...(change.localDocument
+      ? {
+          artifactId: null,
+          artifactRevision: null,
+          artifactPage: null,
+          readerMode: false,
+          readingTarget: null,
+          scriptLocation: null,
+          cognitiveLocation: null,
+          localFile: undefined,
+        }
       : {}),
     ...("artifactId" in change ? { artifactRevision: null } : {}),
     ...change,

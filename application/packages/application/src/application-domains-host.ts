@@ -1376,6 +1376,7 @@ export async function openApplicationDomainsHost(
                 runtime: "",
                 ocr: "",
                 "composer-preferences": "",
+                "local-documents": "",
               };
               if (intact) {
                 observerCache.set(access, {

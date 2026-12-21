@@ -1,5 +1,10 @@
 import { z } from "zod";
 
+export const fsIdentityKeySchema = z
+  .string()
+  .regex(/^(?:posix|win32):\d+:\d+$/);
+export type FsIdentityKey = z.infer<typeof fsIdentityKeySchema>;
+
 export const directoryGrantSchema = z
   .object({
     grantId: z.uuid(),

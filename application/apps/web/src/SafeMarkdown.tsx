@@ -438,6 +438,29 @@ function Link({
           });
           return;
         }
+        // When running inside local Desktop, left-clicking (or choosing "open"
+        // from the context menu) on a local file/directory link opens it right
+        // inside Morphz's central canvas rather than kicking the user to Finder.
+        // Right-clicking and choosing "reveal" stays on the OS file manager.
+        if (
+          !reveal &&
+          (path || targetFile?.path) &&
+          !explicitTargetId &&
+          window.morphzDesktop?.localDocuments &&
+          actions?.openLocalDocument
+        ) {
+          const cloudState = window.morphzDesktop.cloud
+            ? await window.morphzDesktop.cloud.state().catch(() => null)
+            : null;
+          if (cloudState?.mode !== "cloud") {
+            const candidate = targetFile?.path ?? path!;
+            await actions.openLocalDocument({
+              path: candidate,
+              projectId: resourceScope?.projectId,
+            });
+            return;
+          }
+        }
         // Even an absolute path can be remote. Use the same session route
         // for the menu and its action. A standalone native path bridge has
         // no session resolver and handles only unqualified local paths.

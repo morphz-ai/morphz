@@ -63,6 +63,7 @@ export type ExchangeReferenceOptions = {
       | "openBrowser"
       | "activateApplication"
     > & {
+      openLocalDocument?(localDocId: string): Promise<boolean>;
       selectConversation(
         workspaceId: string,
         id: string,
@@ -120,6 +121,7 @@ export function createExchangeReferenceCommands({
     openObject,
     openScriptLocation,
     openBrowser,
+    openLocalDocument,
     activateApplication,
     selectConversation,
     setExplicitWebsiteIntent: setWebsiteIntent,
@@ -188,7 +190,16 @@ export function createExchangeReferenceCommands({
       )
         return;
       setQuoteReveal({ quote, token: crypto.randomUUID() });
-    } else if (source.applicationInstanceId) {
+    } else if (source.kind === "local-file") {
+      if (openLocalDocument) {
+        const opened = await openLocalDocument(source.localDocId);
+        if (opened && origin.isActive()) {
+          setQuoteReveal({ quote, token: crypto.randomUUID() });
+        }
+      } else {
+        setNotice(t("localDocs.errors.onlyOnOriginalDevice"));
+      }
+    } else if (source.kind === "surface" && source.applicationInstanceId) {
       activateApplication(source.applicationInstanceId);
     } else setNotice(t("conversation.reference.keptWithoutPosition"));
   }

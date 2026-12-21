@@ -63,7 +63,7 @@ import {
 import type { MonitorLiveEvent } from "../../core/src/monitor.js";
 import type { MonitorEventsScope } from "../../core/src/workspace-changes.js";
 import { createHash, randomUUID } from "node:crypto";
-import { dirname, join } from "node:path";
+import { dirname, extname, join } from "node:path";
 import {
   browserApplication,
   monitorApplication,
@@ -204,6 +204,16 @@ import {
   readerReadSchema,
 } from "../../core/src/reader.js";
 import type { LocalFiles } from "./local-files.js";
+import { LocalDocumentStore } from "./local-document-store.js";
+import { LocalDocumentService } from "./local-document-service.js";
+import {
+  localDocumentsListCursorSchema,
+  localDocumentMarksCursorSchema,
+  localDocumentTagsSchema,
+  localFileKindSchema,
+  localMarkColorSchema,
+  type LocalDocumentWatchEvent,
+} from "../../core/src/local-documents.js";
 import {
   speechScopeSchema as speechScope,
   speechStreamCommandSchema,
@@ -360,6 +370,7 @@ export type ApplicationOptions = {
   browser?: BrowserBroker;
   speech?: SpeechProvider;
   localFiles?: LocalFiles;
+  localDocuments?: LocalDocumentStore;
   codeCheckpoints?: CodeCheckpointStore;
   connectionSetup?: LocalRuntimeConnection;
   allowCloudOwnerModelSettings?: boolean;
@@ -959,8 +970,18 @@ export class Application {
   readonly speechStreams: SpeechStreams;
   readonly workspaceCodeService = new WorkspaceCodeService();
   readonly codeCheckpoints: CodeCheckpointStore;
+  readonly localDocuments: LocalDocumentStore;
+  readonly localDocumentService: LocalDocumentService;
   readonly oauthSessions = new OAuthSessionManager();
   private composerPreferenceObservers = new Map<string, Set<() => void>>();
+  private localDocumentObservers = new Map<string, Set<() => void>>();
+  private localDocumentWatchEvents = new Map<
+    string,
+    { seq: number; events: Array<{ seq: number; event: LocalDocumentWatchEvent }> }
+  >();
+  private localDocScopeKey(centerId: string, principalId: string) {
+    return `${centerId}\0${principalId}`;
+  }
   observeComposerPreferences(principal: string, observer: () => void) {
     const existing = this.composerPreferenceObservers.get(principal);
     const observers = existing ?? new Set<() => void>();
@@ -974,6 +995,70 @@ export class Application {
   notifyComposerPreferences(principal: string) {
     for (const observer of this.composerPreferenceObservers.get(principal) ?? [])
       queueMicrotask(observer);
+  }
+  observeLocalDocuments(
+    centerId: string,
+    principalId: string,
+    observer: () => void,
+  ) {
+    const key = this.localDocScopeKey(centerId, principalId);
+    const existing = this.localDocumentObservers.get(key);
+    const observers = existing ?? new Set<() => void>();
+    if (!existing) this.localDocumentObservers.set(key, observers);
+    observers.add(observer);
+    return () => {
+      observers.delete(observer);
+      if (!observers.size) this.localDocumentObservers.delete(key);
+    };
+  }
+  notifyLocalDocuments(
+    centerId: string,
+    principalId: string,
+    event?: LocalDocumentWatchEvent,
+  ) {
+    const key = this.localDocScopeKey(centerId, principalId);
+    if (event) {
+      let bucket = this.localDocumentWatchEvents.get(key);
+      if (!bucket) {
+        bucket = { seq: 0, events: [] };
+        this.localDocumentWatchEvents.set(key, bucket);
+      }
+      const seq = ++bucket.seq;
+      bucket.events.push({ seq, event });
+      if (bucket.events.length > 64) {
+        bucket.events.splice(0, bucket.events.length - 64);
+      }
+    }
+    for (const observer of this.localDocumentObservers.get(key) ?? []) {
+      queueMicrotask(observer);
+    }
+  }
+  readLocalDocumentEvents(
+    centerId: string,
+    principalId: string,
+    afterSeq = 0,
+  ) {
+    const key = this.localDocScopeKey(centerId, principalId);
+    const bucket = this.localDocumentWatchEvents.get(key);
+    if (!bucket) {
+      return {
+        latestSeq: 0,
+        truncated: false,
+        events: [] as LocalDocumentWatchEvent[],
+      };
+    }
+    const oldestSeq = bucket.events[0]?.seq ?? bucket.seq + 1;
+    const truncated = afterSeq > 0 && oldestSeq > afterSeq + 1;
+    const matched = bucket.events
+      .filter((entry) => entry.seq > afterSeq)
+      .map((entry) => entry.event);
+    return { latestSeq: bucket.seq, truncated, events: matched };
+  }
+  revokeLocalDocumentSession(centerId: string, principalId: string) {
+    this.localDocumentService.revokePrincipalWatchers(centerId, principalId);
+    this.localDocumentWatchEvents.delete(
+      this.localDocScopeKey(centerId, principalId),
+    );
   }
 
   constructor(
@@ -998,6 +1083,14 @@ export class Application {
           ? join(dirname(options.localFiles.storagePath), "code-checkpoints.sqlite")
           : ":memory:",
       );
+    this.localDocuments =
+      options.localDocuments ??
+      new LocalDocumentStore(
+        options.localFiles
+          ? join(dirname(options.localFiles.storagePath), "local-documents.sqlite")
+          : ":memory:",
+      );
+    this.localDocumentService = new LocalDocumentService(this.localDocuments);
     options.runtime?.attachCodeCheckpoints?.(
       this.codeCheckpoints,
       this.workspaceCodeService,
@@ -4466,6 +4559,44 @@ export class ApplicationSession {
         });
         continue;
       }
+      if (source.kind === "local-file") {
+        // Local file quotes belong strictly to the human's local principal scope.
+        // Only record discussion counts for documents owned by this (centerId, principalId).
+        if (this.options.localFiles && this.access.principalId &&
+          !this.access.principalId.startsWith("collab_") &&
+          !this.access.principalId.startsWith("shmem_")) {
+          const scope = {
+            centerId: this.store.identity(),
+            principalId: this.access.principalId,
+          };
+          const owned = this.application.localDocuments.findById(
+            scope,
+            source.localDocId,
+          );
+          if (!owned) {
+            throw new DomainError(
+              "forbidden",
+              "无权引用此本机文件。",
+            );
+          }
+          if (owned.projectId !== op.projectId) {
+            await this.work((service, actor) =>
+              service.authorizeLocalFileProject(actor, owned.projectId, false),
+            );
+          }
+          if (op.commentDiscussion) {
+            this.application.localDocuments.bumpDiscussionCount(
+              scope,
+              source.localDocId,
+            );
+            this.application.notifyLocalDocuments(
+              scope.centerId,
+              scope.principalId,
+            );
+          }
+        }
+        continue;
+      }
       if (source.kind === "web" || source.kind === "surface") {
         // These selections are supplied by the user's Client. The Host has no
         // saved page/surface original to compare against, so they remain
@@ -6260,6 +6391,662 @@ export class ApplicationSession {
       );
     }
   }
+  private async assertLocalDocumentAccess(options?: {
+    projectId?: string;
+    writeProject?: boolean;
+  }) {
+    this.active();
+    if (!this.options.localFiles) {
+      throw new DomainError("invalid", "本机文件访问仅在本机桌面应用可用。");
+    }
+    const principalId = this.access.principalId;
+    if (
+      !principalId ||
+      principalId.startsWith("collab_") ||
+      principalId.startsWith("shmem_")
+    ) {
+      throw new DomainError("forbidden", "当前身份无权访问本机文件。");
+    }
+    if (options?.projectId) {
+      await this.work((service, actor) =>
+        service.authorizeLocalFileProject(
+          actor,
+          options.projectId!,
+          Boolean(options.writeProject),
+        ),
+      );
+      this.active();
+    }
+    return {
+      centerId: this.store.identity(),
+      principalId,
+    };
+  }
+  async localDocumentOpenById(raw: unknown) {
+    const request = z
+      .object({ localDocId: z.uuid() })
+      .strict()
+      .parse(raw);
+    const scope = await this.assertLocalDocumentAccess();
+    const existing = this.application.localDocuments.findById(
+      scope,
+      request.localDocId,
+    );
+    if (!existing) {
+      throw new DomainError("not_found", "未找到该本机文件记录。");
+    }
+    await this.assertLocalDocumentAccess({ projectId: existing.projectId });
+    return this.application.localDocumentService.openById(
+      scope,
+      request.localDocId,
+    );
+  }
+  async localDocumentOpenAuthorizedPath(raw: unknown) {
+    const request = z
+      .object({
+        path: z.string().min(1).max(4096),
+        projectId: identifier,
+        dirLocalDocId: z.uuid().optional(),
+      })
+      .strict()
+      .parse(raw);
+    const scope = await this.assertLocalDocumentAccess({
+      projectId: request.projectId,
+    });
+    const grantRoots = this.options
+      .localFiles!.allDirectoriesForPrincipal(this.access)
+      .map((g) => g.root);
+    const allowed = this.application.localDocumentService.isAuthorizedByExistingDir(
+      scope,
+      request.path,
+      {
+        dirLocalDocId: request.dirLocalDocId,
+        grantRoots,
+      },
+    );
+    if (!allowed) {
+      throw new DomainError(
+        "forbidden",
+        "该本机路径尚未授权，请通过打开文件或目录对话框选择。",
+      );
+    }
+    try {
+      return this.application.localDocumentService.openPath(scope, {
+        path: request.path,
+        projectId: request.projectId,
+      });
+    } catch (e) {
+      if (e instanceof DomainError) throw e;
+      throw new DomainError(
+        "invalid",
+        e instanceof Error ? e.message : "读取本机文件失败。",
+      );
+    }
+  }
+  async localDocumentListDirectory(raw: unknown) {
+    const request = z
+      .object({
+        localDocId: z.uuid().optional(),
+        path: z.string().min(1).max(4096).optional(),
+        offset: z.number().int().nonnegative().default(0),
+        limit: z.number().int().min(1).max(200).default(100),
+      })
+      .strict()
+      .parse(raw);
+    const scope = await this.assertLocalDocumentAccess();
+    let dirPath: string | undefined;
+    let dirLocalDocId = request.localDocId;
+    if (request.localDocId) {
+      const existing = this.application.localDocuments.findById(
+        scope,
+        request.localDocId,
+      );
+      if (!existing) {
+        throw new DomainError("not_found", "未找到该本机目录记录。");
+      }
+      await this.assertLocalDocumentAccess({ projectId: existing.projectId });
+      if (existing.entryKind !== "directory") {
+        throw new DomainError("invalid", "目标记录不是目录。");
+      }
+      dirPath = request.path ?? existing.lastKnownPath;
+      if (
+        request.path &&
+        !this.application.localDocumentService.isAuthorizedByExistingDir(
+          scope,
+          request.path,
+          { dirLocalDocId: request.localDocId },
+        )
+      ) {
+        throw new DomainError("forbidden", "目标子目录超出已打开目录范围。");
+      }
+    } else if (request.path) {
+      const grantRoots = this.options
+        .localFiles!.allDirectoriesForPrincipal(this.access)
+        .map((g) => g.root);
+      if (
+        !this.application.localDocumentService.isAuthorizedByExistingDir(
+          scope,
+          request.path,
+          { grantRoots },
+        )
+      ) {
+        throw new DomainError("forbidden", "该本机目录尚未授权。");
+      }
+      dirPath = request.path;
+    }
+    if (!dirPath) {
+      throw new DomainError("invalid", "请指定要浏览的本机目录。");
+    }
+    try {
+      return this.application.localDocumentService.listDirectory(scope, {
+        dirPath,
+        localDocId: dirLocalDocId,
+        offset: request.offset,
+        limit: request.limit,
+      });
+    } catch (e) {
+      if (e instanceof DomainError) throw e;
+      throw new DomainError(
+        "invalid",
+        e instanceof Error ? e.message : "读取本机目录失败。",
+      );
+    }
+  }
+  async localDocumentWrite(raw: unknown) {
+    const request = z
+      .object({
+        localDocId: z.uuid(),
+        content: z.string(),
+        expectedSha256: z.string().regex(/^[a-f0-9]{64}$/),
+        force: z.boolean().optional(),
+      })
+      .strict()
+      .parse(raw);
+    const scope = await this.assertLocalDocumentAccess();
+    const existing = this.application.localDocuments.findById(
+      scope,
+      request.localDocId,
+    );
+    if (!existing) {
+      throw new DomainError("not_found", "未找到该本机文件记录。");
+    }
+    await this.assertLocalDocumentAccess({ projectId: existing.projectId });
+    try {
+      const result = this.application.localDocumentService.writeFile(scope, request);
+      if (result.status === "written") {
+        this.application.notifyLocalDocuments(scope.centerId, scope.principalId);
+      }
+      return result;
+    } catch (e) {
+      if (e instanceof DomainError) throw e;
+      throw new DomainError(
+        "invalid",
+        e instanceof Error ? e.message : "保存本机文件失败。",
+      );
+    }
+  }
+  async localDocumentRebindConfirm(raw: unknown) {
+    const request = z
+      .object({
+        targetLocalDocId: z.uuid(),
+        ephemeralLocalDocId: z.uuid(),
+      })
+      .strict()
+      .parse(raw);
+    const scope = await this.assertLocalDocumentAccess();
+    const target = this.application.localDocuments.findById(
+      scope,
+      request.targetLocalDocId,
+    );
+    const ephemeral = this.application.localDocuments.findById(
+      scope,
+      request.ephemeralLocalDocId,
+    );
+    if (!target || !ephemeral) {
+      throw new DomainError("not_found", "未找到要关联的本机文件记录。");
+    }
+    await this.assertLocalDocumentAccess({ projectId: target.projectId });
+    if (ephemeral.projectId !== target.projectId) {
+      await this.assertLocalDocumentAccess({ projectId: ephemeral.projectId });
+    }
+    const result = this.application.localDocumentService.rebindDocument(scope, {
+      targetLocalDocId: target.localDocId,
+      newPath: ephemeral.lastKnownPath,
+      ephemeralLocalDocId: ephemeral.localDocId,
+    });
+    this.application.notifyLocalDocuments(scope.centerId, scope.principalId);
+    return result;
+  }
+  async localDocumentListLibrary(raw: unknown) {
+    const request = z
+      .object({
+        projectId: identifier.optional(),
+        fileKind: localFileKindSchema.optional(),
+        query: z.string().max(200).optional(),
+        starred: z.boolean().optional(),
+        archived: z.boolean().optional(),
+        tag: z.string().trim().min(1).max(64).optional(),
+        cursor: localDocumentsListCursorSchema.optional(),
+        limit: z.number().int().min(1).max(100).default(40),
+      })
+      .strict()
+      .parse(raw ?? {});
+    const scope = await this.assertLocalDocumentAccess(
+      request.projectId ? { projectId: request.projectId } : undefined,
+    );
+    return this.application.localDocuments.listLibraryPage(scope, request);
+  }
+  async localDocumentListRecent(raw: unknown) {
+    const request = z
+      .object({
+        projectId: identifier.optional(),
+        cursor: localDocumentsListCursorSchema.optional(),
+        limit: z.number().int().min(1).max(50).default(20),
+      })
+      .strict()
+      .parse(raw ?? {});
+    const scope = await this.assertLocalDocumentAccess(
+      request.projectId ? { projectId: request.projectId } : undefined,
+    );
+    return this.application.localDocuments.listRecentPage(scope, request);
+  }
+  async localDocumentUpdate(raw: unknown) {
+    const request = z
+      .object({
+        localDocId: z.uuid(),
+        inLibrary: z.boolean().optional(),
+        starred: z.boolean().optional(),
+        pinned: z.boolean().optional(),
+        archived: z.boolean().optional(),
+        title: z.string().trim().min(1).max(500).optional(),
+        projectId: identifier.optional(),
+      })
+      .strict()
+      .parse(raw);
+    const scope = await this.assertLocalDocumentAccess();
+    const existing = this.application.localDocuments.findById(
+      scope,
+      request.localDocId,
+    );
+    if (!existing) {
+      throw new DomainError("not_found", "未找到该本机文件记录。");
+    }
+    await this.assertLocalDocumentAccess({ projectId: existing.projectId });
+    if (request.projectId && request.projectId !== existing.projectId) {
+      await this.assertLocalDocumentAccess({ projectId: request.projectId });
+    }
+    const updated = this.application.localDocuments.updateFlags(
+      scope,
+      request.localDocId,
+      request,
+    );
+    if (!updated) throw new DomainError("not_found", "未找到该本机文件记录。");
+    this.application.notifyLocalDocuments(scope.centerId, scope.principalId);
+    return updated;
+  }
+  async localDocumentRemoveFromLibrary(raw: unknown) {
+    const request = z
+      .object({ localDocId: z.uuid() })
+      .strict()
+      .parse(raw);
+    const scope = await this.assertLocalDocumentAccess();
+    const existing = this.application.localDocuments.findById(
+      scope,
+      request.localDocId,
+    );
+    if (!existing) throw new DomainError("not_found", "未找到该本机文件记录。");
+    await this.assertLocalDocumentAccess({ projectId: existing.projectId });
+    const updated = this.application.localDocuments.removeFromLibrary(
+      scope,
+      request.localDocId,
+    );
+    if (!updated) throw new DomainError("not_found", "未找到该本机文件记录。");
+    this.application.notifyLocalDocuments(scope.centerId, scope.principalId);
+    return updated;
+  }
+  async localDocumentListTags() {
+    const scope = await this.assertLocalDocumentAccess();
+    return { tags: this.application.localDocuments.listTags(scope) };
+  }
+  async localDocumentSetTags(raw: unknown) {
+    const request = z
+      .object({
+        localDocId: z.uuid(),
+        tags: localDocumentTagsSchema,
+      })
+      .strict()
+      .parse(raw);
+    const scope = await this.assertLocalDocumentAccess();
+    const existing = this.application.localDocuments.findById(
+      scope,
+      request.localDocId,
+    );
+    if (!existing) throw new DomainError("not_found", "未找到该本机文件记录。");
+    await this.assertLocalDocumentAccess({ projectId: existing.projectId });
+    const updated = this.application.localDocuments.setDocumentTags(
+      scope,
+      request.localDocId,
+      request.tags,
+    );
+    if (!updated) throw new DomainError("not_found", "未找到该本机文件记录。");
+    this.application.notifyLocalDocuments(scope.centerId, scope.principalId);
+    return updated;
+  }
+  async localDocumentListMarks(raw: unknown) {
+    const request = z
+      .object({
+        localDocId: z.uuid(),
+        includeDeleted: z.boolean().optional(),
+        cursor: localDocumentMarksCursorSchema.optional(),
+        limit: z.number().int().min(1).max(100).default(50),
+      })
+      .strict()
+      .parse(raw);
+    const scope = await this.assertLocalDocumentAccess();
+    const existing = this.application.localDocuments.findById(
+      scope,
+      request.localDocId,
+    );
+    if (!existing) {
+      throw new DomainError("not_found", "未找到该本机文件记录。");
+    }
+    await this.assertLocalDocumentAccess({ projectId: existing.projectId });
+    return this.application.localDocuments.listMarksPage(
+      scope,
+      request.localDocId,
+      request,
+    );
+  }
+  async localDocumentAddMark(raw: unknown) {
+    const request = z
+      .object({
+        localDocId: z.uuid(),
+        color: localMarkColorSchema,
+        quote: z.string().trim().min(1).max(30000),
+        note: z.string().max(10000).default(""),
+        anchorStart: z.number().int().nonnegative(),
+        anchorEnd: z.number().int().nonnegative(),
+        anchorPrefix: z.string().max(80).default(""),
+        anchorSuffix: z.string().max(80).default(""),
+        anchorPage: z.number().int().positive().nullable().optional(),
+        baseSha256: z.string().regex(/^[a-f0-9]{64}$/).nullable().optional(),
+      })
+      .strict()
+      .parse(raw);
+    const scope = await this.assertLocalDocumentAccess();
+    const existing = this.application.localDocuments.findById(
+      scope,
+      request.localDocId,
+    );
+    if (!existing) throw new DomainError("not_found", "未找到该本机文件记录。");
+    await this.assertLocalDocumentAccess({ projectId: existing.projectId });
+    const mark = this.application.localDocuments.addMark(
+      scope,
+      request.localDocId,
+      request,
+    );
+    if (!mark) throw new DomainError("not_found", "未找到该本机文件记录。");
+    this.application.notifyLocalDocuments(scope.centerId, scope.principalId);
+    return mark;
+  }
+  async localDocumentUpdateMark(raw: unknown) {
+    const request = z
+      .object({
+        markId: z.uuid(),
+        color: localMarkColorSchema.optional(),
+        note: z.string().max(10000).optional(),
+      })
+      .strict()
+      .parse(raw);
+    const scope = await this.assertLocalDocumentAccess();
+    const found = this.application.localDocuments.findMarkById(
+      scope,
+      request.markId,
+    );
+    if (!found) throw new DomainError("not_found", "未找到该划线批注。");
+    const doc = this.application.localDocuments.findById(
+      scope,
+      found.localDocId,
+    );
+    if (!doc) throw new DomainError("not_found", "未找到该本机文件记录。");
+    await this.assertLocalDocumentAccess({ projectId: doc.projectId });
+    const mark = this.application.localDocuments.updateMark(
+      scope,
+      request.markId,
+      request,
+    );
+    if (!mark) throw new DomainError("not_found", "未找到该划线批注。");
+    this.application.notifyLocalDocuments(scope.centerId, scope.principalId);
+    return mark;
+  }
+  async localDocumentDeleteMark(raw: unknown) {
+    const request = z.object({ markId: z.uuid() }).strict().parse(raw);
+    const scope = await this.assertLocalDocumentAccess();
+    const found = this.application.localDocuments.findMarkById(
+      scope,
+      request.markId,
+    );
+    if (!found) throw new DomainError("not_found", "未找到该划线批注。");
+    const doc = this.application.localDocuments.findById(
+      scope,
+      found.localDocId,
+    );
+    if (!doc) throw new DomainError("not_found", "未找到该本机文件记录。");
+    await this.assertLocalDocumentAccess({ projectId: doc.projectId });
+    const mark = this.application.localDocuments.deleteMark(
+      scope,
+      request.markId,
+    );
+    if (!mark) throw new DomainError("not_found", "未找到该划线批注。");
+    this.application.notifyLocalDocuments(scope.centerId, scope.principalId);
+    return mark;
+  }
+  async localDocumentRestoreMark(raw: unknown) {
+    const request = z.object({ markId: z.uuid() }).strict().parse(raw);
+    const scope = await this.assertLocalDocumentAccess();
+    const found = this.application.localDocuments.findMarkById(
+      scope,
+      request.markId,
+    );
+    if (!found) throw new DomainError("not_found", "未找到该划线批注。");
+    const doc = this.application.localDocuments.findById(
+      scope,
+      found.localDocId,
+    );
+    if (!doc) throw new DomainError("not_found", "未找到该本机文件记录。");
+    await this.assertLocalDocumentAccess({ projectId: doc.projectId });
+    const mark = this.application.localDocuments.restoreMark(
+      scope,
+      request.markId,
+    );
+    if (!mark) throw new DomainError("not_found", "未找到该划线批注。");
+    this.application.notifyLocalDocuments(scope.centerId, scope.principalId);
+    return mark;
+  }
+  async localDocumentPromote(raw: unknown) {
+    const request = z
+      .object({
+        localDocId: z.uuid(),
+        projectId: identifier,
+        title: z.string().trim().min(1).max(500).optional(),
+        copyMarks: z.boolean().default(true),
+      })
+      .strict()
+      .parse(raw);
+    const scope = await this.assertLocalDocumentAccess({
+      projectId: request.projectId,
+      writeProject: true,
+    });
+    const sourceDoc = this.application.localDocuments.findById(
+      scope,
+      request.localDocId,
+    );
+    if (!sourceDoc) {
+      throw new DomainError("not_found", "未找到该本机文件记录。");
+    }
+    if (sourceDoc.projectId !== request.projectId) {
+      await this.assertLocalDocumentAccess({ projectId: sourceDoc.projectId });
+    }
+    return this.application.localDocumentService.promoteToLibrary(
+      scope,
+      request,
+      async (payload) => {
+        if (payload.fileKind === "pdf" && payload.dataBase64) {
+          const pdfBytes = Buffer.from(payload.dataBase64, "base64");
+          const created = await this.reader((service, actor) =>
+            service.import(actor, {
+              commandId: randomUUID(),
+              projectId: payload.projectId,
+              name: payload.title.toLowerCase().endsWith(".pdf")
+                ? payload.title
+                : `${payload.title}.pdf`,
+              bytes: pdfBytes,
+            }),
+          );
+          return {
+            artifactId: created.entityId,
+            projectId: payload.projectId,
+            title: payload.title,
+            copiedMarks: 0,
+          };
+        }
+        if (
+          payload.fileKind === "markdown" ||
+          payload.fileKind === "text" ||
+          payload.fileKind === "code" ||
+          payload.fileKind === "html"
+        ) {
+          const rawText = payload.text ?? "";
+          let fencePrefixLen = 0;
+          let markdown = rawText;
+          if (payload.fileKind === "code" || payload.fileKind === "html") {
+            let maxTicks = 2;
+            const matches = rawText.match(/`+/g);
+            if (matches) {
+              for (const m of matches) {
+                if (m.length > maxTicks) maxTicks = m.length;
+              }
+            }
+            const fence = "`".repeat(maxTicks + 1);
+            const lang =
+              payload.fileKind === "html"
+                ? "html"
+                : extname(sourceDoc.lastKnownPath).slice(1).toLowerCase();
+            const prefix = `${fence}${lang}\n`;
+            fencePrefixLen = prefix.length;
+            markdown = `${prefix}${rawText}\n${fence}`;
+          }
+          const created = await this.document(async (domain, actor) => {
+            const result = await createDocument({
+              platform: domain.platform,
+              objects: domain.objects,
+              actor,
+              instanceId: domain.instanceIds.objects,
+              commandId: randomUUID(),
+              objectId: randomUUID(),
+              projectId: payload.projectId,
+              title: payload.title,
+              markdown,
+            });
+            return {
+              contentId: result.contentId,
+              revision: 1,
+            };
+          });
+          let copiedMarks = 0;
+          if (request.copyMarks && payload.marks.length > 0 && this.options.platformReader) {
+            for (const mark of payload.marks) {
+              try {
+                await this.reader((service, actor) =>
+                  service.command(actor, {
+                    kind: "add_mark",
+                    commandId: randomUUID(),
+                    artifactId: created.contentId,
+                    revision: created.revision,
+                    markKind: mark.note.trim() ? "note" : "highlight",
+                    color: mark.color,
+                    quote: mark.quote,
+                    note: mark.note,
+                    location: {
+                      sourceId: "body",
+                      sectionId: "body",
+                      start: mark.anchorStart + fencePrefixLen,
+                      end: mark.anchorEnd + fencePrefixLen,
+                    },
+                  } as never),
+                );
+                copiedMarks++;
+              } catch {
+                // Skip individual marks incompatible with target reader format.
+              }
+            }
+          }
+          return {
+            artifactId: created.contentId,
+            projectId: payload.projectId,
+            title: payload.title,
+            copiedMarks,
+          };
+        }
+        throw new DomainError(
+          "invalid",
+          "此文件类型暂不支持直接收入资料库，请使用「导入资料」。",
+        );
+      },
+    );
+  }
+  async localDocumentWatch(raw: unknown) {
+    const request = z
+      .object({
+        subscriptionId: z.string().min(1).max(128),
+        localDocId: z.uuid(),
+      })
+      .strict()
+      .parse(raw);
+    const scope = await this.assertLocalDocumentAccess();
+    const existing = this.application.localDocuments.findById(
+      scope,
+      request.localDocId,
+    );
+    if (!existing) throw new DomainError("not_found", "未找到该本机文件记录。");
+    await this.assertLocalDocumentAccess({ projectId: existing.projectId });
+    const key = `${scope.centerId}:${scope.principalId}:${request.subscriptionId}`;
+    this.application.localDocumentService.watchDocument(
+      scope,
+      key,
+      request.localDocId,
+      (event) => {
+        this.application.notifyLocalDocuments(
+          scope.centerId,
+          scope.principalId,
+          event,
+        );
+      },
+    );
+    return { watching: true };
+  }
+  async localDocumentUnwatch(raw: unknown) {
+    const request = z
+      .object({ subscriptionId: z.string().min(1).max(128) })
+      .strict()
+      .parse(raw);
+    const scope = await this.assertLocalDocumentAccess();
+    const key = `${scope.centerId}:${scope.principalId}:${request.subscriptionId}`;
+    this.application.localDocumentService.unwatch(key);
+    return { watching: false };
+  }
+  async localDocumentEvents(raw: unknown) {
+    const request = z
+      .object({ afterSeq: z.number().int().nonnegative().default(0) })
+      .strict()
+      .parse(raw ?? {});
+    const scope = await this.assertLocalDocumentAccess();
+    return this.application.readLocalDocumentEvents(
+      scope.centerId,
+      scope.principalId,
+      request.afterSeq,
+    );
+  }
   private uiPackages() {
     this.active();
     const domain = this.options.uiPackages;
@@ -7870,6 +8657,7 @@ export class ApplicationSession {
     let disposeRuntime: (() => void) | undefined;
     let disposeOcr: (() => void) | undefined;
     let disposeComposerPreferences: (() => void) | undefined;
+    let disposeLocalDocuments: (() => void) | undefined;
     const close = () => {
       if (closed) return;
       closed = true;
@@ -7877,6 +8665,7 @@ export class ApplicationSession {
       disposeRuntime?.();
       disposeOcr?.();
       disposeComposerPreferences?.();
+      disposeLocalDocuments?.();
       for (const subscription of subscriptions)
         void subscription.close().catch(() => {});
       onClose();
@@ -8040,6 +8829,27 @@ export class ApplicationSession {
               close();
             }
           });
+          if (this.options.localFiles) {
+            disposeLocalDocuments = this.application.observeLocalDocuments(
+              this.store.identity(),
+              this.access.principalId,
+              () => {
+                if (closed || !ready) return;
+                try {
+                  this.active();
+                  emit({
+                    kind: "workspace",
+                    sequence: ++sequence,
+                    reason: "changed",
+                    accessChanged: false,
+                    domains: ["local-documents"],
+                  });
+                } catch {
+                  close();
+                }
+              },
+            );
+          }
         }
         disposeRuntime = this.options.runtime?.observeWorkspaceChanges(() =>
           wake(false, "runtime"),
@@ -9106,6 +9916,46 @@ export function invokeApplication(
       return session.directories(params, true);
     case "local-files.revoke":
       return session.localFiles(params, true);
+    case "local-documents.open-by-id":
+      return session.localDocumentOpenById(params);
+    case "local-documents.open-authorized-path":
+      return session.localDocumentOpenAuthorizedPath(params);
+    case "local-documents.list-directory":
+      return session.localDocumentListDirectory(params);
+    case "local-documents.write":
+      return session.localDocumentWrite(params);
+    case "local-documents.rebind-confirm":
+      return session.localDocumentRebindConfirm(params);
+    case "local-documents.list-library":
+      return session.localDocumentListLibrary(params);
+    case "local-documents.list-recent":
+      return session.localDocumentListRecent(params);
+    case "local-documents.update":
+      return session.localDocumentUpdate(params);
+    case "local-documents.remove-from-library":
+      return session.localDocumentRemoveFromLibrary(params);
+    case "local-documents.tags.list":
+      return session.localDocumentListTags();
+    case "local-documents.tags.set":
+      return session.localDocumentSetTags(params);
+    case "local-documents.marks.list":
+      return session.localDocumentListMarks(params);
+    case "local-documents.marks.add":
+      return session.localDocumentAddMark(params);
+    case "local-documents.marks.update":
+      return session.localDocumentUpdateMark(params);
+    case "local-documents.marks.delete":
+      return session.localDocumentDeleteMark(params);
+    case "local-documents.marks.restore":
+      return session.localDocumentRestoreMark(params);
+    case "local-documents.promote":
+      return session.localDocumentPromote(params);
+    case "local-documents.watch":
+      return session.localDocumentWatch(params);
+    case "local-documents.unwatch":
+      return session.localDocumentUnwatch(params);
+    case "local-documents.events":
+      return session.localDocumentEvents(params);
     case "workspace-code.list-dir":
       return session.workspaceCodeListDir(params);
     case "workspace-code.read-file":

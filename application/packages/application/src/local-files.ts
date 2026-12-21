@@ -47,6 +47,9 @@ const grantSchema = z
     directory: z.boolean(),
     device: z.number(),
     inode: z.number(),
+    // Lossless 64-bit string identity for Windows NTFS/ReFS & large POSIX IDs.
+    deviceStr: z.string().regex(/^\d+$/).optional(),
+    inodeStr: z.string().regex(/^\d+$/).optional(),
     conversationId: z.string().min(1).max(100).optional(),
     projectScope: z.literal(true).optional(),
     principalScope: z.literal(true).optional(),
@@ -215,8 +218,12 @@ export class LocalFiles {
     const writing = conversationId !== undefined || projectScope || principalScope;
     if (!isAbsolute(path) || lstatSync(path).isSymbolicLink())
       throw new Error("请直接选择原文件或目录。");
-    const root = realpathSync(path),
-      info = lstatSync(root);
+    const root = realpathSync(path);
+    const info = lstatSync(root, { bigint: true });
+    const deviceStr = info.dev.toString();
+    const inodeStr = info.ino.toString();
+    const deviceNum = Number(info.dev);
+    const inodeNum = Number(info.ino);
     if (
       (!info.isFile() && !info.isDirectory()) ||
       (writing && !info.isDirectory()) ||
@@ -228,6 +235,10 @@ export class LocalFiles {
     const effectiveProjectId = principalScope
       ? PRINCIPAL_DIRECTORY_PROJECT_ID
       : projectId;
+    const matchesIdentity = (g: z.infer<typeof grantSchema>) =>
+      g.deviceStr && g.inodeStr
+        ? g.deviceStr === deviceStr && g.inodeStr === inodeStr
+        : g.device === deviceNum && g.inode === inodeNum;
     const existing = this.saved.grants.find(
       (g) =>
         g.root === root &&
@@ -236,8 +247,7 @@ export class LocalFiles {
         g.conversationId === conversationId &&
         Boolean(g.projectScope) === projectScope &&
         Boolean(g.principalScope) === principalScope &&
-        g.device === info.dev &&
-        g.inode === info.ino,
+        matchesIdentity(g),
     );
     const grant = existing ?? {
       id: randomUUID(),
@@ -245,8 +255,10 @@ export class LocalFiles {
       projectId: effectiveProjectId,
       principalId: access.principalId,
       directory: info.isDirectory(),
-      device: info.dev,
-      inode: info.ino,
+      device: deviceNum,
+      inode: inodeNum,
+      deviceStr,
+      inodeStr,
       ...(principalScope
         ? { principalScope: true as const, access: "read-write" as const }
         : projectScope
@@ -307,12 +319,19 @@ export class LocalFiles {
         continue;
       }
       try {
-        const info = lstatSync(g.root);
+        const info = lstatSync(g.root, { bigint: true });
+        if (info.ino <= 0n) continue;
+        const devMatches = g.deviceStr
+          ? info.dev.toString() === g.deviceStr
+          : info.dev === BigInt(g.device);
+        const inoMatches = g.inodeStr
+          ? info.ino.toString() === g.inodeStr
+          : info.ino === BigInt(g.inode);
         if (
           info.isSymbolicLink() ||
           realpathSync(g.root) !== g.root ||
-          info.dev !== g.device ||
-          info.ino !== g.inode
+          !devMatches ||
+          !inoMatches
         ) {
           continue;
         }
@@ -525,12 +544,20 @@ export class LocalFiles {
         "forbidden",
         "原文件未获授权，或本机引用已关闭。请重新打开。",
       );
-    const info = lstatSync(grant.root);
+    const info = lstatSync(grant.root, { bigint: true });
+    if (grant.directory && info.ino <= 0n) {
+      throw new DomainError("conflict", "原目录文件系统标识无效，请重新打开。");
+    }
+    const devMatches = grant.deviceStr
+      ? info.dev.toString() === grant.deviceStr
+      : info.dev === BigInt(grant.device);
+    const inoMatches = grant.inodeStr
+      ? info.ino.toString() === grant.inodeStr
+      : info.ino === BigInt(grant.inode);
     if (
       info.isSymbolicLink() ||
       realpathSync(grant.root) !== grant.root ||
-      (grant.directory &&
-        (info.dev !== grant.device || info.ino !== grant.inode))
+      (grant.directory && (!devMatches || !inoMatches))
     )
       throw new DomainError("conflict", "原目录已移动或替换，请重新打开。");
     return grant;
@@ -576,12 +603,19 @@ export class LocalFiles {
         continue;
       }
       try {
-        const info = lstatSync(g.root);
+        const info = lstatSync(g.root, { bigint: true });
+        if (info.ino <= 0n) continue;
+        const devMatches = g.deviceStr
+          ? info.dev.toString() === g.deviceStr
+          : info.dev === BigInt(g.device);
+        const inoMatches = g.inodeStr
+          ? info.ino.toString() === g.inodeStr
+          : info.ino === BigInt(g.inode);
         if (
           info.isSymbolicLink() ||
           realpathSync(g.root) !== g.root ||
-          info.dev !== g.device ||
-          info.ino !== g.inode
+          !devMatches ||
+          !inoMatches
         ) {
           continue;
         }

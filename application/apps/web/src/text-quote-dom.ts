@@ -4,6 +4,7 @@ import {
   type TextQuote,
   type TextQuoteSource,
 } from "../../../packages/core/src/text-quotes.js";
+import { relocateQuoteInText } from "./text-quote-relocate.js";
 
 export type QuotePoint = {
   x: number;
@@ -237,6 +238,7 @@ export function locateTextQuote(quote: TextQuote): Range | null {
     const sourceOffset = Number(root.dataset.textOffset ?? 0);
     if (!Number.isSafeInteger(sourceOffset) || sourceOffset < 0) continue;
     let start = anchor ? anchor.start - sourceOffset : -1;
+    let matchLen = quote.text.length;
     if (
       anchor &&
       root.hasAttribute("data-text-offset") &&
@@ -247,28 +249,18 @@ export function locateTextQuote(quote: TextQuote): Range | null {
       start < 0 ||
       all.slice(start, start + quote.text.length) !== quote.text
     ) {
-      start = -1;
-      for (
-        let found = all.indexOf(quote.text);
-        found >= 0;
-        found = all.indexOf(quote.text, found + 1)
-      ) {
-        if (
-          (!anchor?.prefix ||
-            all.slice(Math.max(0, found - anchor.prefix.length), found) ===
-              anchor.prefix) &&
-          (!anchor?.suffix ||
-            all.slice(
-              found + quote.text.length,
-              found + quote.text.length + anchor.suffix.length,
-            ) === anchor.suffix)
-        ) {
-          if (start >= 0) {
-            start = -1;
-            break;
-          }
-          start = found;
-        }
+      const relocated = relocateQuoteInText(all, {
+        quote: quote.text,
+        start: start >= 0 ? start : undefined,
+        end: anchor ? anchor.end - sourceOffset : undefined,
+        prefix: anchor?.prefix,
+        suffix: anchor?.suffix,
+      });
+      if (relocated.status === "orphaned" || relocated.start < 0) {
+        start = -1;
+      } else {
+        start = relocated.start;
+        matchLen = relocated.end - relocated.start;
       }
     }
     if (start < 0) continue;
@@ -283,8 +275,8 @@ export function locateTextQuote(quote: TextQuote): Range | null {
         range.setStart(node, start - offset);
         began = true;
       }
-      if (began && start + quote.text.length <= offset + length) {
-        range.setEnd(node, start + quote.text.length - offset);
+      if (began && start + matchLen <= offset + length) {
+        range.setEnd(node, start + matchLen - offset);
         return range;
       }
       offset += length;

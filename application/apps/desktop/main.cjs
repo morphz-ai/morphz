@@ -59,10 +59,15 @@ const { createScriptExportSaver } = require("./script-export.cjs");
 const { createMessageImageOutput } = require("./message-images.cjs");
 const { createLocalAgentIntegrations } = require("./local-agent-integrations.cjs");
 const {
+  expandHomePath,
   createLocalFileOpener,
   createFileLinkMenu,
   createSessionFileOpener,
 } = require("./local-file-links.cjs");
+const {
+  PREVIEW_SCHEME,
+  createLocalHtmlPreviewBroker,
+} = require("./local-html-preview.cjs");
 const { registerFileDownloads } = require("./file-downloads.cjs");
 const { registerDesktopShutdown } = require("./shutdown.cjs");
 const { prepareNativeQuitGuard } = require("./native-quit-guard.cjs");
@@ -116,6 +121,15 @@ protocol.registerSchemesAsPrivileged([
       secure: true,
       supportFetchAPI: true,
       corsEnabled: true,
+      stream: true,
+    },
+  },
+  {
+    scheme: PREVIEW_SCHEME,
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
       stream: true,
     },
   },
@@ -1013,6 +1027,34 @@ else {
           .catch(() => {});
       }
 
+      const localHtmlPreview = createLocalHtmlPreviewBroker({
+        parentOrigin: "morphz://app",
+      });
+      appSession.protocol.handle(PREVIEW_SCHEME, async (request) => {
+        let activeIdentity = null;
+        if (connection?.mode === "local" && host) {
+          try {
+            const boot = await application.call("platform.bootstrap");
+            if (boot?.centerId && boot?.principalId && boot?.csrfToken) {
+              activeIdentity = {
+                centerId: boot.centerId,
+                principalId: boot.principalId,
+                identityGeneration: boot.csrfToken,
+              };
+            }
+          } catch {
+            activeIdentity = null;
+          }
+        }
+        const resolved = localHtmlPreview.resolveRequest(
+          request.url,
+          activeIdentity,
+        );
+        return new Response(resolved.body, {
+          status: resolved.status,
+          headers: resolved.headers,
+        });
+      });
       const resources = embeddedResources(
         join(__dirname, "../../dist/web"),
         application,
@@ -1055,6 +1097,8 @@ else {
           // an identity transition must never retain another Principal's page.
           browser?.close();
           messageImages?.invalidate();
+          localHtmlPreview?.revokeAll();
+          host?.localDocumentService?.revokeAllWatchers?.();
           if (connection?.mode === "local") host?.persistAuthentication();
         },
         createSessionFileOpener({
@@ -1216,6 +1260,27 @@ else {
           return null;
         return { id: edge.targetId, root: root.trim() };
       }
+      const fileManagerRevealLabel = (isDirectory, locale) => {
+        const isEn = typeof locale === "string" && locale.toLowerCase().startsWith("en");
+        if (process.platform === "darwin") {
+          if (isEn) return isDirectory ? "Open in Finder" : "Reveal in Finder";
+          return isDirectory ? "在 Finder 中打开" : "在 Finder 中显示";
+        }
+        if (process.platform === "win32") {
+          if (isEn) {
+            return isDirectory
+              ? "Open in File Explorer"
+              : "Show in File Explorer";
+          }
+          return isDirectory
+            ? "在文件资源管理器中打开"
+            : "在文件资源管理器中显示";
+        }
+        if (isEn) {
+          return isDirectory ? "Open in File Manager" : "Show in File Manager";
+        }
+        return isDirectory ? "在文件管理器中打开" : "在文件管理器中显示";
+      };
       ipcMain.handle(
         "file-link-menu",
         createFileLinkMenu({
@@ -1225,11 +1290,9 @@ else {
           popup: (original) => new Promise((resolve) => {
             const items = original
               ? [
-                  { label: "打开", click: () => resolve("open") },
+                  { label: "在 Morphz 中打开", click: () => resolve("open") },
                   {
-                    label: process.platform === "darwin"
-                      ? "在 Finder 中显示"
-                      : "在文件夹中显示",
+                    label: fileManagerRevealLabel(false),
                     click: () => resolve("reveal"),
                   },
                 ]
@@ -2050,9 +2113,348 @@ else {
             identityGeneration: boot.csrfToken,
           });
         });
+      const assertLocalDocumentPrincipal = async () => {
+        if (connection?.mode !== "local" || !host?.localDocumentService) {
+          throw new Error("本机文件阅读仅在本机桌面应用可用。");
+        }
+        const boot = await application.call("platform.bootstrap");
+        if (
+          !boot?.centerId ||
+          !boot?.principalId ||
+          boot.principalId.startsWith("collab_") ||
+          boot.principalId.startsWith("shmem_")
+        ) {
+          throw new Error("当前身份无权访问本机文件。");
+        }
+        return boot;
+      };
+      const localDocumentOpener = createLocalFileOpener({
+        requireMain,
+        shell,
+        isLocal: () => connection?.mode === "local" && Boolean(host),
+        allowedRoots: () => null,
+      });
+      ipcMain.handle(
+        "local-documents:choose",
+        async (event, projectId, kind) => {
+          requireMain(event);
+          if (
+            typeof projectId !== "string" ||
+            !/^[a-zA-Z0-9_-]{1,100}$/.test(projectId) ||
+            !["file", "directory"].includes(kind)
+          ) {
+            throw new Error("本机文件打开参数无效。");
+          }
+          const before = await assertLocalDocumentPrincipal();
+          await application.call(
+            "projects.get",
+            { projectId },
+            { identityGeneration: before.csrfToken },
+          );
+          const result = await dialog.showOpenDialog(window, {
+            title:
+              kind === "directory"
+                ? "打开本机目录（不上传）"
+                : "打开本机文件（不上传）",
+            properties: [kind === "directory" ? "openDirectory" : "openFile"],
+          });
+          requireMain(event);
+          if (result.canceled || !result.filePaths[0]) return null;
+          const current = await assertLocalDocumentPrincipal();
+          if (
+            current.csrfToken !== before.csrfToken ||
+            current.principalId !== before.principalId ||
+            current.centerId !== before.centerId
+          ) {
+            throw new Error("身份已切换，请重新打开文件。");
+          }
+          return host.localDocumentService.openPath(
+            { centerId: current.centerId, principalId: current.principalId },
+            { path: result.filePaths[0], projectId },
+          );
+        },
+      );
+      ipcMain.handle("local-documents:open-link", async (event, request) => {
+        requireMain(event);
+        if (
+          !request ||
+          typeof request !== "object" ||
+          typeof request.projectId !== "string" ||
+          !/^[a-zA-Z0-9_-]{1,100}$/.test(request.projectId) ||
+          typeof request.path !== "string" ||
+          !request.path.trim()
+        ) {
+          throw new Error("本机文件链接参数无效。");
+        }
+        const before = await assertLocalDocumentPrincipal();
+        const project = await application.call(
+          "projects.get",
+          { projectId: request.projectId },
+          { identityGeneration: before.csrfToken },
+        );
+        if (project.deletedAt) {
+          throw new Error("项目已删除，不能打开本机文件。");
+        }
+        const current = await assertLocalDocumentPrincipal();
+        if (
+          current.csrfToken !== before.csrfToken ||
+          current.principalId !== before.principalId ||
+          current.centerId !== before.centerId
+        ) {
+          throw new Error("身份已切换，请重新打开文件。");
+        }
+        const expanded = expandHomePath(request.path.trim());
+        if (!expanded) {
+          throw new Error("本地文件地址无效，请使用本机绝对路径。");
+        }
+        return host.localDocumentService.openPath(
+          { centerId: current.centerId, principalId: current.principalId },
+          { path: expanded, projectId: request.projectId },
+        );
+      });
+      ipcMain.handle(
+        "local-documents:open-drop",
+        async (event, projectId, filePath) => {
+          requireMain(event);
+          if (
+            typeof projectId !== "string" ||
+            !/^[a-zA-Z0-9_-]{1,100}$/.test(projectId) ||
+            typeof filePath !== "string" ||
+            !filePath.trim()
+          ) {
+            return null;
+          }
+          const before = await assertLocalDocumentPrincipal();
+          const project = await application.call(
+            "projects.get",
+            { projectId },
+            { identityGeneration: before.csrfToken },
+          );
+          if (project.deletedAt) {
+            throw new Error("项目已删除，不能打开本机文件。");
+          }
+          const current = await assertLocalDocumentPrincipal();
+          if (
+            current.csrfToken !== before.csrfToken ||
+            current.principalId !== before.principalId ||
+            current.centerId !== before.centerId
+          ) {
+            throw new Error("身份已切换，请重新打开文件。");
+          }
+          return host.localDocumentService.openPath(
+            { centerId: current.centerId, principalId: current.principalId },
+            { path: filePath, projectId },
+          );
+        },
+      );
+      ipcMain.handle(
+        "local-documents:rebind-choose",
+        async (event, localDocId) => {
+          requireMain(event);
+          if (typeof localDocId !== "string" || !localDocId) {
+            throw new Error("文档标识无效。");
+          }
+          const before = await assertLocalDocumentPrincipal();
+          const scope = {
+            centerId: before.centerId,
+            principalId: before.principalId,
+          };
+          const existing = host.localDocuments.findById(scope, localDocId);
+          if (!existing) {
+            throw new Error("未找到要重新定位的本机文档记录。");
+          }
+          const project = await application.call(
+            "projects.get",
+            { projectId: existing.projectId },
+            { identityGeneration: before.csrfToken },
+          );
+          if (project.deletedAt) {
+            throw new Error("项目已删除，不能重新定位本机文件。");
+          }
+          const result = await dialog.showOpenDialog(window, {
+            title:
+              existing.entryKind === "directory"
+                ? "重新定位本机目录"
+                : "重新定位本机文件",
+            properties: [
+              existing.entryKind === "directory" ? "openDirectory" : "openFile",
+            ],
+          });
+          requireMain(event);
+          if (result.canceled || !result.filePaths[0]) return null;
+          const current = await assertLocalDocumentPrincipal();
+          if (
+            current.csrfToken !== before.csrfToken ||
+            current.principalId !== before.principalId ||
+            current.centerId !== before.centerId
+          ) {
+            throw new Error("身份已切换，请重新定位文件。");
+          }
+          return host.localDocumentService.rebindDocument(
+            { centerId: current.centerId, principalId: current.principalId },
+            { targetLocalDocId: localDocId, newPath: result.filePaths[0] },
+          );
+        },
+      );
+      ipcMain.handle(
+        "local-documents:reveal",
+        async (event, targetPath, isDirectory) => {
+          requireMain(event);
+          await assertLocalDocumentPrincipal();
+          // Always route directories through localDocumentOpener so .app bundles
+          // and symlinks are revealed rather than executed by shell.openPath.
+          return localDocumentOpener(event, targetPath, isDirectory !== true);
+        },
+      );
+      ipcMain.handle("local-documents:open-default", async (event, targetPath) => {
+        requireMain(event);
+        await assertLocalDocumentPrincipal();
+        return localDocumentOpener(event, targetPath, false);
+      });
+      ipcMain.handle("local-documents:context-menu", async (event, options) => {
+        requireMain(event);
+        await assertLocalDocumentPrincipal();
+        const opts = options && typeof options === "object" ? options : {};
+        const isDirectory = opts.isDirectory === true;
+        const isEn = typeof opts.locale === "string" && opts.locale.toLowerCase().startsWith("en");
+        const items = [];
+        if (opts.canOpenInMorphz !== false && !opts.isDetached) {
+          items.push({
+            label: isEn ? "Open in Morphz" : "在 Morphz 中打开",
+            action: "open",
+          });
+        }
+        if (opts.isDetached) {
+          items.push({
+            label: isEn
+              ? (isDirectory ? "Locate original folder…" : "Locate original file…")
+              : (isDirectory ? "重新定位本机目录…" : "重新定位本机文件…"),
+            action: "rebind",
+          });
+        }
+        if (opts.path && !opts.isDetached) {
+          items.push({
+            label: fileManagerRevealLabel(isDirectory, opts.locale),
+            action: "reveal",
+          });
+          if (opts.canOpenDefault !== false && !isDirectory) {
+            items.push({
+              label: isEn ? "Open with default app" : "使用默认应用打开",
+              action: "open-default",
+            });
+          }
+          items.push({ type: "separator" });
+          items.push({
+            label: isEn ? "Copy path" : "复制路径",
+            action: "copy-path",
+          });
+        }
+        if (opts.canPromote && !isDirectory && !opts.isDetached) {
+          items.push({ type: "separator" });
+          items.push({
+            label: isEn
+              ? "Save copy to Library"
+              : "收入资料库（创建副本）",
+            action: "promote",
+          });
+        }
+        if (opts.inLibrary) {
+          items.push({
+            label: isEn
+              ? "Remove from Library (keep original)"
+              : "从资料库移除（不删原文件）",
+            action: "remove-from-library",
+          });
+        }
+        if (!items.length) return null;
+        return new Promise((resolve) => {
+          const template = items.map((item) =>
+            item.type === "separator"
+              ? { type: "separator" }
+              : {
+                  label: item.label,
+                  click: () => resolve(item.action),
+                },
+          );
+          Menu.buildFromTemplate(template).popup({
+            window,
+            callback: () => setImmediate(() => resolve(null)),
+          });
+        });
+      });
+      ipcMain.handle(
+        "local-documents:html-preview-open",
+        async (event, localDocId) => {
+          requireMain(event);
+          if (typeof localDocId !== "string" || !localDocId) {
+            throw new Error("预览文档标识无效。");
+          }
+          const boot = await assertLocalDocumentPrincipal();
+          const scope = {
+            centerId: boot.centerId,
+            principalId: boot.principalId,
+          };
+          const record = host.localDocuments.findById(scope, localDocId);
+          if (!record || record.fileKind !== "html" || record.detached) {
+            throw new Error("仅支持预览当前存在的本机 HTML 文件。");
+          }
+          const project = await application.call(
+            "projects.get",
+            { projectId: record.projectId },
+            { identityGeneration: boot.csrfToken },
+          );
+          if (project.deletedAt) {
+            throw new Error("项目已删除，不能预览本机文件。");
+          }
+          return localHtmlPreview.issue({
+            centerId: boot.centerId,
+            principalId: boot.principalId,
+            identityGeneration: boot.csrfToken,
+            localDocId: record.localDocId,
+            entryPath: record.lastKnownPath,
+          });
+        },
+      );
+      ipcMain.handle(
+        "local-documents:html-preview-close",
+        async (event, token) => {
+          requireMain(event);
+          const boot = await assertLocalDocumentPrincipal().catch(() => null);
+          if (!boot) return;
+          localHtmlPreview.revoke(token, {
+            centerId: boot.centerId,
+            principalId: boot.principalId,
+          });
+        },
+      );
+      const notifyMenuLocalOpen = (channel) => {
+        if (window && !window.isDestroyed()) {
+          window.webContents.send(channel);
+        }
+      };
       Menu.setApplicationMenu(
         Menu.buildFromTemplate([
           ...(process.platform === "darwin" ? [{ role: "appMenu" }] : []),
+          {
+            label: "文件",
+            submenu: [
+              {
+                label: "打开本机文件…",
+                accelerator: "CmdOrCtrl+O",
+                click: () => notifyMenuLocalOpen("local-documents:menu-open-file"),
+              },
+              {
+                label: "打开本机目录…",
+                accelerator: "CmdOrCtrl+Shift+O",
+                click: () =>
+                  notifyMenuLocalOpen("local-documents:menu-open-directory"),
+              },
+              { type: "separator" },
+              process.platform === "darwin"
+                ? { role: "close" }
+                : { role: "quit" },
+            ],
+          },
           { role: "editMenu" },
           { role: "viewMenu" },
           { role: "windowMenu" },

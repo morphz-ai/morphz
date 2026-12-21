@@ -107,9 +107,67 @@ contextBridge.exposeInMainWorld(
     }),
     openExternal: (url) => ipcRenderer.invoke("open-external", url),
     macOS: process.platform === "darwin",
+    platform: process.platform,
     fileLinkMenu: (link, generation) =>
       ipcRenderer.invoke("file-link-menu", link, generation),
     openLocalFile: (path, reveal) => ipcRenderer.invoke("open-local-file", path, reveal === true),
+    localDocuments: hasApplicationBridge
+      ? Object.freeze({
+          choose: (projectId, kind) =>
+            ipcRenderer.invoke("local-documents:choose", projectId, kind),
+          openLink: (request) =>
+            ipcRenderer.invoke("local-documents:open-link", request),
+          openDrop: (projectId, file) => {
+            try {
+              const filePath = webUtils.getPathForFile(file);
+              if (!filePath || isTransientLocalDropPath(filePath)) {
+                return Promise.resolve(null);
+              }
+              return ipcRenderer.invoke(
+                "local-documents:open-drop",
+                projectId,
+                filePath,
+              );
+            } catch {
+              return Promise.resolve(null);
+            }
+          },
+          rebindChoose: (localDocId) =>
+            ipcRenderer.invoke("local-documents:rebind-choose", localDocId),
+          revealInFileManager: (path, isDirectory) =>
+            ipcRenderer.invoke(
+              "local-documents:reveal",
+              path,
+              isDirectory === true,
+            ),
+          openWithDefaultApp: (path) =>
+            ipcRenderer.invoke("local-documents:open-default", path),
+          showContextMenu: (options) =>
+            ipcRenderer.invoke("local-documents:context-menu", options),
+          openHtmlPreview: (localDocId) =>
+            ipcRenderer.invoke("local-documents:html-preview-open", localDocId),
+          closeHtmlPreview: (token) =>
+            ipcRenderer.invoke("local-documents:html-preview-close", token),
+          onMenuOpenFile: (callback) => {
+            const receive = () => callback();
+            ipcRenderer.on("local-documents:menu-open-file", receive);
+            return () =>
+              ipcRenderer.removeListener(
+                "local-documents:menu-open-file",
+                receive,
+              );
+          },
+          onMenuOpenDirectory: (callback) => {
+            const receive = () => callback();
+            ipcRenderer.on("local-documents:menu-open-directory", receive);
+            return () =>
+              ipcRenderer.removeListener(
+                "local-documents:menu-open-directory",
+                receive,
+              );
+          },
+        })
+      : undefined,
     composerFiles: hasApplicationBridge
       ? Object.freeze({
           isTransientFile: (file) => {

@@ -12,6 +12,7 @@ import { common_hostEn } from "./en/common_host.js";
 import { conversationEn } from "./en/conversation.js";
 import { executionEn } from "./en/execution.js";
 import { libraryEn } from "./en/library.js";
+import { localDocsEn } from "./en/localDocs.js";
 import { monitorEn } from "./en/monitor.js";
 import { projectsEn } from "./en/projects.js";
 import { readerEn } from "./en/reader.js";
@@ -34,6 +35,7 @@ export const enMessages: Readonly<Record<MessageKey, string>> = {
   ...conversationEn,
   ...executionEn,
   ...libraryEn,
+  ...localDocsEn,
   ...monitorEn,
   ...projectsEn,
   ...readerEn,

@@ -18,6 +18,7 @@ export const workspaceChangeDomainSchema = z.enum([
   "runtime",
   "ocr",
   "composer-preferences",
+  "local-documents",
   "channels",
 ]);
 

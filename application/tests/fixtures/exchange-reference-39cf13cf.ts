@@ -132,7 +132,7 @@ export function createFixedReferenceCommands(bindings: FixedReferenceBindings) {
       )
         return;
       setQuoteReveal({ quote, token: crypto.randomUUID() });
-    } else if (source.applicationInstanceId) {
+    } else if (source.kind === "surface" && source.applicationInstanceId) {
       activateApplication(source.applicationInstanceId);
     } else setNotice("已保留所选原文；这个界面没有固定的内容位置。");
   }

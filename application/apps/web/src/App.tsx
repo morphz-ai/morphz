@@ -228,7 +228,25 @@ import { MonitorSource } from "./features/monitor/MonitorSource.js";
 import {readReferenceSource} from "./ObjectResults.js";
 import type {SourceRequest} from "../../../packages/core/src/object-reference.js";
 import { RoutineProvider } from "./features/routines/routine-context.js";
-import { ResourceActionsProvider } from "./resource-actions.js";
+import {
+  ResourceActionsProvider,
+  type LocalDocumentOpenRequest,
+} from "./resource-actions.js";
+import {
+  createLocalDocumentsClient,
+  isLocalDocumentsAvailable,
+} from "./features/local-documents/local-documents-client.js";
+import type { LocalDocumentOpenResult } from "../../../packages/core/src/local-documents.js";
+const LocalDocumentCanvas = lazy(() =>
+  import("./features/local-documents/LocalDocumentCanvas.js").then((m) => ({
+    default: m.LocalDocumentCanvas,
+  })),
+);
+const LocalDirectoryView = lazy(() =>
+  import("./features/local-documents/LocalDirectoryView.js").then((m) => ({
+    default: m.LocalDirectoryView,
+  })),
+);
 import type { ResourceAddress } from "../../../packages/core/src/resource-address.js";
 import { ComputerStage } from "./ComputerView.js";
 import {
@@ -2364,6 +2382,124 @@ function WorkspaceApp({
     toggleInputPin,
     resize: exchangeResize,
   } = exchangeController;
+  const localDocInitialRef = useRef<LocalDocumentOpenResult | null>(null);
+  const localDocIdentityKey = `${client.boot?.centerId ?? ""}:${client.boot?.principalId ?? ""}`;
+  const getLocalDocGeneration = useCallback(
+    () => client.boot?.csrfToken,
+    [client.boot?.csrfToken],
+  );
+  const presentLocalDocumentResult = useCallback(
+    (opened: LocalDocumentOpenResult, selectedChildPath?: string) => {
+      localDocInitialRef.current = opened;
+      host.recordLocalDocumentVisit({
+        localDocId: opened.document.localDocId,
+        projectId: opened.document.projectId,
+        path: opened.document.lastKnownPath,
+        title: opened.document.title,
+        fileKind: opened.document.fileKind,
+        entryKind: opened.document.entryKind,
+      });
+      prefer({
+        localDocument: {
+          localDocId: opened.document.localDocId,
+          path: opened.document.lastKnownPath,
+          entryKind: opened.document.entryKind,
+          ...(selectedChildPath ? { selectedChildPath } : {}),
+        },
+      });
+    },
+    [host, prefer],
+  );
+  const openLocalDocumentById = useCallback(
+    async (localDocId: string): Promise<boolean> => {
+      if (!isLocalDocumentsAvailable()) {
+        setNotice(t("localDocs.errors.onlyOnOriginalDevice"));
+        return false;
+      }
+      try {
+        const opened = await createLocalDocumentsClient(
+          () => client.boot?.csrfToken,
+        ).openById(localDocId);
+        presentLocalDocumentResult(opened);
+        return true;
+      } catch (err) {
+        setNotice(
+          err instanceof Error ? err.message : t("localDocs.errors.loadFailed"),
+        );
+        return false;
+      }
+    },
+    [client.boot?.csrfToken, presentLocalDocumentResult, setNotice],
+  );
+  const openLocalDocumentLink = useCallback(
+    async (request: LocalDocumentOpenRequest) => {
+      if (request.localDocId) {
+        await openLocalDocumentById(request.localDocId);
+        return;
+      }
+      const api = window.morphzDesktop?.localDocuments;
+      if (!api || !request.path) {
+        setNotice(t("localDocs.errors.desktopOnly"));
+        return;
+      }
+      const targetProjectId = request.projectId || project?.id || "first-project";
+      try {
+        const opened = await api.openLink({
+          path: request.path,
+          projectId: targetProjectId,
+          ...(request.dirLocalDocId
+            ? { dirLocalDocId: request.dirLocalDocId }
+            : {}),
+        });
+        presentLocalDocumentResult(opened);
+      } catch (err) {
+        setNotice(
+          err instanceof Error
+            ? err.message
+            : t("localDocs.errors.cannotOpenPath"),
+        );
+      }
+    },
+    [openLocalDocumentById, presentLocalDocumentResult, project?.id, setNotice],
+  );
+  const chooseLocalDocument = useCallback(
+    async (kind: "file" | "directory") => {
+      const api = window.morphzDesktop?.localDocuments;
+      if (!api) {
+        setNotice(t("localDocs.errors.desktopOnly"));
+        return;
+      }
+      try {
+        const opened = await api.choose(project?.id || "first-project", kind);
+        if (opened) presentLocalDocumentResult(opened);
+      } catch (err) {
+        setNotice(
+          err instanceof Error
+            ? err.message
+            : t("localDocs.errors.cannotOpenPath"),
+        );
+      }
+    },
+    [presentLocalDocumentResult, project?.id, setNotice],
+  );
+  useEffect(() => {
+    const api = window.morphzDesktop?.localDocuments;
+    if (!api) return;
+    const offFile = api.onMenuOpenFile(() => {
+      void chooseLocalDocument("file");
+    });
+    const offDir = api.onMenuOpenDirectory(() => {
+      void chooseLocalDocument("directory");
+    });
+    return () => {
+      offFile();
+      offDir();
+    };
+  }, [chooseLocalDocument]);
+  useEffect(() => {
+    if (!localDocIdentityKey || localDocIdentityKey === ":") return;
+    localDocInitialRef.current = null;
+  }, [localDocIdentityKey]);
   const {
     travel,
     openObject,
@@ -3649,6 +3785,7 @@ function WorkspaceApp({
       openObject,
       openScriptLocation,
       openBrowser,
+      openLocalDocument: openLocalDocumentById,
       activateApplication,
       selectConversation,
     },
@@ -6646,7 +6783,12 @@ function WorkspaceApp({
       },
     },
     <MonitorSource scopeKey={JSON.stringify([client.boot?.centerId, client.boot?.principalId])} projectId={project.id} showPanel={() => selectSubjectView("monitor")}>
-    <ResourceActionsProvider open={openResourceReference} source={openObjectSource} notify={setNotice}>
+    <ResourceActionsProvider
+      open={openResourceReference}
+      source={openObjectSource}
+      notify={setNotice}
+      openLocalDocument={openLocalDocumentLink}
+    >
     <div
       className={
         "app " +
@@ -7398,6 +7540,10 @@ function WorkspaceApp({
                         project={project}
                         state={state}
                         recent={recent}
+                        recentLocal={recentContentVisits.filter(
+                          (item): item is Extract<typeof item, { kind: "local-file" }> =>
+                            item.kind === "local-file",
+                        )}
                         openingItemId={isOpening ? (openingHint?.id ?? null) : null}
                         onOpeningHint={beginOpeningHint}
                         taskOptions={taskListOptions(prefs.taskList)}
@@ -7513,6 +7659,80 @@ function WorkspaceApp({
                       state={state}
                       onOpen={openUser}
                     />
+                  ) : prefs.localDocument && isLocalDocumentsAvailable() ? (
+                    prefs.localDocument.entryKind === "directory" ? (
+                      <LocalDirectoryView
+                        key={`${localDocIdentityKey}:${prefs.localDocument.localDocId}`}
+                        directoryRecord={
+                          localDocInitialRef.current?.document.localDocId ===
+                          prefs.localDocument.localDocId
+                            ? localDocInitialRef.current.document
+                            : {
+                                localDocId: prefs.localDocument.localDocId,
+                                projectId: project.id,
+                                entryKind: "directory",
+                                fileKind: "directory",
+                                title:
+                                  prefs.localDocument.path
+                                    .split(/[\\/]/)
+                                    .filter(Boolean)
+                                    .at(-1) ?? prefs.localDocument.path,
+                                lastKnownPath: prefs.localDocument.path,
+                                lastSha256: null,
+                                sizeBytes: 0,
+                                mtimeMs: 0,
+                                mimeType: "inode/directory",
+                                inLibrary: false,
+                                starred: false,
+                                pinned: false,
+                                archived: false,
+                                detached: false,
+                                markCount: 0,
+                                discussionCount: 0,
+                                tags: [],
+                                createdAt: "",
+                                updatedAt: "",
+                                lastOpenedAt: "",
+                              }
+                        }
+                        initialChildPath={prefs.localDocument.selectedChildPath}
+                        identityKey={localDocIdentityKey}
+                        projectId={project.id}
+                        workspace={state}
+                        getGeneration={getLocalDocGeneration}
+                        localDocumentsRevision={
+                          client.domainChangeRevisions?.localDocuments ?? 0
+                        }
+                        toolbarTarget={detailToolbarTarget}
+                        onNotice={setNotice}
+                        onOpenArtifact={(id, revision) =>
+                          void openUser(id, revision)
+                        }
+                        onPromoted={(artifactId) => void openUser(artifactId)}
+                      />
+                    ) : (
+                      <LocalDocumentCanvas
+                        key={`${localDocIdentityKey}:${prefs.localDocument.localDocId}`}
+                        initialResult={localDocInitialRef.current}
+                        localDocId={prefs.localDocument.localDocId}
+                        identityKey={localDocIdentityKey}
+                        projectId={project.id}
+                        workspace={state}
+                        getGeneration={getLocalDocGeneration}
+                        localDocumentsRevision={
+                          client.domainChangeRevisions?.localDocuments ?? 0
+                        }
+                        toolbarTarget={detailToolbarTarget}
+                        onNotice={setNotice}
+                        onOpenArtifact={(id, revision) =>
+                          void openUser(id, revision)
+                        }
+                        onPromoted={(artifactId) => void openUser(artifactId)}
+                        onRemovedFromLibrary={() => {
+                          /* Original local file remains intact on disk. */
+                        }}
+                      />
+                    )
                   ) : artifact &&
                     (prefs.readerMode ||
                       artifact.content.kind === "publication" ||

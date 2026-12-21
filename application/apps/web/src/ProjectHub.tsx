@@ -3,6 +3,8 @@ import {
   Check,
   ExternalLink,
   Film,
+  FolderOpen,
+  HardDrive,
   Loader2,
   MessageSquare,
   Pencil,
@@ -56,6 +58,11 @@ import {
 } from "./components/ui/index.js";
 import { t, useLocale, type AppLocale } from "./i18n/index.js";
 import { formatDateTime } from "./i18n/format.js";
+import type { LocalFileContentVisit } from "./recent-content.js";
+import { useResourceActions } from "./resource-actions.js";
+import { isLocalDocumentsAvailable } from "./features/local-documents/local-documents-client.js";
+import { currentMenuLocale } from "./features/local-documents/LocalDocumentContextMenu.js";
+import { copyText } from "./clipboard-text.js";
 
 export type ProjectHubTab = "overview" | "tasks" | "library";
 
@@ -112,6 +119,7 @@ export function ProjectHub({
   project,
   state,
   recent,
+  recentLocal = [],
   taskOptions,
   onTaskOptions,
   onOpenRecent,
@@ -135,6 +143,7 @@ export function ProjectHub({
   project: Project;
   state: Workspace;
   recent: Array<{ entry: CatalogContentEntry; openedAt: number }>;
+  recentLocal?: LocalFileContentVisit[];
   taskOptions: TaskListOptions;
   onTaskOptions: (options: TaskListOptions) => void;
   onOpenRecent: (entry: CatalogContentEntry) => void;
@@ -155,6 +164,8 @@ export function ProjectHub({
   onOpeningHint?: (hint: { id: string; title: string; kind?: string }) => void;
 }) {
   const locale = useLocale();
+  const resourceActions = useResourceActions();
+  const showLocalRecents = isLocalDocumentsAvailable() && recentLocal.length > 0;
   const hubTabs = getHubTabs();
   const [tab, setTab] = useState<ProjectHubTab>("overview");
   const [overview, setOverview] = useState<PlatformProjectOverview | null>(null);
@@ -671,75 +682,184 @@ export function ProjectHub({
                   </Button>
                 </div>
 
-                {recent.length > 0 && (
+                {(recent.length > 0 || showLocalRecents) && (
                   <ul
                     className="project-hub-list"
                     aria-label={t("projects.hub.recentAriaLabel")}
                   >
-                    {recent.map(({ entry, openedAt }) => (
-                      <li key={entry.value.id}>
-                        <Button
-                          variant="ghost"
-                          className="project-hub-row"
-                          data-opening={
-                            openingItemId === entry.value.id
-                              ? "true"
-                              : undefined
-                          }
-                          onClick={() => {
-                            onOpeningHint?.({
-                              id: entry.value.id,
-                              title: entry.value.title,
-                              kind: listingKind(entry),
-                            });
-                            onOpenRecent(entry);
-                          }}
-                          aria-label={t("projects.hub.reopenAriaLabel", {
-                            title: entry.value.title,
-                          })}
-                          title={t("projects.hub.reopenTitle", {
-                            title: entry.value.title,
-                            kind: getContentKindLabel(listingKind(entry)),
-                            time: formatVisitTime(openedAt, locale),
-                          })}
-                        >
-                          <span
-                            className="project-hub-row-icon"
-                            aria-hidden="true"
-                          >
-                            {listingKind(entry) === "script" ? (
-                              <Film className="w-4 h-4" />
-                            ) : (
-                              <ObjectIcon
-                                kind={
-                                  listingKind(entry) as Parameters<
-                                    typeof ObjectIcon
-                                  >[0]["kind"]
-                                }
-                              />
-                            )}
-                          </span>
-                          <span className="project-hub-row-title">
-                            {entry.value.title}
-                          </span>
-                          {openingItemId === entry.value.id && (
-                            <Loader2
-                              className="w-3.5 h-3.5 animate-spin shrink-0"
-                              aria-hidden="true"
-                            />
-                          )}
-                          <span className="project-hub-row-meta">
-                            <span>
-                              {getContentKindLabel(listingKind(entry))}
-                            </span>
-                            <span aria-hidden="true">·</span>
-                            <time dateTime={new Date(openedAt).toISOString()}>
-                              {formatVisitTime(openedAt, locale)}
-                            </time>
-                          </span>
-                        </Button>
-                      </li>
-                    ))}
+                    {[
+                      ...recent.map((item) => ({
+                        kind: "artifact" as const,
+                        key: item.entry.value.id,
+                        openedAt: item.openedAt,
+                        item,
+                      })),
+                      ...(showLocalRecents
+                        ? recentLocal.slice(0, 4).map((local) => ({
+                            kind: "local-file" as const,
+                            key: `local:${local.localDocId}`,
+                            openedAt: local.openedAt,
+                            local,
+                          }))
+                        : []),
+                    ]
+                      .sort((a, b) => b.openedAt - a.openedAt)
+                      .slice(0, 6)
+                      .map((row) =>
+                        row.kind === "local-file" ? (
+                          <li key={row.key}>
+                            <Button
+                              variant="ghost"
+                              className="project-hub-row"
+                              aria-label={row.local.title}
+                              onClick={() => {
+                                void resourceActions?.openLocalDocument?.({
+                                  localDocId: row.local.localDocId,
+                                });
+                              }}
+                              onContextMenu={(e) => {
+                                const api = window.morphzDesktop?.localDocuments;
+                                if (!api) return;
+                                e.preventDefault();
+                                e.stopPropagation();
+                                void api
+                                  .showContextMenu({
+                                    path: row.local.path,
+                                    isDirectory:
+                                      row.local.entryKind === "directory",
+                                    canOpenInMorphz: true,
+                                    canOpenDefault:
+                                      row.local.entryKind === "file",
+                                    canPromote: false,
+                                    inLibrary: false,
+                                    locale: currentMenuLocale(),
+                                  })
+                                  .then(async (choice) => {
+                                    if (choice === "open") {
+                                      await resourceActions?.openLocalDocument?.({
+                                        localDocId: row.local.localDocId,
+                                      });
+                                    } else if (choice === "reveal") {
+                                      await api.revealInFileManager(
+                                        row.local.path,
+                                        row.local.entryKind === "directory",
+                                      );
+                                    } else if (choice === "open-default") {
+                                      await api.openWithDefaultApp(row.local.path);
+                                    } else if (choice === "copy-path") {
+                                      await copyText(row.local.path);
+                                      onNotice(t("localDocs.actions.pathCopied"));
+                                    }
+                                  })
+                                  .catch((err) => {
+                                    onNotice(
+                                      err instanceof Error
+                                        ? err.message
+                                        : t("localDocs.errors.cannotOpenPath"),
+                                    );
+                                  });
+                              }}
+                              title={row.local.path}
+                            >
+                              <span
+                                className="project-hub-row-icon"
+                                aria-hidden="true"
+                              >
+                                {row.local.entryKind === "directory" ? (
+                                  <FolderOpen className="w-4 h-4" />
+                                ) : (
+                                  <HardDrive className="w-4 h-4" />
+                                )}
+                              </span>
+                              <span className="project-hub-row-title">
+                                {row.local.title}
+                              </span>
+                              <span className="project-hub-row-meta">
+                                <span>
+                                  {row.local.entryKind === "directory"
+                                    ? t("localDocs.badge.localDirectory")
+                                    : t("localDocs.badge.localFile")}
+                                </span>
+                                <span aria-hidden="true">·</span>
+                                <time
+                                  dateTime={new Date(row.openedAt).toISOString()}
+                                >
+                                  {formatVisitTime(row.openedAt, locale)}
+                                </time>
+                              </span>
+                            </Button>
+                          </li>
+                        ) : (
+                          <li key={row.key}>
+                            <Button
+                              variant="ghost"
+                              className="project-hub-row"
+                              data-opening={
+                                openingItemId === row.item.entry.value.id
+                                  ? "true"
+                                  : undefined
+                              }
+                              onClick={() => {
+                                onOpeningHint?.({
+                                  id: row.item.entry.value.id,
+                                  title: row.item.entry.value.title,
+                                  kind: listingKind(row.item.entry),
+                                });
+                                onOpenRecent(row.item.entry);
+                              }}
+                              aria-label={t("projects.hub.reopenAriaLabel", {
+                                title: row.item.entry.value.title,
+                              })}
+                              title={t("projects.hub.reopenTitle", {
+                                title: row.item.entry.value.title,
+                                kind: getContentKindLabel(
+                                  listingKind(row.item.entry),
+                                ),
+                                time: formatVisitTime(row.openedAt, locale),
+                              })}
+                            >
+                              <span
+                                className="project-hub-row-icon"
+                                aria-hidden="true"
+                              >
+                                {listingKind(row.item.entry) === "script" ? (
+                                  <Film className="w-4 h-4" />
+                                ) : (
+                                  <ObjectIcon
+                                    kind={
+                                      listingKind(row.item.entry) as Parameters<
+                                        typeof ObjectIcon
+                                      >[0]["kind"]
+                                    }
+                                  />
+                                )}
+                              </span>
+                              <span className="project-hub-row-title">
+                                {row.item.entry.value.title}
+                              </span>
+                              {openingItemId === row.item.entry.value.id && (
+                                <Loader2
+                                  className="w-3.5 h-3.5 animate-spin shrink-0"
+                                  aria-hidden="true"
+                                />
+                              )}
+                              <span className="project-hub-row-meta">
+                                <span>
+                                  {getContentKindLabel(
+                                    listingKind(row.item.entry),
+                                  )}
+                                </span>
+                                <span aria-hidden="true">·</span>
+                                <time
+                                  dateTime={new Date(row.openedAt).toISOString()}
+                                >
+                                  {formatVisitTime(row.openedAt, locale)}
+                                </time>
+                              </span>
+                            </Button>
+                          </li>
+                        ),
+                      )}
                   </ul>
                 )}
 
@@ -793,7 +913,7 @@ export function ProjectHub({
                   </div>
                 )}
 
-                {recent.length === 0 && appLinks.length === 0 && (
+                {recent.length === 0 && !showLocalRecents && appLinks.length === 0 && (
                   <p className="project-hub-quiet-copy">
                     {t("projects.hub.emptyRecentAndApps")}
                   </p>

@@ -11,6 +11,7 @@ import { common_hostZh } from "./zh/common_host.js";
 import { conversationZh } from "./zh/conversation.js";
 import { executionZh } from "./zh/execution.js";
 import { libraryZh } from "./zh/library.js";
+import { localDocsZh } from "./zh/localDocs.js";
 import { monitorZh } from "./zh/monitor.js";
 import { projectsZh } from "./zh/projects.js";
 import { readerZh } from "./zh/reader.js";
@@ -33,6 +34,7 @@ export const zhMessages = {
   ...conversationZh,
   ...executionZh,
   ...libraryZh,
+  ...localDocsZh,
   ...monitorZh,
   ...projectsZh,
   ...readerZh,

@@ -195,11 +195,62 @@ declare global {
       };
       openExternal?(url: string): Promise<void>;
       macOS?: boolean;
+      platform?: "darwin" | "win32" | "linux" | string;
       fileLinkMenu?(
         link: FileLinkRequest,
         generation: string,
       ): Promise<FileLinkAction | null>;
       openLocalFile?(path: string, reveal?: boolean): Promise<{ action: "opened" | "revealed" }>;
+      localDocuments?: {
+        choose(
+          projectId: string,
+          kind: "file" | "directory",
+        ): Promise<import("../../../packages/core/src/local-documents.js").LocalDocumentOpenResult | null>;
+        openLink(request: {
+          projectId: string;
+          path: string;
+          dirLocalDocId?: string;
+        }): Promise<import("../../../packages/core/src/local-documents.js").LocalDocumentOpenResult>;
+        openDrop(
+          projectId: string,
+          file: File,
+        ): Promise<import("../../../packages/core/src/local-documents.js").LocalDocumentOpenResult | null>;
+        rebindChoose(
+          localDocId: string,
+        ): Promise<import("../../../packages/core/src/local-documents.js").LocalDocumentOpenResult | null>;
+        revealInFileManager(
+          path: string,
+          isDirectory?: boolean,
+        ): Promise<{ action: "revealed" }>;
+        openWithDefaultApp(
+          path: string,
+        ): Promise<{ action: "opened" | "revealed" }>;
+        showContextMenu(options: {
+          path?: string;
+          isDirectory?: boolean;
+          canOpenInMorphz?: boolean;
+          canOpenDefault?: boolean;
+          canPromote?: boolean;
+          inLibrary?: boolean;
+          isDetached?: boolean;
+          locale?: string;
+        }): Promise<
+          | "open"
+          | "reveal"
+          | "open-default"
+          | "copy-path"
+          | "promote"
+          | "remove-from-library"
+          | "rebind"
+          | null
+        >;
+        openHtmlPreview(
+          localDocId: string,
+        ): Promise<{ token: string; url: string }>;
+        closeHtmlPreview(token: string): Promise<void>;
+        onMenuOpenFile(callback: () => void): () => void;
+        onMenuOpenDirectory(callback: () => void): () => void;
+      };
       composerFiles?: {
         isTransientFile?(file: File): boolean;
         stage(

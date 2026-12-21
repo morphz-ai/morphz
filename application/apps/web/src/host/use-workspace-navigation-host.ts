@@ -22,7 +22,15 @@ import {
   type PreferenceWriter,
   type CurrentDestination,
 } from "./use-workspace-navigation.js";
-import { contentVisits, visitContent } from "../recent-content.js";
+import {
+  contentVisits,
+  visitContent,
+  visitLocalDocument,
+} from "../recent-content.js";
+import type {
+  LocalEntryKind,
+  LocalFileKind,
+} from "../../../../packages/core/src/local-documents.js";
 
 type Projection = NonNullable<ReturnType<WorkspaceClient["getSnapshot"]>>;
 export type NavigationIdentity = Readonly<
@@ -62,6 +70,12 @@ export type Preferences = InterfacePreferences & {
   pinnedInputs?: Record<string, boolean>;
   selectedConversations?: Record<string, string>;
   localFile?: { projectId: string; reference: LocalFileView["reference"] };
+  localDocument?: {
+    localDocId: string;
+    path: string;
+    entryKind: "file" | "directory";
+    selectedChildPath?: string;
+  } | null;
 };
 const defaultPrefs: Preferences = {
   ...interfacePreferences({}),
@@ -217,6 +231,24 @@ export function useWorkspaceNavigationHost({
       return next;
     });
   }
+  function recordLocalDocumentVisit(doc: {
+    localDocId: string;
+    projectId?: string;
+    path: string;
+    title: string;
+    fileKind: LocalFileKind;
+    entryKind: LocalEntryKind;
+  }) {
+    setRecentContentVisits((previous) => {
+      const next = visitLocalDocument(previous, doc);
+      try {
+        writeLocal("recent-content", next);
+      } catch {
+        setPersistenceFailure("recent");
+      }
+      return next;
+    });
+  }
   return {
     prefs,
     persistenceNotice: persistenceFailure
@@ -238,6 +270,7 @@ export function useWorkspaceNavigationHost({
     currentProjection,
     writePreferences,
     recordContentVisit,
+    recordLocalDocumentVisit,
   };
 }
 export type WorkspaceNavigationHost = ReturnType<

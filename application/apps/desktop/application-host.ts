@@ -423,6 +423,8 @@ export async function openEmbeddedApplication(
         : undefined,
       browserTasks:store.browserControlJournal().tasks,
       localFiles,
+      localDocuments: application.localDocuments,
+      localDocumentService: application.localDocumentService,
       localFileExecutionNode: (access: {
         principalId: string;
         actantId: string;

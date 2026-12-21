@@ -157,6 +157,8 @@ export function commentDiscussionSourceKey(source: TextQuoteSource): string {
       return `web:${source.pageId}`;
     case "surface":
       return `surface:${source.applicationInstanceId ?? source.projectId}`;
+    case "local-file":
+      return `local-file:${source.localDocId}`;
   }
 }
 

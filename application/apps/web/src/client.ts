@@ -1055,6 +1055,7 @@ export function useWorkspace() {
       runtime: 0,
       ocr: 0,
       channels: 0,
+      localDocuments: 0,
     }),
     [workspaceConnection, setWorkspaceConnection] = useState<
       "connecting" | "connected" | "reconnecting"
@@ -1452,7 +1453,9 @@ export function useWorkspace() {
         ).scope;
         const recentContentIds = contentVisits(
           local.readLocal<unknown>("recent-content", []),
-        ).map((visit) => visit.artifactId);
+        ).flatMap((visit) =>
+          visit.kind === "local-file" ? [] : [visit.artifactId],
+        );
         let navigation = prefetchedNavigation ?? await
           source.navigationRuntime(signal, requestedScope, {
             refreshActivity,
@@ -2311,6 +2314,7 @@ export function useWorkspace() {
           runtime: prev.runtime + 1,
           ocr: prev.ocr + 1,
           channels: prev.channels + 1,
+          localDocuments: prev.localDocuments + 1,
         }));
       }
     };
@@ -2338,6 +2342,8 @@ export function useWorkspace() {
           runtime: prev.runtime + (domainSet.has("runtime") ? 1 : 0),
           ocr: prev.ocr + (domainSet.has("ocr") ? 1 : 0),
           channels: prev.channels + (domainSet.has("channels") ? 1 : 0),
+          localDocuments:
+            prev.localDocuments + (domainSet.has("local-documents") ? 1 : 0),
         }));
         return;
       }
@@ -2352,6 +2358,7 @@ export function useWorkspace() {
         runtime: prev.runtime + 1,
         ocr: prev.ocr + 1,
         channels: prev.channels + 1,
+        localDocuments: prev.localDocuments + 1,
       }));
     });
     return () => {
