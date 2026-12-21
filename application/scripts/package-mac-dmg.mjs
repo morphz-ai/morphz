@@ -1023,7 +1023,7 @@ async function main() {
         dmgRoot,
         "-ov",
         "-format",
-        "UDZO",
+        "ULFO",
         OUTPUT_DMG,
       ],
       { stdio: "inherit" },
