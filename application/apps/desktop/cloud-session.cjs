@@ -89,29 +89,72 @@ function createAbortableDelay(ms, signal) {
 
 function defaultAccountSnapshot(raw) {
   if (!raw || typeof raw !== "object") return null;
-  if (typeof raw.githubLogin !== "string" || typeof raw.githubId !== "number") {
+  const hasGithub =
+    typeof raw.githubLogin === "string" &&
+    Boolean(raw.githubLogin.trim()) &&
+    typeof raw.githubId === "number" &&
+    Number.isFinite(raw.githubId) &&
+    raw.githubId > 0;
+  const userId =
+    typeof raw.userId === "string" && raw.userId.trim()
+      ? raw.userId.trim()
+      : null;
+  if (!hasGithub && !userId) {
     return null;
   }
+  const fallbackAgentId = hasGithub
+    ? `u-${raw.githubId}`
+    : userId && userId.startsWith("acct_")
+      ? `a-${userId.slice(5, 21)}`
+      : userId;
+  const identities = Array.isArray(raw.identities)
+    ? raw.identities.filter((item) => item && typeof item === "object" && typeof item.provider === "string" && typeof item.subject === "string")
+    : undefined;
   return {
-    githubLogin: raw.githubLogin,
-    githubId: raw.githubId,
+    ...(userId ? { userId } : {}),
+    githubLogin: hasGithub ? raw.githubLogin : null,
+    githubId: hasGithub ? raw.githubId : null,
+    ...(typeof raw.displayName === "string" && raw.displayName.trim()
+      ? { displayName: raw.displayName.trim() }
+      : {}),
+    ...(typeof raw.primaryProvider === "string" && raw.primaryProvider.trim()
+      ? { primaryProvider: raw.primaryProvider.trim() }
+      : {}),
+    ...(identities ? { identities } : {}),
     inviteRequired: Boolean(raw.inviteRequired),
     workspaceAgentId:
       typeof raw.workspaceAgentId === "string" && raw.workspaceAgentId
         ? raw.workspaceAgentId
-        : `u-${raw.githubId}`,
+        : fallbackAgentId,
   };
 }
 
 function canonicalAccountId(account) {
   if (!account) return null;
-  if (typeof account.githubId === "number" && Number.isFinite(account.githubId)) {
+  if (typeof account.githubId === "number" && Number.isFinite(account.githubId) && account.githubId > 0) {
     return `u-${account.githubId}`;
+  }
+  if (typeof account.userId === "string" && account.userId.trim()) {
+    return account.userId.trim();
   }
   if (typeof account.workspaceAgentId === "string" && account.workspaceAgentId) {
     return account.workspaceAgentId;
   }
   return null;
+}
+
+function accountDisplayLabel(account) {
+  if (!account) return "云端账号";
+  if (typeof account.githubLogin === "string" && account.githubLogin.trim()) {
+    return `@${account.githubLogin.trim()}`;
+  }
+  if (typeof account.displayName === "string" && account.displayName.trim()) {
+    return account.displayName.trim();
+  }
+  if (typeof account.userId === "string" && account.userId.trim()) {
+    return account.userId.trim();
+  }
+  return "云端账号";
 }
 
 class CloudSessionManager {
@@ -912,14 +955,14 @@ class CloudSessionManager {
     const isActive = targetId === this.getActiveAccountId();
     const emitEdge = isActive ? edgeState : null;
     if (res.status === 401) {
-      const expiredLogin = currentEntry.account?.githubLogin;
+      const expiredLabel = currentEntry.account ? accountDisplayLabel(currentEntry.account) : null;
       this._removeAccountEntry(targetId);
       if (isActive) {
         this.persisted.activeAccountId = null;
         this.lastError = "云端登录状态已过期，请重新登录。";
       } else {
-        this.lastError = expiredLogin
-          ? `@${expiredLogin} 的登录状态已过期，请重新登录。`
+        this.lastError = expiredLabel
+          ? `${expiredLabel} 的登录状态已过期，请重新登录。`
           : "该云端账号的登录状态已过期，请重新登录。";
       }
       this._saveConfig();
@@ -939,13 +982,20 @@ class CloudSessionManager {
       return this.getState(edgeState);
     }
     const user = data?.user ?? {};
-    const githubId = Number(user.githubId);
-    const githubLogin =
-      typeof user.githubLogin === "string" ? user.githubLogin : "";
-    if (!githubLogin || !Number.isFinite(githubId)) {
+    const rawGithubId = user.githubId === null || user.githubId === undefined ? NaN : Number(user.githubId);
+    const hasGithub =
+      typeof user.githubLogin === "string" &&
+      Boolean(user.githubLogin.trim()) &&
+      Number.isFinite(rawGithubId) &&
+      rawGithubId > 0;
+    const userId =
+      typeof user.userId === "string" && user.userId.trim()
+        ? user.userId.trim()
+        : null;
+    if (!hasGithub && !userId) {
       throw new Error("云端账号响应格式无效。");
     }
-    const canonicalId = `u-${githubId}`;
+    const canonicalId = hasGithub ? `u-${rawGithubId}` : userId;
     const defaultAgentId =
       typeof data.defaultAgentId === "string" && data.defaultAgentId
         ? data.defaultAgentId
@@ -961,8 +1011,16 @@ class CloudSessionManager {
         ? { ...data.quota }
         : (latestEntry.quota ?? null);
     const accountSnap = {
-      githubLogin,
-      githubId,
+      ...(userId ? { userId } : {}),
+      githubLogin: hasGithub ? user.githubLogin : null,
+      githubId: hasGithub ? rawGithubId : null,
+      ...(typeof user.displayName === "string" && user.displayName.trim()
+        ? { displayName: user.displayName.trim() }
+        : {}),
+      ...(typeof user.primaryProvider === "string" && user.primaryProvider.trim()
+        ? { primaryProvider: user.primaryProvider.trim() }
+        : {}),
+      ...(Array.isArray(user.identities) ? { identities: user.identities } : {}),
       inviteRequired: Boolean(data.inviteRequired),
       workspaceAgentId: resolvedActiveAgentId,
     };
@@ -1005,10 +1063,46 @@ class CloudSessionManager {
     return this._emit(emitEdge);
   }
 
+  async getLoginProviders() {
+    try {
+      const res = await this.fetchImpl(
+        `${this.workspaceOrigin}/auth/providers?surface=desktop_browser`,
+        {
+          method: "GET",
+          credentials: "omit",
+          redirect: "error",
+        },
+      );
+      if (!res.ok) {
+        return {
+          providers: [{ id: "github", label: "GitHub", authProtocol: "oauth2", supportsPkce: false, supportsExplicitBind: true }],
+          emailOtpEnabled: false,
+        };
+      }
+      const data = await res.json();
+      const providers = Array.isArray(data?.providers)
+        ? data.providers.filter((item) => item && typeof item.id === "string" && typeof item.label === "string")
+        : [];
+      return {
+        providers,
+        emailOtpEnabled: Boolean(data?.emailOtpEnabled),
+      };
+    } catch {
+      return {
+        providers: [{ id: "github", label: "GitHub", authProtocol: "oauth2", supportsPkce: false, supportsExplicitBind: true }],
+        emailOtpEnabled: false,
+      };
+    }
+  }
+
   async startLogin(options = {}) {
     this.cancelLogin({ silent: true });
     this.lastError = null;
     const generation = ++this.loginGeneration;
+    const provider =
+      typeof options?.provider === "string" && options.provider.trim()
+        ? options.provider.trim()
+        : undefined;
     const prompt =
       options?.prompt === "select_account"
         ? "select_account"
@@ -1024,6 +1118,7 @@ class CloudSessionManager {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
         label: "morphz-desktop",
+        ...(provider && provider !== "github" ? { provider } : {}),
         ...(prompt ? { prompt } : {}),
       }),
     });
@@ -1150,6 +1245,15 @@ class CloudSessionManager {
           },
         );
         if (signal.aborted || generation !== this.loginGeneration) return;
+        if (pollRes.status === 403) {
+          const payload = await pollRes.json().catch(() => ({}));
+          this.loginFlow = null;
+          this.loginAbort = null;
+          this.lastError =
+            payload?.error?.message || "授权已取消或被拒绝，请重试。";
+          this._emit();
+          return;
+        }
         if (pollRes.status === 410) {
           this.loginFlow = null;
           this.loginAbort = null;
@@ -1171,12 +1275,10 @@ class CloudSessionManager {
           const expiresAt =
             typeof polled.expiresAt === "string" ? polled.expiresAt : null;
           const polledAccount = polled.user
-            ? {
-                githubLogin: String(polled.user.githubLogin ?? ""),
-                githubId: Number(polled.user.githubId ?? 0),
+            ? defaultAccountSnapshot({
+                ...polled.user,
                 inviteRequired: Boolean(polled.inviteRequired),
-                workspaceAgentId: `u-${Number(polled.user.githubId ?? 0)}`,
-              }
+              })
             : null;
           const previousActiveId = this.getActiveAccountId();
           const candidateId = canonicalAccountId(polledAccount) ?? LEGACY_ACCOUNT_ID;
@@ -1481,6 +1583,104 @@ class CloudSessionManager {
       this._saveConfig();
       this._emit(targetId === this.getActiveAccountId() ? (this.getEdgeState?.() ?? null) : null);
     }
+    return data;
+  }
+
+  async listIdentities(accountId = null) {
+    const { authedFetch } = this._requireAuthedEntry(accountId);
+    const res = await authedFetch(`${this.workspaceOrigin}/api/cloud/identities`, {
+      method: "GET",
+      credentials: "omit",
+      redirect: "error",
+    });
+    if (!res.ok) {
+      throw await this._readJsonError(res, `获取已绑定登录方式失败（HTTP ${res.status}）`);
+    }
+    return res.json();
+  }
+
+  async startBindIdentity(provider, accountId = null) {
+    const seg = provider === "wechat_web" ? "wechat" : String(provider ?? "").trim();
+    if (!seg) throw new Error("请指定要绑定的登录方式。");
+    const { authedFetch } = this._requireAuthedEntry(accountId);
+    const res = await authedFetch(
+      `${this.workspaceOrigin}/api/cloud/identities/bind/${encodeURIComponent(seg)}/start`,
+      {
+        method: "POST",
+        credentials: "omit",
+        redirect: "error",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({}),
+      },
+    );
+    if (!res.ok) {
+      throw await this._readJsonError(res, `发起绑定失败（HTTP ${res.status}）`);
+    }
+    const data = await res.json();
+    const authorizeUrl = validateAuthorizeUrl(data.authorize_url);
+    await this.openExternal(authorizeUrl);
+    return { authorizeUrl, provider: data.provider ?? seg };
+  }
+
+  async sendBindEmailOtp(email, accountId = null) {
+    const { authedFetch } = this._requireAuthedEntry(accountId);
+    const res = await authedFetch(
+      `${this.workspaceOrigin}/api/cloud/identities/bind/email/send`,
+      {
+        method: "POST",
+        credentials: "omit",
+        redirect: "error",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ email: String(email ?? "").trim() }),
+      },
+    );
+    if (!res.ok) {
+      throw await this._readJsonError(res, `发送验证码失败（HTTP ${res.status}）`);
+    }
+    return res.json();
+  }
+
+  async verifyBindEmailOtp(email, code, accountId = null) {
+    const { targetId, authedFetch } = this._requireAuthedEntry(accountId);
+    const res = await authedFetch(
+      `${this.workspaceOrigin}/api/cloud/identities/bind/email/verify`,
+      {
+        method: "POST",
+        credentials: "omit",
+        redirect: "error",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          email: String(email ?? "").trim(),
+          code: String(code ?? "").trim(),
+        }),
+      },
+    );
+    if (!res.ok) {
+      throw await this._readJsonError(res, `验证绑定邮箱失败（HTTP ${res.status}）`);
+    }
+    const data = await res.json();
+    await this.refreshAccount(null, targetId).catch(() => {});
+    return data;
+  }
+
+  async unlinkIdentity(provider, subject, accountId = null) {
+    const seg = provider === "wechat_web" ? "wechat" : String(provider ?? "").trim();
+    const { targetId, authedFetch } = this._requireAuthedEntry(accountId);
+    const res = await authedFetch(
+      `${this.workspaceOrigin}/api/cloud/identities/${encodeURIComponent(seg)}`,
+      {
+        method: "DELETE",
+        credentials: "omit",
+        redirect: "error",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ subject: String(subject ?? "").trim() }),
+      },
+    );
+    if (!res.ok) {
+      throw await this._readJsonError(res, `解绑登录方式失败（HTTP ${res.status}）`);
+    }
+    const data = await res.json();
+    await this.refreshAccount(null, targetId).catch(() => {});
     return data;
   }
 

@@ -403,7 +403,7 @@ export const commonZh = {
     "common.cloudLogin.title": "登录",
     "common.cloudLogin.closeDialog": "关闭登录弹窗",
     "common.cloudLogin.waitingBrowserTitle": "等待浏览器完成授权",
-    "common.cloudLogin.waitingBrowserDesc": "请在已打开的浏览器窗口中登录 GitHub 并确认授权。",
+    "common.cloudLogin.waitingBrowserDesc": "请在已打开的浏览器窗口中完成登录并确认授权。",
     "common.cloudLogin.confirmationCode": "确认码",
     "common.cloudLogin.openExternalUnsupported": "当前环境不支持打开外部浏览器。",
     "common.cloudLogin.openUrlFailed": "无法打开授权链接。",
@@ -424,6 +424,11 @@ export const commonZh = {
     "common.cloudLogin.cancel": "取消",
     "common.cloudLogin.startLoginFailed": "未能发起云端登录。",
     "common.cloudLogin.signInWithGithub": "使用 GitHub 登录",
+    "common.cloudLogin.signInWithGoogle": "使用 Google 登录",
+    "common.cloudLogin.signInWithWechat": "使用微信扫码登录",
+    "common.cloudLogin.signInWithX": "使用 X 登录",
+    "common.cloudLogin.signInWithFacebook": "使用 Facebook 登录",
+    "common.cloudLogin.signInWithEmail": "使用邮箱验证码登录",
 
     // CommentDiscussions.tsx
     "common.discussions.sending": "正在发送…",

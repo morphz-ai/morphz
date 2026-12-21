@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Check, Cloud, Copy, ExternalLink } from "lucide-react";
 import { BrandMark } from "./BrandMark.js";
+import { formatCloudAccountLabel } from "./cloud-account-label.js";
 import { copyText } from "./clipboard-text.js";
 import type { DesktopCloudState } from "./desktop.js";
 import { writeDesktopCloudModeHint } from "./StartupButterflyStage.js";
@@ -48,6 +49,10 @@ export function CloudLoginDialog({
   const [actionError, setActionError] = useState("");
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [inviteCode, setInviteCode] = useState("");
+  const [providers, setProviders] = useState<Array<{ id: string; label: string }>>([
+    { id: "github", label: "GitHub" },
+  ]);
+  const [emailOtpEnabled, setEmailOtpEnabled] = useState(false);
 
   const hasSession = Boolean(state?.hasSession);
   const inviteRequired = hasSession && Boolean(state?.account?.inviteRequired);
@@ -63,8 +68,46 @@ export function CloudLoginDialog({
     }
     if (hasSession && !inviteRequired) {
       onClose();
+      return;
     }
-  }, [open, hasSession, inviteRequired, onClose]);
+    let cancelled = false;
+    if (cloudBridge?.loginProviders) {
+      void cloudBridge
+        .loginProviders()
+        .then((res) => {
+          if (cancelled || !res) return;
+          if (Array.isArray(res.providers) && res.providers.length > 0) {
+            setProviders(res.providers.map((p) => ({ id: p.id, label: p.label })));
+          }
+          setEmailOtpEnabled(Boolean(res.emailOtpEnabled));
+        })
+        .catch(() => {
+          // Keep legacy GitHub fallback when provider discovery is unavailable.
+        });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [open, hasSession, inviteRequired, onClose, cloudBridge]);
+
+  function providerLabel(id: string): string {
+    switch (id) {
+      case "github":
+        return t("common.cloudLogin.signInWithGithub");
+      case "google":
+        return t("common.cloudLogin.signInWithGoogle");
+      case "wechat_web":
+        return t("common.cloudLogin.signInWithWechat");
+      case "x":
+        return t("common.cloudLogin.signInWithX");
+      case "facebook":
+        return t("common.cloudLogin.signInWithFacebook");
+      case "email":
+        return t("common.cloudLogin.signInWithEmail");
+      default:
+        return t("common.cloudLogin.signInWithGithub");
+    }
+  }
 
   async function runAction(
     action: () => Promise<unknown>,
@@ -199,7 +242,7 @@ export function CloudLoginDialog({
         <DialogBody className="flex flex-col gap-3">
           <div className="flex items-center justify-between gap-2">
             <span className="text-[13px] font-medium text-ink">
-              @{state?.account?.githubLogin}
+              {formatCloudAccountLabel(state?.account)}
             </span>
             <Badge variant="outline">
               {t("common.cloudLogin.pendingActivation")}
@@ -277,34 +320,92 @@ export function CloudLoginDialog({
 
           {displayError && <FieldError>{displayError}</FieldError>}
 
-          <DialogFooter className="pt-1">
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              disabled={busy}
-              onClick={onClose}
-            >
-              {t("common.cloudLogin.cancel")}
-            </Button>
-            <Button
-              ref={primaryButtonRef}
-              type="button"
-              variant="primary"
-              size="sm"
-              disabled={busy || !cloudBridge}
-              onClick={() =>
-                void runAction(async () => {
-                  clearStartupScopeHint();
-                  writeDesktopCloudModeHint("cloud");
-                  await cloudBridge!.startLogin();
-                }, t("common.cloudLogin.startLoginFailed"))
-              }
-            >
-              <Cloud size={14} aria-hidden="true" />
-              {t("common.cloudLogin.signInWithGithub")}
-            </Button>
-          </DialogFooter>
+          {(providers.length > 1 || emailOtpEnabled) ? (
+            <div className="flex flex-col gap-2">
+              {emailOtpEnabled && (
+                <Button
+                  ref={primaryButtonRef}
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  className="w-full justify-center"
+                  disabled={busy || !cloudBridge}
+                  onClick={() =>
+                    void runAction(async () => {
+                      clearStartupScopeHint();
+                      writeDesktopCloudModeHint("cloud");
+                      await cloudBridge!.startLogin({ provider: "email" });
+                    }, t("common.cloudLogin.startLoginFailed"))
+                  }
+                >
+                  {providerLabel("email")}
+                </Button>
+              )}
+              {providers.map((item, idx) => (
+                <Button
+                  key={item.id}
+                  ref={!emailOtpEnabled && idx === 0 ? primaryButtonRef : undefined}
+                  type="button"
+                  variant={!emailOtpEnabled && idx === 0 ? "primary" : "secondary"}
+                  size="sm"
+                  className="w-full justify-center"
+                  disabled={busy || !cloudBridge}
+                  onClick={() =>
+                    void runAction(async () => {
+                      clearStartupScopeHint();
+                      writeDesktopCloudModeHint("cloud");
+                      await cloudBridge!.startLogin(
+                        item.id === "github" ? undefined : { provider: item.id },
+                      );
+                    }, t("common.cloudLogin.startLoginFailed"))
+                  }
+                >
+                  <Cloud size={14} aria-hidden="true" />
+                  {providerLabel(item.id)}
+                </Button>
+              ))}
+              <DialogFooter className="pt-1">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  disabled={busy}
+                  onClick={onClose}
+                >
+                  {t("common.cloudLogin.cancel")}
+                </Button>
+              </DialogFooter>
+            </div>
+          ) : (
+            <DialogFooter className="pt-1">
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                disabled={busy}
+                onClick={onClose}
+              >
+                {t("common.cloudLogin.cancel")}
+              </Button>
+              <Button
+                ref={primaryButtonRef}
+                type="button"
+                variant="primary"
+                size="sm"
+                disabled={busy || !cloudBridge}
+                onClick={() =>
+                  void runAction(async () => {
+                    clearStartupScopeHint();
+                    writeDesktopCloudModeHint("cloud");
+                    await cloudBridge!.startLogin();
+                  }, t("common.cloudLogin.startLoginFailed"))
+                }
+              >
+                <Cloud size={14} aria-hidden="true" />
+                {t("common.cloudLogin.signInWithGithub")}
+              </Button>
+            </DialogFooter>
+          )}
         </DialogBody>
       )}
     </Dialog>

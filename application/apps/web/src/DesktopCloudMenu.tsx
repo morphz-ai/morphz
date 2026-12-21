@@ -10,6 +10,7 @@ import {
   Upload,
 } from "lucide-react";
 import { ComposerOptions } from "./ComposerOptions.js";
+import { formatCloudAccountLabel, resolveCloudAccountId } from "./cloud-account-label.js";
 import { copyText } from "./clipboard-text.js";
 import type {
   CloudAgentListResponse,
@@ -94,8 +95,7 @@ export function DesktopCloudMenu({
         {
           id:
             state.activeAccountId ||
-            state.account.workspaceAgentId ||
-            `u-${state.account.githubId}`,
+            resolveCloudAccountId(state.account),
           account: state.account,
           expiresAt: null,
           edge: {
@@ -198,9 +198,9 @@ export function DesktopCloudMenu({
     : inviteRequired
       ? t("shell.desktopCloud.accountPendingInvite")
       : isCloudMode
-        ? state?.account?.githubLogin
+        ? formatCloudAccountLabel(state?.account)
           ? t("shell.desktopCloud.currentAccount", {
-              login: state.account.githubLogin,
+              login: state?.account?.githubLogin || formatCloudAccountLabel(state?.account),
             })
           : t("shell.desktopCloud.currentCloud")
         : hasSession || hasAnyAccount
@@ -383,7 +383,7 @@ export function DesktopCloudMenu({
                     aria-hidden="true"
                   />
                   <span className="desktop-cloud-account">
-                    @{singleAccount.account.githubLogin}
+                    {formatCloudAccountLabel(singleAccount.account)}
                   </span>
                 </span>
                 <Badge variant="outline">
@@ -479,7 +479,7 @@ export function DesktopCloudMenu({
                           className="desktop-cloud-mode-icon shrink-0"
                         />
                         <span className="desktop-cloud-mode-copy">
-                          <strong>@{item.account.githubLogin}</strong>
+                          <strong>{formatCloudAccountLabel(item.account)}</strong>
                           <small>
                             {needsInvite
                               ? t("shell.desktopCloud.pendingInviteRow")
@@ -501,7 +501,7 @@ export function DesktopCloudMenu({
                             unstyled
                             className="desktop-cloud-logout-confirm"
                             aria-label={t("shell.desktopCloud.confirmLogoutAria", {
-                              login: item.account.githubLogin,
+                              login: item.account.githubLogin ?? formatCloudAccountLabel(item.account),
                             })}
                             disabled={busy}
                             onClick={() => {
@@ -515,10 +515,10 @@ export function DesktopCloudMenu({
                             unstyled
                             className="desktop-cloud-logout-trigger"
                             aria-label={t("shell.desktopCloud.logoutAria", {
-                              login: item.account.githubLogin,
+                              login: item.account.githubLogin ?? formatCloudAccountLabel(item.account),
                             })}
                             title={t("shell.desktopCloud.logoutAria", {
-                              login: item.account.githubLogin,
+                              login: item.account.githubLogin ?? formatCloudAccountLabel(item.account),
                             })}
                             disabled={busy}
                             onClick={() => {

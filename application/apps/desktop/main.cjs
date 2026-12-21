@@ -1370,13 +1370,45 @@ else {
         }
         return cloudSession.getState(cloudEdgeManager.getEdgeState());
       });
+      ipcMain.handle("cloud:login-providers", async (event) => {
+        requireMain(event);
+        return cloudSession.getLoginProviders();
+      });
       ipcMain.handle("cloud:start-login", async (event, options) => {
         requireMain(event);
         const prompt =
           options && typeof options === "object" && options.prompt === "select_account"
             ? "select_account"
             : undefined;
-        return cloudSession.startLogin(prompt ? { prompt } : undefined);
+        const provider =
+          options && typeof options === "object" && typeof options.provider === "string" && options.provider.trim()
+            ? options.provider.trim()
+            : undefined;
+        const nextOpts = {
+          ...(prompt ? { prompt } : {}),
+          ...(provider ? { provider } : {}),
+        };
+        return cloudSession.startLogin(Object.keys(nextOpts).length > 0 ? nextOpts : undefined);
+      });
+      ipcMain.handle("cloud:list-identities", async (event, accountId) => {
+        requireMain(event);
+        return cloudSession.listIdentities(accountId);
+      });
+      ipcMain.handle("cloud:start-bind-identity", async (event, provider, accountId) => {
+        requireMain(event);
+        return cloudSession.startBindIdentity(provider, accountId);
+      });
+      ipcMain.handle("cloud:send-bind-email-otp", async (event, email, accountId) => {
+        requireMain(event);
+        return cloudSession.sendBindEmailOtp(email, accountId);
+      });
+      ipcMain.handle("cloud:verify-bind-email-otp", async (event, email, code, accountId) => {
+        requireMain(event);
+        return cloudSession.verifyBindEmailOtp(email, code, accountId);
+      });
+      ipcMain.handle("cloud:unlink-identity", async (event, provider, subject, accountId) => {
+        requireMain(event);
+        return cloudSession.unlinkIdentity(provider, subject, accountId);
       });
       ipcMain.handle("cloud:cancel-login", (event) => {
         requireMain(event);

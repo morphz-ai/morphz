@@ -859,3 +859,179 @@ test("CloudSessionManager 支持多 Agent 切换、持久化与 x-morphz-agent-i
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("CloudSessionManager 支持独立 Morphz 账户（无 githubId）、动态提供方发现、取消 403 处理与显式绑定/解绑", async () => {
+  const root = mkdtempSync(join(tmpdir(), "morphz-cloud-r2-"));
+  const userDataDir = join(root, "userData");
+  mkdirSync(userDataDir, { recursive: true });
+  try {
+    const safeStorage = createFakeSafeStorage();
+    const acctId = "acct_0123456789abcdef01234567";
+    const defaultAgentId = "a-0123456789abcdef";
+    const opened: string[] = [];
+    const seenAuth: string[] = [];
+    const seenStartBodies: Array<Record<string, unknown>> = [];
+    let pollShouldDeny = false;
+    let providersStatus = 200;
+
+    const fakeFetch: typeof fetch = async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/auth/providers") {
+        if (providersStatus !== 200) {
+          return new Response("not found", { status: providersStatus });
+        }
+        return new Response(
+          JSON.stringify({
+            providers: [
+              { id: "github", label: "GitHub" },
+              { id: "google", label: "Google" },
+              { id: "wechat_web", label: "微信" },
+            ],
+            emailOtpEnabled: true,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.pathname === "/auth/desktop/start") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        seenStartBodies.push(body);
+        return new Response(
+          JSON.stringify({
+            authorize_url: "https://morphz.ai/auth/google?desktop_state=abc",
+            state: "st-r2",
+            poll_secret: "ps-r2",
+            user_code: "ABCD-EFGH",
+            expires_in_seconds: 300,
+            poll_interval_seconds: 1,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.pathname === "/auth/desktop/poll") {
+        if (pollShouldDeny) {
+          return new Response(
+            JSON.stringify({ error: { code: "oauth_flow_denied", message: "授权已取消。" } }),
+            { status: 403, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            status: "complete",
+            token: "mc_usr_non_gh_token",
+            expiresAt: "2028-01-01T00:00:00.000Z",
+            inviteRequired: false,
+            user: {
+              userId: acctId,
+              githubId: null,
+              githubLogin: null,
+              displayName: "al***@example.com",
+              primaryProvider: "email",
+              identities: [{ provider: "email", subject: "alice@example.com", displayHandle: null, displayName: "al***@example.com", avatarUrl: null, linkedAt: "2026-12-20T00:00:00Z", lastUsedAt: "2026-12-20T00:00:00Z" }],
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.pathname === "/api/cloud/account") {
+        seenAuth.push(new Headers(init?.headers).get("authorization") ?? "");
+        return new Response(
+          JSON.stringify({
+            user: {
+              userId: acctId,
+              githubId: null,
+              githubLogin: null,
+              displayName: "al***@example.com",
+              primaryProvider: "email",
+              identities: [{ provider: "email", subject: "alice@example.com", displayHandle: null, displayName: "al***@example.com", avatarUrl: null, linkedAt: "2026-12-20T00:00:00Z", lastUsedAt: "2026-12-20T00:00:00Z" }],
+            },
+            inviteRequired: false,
+            defaultAgentId,
+            workspaceAgentId: defaultAgentId,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.pathname === "/api/cloud/identities") {
+        seenAuth.push(new Headers(init?.headers).get("authorization") ?? "");
+        return new Response(JSON.stringify({ identities: [], availableProviders: [], emailOtpEnabled: true }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.pathname === "/api/cloud/identities/bind/google/start") {
+        return new Response(JSON.stringify({ authorize_url: "https://accounts.google.com/o/oauth2/v2/auth", provider: "google" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.pathname === "/api/cloud/identities/google" && init?.method === "DELETE") {
+        return new Response(JSON.stringify({ ok: true, identities: [] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      throw new Error(`unexpected fetch: ${url.pathname}`);
+    };
+
+    const manager = new CloudSessionManager({
+      userDataDir,
+      homeDir: join(root, "home"),
+      safeStorage,
+      fetch: fakeFetch,
+      openExternal: async (url: string) => {
+        opened.push(url);
+      },
+      delay: async () => {},
+    });
+
+    // Dynamic discovery
+    const disc = await manager.getLoginProviders();
+    assert.deepEqual(disc.providers.map((p: { id: string }) => p.id), ["github", "google", "wechat_web"]);
+    assert.equal(disc.emailOtpEnabled, true);
+
+    // Fallback when old backend lacks /auth/providers
+    providersStatus = 404;
+    const fallback = await manager.getLoginProviders();
+    assert.deepEqual(fallback.providers.map((p: { id: string }) => p.id), ["github"]);
+    assert.equal(fallback.emailOtpEnabled, false);
+
+    // Complete non-GitHub login
+    await manager.startLogin({ provider: "google" });
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(seenStartBodies[0]?.provider, "google");
+    assert.equal(manager.getState().activeAccountId, acctId);
+    assert.equal(manager.getActiveAgentId(), defaultAgentId);
+    assert.equal(manager.getAccount()?.githubId, null);
+    assert.equal(manager.getAccount()?.displayName, "al***@example.com");
+
+    // Persistence reload keeps non-GitHub account intact
+    const reloaded = new CloudSessionManager({
+      userDataDir,
+      homeDir: join(root, "home"),
+      safeStorage,
+      fetch: fakeFetch,
+      openExternal: async (url: string) => {
+        opened.push(url);
+      },
+    });
+    assert.equal(reloaded.getState().activeAccountId, acctId);
+    assert.equal(reloaded.getAccount()?.userId, acctId);
+    assert.equal(reloaded.getAccount()?.githubLogin, null);
+
+    // Explicit bind / list / unlink send Bearer token
+    await reloaded.listIdentities();
+    await reloaded.startBindIdentity("google");
+    await reloaded.unlinkIdentity("google", "g-1");
+    assert.ok(seenAuth.every((h) => h === "Bearer mc_usr_non_gh_token"));
+    assert.ok(opened.some((u) => u.startsWith("https://accounts.google.com")));
+
+    // 403 denied clears loginFlow and surfaces message
+    pollShouldDeny = true;
+    await manager.startLogin({ provider: "google" });
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(manager.getState().loginFlow, null);
+    assert.match(String(manager.getState().error), /取消/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

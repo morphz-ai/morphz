@@ -17,6 +17,8 @@ import {
   X,
 } from "lucide-react";
 import type { WorkspaceClient } from "./client.js";
+import { CloudIdentitiesGroup } from "./CloudIdentitiesGroup.js";
+import { formatCloudAccountLabel, resolveCloudAccountId } from "./cloud-account-label.js";
 import { copyText } from "./clipboard-text.js";
 import {
   buildWorkspaceAgentHref,
@@ -77,7 +79,7 @@ export function CloudWorkspaceSettings({
   const [actionError, setActionError] = useState("");
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [webAccount, setWebAccount] = useState<{
-    githubLogin: string;
+    label: string;
     workspaceAgentId?: string;
   } | null>(null);
   const [agentsData, setAgentsData] = useState<CloudAgentListResponse | null>(
@@ -111,9 +113,11 @@ export function CloudWorkspaceSettings({
     })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
-        if (controller.signal.aborted || !data?.user?.githubLogin) return;
+        if (controller.signal.aborted || !data?.user) return;
+        const label = formatCloudAccountLabel(data.user);
+        if (!label) return;
         setWebAccount({
-          githubLogin: String(data.user.githubLogin),
+          label,
           workspaceAgentId:
             typeof data.workspaceAgentId === "string"
               ? data.workspaceAgentId
@@ -157,8 +161,7 @@ export function CloudWorkspaceSettings({
         {
           id:
             state.activeAccountId ||
-            state.account.workspaceAgentId ||
-            `u-${state.account.githubId}`,
+            resolveCloudAccountId(state.account),
           account: state.account,
           expiresAt: null,
           edge: {
@@ -949,7 +952,7 @@ export function CloudWorkspaceSettings({
               <Badge variant="accent">
                 <Cloud size={12} aria-hidden="true" />
                 {webAccount
-                  ? `@${webAccount.githubLogin}`
+                  ? webAccount.label
                   : t("settings.cloud.agents.badgeCloud")}
               </Badge>
             }
@@ -957,7 +960,7 @@ export function CloudWorkspaceSettings({
           {webAccount && (
             <SettingsGroup title={t("settings.cloud.accountsHeading")}>
               <SettingsRow
-                label={`@${webAccount.githubLogin}`}
+                label={webAccount.label}
                 description={
                   webAccount.workspaceAgentId
                     ? t("settings.cloud.nodes.workspaceId", {
@@ -968,6 +971,7 @@ export function CloudWorkspaceSettings({
               />
             </SettingsGroup>
           )}
+          <CloudIdentitiesGroup active={active} isWebMode />
           {renderAgentsGroup()}
           {renderDevicesPointer()}
         </section>
@@ -1006,7 +1010,7 @@ export function CloudWorkspaceSettings({
                 <>
                   <Cloud size={12} aria-hidden="true" />
                   {state.account
-                    ? `@${state.account.githubLogin}`
+                    ? formatCloudAccountLabel(state.account)
                     : t("settings.cloud.agents.badgeCloud")}
                 </>
               ) : (
@@ -1169,7 +1173,7 @@ export function CloudWorkspaceSettings({
                       aria-hidden="true"
                     />
                     <span className="settings-account-meta">
-                      <strong>@{item.account.githubLogin}</strong>
+                      <strong>{formatCloudAccountLabel(item.account)}</strong>
                       <small>{item.account.workspaceAgentId}</small>
                     </span>
                     {isActiveCloudItem && (
@@ -1217,7 +1221,7 @@ export function CloudWorkspaceSettings({
                       size="xs"
                       variant="ghost"
                       aria-label={t("settings.cloud.logoutAria", {
-                        login: item.account.githubLogin,
+                        login: item.account.githubLogin ?? formatCloudAccountLabel(item.account),
                       })}
                       disabled={busy}
                       onClick={() =>
@@ -1241,7 +1245,7 @@ export function CloudWorkspaceSettings({
               <div>
                 {t("settings.cloud.invitePrefix")}
                 <strong className="text-ink">
-                  @{selectedAccount.githubLogin}
+                  {formatCloudAccountLabel(selectedAccount)}
                 </strong>
                 {t("settings.cloud.inviteSuffix")}
               </div>
@@ -1279,6 +1283,15 @@ export function CloudWorkspaceSettings({
           </div>
         )}
       </SettingsGroup>
+
+      {selectedEntry && selectedAccount && (
+        <CloudIdentitiesGroup
+          accountId={selectedEntry.id}
+          active={active}
+          isWebMode={false}
+          onChanged={() => void cloudBridge.refreshState(selectedEntry.id)}
+        />
+      )}
 
       {selectedEntry &&
         selectedAccount &&

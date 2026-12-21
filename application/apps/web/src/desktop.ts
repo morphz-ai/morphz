@@ -408,7 +408,48 @@ declare global {
         state(): Promise<DesktopCloudState>;
         onState(callback: (state: DesktopCloudState) => void): () => void;
         refreshState(accountId?: string): Promise<DesktopCloudState>;
-        startLogin(options?: { prompt?: "select_account" }): Promise<DesktopCloudState>;
+        loginProviders?(): Promise<{
+          providers: Array<{
+            id: string;
+            label: string;
+            authProtocol?: string;
+            supportsPkce?: boolean;
+            supportsExplicitBind?: boolean;
+          }>;
+          emailOtpEnabled: boolean;
+        }>;
+        startLogin(options?: {
+          prompt?: "select_account";
+          provider?: string;
+        }): Promise<DesktopCloudState>;
+        listIdentities?(accountId?: string): Promise<{
+          identities: DesktopCloudIdentitySummary[];
+          availableProviders: Array<{ id: string; label: string }>;
+          emailOtpEnabled: boolean;
+        }>;
+        startBindIdentity?(
+          provider: string,
+          accountId?: string,
+        ): Promise<{ authorizeUrl: string; provider: string }>;
+        sendBindEmailOtp?(
+          email: string,
+          accountId?: string,
+        ): Promise<{
+          ok: true;
+          expiresInSeconds: number;
+          resendAfterSeconds: number;
+          maskedEmail: string;
+        }>;
+        verifyBindEmailOtp?(
+          email: string,
+          code: string,
+          accountId?: string,
+        ): Promise<{ user: DesktopCloudAccountInfo; alreadyLinked: boolean }>;
+        unlinkIdentity?(
+          provider: string,
+          subject: string,
+          accountId?: string,
+        ): Promise<{ ok: true; identities: DesktopCloudIdentitySummary[] }>;
         cancelLogin(): Promise<DesktopCloudState>;
         redeemInvite(code: string, accountId?: string): Promise<DesktopCloudState>;
         logout(accountId?: string): Promise<DesktopCloudState>;
@@ -718,9 +759,24 @@ export type DesktopCloudEdgeState = {
   error: string | null;
 };
 
+export type DesktopCloudIdentitySummary = {
+  provider: string;
+  subject: string;
+  subjectKind?: "unionid" | "openid";
+  displayHandle: string | null;
+  displayName: string | null;
+  avatarUrl: string | null;
+  linkedAt: string;
+  lastUsedAt: string;
+};
+
 export type DesktopCloudAccountInfo = {
-  githubLogin: string;
-  githubId: number;
+  userId?: string;
+  githubLogin: string | null;
+  githubId: number | null;
+  displayName?: string | null;
+  primaryProvider?: string;
+  identities?: DesktopCloudIdentitySummary[];
   inviteRequired: boolean;
   workspaceAgentId: string;
 };

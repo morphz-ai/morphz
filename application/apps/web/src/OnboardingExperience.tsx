@@ -8,6 +8,7 @@ import {
 } from "react";
 import { ArrowLeft, ArrowRight, Cloud, Laptop, Sparkles, X } from "lucide-react";
 import { Button, Input } from "./components/ui/index.js";
+import { formatCloudAccountLabel } from "./cloud-account-label.js";
 import type { DesktopCloudState } from "./desktop.js";
 import {
   StartupButterflyStage,
@@ -370,7 +371,7 @@ export function FirstLaunchWelcomeOverlay({
         <form className="welcome-login-strip" onSubmit={handleRedeemInvite}>
           <span className="welcome-login-text">
             {t("shell.onboarding.signedInNeedInvite", {
-              login: cloudState?.account?.githubLogin ?? "",
+              login: cloudState?.account?.githubLogin || formatCloudAccountLabel(cloudState?.account),
             })}
           </span>
           <div className="welcome-invite-row">

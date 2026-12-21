@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import type { WorkspaceClient } from "../../client.js";
 import { CloudSandboxPanel } from "../../AddExecutionNodeDialog.js";
+import { formatCloudAccountLabel, resolveCloudAccountId } from "../../cloud-account-label.js";
 import { scopeCloudFetch } from "../../cloud-workspace-agent.js";
 import { invalidateExecutionTargetsCache } from "../../ComposerSessionPermissions.js";
 import { LocalExecutionNodesSettings } from "../../LocalExecutionNodesSettings.js";
@@ -156,8 +157,7 @@ export function ExecutionNodesSettings({
         {
           id:
             cloudState.activeAccountId ||
-            cloudState.account.workspaceAgentId ||
-            `u-${cloudState.account.githubId}`,
+            resolveCloudAccountId(cloudState.account),
           account: cloudState.account,
           expiresAt: null,
           edge: {
@@ -482,7 +482,7 @@ export function ExecutionNodesSettings({
           <Badge variant="accent">
             <Cloud size={12} aria-hidden="true" />
             {isDesktopCloudActive && activeAccount
-              ? `@${activeAccount.githubLogin}`
+              ? formatCloudAccountLabel(activeAccount)
               : t("settings.cloud.agents.badgeCloud")}
           </Badge>
         }

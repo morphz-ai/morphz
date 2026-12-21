@@ -301,7 +301,18 @@ contextBridge.exposeInMainWorld(
           },
           refreshState: (accountId) =>
             ipcRenderer.invoke("cloud:refresh-state", accountId),
+          loginProviders: () => ipcRenderer.invoke("cloud:login-providers"),
           startLogin: (options) => ipcRenderer.invoke("cloud:start-login", options),
+          listIdentities: (accountId) =>
+            ipcRenderer.invoke("cloud:list-identities", accountId),
+          startBindIdentity: (provider, accountId) =>
+            ipcRenderer.invoke("cloud:start-bind-identity", provider, accountId),
+          sendBindEmailOtp: (email, accountId) =>
+            ipcRenderer.invoke("cloud:send-bind-email-otp", email, accountId),
+          verifyBindEmailOtp: (email, code, accountId) =>
+            ipcRenderer.invoke("cloud:verify-bind-email-otp", email, code, accountId),
+          unlinkIdentity: (provider, subject, accountId) =>
+            ipcRenderer.invoke("cloud:unlink-identity", provider, subject, accountId),
           cancelLogin: () => ipcRenderer.invoke("cloud:cancel-login"),
           redeemInvite: (code, accountId) =>
             ipcRenderer.invoke("cloud:redeem-invite", code, accountId),

@@ -405,7 +405,7 @@ export const commonEn: Readonly<Record<keyof typeof commonZh, string>> = {
     "common.cloudLogin.title": "Sign in",
     "common.cloudLogin.closeDialog": "Close sign-in dialog",
     "common.cloudLogin.waitingBrowserTitle": "Waiting for browser authorization",
-    "common.cloudLogin.waitingBrowserDesc": "Sign in with GitHub and confirm authorization in the browser window that just opened.",
+    "common.cloudLogin.waitingBrowserDesc": "Sign in and confirm authorization in the browser window that just opened.",
     "common.cloudLogin.confirmationCode": "Confirmation code",
     "common.cloudLogin.openExternalUnsupported": "Opening an external browser is not supported in this environment.",
     "common.cloudLogin.openUrlFailed": "Could not open authorization link.",
@@ -426,6 +426,11 @@ export const commonEn: Readonly<Record<keyof typeof commonZh, string>> = {
     "common.cloudLogin.cancel": "Cancel",
     "common.cloudLogin.startLoginFailed": "Failed to start cloud sign-in.",
     "common.cloudLogin.signInWithGithub": "Sign in with GitHub",
+    "common.cloudLogin.signInWithGoogle": "Sign in with Google",
+    "common.cloudLogin.signInWithWechat": "Sign in with WeChat",
+    "common.cloudLogin.signInWithX": "Sign in with X",
+    "common.cloudLogin.signInWithFacebook": "Sign in with Facebook",
+    "common.cloudLogin.signInWithEmail": "Sign in with Email",
 
     // CommentDiscussions.tsx
     "common.discussions.sending": "Sending…",
