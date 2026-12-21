@@ -11831,6 +11831,14 @@ summary:focus-visible {
   align-items: center;
   gap: 8px;
 }
+.subject-objective-detail > .subject-objective-execution > .execution-thread-state > svg {
+  width: 15px;
+  height: 15px;
+}
+.subject-objective-detail > .subject-objective-execution > .execution-thread-state > .execution-running-signal {
+  width: 16px;
+  height: 16px;
+}
 .subject-objective-execution-copy {
   display: grid;
   flex: 1;
@@ -12239,7 +12247,7 @@ summary:focus-visible {
   display: flex;
   align-items: center;
   gap: 7px;
-  margin: 2px 2px 8px;
+  margin: 2px 0 8px;
   padding: 5px 6px;
   border: 0;
   border-radius: 8px;
@@ -12249,8 +12257,8 @@ summary:focus-visible {
   color: var(--studio-muted);
 }
 .execution-live-phase[data-phase="waiting"] {
-  padding: 6px 8px;
-  margin: 2px 2px 6px;
+  padding: 6px 6px;
+  margin: 2px 0 6px;
   min-height: 24px;
 }
 .execution-waiting-dots {
@@ -12285,10 +12293,10 @@ summary:focus-visible {
   }
 }
 .execution-live-phase > .execution-running-signal {
-  width: 15px;
-  height: 15px;
+  width: 16px;
+  height: 16px;
   flex-shrink: 0;
-  color: var(--studio-accent);
+  color: var(--accent-strong);
 }
 .execution-live-phase-label {
   flex: 1;
@@ -12965,10 +12973,18 @@ summary:focus-visible {
   display: grid;
   place-items: center;
   color: var(--muted);
-  width: 26px;
-  height: 26px;
+  width: 20px;
+  height: 20px;
   margin-top: 1px;
   flex-shrink: 0;
+}
+.execution-thread-state > svg {
+  width: 15px;
+  height: 15px;
+}
+.execution-thread-state > .execution-running-signal {
+  width: 16px;
+  height: 16px;
 }
 .execution-thread-state[data-status="running"] {
   color: var(--accent-strong);
@@ -12980,7 +12996,7 @@ summary:focus-visible {
   color: var(--danger);
 }
 .execution-thread-summary {
-  margin: 0 2px 8px 34px;
+  margin: 0 2px 8px 30px;
   color: var(--text-secondary);
   font-size: 12px;
   line-height: 1.55;
@@ -12988,8 +13004,8 @@ summary:focus-visible {
 }
 .execution-thread-timeline {
   border-left: 1px solid var(--line);
-  margin-left: 14px;
-  padding-left: 10px;
+  margin-left: 11px;
+  padding-left: 11px;
 }
 .execution-thread-group[data-thread-depth="0"] .execution-thread-timeline {
   border-left: 0;
@@ -13089,9 +13105,13 @@ summary:focus-visible {
   color: var(--success-ink);
 }
 .execution-origin-status > svg {
-  width: 18px;
-  height: 18px;
+  width: 15px;
+  height: 15px;
   flex-shrink: 0;
+}
+.execution-origin-status > .execution-running-signal {
+  width: 16px;
+  height: 16px;
 }
 .execution-details .execution-dialog-toolbar > .execution-steps-label {
   display: inline;
@@ -13281,6 +13301,10 @@ summary:focus-visible {
   text-overflow: ellipsis;
 }
 .execution-header-context > .execution-origin-status > svg {
+  width: 15px;
+  height: 15px;
+}
+.execution-header-context > .execution-origin-status > .execution-running-signal {
   width: 16px;
   height: 16px;
 }
