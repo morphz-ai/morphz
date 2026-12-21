@@ -35,7 +35,7 @@ pub(crate) async fn run(
                 continue;
             },
             _=shutdown.changed()=>{
-                runtime.computer().disconnect().await;
+                runtime.computer().shutdown().await;
                 return Ok(());
             },
         };

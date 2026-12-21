@@ -4,6 +4,7 @@
 #import <ApplicationServices/ApplicationServices.h>
 #import <Security/Security.h>
 #import <libproc.h>
+#import <signal.h>
 #import <sys/socket.h>
 #import <sys/un.h>
 #import <unistd.h>
@@ -18,6 +19,7 @@ extern int morphz_check_window_feed(void);
 extern NSArray *morphz_control_summary(void);
 extern void morphz_stop_window_feeds(NSString *);
 extern void morphz_drain_window_feeds(void);
+extern void morphz_set_idle_exit_callback(void (*)(void));
 extern void morphz_update_indicators(NSArray *entries);
 extern void morphz_control_toggle(NSString *key,NSString *revision);
 static NSString *const product = @"Morphz Computer Use";
@@ -29,6 +31,22 @@ static void stopHelper(void) {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
         morphz_drain_window_feeds();
         exit(0);
+    });
+}
+
+static void installSignalHandlers(void) {
+    static dispatch_source_t termSource;
+    static dispatch_source_t intSource;
+    static dispatch_once_t once;
+    dispatch_once(&once,^{
+        signal(SIGTERM,SIG_IGN);
+        signal(SIGINT,SIG_IGN);
+        termSource=dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL,SIGTERM,0,dispatch_get_main_queue());
+        dispatch_source_set_event_handler(termSource,^{ stopHelper(); });
+        dispatch_resume(termSource);
+        intSource=dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL,SIGINT,0,dispatch_get_main_queue());
+        dispatch_source_set_event_handler(intSource,^{ stopHelper(); });
+        dispatch_resume(intSource);
     });
 }
 
@@ -169,6 +187,7 @@ int main(int argc,const char **argv) {
             puts(reply ?: "{}"); morphz_computer_free(reply); return 0;
         }
         static Menu *menu;
+        installSignalHandlers();
         menu=[Menu new];
         NSApp.delegate=menu;
         if (argc>=3 && !strcmp(argv[1],"--connect")) {
@@ -185,6 +204,7 @@ int main(int argc,const char **argv) {
                 serve(fd,nil,denial);
                 return 1;
             }
+            morphz_set_idle_exit_callback(stopHelper);
             menu.peerPath=path;
             [menu start];
             dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{ serve(fd,path,nil); });

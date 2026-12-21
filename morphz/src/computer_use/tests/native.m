@@ -46,7 +46,12 @@ static FakeCapture *attachFeed(NSString *window,NSString *key) {
     [feed beginCapture:(SCStream *)stream];
     return stream;
 }
+static int idleExitCalls = 0;
+static void onIdleExit(void) { idleExitCalls++; }
+
 static void stopTests(void) {
+    idleExitCalls=0;
+    morphz_set_idle_exit_callback(onIdleExit);
     FakeCapture *first=attachFeed(@"first",@"first/480");
     FakeCapture *starting=attachFeed(@"first",@"first/1280");
     FakeCapture *other=attachFeed(@"other",@"other/480");
@@ -91,9 +96,22 @@ static void stopTests(void) {
         if ([entry[@"window"] isEqual:@"user-stop"]) foundUserStop=YES;
     }
     assert(!foundUserStop);
+    assert(idleExitCalls==1);
     stoppedByUser.stopped(nil);
     assert(dispatch_group_wait(captureLifetimes(), DISPATCH_TIME_NOW)==0);
-    puts("macOS: release, late start, startup failure, user stop and capture shutdown passed");
+    NSString *expiringRev=[MZLedger() check:@{@"window":@"expiring",@"app":@"Fixture",@"title":@"Demo",@"number":@2}
+                                       mode:@"agent" epoch:nil counters:nil expected:nil];
+    assert(expiringRev);
+    FakeCapture *expiringFeed=attachFeed(@"expiring",@"expiring/480");
+    expiringFeed.started(nil);expiringFeed.started=nil;
+    [MZLedger() expire:NSProcessInfo.processInfo.systemUptime+601];
+    assert(expiringFeed.stops==1 && !windowFeeds().count && !morphz_control_summary().count);
+    assert(idleExitCalls==2);
+    assert(dispatch_group_wait(captureLifetimes(), DISPATCH_TIME_NOW)!=0);
+    expiringFeed.stopped(nil);
+    assert(dispatch_group_wait(captureLifetimes(), DISPATCH_TIME_NOW)==0);
+    morphz_set_idle_exit_callback(NULL);
+    puts("macOS: release, late start, startup failure, user stop, expiry idle-exit and capture shutdown passed");
 }
 
 int main(void) {

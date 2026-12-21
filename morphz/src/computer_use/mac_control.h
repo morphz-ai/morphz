@@ -14,6 +14,8 @@ static NSDictionary *MZHardwareCounters(void) {
     };
 }
 
+static void morphz_on_windows_expired(NSArray<NSString *> *windows, BOOL ledgerEmpty);
+
 @interface MZControlLedger : NSObject
 @property(nonatomic,strong) NSMutableDictionary<NSString *,NSMutableDictionary *> *windows;
 @end
@@ -28,10 +30,12 @@ static NSDictionary *MZHardwareCounters(void) {
     });
 }
 - (void)expire:(NSTimeInterval)now {
+    NSMutableArray<NSString *> *expired=[NSMutableArray new];
     for (NSString *key in _windows.allKeys) {
         NSMutableDictionary *item=_windows[key];
         if (now-[item[@"time"] doubleValue] >= 600) {
             [_windows removeObjectForKey:key];
+            [expired addObject:key];
             [self changed];
         } else if ([item[@"mode"] isEqual:@"human"] && now-[item[@"time"] doubleValue]>=12) {
             item[@"mode"]=@"paused";
@@ -39,6 +43,7 @@ static NSDictionary *MZHardwareCounters(void) {
             [self changed];
         }
     }
+    if (expired.count) morphz_on_windows_expired(expired, _windows.count==0);
 }
 - (void)schedule:(NSString *)key after:(NSTimeInterval)seconds {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)((seconds+0.05)*NSEC_PER_SEC)),dispatch_get_main_queue(),^{

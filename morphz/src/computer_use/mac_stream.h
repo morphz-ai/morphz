@@ -6,6 +6,11 @@
 #import <VideoToolbox/VideoToolbox.h>
 
 static BOOL hadCapture = NO;
+typedef void (*MZIdleExitCallback)(void);
+static MZIdleExitCallback idleExitCallback = NULL;
+void morphz_set_idle_exit_callback(MZIdleExitCallback callback) {
+    idleExitCallback = callback;
+}
 
 static NSData *encodeWindowData(CGImageRef image, NSUInteger *outWidth, NSUInteger *outHeight) {
     NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithCGImage:image];
@@ -98,6 +103,24 @@ static void stopStream(SCStream *stream, id<SCStreamOutput> output) {
 static NSMutableDictionary *windowFeeds(void);
 void morphz_stop_window_feeds(NSString *window);
 
+static void morphz_maybe_idle_exit(void) {
+    if (!idleExitCallback || !hadCapture) return;
+    if (morphz_control_summary().count != 0) return;
+    BOOL noFeeds = NO;
+    @synchronized(windowFeeds()) { noFeeds = (windowFeeds().count == 0); }
+    if (noFeeds) idleExitCallback();
+}
+
+static void morphz_on_windows_expired(NSArray<NSString *> *windows, BOOL ledgerEmpty) {
+    for (NSString *windowId in windows) {
+        morphz_stop_window_feeds(windowId);
+    }
+    if (!ledgerEmpty || !idleExitCallback || !hadCapture) return;
+    BOOL noFeeds = NO;
+    @synchronized(windowFeeds()) { noFeeds = (windowFeeds().count == 0); }
+    if (noFeeds) idleExitCallback();
+}
+
 @implementation MZWindowFeed
 -(instancetype)init {
     if ((self=[super init])) _gate=[NSCondition new];
@@ -118,6 +141,7 @@ void morphz_stop_window_feeds(NSString *window);
 -(void)beginCapture:(SCStream *)stream {
     [_gate lock];
     if (_ended || _stream) { [_gate unlock];return; }
+    hadCapture=YES;
     _stream=stream;
     _starting=YES;
     dispatch_group_enter(captureLifetimes());
@@ -140,15 +164,26 @@ void morphz_stop_window_feeds(NSString *window);
     }];
 }
 -(void)start:(NSUInteger)length {
+    dispatch_group_enter(captureLifetimes());
     [SCShareableContent getShareableContentExcludingDesktopWindows:YES onScreenWindowsOnly:YES
         completionHandler:^(SCShareableContent *content, NSError *error) {
+        [self.gate lock];
+        BOOL alreadyEnded = self.ended;
+        [self.gate unlock];
+        if (alreadyEnded || error || !unlocked() || !CGPreflightScreenCaptureAccess()) {
+            [self finish];
+            dispatch_group_leave(captureLifetimes());
+            return;
+        }
         SCWindow *target=nil;
         for (SCWindow *w in content.windows) {
             if (w.windowID==[self.window[@"number"] unsignedIntValue] &&
                 w.owningApplication.processID==[self.window[@"pid"] intValue]) {target=w;break;}
         }
-        if (!target || error || !unlocked() || !CGPreflightScreenCaptureAccess()) {
-            [self finish];return;
+        if (!target) {
+            [self finish];
+            dispatch_group_leave(captureLifetimes());
+            return;
         }
         SCStreamConfiguration *config=windowConfiguration(target,length);
         config.minimumFrameInterval=CMTimeMake(1,length<=480 ? 3 : 20);
@@ -158,9 +193,12 @@ void morphz_stop_window_feeds(NSString *window);
         SCStream *stream=[[SCStream alloc] initWithFilter:filter configuration:config delegate:self];
         dispatch_queue_t queue=dispatch_queue_create("ai.morphz.window.pixels",DISPATCH_QUEUE_SERIAL);
         if (![stream addStreamOutput:self type:SCStreamOutputTypeScreen sampleHandlerQueue:queue error:nil]) {
-            [self finish];return;
+            [self finish];
+            dispatch_group_leave(captureLifetimes());
+            return;
         }
         [self beginCapture:stream];
+        dispatch_group_leave(captureLifetimes());
     }];
 }
 -(void)stream:(SCStream *)stream didStopWithError:(NSError *)error {
@@ -178,6 +216,7 @@ void morphz_stop_window_feeds(NSString *window);
         && error.code == SCStreamErrorUserStopped) {
         morphz_stop_window_feeds(windowId);
         [MZLedger() mode:@"stopped" window:windowId];
+        morphz_maybe_idle_exit();
     }
 }
 -(void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)buffer ofType:(SCStreamOutputType)type {
@@ -233,6 +272,7 @@ static void expireFeed(NSMutableDictionary *feeds,NSString *key,MZWindowFeed *fe
     NSTimeInterval delay=feed.until-NSProcessInfo.processInfo.systemUptime;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(MAX(delay,0)*NSEC_PER_SEC)),
         dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{
+        BOOL expiredNow=NO;
         @synchronized(feeds) {
             if (feeds[key]!=feed) return;
             if (feed.until>NSProcessInfo.processInfo.systemUptime) {
@@ -240,7 +280,9 @@ static void expireFeed(NSMutableDictionary *feeds,NSString *key,MZWindowFeed *fe
             }
             [feed finish];
             [feeds removeObjectForKey:key];
+            expiredNow=YES;
         }
+        if (expiredNow) morphz_maybe_idle_exit();
     });
 }
 
@@ -267,7 +309,7 @@ void morphz_stop_window_feeds(NSString *window) {
 // Only wait on the connection worker. AppKit stays responsive during teardown.
 void morphz_drain_window_feeds(void) {
     morphz_stop_window_feeds(nil);
-    if (dispatch_group_wait(captureLifetimes(), dispatch_time(DISPATCH_TIME_NOW, 3*NSEC_PER_SEC)))
+    if (dispatch_group_wait(captureLifetimes(), dispatch_time(DISPATCH_TIME_NOW, 4*NSEC_PER_SEC)))
         NSLog(@"Morphz Computer Use: timed out waiting for capture shutdown");
 }
 

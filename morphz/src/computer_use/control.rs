@@ -377,6 +377,23 @@ impl Computer {
         }
     }
 
+    pub(crate) async fn shutdown(&self) {
+        if let Ok(mut seen) = self.seen.lock() {
+            seen.clear();
+        }
+        self.peers.disconnect();
+        let lanes = self
+            .live
+            .lock()
+            .map(|mut all| all.drain().collect::<Vec<_>>())
+            .unwrap_or_default();
+        for (window, lane) in lanes {
+            let mut state = lane.lock().await;
+            let _ = state.switch(Driver::Stopped);
+            let _ = self.indicate("stopped", &window).await;
+        }
+    }
+
     fn lane(&self, window: &str, create: Option<&Owner>) -> Result<Lane> {
         let mut live = self
             .live

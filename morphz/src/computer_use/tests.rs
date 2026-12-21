@@ -517,6 +517,85 @@ async fn live_observation_waits_for_explicit_handback_even_after_disconnect() {
 }
 
 #[tokio::test]
+async fn shutdown_stops_all_live_windows_while_disconnect_only_pauses_human() {
+    static MODES: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+    MODES.lock().unwrap().clear();
+    let host = Computer::testing(|args| match args["action"].as_str().unwrap() {
+        "control_status" => {
+            MODES.lock().unwrap().push((
+                args["window"].as_str().unwrap().into(),
+                args["controller"].as_str().unwrap().into(),
+            ));
+            Ok(json!({}))
+        }
+        _ => fixture(args),
+    });
+    let who = owner();
+    let win_agent = WINDOW;
+    let win_human = "812-42-679-9";
+    host.agent(who.clone(), Action::Observe(win_agent.into(), None))
+        .await
+        .unwrap();
+    let obs_human = host
+        .agent(who.clone(), Action::Observe(win_human.into(), None))
+        .await
+        .unwrap();
+    host.control(
+        &who,
+        win_human,
+        Control::Take {
+            epoch: obs_human["epoch"].as_str().unwrap().into(),
+        },
+    )
+    .await
+    .unwrap();
+    MODES.lock().unwrap().clear();
+
+    host.disconnect().await;
+    assert_eq!(
+        *MODES.lock().unwrap(),
+        vec![(win_human.to_string(), "paused".to_string())]
+    );
+    MODES.lock().unwrap().clear();
+
+    host.shutdown().await;
+    let mut stopped = MODES.lock().unwrap().clone();
+    stopped.sort();
+    let mut expected = vec![
+        (win_agent.to_string(), "stopped".to_string()),
+        (win_human.to_string(), "stopped".to_string()),
+    ];
+    expected.sort();
+    assert_eq!(stopped, expected);
+    assert!(host
+        .control(
+            &who,
+            win_agent,
+            Control::View {
+                previous: None,
+                thumbnail: true,
+                menu_offset: None,
+                key: None,
+            },
+        )
+        .await
+        .is_err());
+    assert!(host
+        .control(
+            &who,
+            win_human,
+            Control::View {
+                previous: None,
+                thumbnail: true,
+                menu_offset: None,
+                key: None,
+            },
+        )
+        .await
+        .is_err());
+}
+
+#[tokio::test]
 async fn live_viewer_retains_its_job_without_unbounded_history() {
     let host = Computer::testing(fixture);
     let viewer = owner();

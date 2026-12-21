@@ -248,6 +248,7 @@ static NSDictionary *snapshot(NSDictionary *win, NSUInteger maxSide) API_AVAILAB
     if (NSThread.isMainThread) return failure(@"capture_needs_worker");
     dispatch_semaphore_t ready = dispatch_semaphore_create(0);
     __block NSDictionary *answer = nil;
+    dispatch_group_enter(captureLifetimes());
     [SCShareableContent getShareableContentExcludingDesktopWindows:YES onScreenWindowsOnly:YES
         completionHandler:^(SCShareableContent *content, NSError *error) {
         SCWindow *window = nil;
@@ -255,9 +256,14 @@ static NSDictionary *snapshot(NSDictionary *win, NSUInteger maxSide) API_AVAILAB
             if (item.windowID == [win[@"number"] unsignedIntValue]
                 && item.owningApplication.processID == [win[@"pid"] intValue]) { window=item; break; }
         }
-        if (!window || error || !unlocked()) { dispatch_semaphore_signal(ready); return; }
+        if (!window || error || !unlocked()) {
+            dispatch_semaphore_signal(ready);
+            dispatch_group_leave(captureLifetimes());
+            return;
+        }
         SCContentFilter *filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:window];
         SCStreamConfiguration *config=windowConfiguration(window,maxSide);
+        hadCapture = YES;
         [SCScreenshotManager captureImageWithFilter:filter configuration:config
             completionHandler:^(CGImageRef image, NSError *captureError) {
             @autoreleasepool {
@@ -265,6 +271,7 @@ static NSDictionary *snapshot(NSDictionary *win, NSUInteger maxSide) API_AVAILAB
                     answer=encodeWindow(image);
                 }
                 dispatch_semaphore_signal(ready);
+                dispatch_group_leave(captureLifetimes());
             }
         }];
     }];
@@ -468,7 +475,7 @@ static NSDictionary *run(NSDictionary *request) {
             BOOL noFeeds = NO;
             @synchronized(windowFeeds()) { noFeeds = (windowFeeds().count == 0); }
             if (noWindows && noFeeds && hadCapture) {
-                dispatch_group_wait(captureLifetimes(), dispatch_time(DISPATCH_TIME_NOW, 1500*NSEC_PER_MSEC));
+                dispatch_group_wait(captureLifetimes(), dispatch_time(DISPATCH_TIME_NOW, 2500*NSEC_PER_MSEC));
                 hadCapture = NO;
                 return @{@"idle_exit":@YES};
             }
