@@ -37,3 +37,31 @@ test("dialogs.css owns layered dialog framing, coarse-pointer 44px height and na
   assert.ok(dialogsCss.includes("max-width: 560px"));
   assert.equal(existsSync(resolve(root, "ui/dialog-frame.css")), false);
 });
+
+test("macOS native-vibrancy solid dialog override only applies outside ambient backdrop modes", () => {
+  const dialogsCss = readFileSync(resolve(root, "styles/dialogs.css"), "utf8");
+  assert.match(
+    dialogsCss,
+    /:root\[data-native-material="sidebar"\]\s+\.app:not\(\[data-ambient-backdrop\]\)\s+:is\(\.create-dialog,\s*\.search-dialog\)/,
+  );
+  assert.doesNotMatch(
+    dialogsCss,
+    /:root\[data-native-material="sidebar"\]\s+\.app\s+:is\(\.create-dialog,\s*\.search-dialog\)/,
+  );
+});
+
+test("full-window modals center on viewport while conversation search stays anchored to its canvas", () => {
+  const dialogsCss = readFileSync(resolve(root, "styles/dialogs.css"), "utf8");
+  assert.match(
+    dialogsCss,
+    /\.app\s+\.create-dialog:not\(\.search-dialog\)\s*\{[^}]*left:\s*calc\(var\(--modal-viewport-width,\s*100vw\)\s*\/\s*2\)/s,
+  );
+  assert.match(
+    dialogsCss,
+    /\.app\s+\.create-dialog\.conversation-search-dialog\s*\{[^}]*left:\s*var\(--modal-center,\s*50vw\)/s,
+  );
+  assert.match(
+    dialogsCss,
+    /\.app\s+\.search-dialog\s*\{[^}]*inset:\s*14dvh\s+0\s+auto\s+0;/s,
+  );
+});

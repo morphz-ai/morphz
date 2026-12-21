@@ -165,9 +165,11 @@
     background: var(--studio-popup-backdrop);
   }
 
-  /* Avoid stacking top-layer CSS backdrop-filter over macOS native vibrancy. */
+  /* Avoid stacking top-layer CSS backdrop-filter over macOS native vibrancy
+     in solid mode; ambient scenery/butterfly modes paint an opaque cosmos
+     backdrop canvas and use translucent frosted dialog glass instead. */
   :root[data-native-material="sidebar"]
-    .app
+    .app:not([data-ambient-backdrop])
     :is(.create-dialog, .search-dialog) {
     background-color: var(--studio-popup-solid);
     -webkit-backdrop-filter: none;
@@ -180,11 +182,19 @@
 
   .app .create-dialog:not(.search-dialog) {
     position: fixed;
-    left: var(--modal-center, 50vw);
+    left: calc(var(--modal-viewport-width, 100vw) / 2);
     right: auto;
     margin-left: 0;
     margin-right: 0;
     transform: translateX(-50%);
+    max-width: min(
+      calc(var(--modal-viewport-width, 100vw) - 32px),
+      calc(100vw - 32px)
+    );
+  }
+
+  .app .create-dialog.conversation-search-dialog {
+    left: var(--modal-center, 50vw);
     max-width: min(
       var(--modal-max-width, calc(100vw - 32px)),
       calc(100vw - 32px)
@@ -192,7 +202,7 @@
   }
 
   .app .create-dialog:not(.search-dialog, .conversation-search-dialog) {
-    inset-block: 0;
+    inset-block: 0 calc(var(--modal-viewport-height, 100dvh) * 0.03);
     margin-block: auto;
   }
 
@@ -1617,14 +1627,14 @@
     }
   }
 
-  /* Quick Search Dialog: Centered across the active workspace region */
+  /* Quick Search Dialog: Centered across the full viewport */
   .app .search-dialog {
     position: fixed;
-    inset: 14dvh 0 auto var(--workspace-offset, 0px);
+    inset: 14dvh 0 auto 0;
     margin: 0 auto;
     padding: 0;
-    width: min(640px, calc(100vw - var(--workspace-offset, 0px) - 40px));
-    max-width: calc(100vw - var(--workspace-offset, 0px) - 40px);
+    width: min(640px, calc(100vw - 40px));
+    max-width: calc(100vw - 40px);
     max-height: min(
       65dvh,
       660px,

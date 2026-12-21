@@ -688,7 +688,8 @@
   --studio-surface-glass: rgba(14, 19, 30, 0.46);
   --studio-exchange-overlay: rgba(13, 18, 28, 0.94);
   --studio-glass-composer: rgba(12, 17, 27, 0.62);
-  --studio-surface-dialog: rgba(13, 18, 28, 0.76);
+  --studio-surface-dialog: rgba(13, 18, 28, 0.72);
+  --studio-popup-backdrop: rgba(3, 6, 14, 0.36);
   --studio-surface-popover: rgba(14, 19, 30, 0.76);
   --studio-control-fill: rgba(22, 28, 42, 0.72);
   --studio-segment-track: rgba(10, 14, 22, 0.62);
@@ -741,7 +742,8 @@
   --studio-surface-glass: rgba(255, 255, 255, 0.56);
   --studio-exchange-overlay: rgba(252, 253, 255, 0.94);
   --studio-glass-composer: rgba(255, 255, 255, 0.78);
-  --studio-surface-dialog: rgba(255, 255, 255, 0.86);
+  --studio-surface-dialog: rgba(248, 251, 255, 0.76);
+  --studio-popup-backdrop: rgba(15, 23, 42, 0.12);
   --studio-surface-popover: rgba(255, 255, 255, 0.84);
   --studio-control-fill: rgba(255, 255, 255, 0.82);
   --studio-segment-track: rgba(226, 232, 240, 0.72);
@@ -882,6 +884,7 @@
   (forced-colors: active) {
   .app[data-ambient-backdrop][data-ambient-theme] {
     --studio-exchange-overlay: var(--studio-popup-solid);
+    --studio-surface-dialog: var(--studio-popup-solid);
     --studio-material-blur: none;
     --studio-popup-blur: none;
   }

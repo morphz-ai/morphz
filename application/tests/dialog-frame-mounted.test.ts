@@ -634,10 +634,10 @@ test(
           });
           const snapshot = await open("project-create");
           assert.ok(
-            snapshot.root!.rect.width <= snapshot.workspace.width + 0.2,
-            "window/zoom width stays inside actual workspace",
+            snapshot.root!.rect.width <= width + 0.2,
+            "window/zoom width stays inside viewport",
           );
-          assert.ok(snapshot.root!.rect.x >= snapshot.workspace.x - 0.2);
+          assert.ok(snapshot.root!.rect.x >= -0.2);
           assert.ok(
             snapshot.root!.rect.x + snapshot.root!.rect.width <= width + 0.2,
           );
