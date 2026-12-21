@@ -387,3 +387,60 @@ test("morphz://attachment links parse strictly and render as controlled inline i
   assert.match(unscopedHtml, /标志实验（图片不可用）/);
   assert.doesNotMatch(unscopedHtml, /<img|markdown-session-image/);
 });
+
+test("home-relative paths and local directories become clickable without misclassifying routes or unsafe escapes", () => {
+  const dirHome = "~/Codes/morphz-ai-biz/docs/whitepaper/edition-2026-12/";
+  const dirAbs = "/Users/shafreeck/Codes/morphz-ai-biz/docs/whitepaper/edition-2026-12/";
+  const fileHome = "~/Codes/morphz-ai-biz/docs/whitepaper/A_product_and_ecosystem.md";
+  assert.equal(localFileLink(dirHome), dirHome);
+  assert.equal(localFileLink(dirAbs), dirAbs);
+  assert.equal(localFileLink(fileHome), fileHome);
+  assert.equal(literalResourceLink(dirHome), dirHome);
+  assert.equal(
+    localFileLink(literalResourceLink("~/My Docs/100% #1?/")!),
+    "~/My Docs/100% #1?/",
+  );
+
+  for (const invalid of [
+    "~",
+    "~/",
+    "~//etc",
+    "~otheruser/docs",
+    "~/../secret",
+    "~/a/%2e%2e/b",
+    "~/a?x=1",
+    "~/a#frag",
+    "~/a%2fb",
+    "/api/v1/",
+    "/artifacts/x/",
+  ]) {
+    assert.equal(localFileLink(invalid), null, invalid);
+  }
+  assert.equal(relativeFileLink(fileHome), null);
+  assert.equal(relativeFileLink(dirHome), null);
+
+  const html = render(
+    [
+      `两篇白皮书都在：\`${dirHome}\``,
+      `纯文本目录 ${dirHome} 和 ${dirAbs}。`,
+      `纯文本文件 ${fileHome}.`,
+      `显式链接 [打开目录](${dirHome})`,
+      "不应误伤目录：/settings/",
+      "不应误伤网址：https://example.com/~/a/b/",
+      "不应误伤区间：大约 1~2/3",
+    ].join("\n\n"),
+  );
+  assert.equal((html.match(/markdown-file-link/g) ?? []).length, 5);
+  assert.match(html, /<code>~\/Codes\/morphz-ai-biz\/docs\/whitepaper\/edition-2026-12\/<\/code>/);
+  assert.match(html, />~\/Codes\/morphz-ai-biz\/docs\/whitepaper\/edition-2026-12\/<\/button>/);
+  assert.match(html, />\/Users\/shafreeck\/Codes\/morphz-ai-biz\/docs\/whitepaper\/edition-2026-12\/<\/button>/);
+  assert.match(html, /title="打开文件：~\/Codes\/morphz-ai-biz\/docs\/whitepaper\/A_product_and_ecosystem\.md">~\/Codes\/morphz-ai-biz\/docs\/whitepaper\/A_product_and_ecosystem\.md<\/button>/);
+  assert.match(html, />打开目录<\/button>/);
+  assert.doesNotMatch(html, /markdown-file-link[^>]*>\/settings\//);
+  assert.match(html, /href="https:\/\/example\.com\/~\/a\/b\/"/);
+  assert.doesNotMatch(html, /markdown-file-link[^>]*>[^<]*1~2\/3/);
+
+  const unscopedImage = render("![私图](~/private.png)");
+  assert.match(unscopedImage, /私图（图片不可用）/);
+  assert.doesNotMatch(unscopedImage, /<img|markdown-session-image/);
+});

@@ -108,6 +108,26 @@ export function attachmentLink(value: string): string | null {
 export function localFileLink(value: string): string | null {
   if (!value || value.length > 8192 || /[\u0000-\u001f\u007f]/.test(value))
     return null;
+  if (value.startsWith("~/")) {
+    if (
+      value.startsWith("~//") ||
+      /[?#\\]/.test(value) ||
+      /%2f|%5c/i.test(value)
+    )
+      return null;
+    try {
+      const decoded = decodeURIComponent(value.slice(2));
+      if (/[\u0000-\u001f\u007f\\]/.test(decoded)) return null;
+      const stripped = decoded.endsWith("/") ? decoded.slice(0, -1) : decoded;
+      if (!stripped) return null;
+      const parts = stripped.split("/");
+      if (parts.some((part) => !part || part === "." || part === ".."))
+        return null;
+      return `~/${decoded}`;
+    } catch {
+      return null;
+    }
+  }
   if (
     !value.startsWith("file:") &&
     !/^\/(?!\/)/.test(value) &&
@@ -152,7 +172,7 @@ export function relativeFileLink(value: string): string | null {
   if (
     !value ||
     value.length > 4096 ||
-    /^[\/\\]|^[A-Za-z][A-Za-z\d+.-]*:/.test(value) ||
+    /^[\/\\]|^~\/|^[A-Za-z][A-Za-z\d+.-]*:/.test(value) ||
     /[?#\\\u0000-\u001f\u007f]/.test(value) ||
     /%2f|%5c/i.test(value)
   )
@@ -197,6 +217,16 @@ export function literalResourceLink(value: string): string | null {
   if (targetFileLink(value)) return value;
   const attachment = attachmentLink(value);
   if (attachment) return attachment;
+  if (value.startsWith("~/")) {
+    const href =
+      "~/" +
+      value
+        .slice(2)
+        .split("/")
+        .map(encodeURIComponent)
+        .join("/");
+    return localFileLink(href) ? href : null;
+  }
   if (/^\/(?!\/)/.test(value) || /^[A-Za-z]:[\\/]/.test(value)) {
     const href =
       (/^[A-Za-z]:/.test(value) ? "file:///" : "file://") +
@@ -212,7 +242,7 @@ export function literalResourceLink(value: string): string | null {
 }
 
 const textResourcePattern =
-  /https?:\/\/[^\s<>()[\]{}"'`，。；：！？、（）【】《》「」『』“”‘’]+|(?<![A-Za-z0-9_\/-])content_[a-f0-9]{40}(?![A-Za-z0-9_-])|(?<![A-Za-z0-9_.:\/@<\\-])morphz:\/\/(?:content|task|project|conversation)\/[^\s<>()[\]{}"'`，。；：！？、（）【】《》「」『』“”‘’]+|(?<![A-Za-z0-9_.:\/@<\\-])morphz:\/\/file\/[A-Za-z0-9._-]{1,200}\?path=[^\s<>()[\]{}"'`，。；：！？、（）【】《》「」『』“”‘’]+|(?<![A-Za-z0-9_.:\/@<\\-])morphz:\/\/attachment\/[A-Za-z0-9._-]{1,255}\/[A-Za-z0-9._-]{1,255}|(?<![A-Za-z0-9_.:\/@<\\-])\/(?!\/)(?:[^\s<>()[\]{}"'`，。；：！？、（）【】《》「」『』“”‘’\/]+\/)+[^\s<>()[\]{}"'`，。；：！？、（）【】《》「」『』“”‘’\/.][^\s<>()[\]{}"'`，。；：！？、（）【】《》「」『』“”‘’\/]*\.[A-Za-z0-9]{1,12}(?![A-Za-z0-9_\/-])|(?<![A-Za-z0-9_.:\/@<\\-])[A-Za-z]:(?:[\\\/][^\s<>()[\]{}"'`，。；：！？、（）【】《》「」『』“”‘’\\\/]+)+\.[A-Za-z0-9]{1,12}(?![A-Za-z0-9_\\\/-])/g;
+  /https?:\/\/[^\s<>()[\]{}"'`，。；：！？、（）【】《》「」『』“”‘’]+|(?<![A-Za-z0-9_\/-])content_[a-f0-9]{40}(?![A-Za-z0-9_-])|(?<![A-Za-z0-9_.:\/@<\\-])morphz:\/\/(?:content|task|project|conversation)\/[^\s<>()[\]{}"'`，。；：！？、（）【】《》「」『』“”‘’]+|(?<![A-Za-z0-9_.:\/@<\\-])morphz:\/\/file\/[A-Za-z0-9._-]{1,200}\?path=[^\s<>()[\]{}"'`，。；：！？、（）【】《》「」『』“”‘’]+|(?<![A-Za-z0-9_.:\/@<\\-])morphz:\/\/attachment\/[A-Za-z0-9._-]{1,255}\/[A-Za-z0-9._-]{1,255}|(?<![A-Za-z0-9_.:\/@<\\-~])~\/(?:[^\s<>()[\]{}"'`，。；：！？、（）【】《》「」『』“”‘’\/]+\/)*[^\s<>()[\]{}"'`，。；：！？、（）【】《》「」『』“”‘’\/.][^\s<>()[\]{}"'`，。；：！？、（）【】《》「」『』“”‘’\/]*\/?(?![A-Za-z0-9_\/-])|(?<![A-Za-z0-9_.:\/@<\\-])\/(?!\/)(?:[^\s<>()[\]{}"'`，。；：！？、（）【】《》「」『』“”‘’\/]+\/)+[^\s<>()[\]{}"'`，。；：！？、（）【】《》「」『』“”‘’\/.][^\s<>()[\]{}"'`，。；：！？、（）【】《》「」『』“”‘’\/]*\.[A-Za-z0-9]{1,12}(?![A-Za-z0-9_\/-])|(?<![A-Za-z0-9_.:\/@<\\-])\/(?!\/)(?:[^\s<>()[\]{}"'`，。；：！？、（）【】《》「」『』“”‘’\/]+\/){2,}(?![A-Za-z0-9_\/-])|(?<![A-Za-z0-9_.:\/@<\\-])[A-Za-z]:(?:[\\\/][^\s<>()[\]{}"'`，。；：！？、（）【】《》「」『』“”‘’\\\/]+)+\.[A-Za-z0-9]{1,12}(?![A-Za-z0-9_\\\/-])|(?<![A-Za-z0-9_.:\/@<\\-])[A-Za-z]:(?:[\\\/][^\s<>()[\]{}"'`，。；：！？、（）【】《》「」『』“”‘’\\\/]+)+[\\\/](?![A-Za-z0-9_\\\/-])/g;
 
 /** Use the mature Markdown AST. Only semantic IDs and safe plain-text file
  * paths in prose are decorated; URLs, ratios, fences and arbitrary code remain copyable. */
@@ -268,6 +298,9 @@ export const contentReferenceLinks: Plugin<[], Root> = function () {
           raw = raw.replace(/[.:!?~]+$/u, "");
           href = parseResourceAddress(raw) || targetFileLink(raw) || attachmentLink(raw) ? raw : null;
         } else {
+          if (raw.startsWith("~/") && !raw.endsWith("/")) {
+            raw = raw.replace(/[.,:!?]+$/u, "");
+          }
           href = literalResourceLink(raw);
         }
         if (!href) continue;

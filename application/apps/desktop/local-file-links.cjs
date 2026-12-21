@@ -1,5 +1,25 @@
 const { realpath, stat } = require("node:fs/promises");
-const { isAbsolute, extname, sep, resolve } = require("node:path");
+const { homedir } = require("node:os");
+const { isAbsolute, extname, sep, resolve, join } = require("node:path");
+
+function expandHomePath(value) {
+  if (typeof value !== "string" || !value.startsWith("~/")) return value;
+  if (
+    value.length <= 2 ||
+    value.startsWith("~//") ||
+    /[\u0000-\u001f\u007f\\]/.test(value)
+  ) {
+    return null;
+  }
+  const suffix = value.slice(2);
+  const stripped = suffix.endsWith("/") ? suffix.slice(0, -1) : suffix;
+  if (!stripped) return null;
+  const parts = stripped.split("/");
+  if (parts.some((part) => !part || part === "." || part === "..")) return null;
+  const home = homedir();
+  if (!home || !isAbsolute(home)) return null;
+  return join(home, suffix);
+}
 
 const launchable = new Set([
   ".app",
@@ -56,17 +76,19 @@ function createLocalFileOpener({
   return async (event, value, reveal = false) => {
     requireMain(event);
     if (!isLocal()) throw new Error("远端工作空间的路径不能作为本机文件打开。");
+    const candidate =
+      !receipt || receipt.kind === "edge-path" ? expandHomePath(value) : value;
     if (
-      typeof value !== "string" ||
-      value.length > 4096 ||
-      /[\u0000-\u001f\u007f]/.test(value) ||
-      !isAbsolute(value) ||
-      /^[\\/]{2}/.test(value)
+      typeof candidate !== "string" ||
+      candidate.length > 4096 ||
+      /[\u0000-\u001f\u007f]/.test(candidate) ||
+      !isAbsolute(candidate) ||
+      /^[\\/]{2}/.test(candidate)
     )
       throw new Error("本地文件地址无效，请使用本机绝对路径。");
     let path, info;
     try {
-      path = await realpath(value);
+      path = await realpath(candidate);
       info = await stat(path, { bigint: true });
     } catch (cause) {
       if (cause?.code === "ENOENT" || cause?.code === "ENOTDIR")
@@ -106,24 +128,40 @@ function createLocalFileOpener({
       // Compare metadata from the authorized descriptor, never hash or copy
       // the user's file. Recheck after resolving the allowed workspace.
       const changed = () => new Error("文件在读取后已变化，请重新打开。");
-      if (!info.isFile()) throw changed();
-      if (
-        receipt.kind === "local-path" &&
-        (path !== value ||
-          info.size.toString() !== receipt.sizeBytes ||
-          info.mtimeNs.toString() !== receipt.modifiedNs ||
-          (process.platform !== "win32" &&
-            [info.dev, info.ino, info.ctimeNs].join(":") !==
-              receipt.unixIdentity))
-      )
-        throw changed();
+      const expectDirectory =
+        receipt.kind === "local-path" && receipt.entryKind === "directory";
+      if (receipt.kind === "local-path") {
+        if (expectDirectory) {
+          if (
+            !info.isDirectory() ||
+            path !== candidate ||
+            (process.platform !== "win32" &&
+              [info.dev, info.ino, info.ctimeNs].join(":") !==
+                receipt.unixIdentity)
+          )
+            throw changed();
+        } else {
+          if (
+            !info.isFile() ||
+            path !== candidate ||
+            info.size.toString() !== receipt.sizeBytes ||
+            info.mtimeNs.toString() !== receipt.modifiedNs ||
+            (process.platform !== "win32" &&
+              [info.dev, info.ino, info.ctimeNs].join(":") !==
+                receipt.unixIdentity)
+          )
+            throw changed();
+        }
+      }
       const after = await stat(path, { bigint: true }).catch(() => null);
       if (
         !after ||
+        after.isDirectory() !== info.isDirectory() ||
+        after.isFile() !== info.isFile() ||
         after.dev !== info.dev ||
         after.ino !== info.ino ||
         after.ctimeNs !== info.ctimeNs ||
-        after.size !== info.size ||
+        (info.isFile() && after.size !== info.size) ||
         (await realpath(path).catch(() => null)) !== path
       )
         throw changed();
@@ -377,7 +415,8 @@ function createFileLinkMenu({ requireMain, current, localTarget, popup }) {
     } else if (matches && !scoped && !link.threadId && !link.rootTurnId) {
       // Standalone, explicitly local references have no session to query.
       original =
-        isAbsolute(link.path) && (local.root === null || !!link.targetId);
+        (isAbsolute(link.path) || link.path.startsWith("~/")) &&
+        (local.root === null || !!link.targetId);
     }
     if (!unchanged() || (!original && !scoped)) return null;
     const choice = await popup(original);
@@ -495,6 +534,12 @@ function createSessionFileOpener({
         /^\\\\\?\\[a-z]:\\/i.test(path)
       )
         path = path.slice(4);
+      if (file.kind === "edge-path" && typeof path === "string" && path.startsWith("~/")) {
+        const expanded = expandHomePath(path);
+        if (!expanded)
+          throw new Error("本地文件地址无效，请使用本机绝对路径。");
+        path = expanded;
+      }
       if (local.root && !isAbsolute(path)) path = resolve(local.root, path);
       const openOriginal = createLocalFileOpener({
         requireMain: check,

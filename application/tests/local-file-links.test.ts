@@ -152,3 +152,31 @@ test("cloud mode allowedRoots permits workspace files and blocks paths or symlin
     /云端模式下仅允许打开当前本机执行节点工作目录内的文件/,
   );
 });
+
+test("native local file opener expands valid ~/ paths and rejects unsafe home escapes", async (context) => {
+  const { homedir } = await import("node:os");
+  const { realpath } = await import("node:fs/promises");
+  const home = await realpath(homedir());
+  const opened: string[] = [];
+  const open = createLocalFileOpener({
+    requireMain: () => {},
+    isLocal: () => true,
+    shell: {
+      openPath: async (target: string) => {
+        opened.push(target);
+        return "";
+      },
+      showItemInFolder: () => assert.fail("plain home directory should open"),
+    },
+  });
+
+  const dir = await mkdtemp(join(home, ".morphz-home-link-test-"));
+  context.after(() => rm(dir, { recursive: true, force: true }));
+  const rel = dir.slice(home.length + 1);
+  assert.deepEqual(await open({}, `~/${rel}/`), { action: "opened" });
+  assert.deepEqual(opened, [dir]);
+
+  for (const invalid of ["~/", "~//etc", "~/../etc", "~/a/../b", "~other/foo"]) {
+    await assert.rejects(open({}, invalid), /本地文件地址无效/);
+  }
+});

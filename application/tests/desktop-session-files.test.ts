@@ -465,3 +465,95 @@ test("transient OS drops (macOS screencaptureui TemporaryItems) are detected and
   assert.deepEqual(partitioned.transient, [shot]);
   assert.deepEqual(partitioned.persistent, [doc]);
 });
+
+test("Desktop opens authorized local directory receipts, reveals .app bundles, and rejects swapped directory entries", async (t) => {
+  const { mkdir } = await import("node:fs/promises");
+  const root = await realpath(await mkdtemp(join(tmpdir(), "morphz-dir-receipt-")));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const folder = join(root, "whitepaper-2026-12");
+  const appBundle = join(root, "Demo.app");
+  const plainFile = join(root, "file.txt");
+  await mkdir(folder);
+  await mkdir(appBundle);
+  await writeFile(plainFile, "not a directory");
+
+  const dirStat = await stat(folder, { bigint: true });
+  const dirReceipt = {
+    kind: "local-path" as const,
+    targetId: "target-default",
+    resolvedPath: folder,
+    sizeBytes: dirStat.size.toString(),
+    modifiedNs: dirStat.mtimeNs.toString(),
+    unixIdentity: [dirStat.dev, dirStat.ino, dirStat.ctimeNs].join(":"),
+    entryKind: "directory" as const,
+  };
+
+  // readNativeLocation accepts optional entryKind: "directory".
+  const parsed = await readNativeLocation(
+    new Response(JSON.stringify(dirReceipt), {
+      headers: { "content-type": "application/json" },
+    }),
+    {
+      projectId: "p",
+      conversationId: "c",
+      path: "~/Codes/whitepaper-2026-12/",
+      delivery: "location",
+      localOpenTargetId: "target-default",
+    },
+  );
+  assert.deepEqual(parsed, dirReceipt);
+
+  const opened: string[] = [];
+  const revealed: string[] = [];
+  const opener = createSessionFileOpener({
+    localTarget: () => ({ id: "target-default", root: null }),
+    tempDir: root,
+    shell: {
+      openPath: async (value: string) => {
+        opened.push(value);
+        return "";
+      },
+      showItemInFolder: (value: string) => revealed.push(value),
+    },
+  });
+
+  assert.deepEqual(await opener({}, dirReceipt, () => {}), { action: "opened" });
+  assert.deepEqual(await opener({}, dirReceipt, () => {}, "reveal"), {
+    action: "revealed",
+  });
+
+  // A receipt claiming directory pointing to a regular file must fail closed.
+  await assert.rejects(
+    opener({}, { ...dirReceipt, resolvedPath: plainFile }, () => {}),
+    /已变化/,
+  );
+  // A stale inode / ctime mismatch must fail closed.
+  await assert.rejects(
+    opener({}, { ...dirReceipt, unixIdentity: "0:0:0" }, () => {}),
+    /已变化/,
+  );
+  // .app bundles must still reveal instead of launch even with a directory receipt.
+  const appStat = await stat(appBundle, { bigint: true });
+  const appReceipt = {
+    ...dirReceipt,
+    resolvedPath: appBundle,
+    sizeBytes: appStat.size.toString(),
+    modifiedNs: appStat.mtimeNs.toString(),
+    unixIdentity: [appStat.dev, appStat.ino, appStat.ctimeNs].join(":"),
+  };
+  assert.deepEqual(await opener({}, appReceipt, () => {}), {
+    action: "revealed",
+  });
+
+  assert.deepEqual(opened, [folder]);
+  assert.deepEqual(revealed, [folder, appBundle]);
+
+  // Standalone home-relative path menu allows Finder reveal on local target.
+  const menu = createFileLinkMenu({
+    requireMain: () => {},
+    current: () => null,
+    localTarget: () => ({ id: "target-default", root: null }),
+    popup: (canReveal: boolean) => (canReveal ? "reveal" : null),
+  });
+  assert.equal(await menu({}, { path: "~/Codes/whitepaper-2026-12/" }), "reveal");
+});

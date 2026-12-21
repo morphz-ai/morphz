@@ -110,6 +110,7 @@ const locationSchema = z.discriminatedUnion("kind", [
       sizeBytes: z.string().regex(/^\d+$/),
       modifiedNs: z.string().regex(/^-?\d+$/),
       unixIdentity: z.string().max(128).optional(),
+      entryKind: z.enum(["file", "directory"]).optional(),
     })
     .strict(),
   location.extend({ kind: z.literal("edge-path") }).strict(),

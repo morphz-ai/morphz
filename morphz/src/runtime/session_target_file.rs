@@ -63,6 +63,15 @@ pub struct SessionTargetFileBytes<T = Vec<u8>> {
     pub bytes: T,
 }
 
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum SessionTargetEntryKind {
+    File,
+    Directory,
+}
+
 /// An authorized native-open receipt. A connected Desktop Edge must resolve
 /// the requested path inside its own workspace. It never uses a server path.
 #[derive(Debug, serde::Serialize, schemars::JsonSchema)]
@@ -77,6 +86,8 @@ pub enum SessionTargetFileLocation {
         modified_ns: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         unix_identity: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        entry_kind: Option<SessionTargetEntryKind>,
     },
     #[serde(rename_all = "camelCase")]
     EdgePath {
@@ -234,6 +245,10 @@ impl Drop for PendingFileProxy {
 }
 
 fn validate_requested_path(raw: &str) -> Result<String, SdkError> {
+    validate_requested_path_for_delivery(raw, false)
+}
+
+fn validate_requested_path_for_delivery(raw: &str, allow_directory: bool) -> Result<String, SdkError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > 4096 {
         return Err(SdkError::new(
@@ -247,7 +262,8 @@ fn validate_requested_path(raw: &str) -> Result<String, SdkError> {
             "文件路径包含非法控制字符。",
         ));
     }
-    if trimmed.ends_with('/') || trimmed.ends_with('\\') {
+    let has_trailing_sep = trimmed.ends_with('/') || trimmed.ends_with('\\');
+    if has_trailing_sep && !allow_directory {
         return Err(SdkError::new(
             SdkErrorCode::InvalidArgument,
             "暂不支持直接打开目录，请指定具体文件路径。",
@@ -257,15 +273,58 @@ fn validate_requested_path(raw: &str) -> Result<String, SdkError> {
         && trimmed.as_bytes()[0].is_ascii_alphabetic()
         && trimmed.as_bytes()[1] == b':'
         && matches!(trimmed.as_bytes()[2], b'\\' | b'/');
-    if !trimmed.starts_with('/') && !is_windows_abs {
+    if trimmed.starts_with("~/") {
+        if trimmed.starts_with("~//") || trimmed.contains('\\') {
+            return Err(SdkError::new(
+                SdkErrorCode::InvalidArgument,
+                "主目录文件路径格式无效。",
+            ));
+        }
+        let rest = &trimmed[2..];
+        let stripped = if allow_directory {
+            rest.strip_suffix('/').unwrap_or(rest)
+        } else {
+            rest
+        };
+        if stripped.is_empty()
+            || stripped.ends_with('/')
+            || Path::new(stripped)
+                .components()
+                .any(|part| !matches!(part, Component::Normal(_)))
+        {
+            return Err(SdkError::new(
+                SdkErrorCode::InvalidArgument,
+                "主目录文件路径格式无效或包含非法路径段。",
+            ));
+        }
+    } else if trimmed.starts_with('/') || is_windows_abs {
+        if trimmed.starts_with("//") {
+            return Err(SdkError::new(
+                SdkErrorCode::InvalidArgument,
+                "不支持远程共享路径。",
+            ));
+        }
+        if allow_directory && (trimmed == "/" || (is_windows_abs && trimmed.len() == 3)) {
+            return Err(SdkError::new(
+                SdkErrorCode::InvalidArgument,
+                "不支持直接打开根目录，请指定具体文件夹。",
+            ));
+        }
+    } else {
         if trimmed.contains('\\') || trimmed.starts_with("//") {
             return Err(SdkError::new(
                 SdkErrorCode::InvalidArgument,
                 "相对文件路径格式无效。",
             ));
         }
-        let parsed = Path::new(trimmed);
-        if parsed.is_absolute()
+        let stripped = if allow_directory {
+            trimmed.strip_suffix('/').unwrap_or(trimmed)
+        } else {
+            trimmed
+        };
+        let parsed = Path::new(stripped);
+        if stripped.is_empty()
+            || parsed.is_absolute()
             || parsed.components().any(|part| {
                 matches!(
                     part,
@@ -399,13 +458,55 @@ fn new_file_proxy_transfer_id() -> String {
     format!("file-proxy:{nonce}:{seq}")
 }
 
+fn resolve_user_home_dir() -> Option<std::path::PathBuf> {
+    #[cfg(windows)]
+    let raw = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"));
+    #[cfg(not(windows))]
+    let raw = std::env::var_os("HOME");
+    raw.map(std::path::PathBuf::from)
+        .filter(|path| path.is_absolute())
+}
+
 fn authorized_local_file_path(
     profile: &PermissionProfile,
     raw_path: &str,
     target_workspace_root: Option<&str>,
 ) -> Result<std::path::PathBuf, SdkError> {
-    let candidate = {
-        let p = Path::new(raw_path);
+    authorized_local_file_path_with_home(
+        profile,
+        raw_path,
+        target_workspace_root,
+        resolve_user_home_dir().as_deref(),
+    )
+}
+
+fn authorized_local_file_path_with_home(
+    profile: &PermissionProfile,
+    raw_path: &str,
+    target_workspace_root: Option<&str>,
+    home_dir: Option<&Path>,
+) -> Result<std::path::PathBuf, SdkError> {
+    let normalized = {
+        let is_windows_root = raw_path.len() == 3
+            && raw_path.as_bytes()[0].is_ascii_alphabetic()
+            && raw_path.as_bytes()[1] == b':'
+            && matches!(raw_path.as_bytes()[2], b'\\' | b'/');
+        if raw_path != "/" && !is_windows_root {
+            raw_path
+                .strip_suffix('/')
+                .or_else(|| raw_path.strip_suffix('\\'))
+                .unwrap_or(raw_path)
+        } else {
+            raw_path
+        }
+    };
+    let candidate = if let Some(rest) = normalized.strip_prefix("~/") {
+        let home = home_dir
+            .filter(|path| path.is_absolute())
+            .ok_or_else(|| SdkError::new(SdkErrorCode::Unavailable, "无法解析当前用户主目录。"))?;
+        home.join(rest)
+    } else {
+        let p = Path::new(normalized);
         if p.is_absolute() {
             p.to_path_buf()
         } else if let Some(root) = target_workspace_root.filter(|s| !s.trim().is_empty()) {
@@ -457,10 +558,11 @@ fn authorized_local_file_path(
 fn local_file_location(
     path: &Path,
     target_id: String,
+    allow_directory: bool,
 ) -> Result<SessionTargetFileLocation, SdkError> {
     // Use the same descriptor-based no-follow checks as the byte proxy. No
     // read, digest, staging, or allocation proportional to the file size.
-    let (_file, meta) = open_regular_file(path)?;
+    let (_file, meta) = open_local_entry(path, allow_directory)?;
     #[cfg(unix)]
     let unix_identity = {
         use std::os::unix::fs::MetadataExt;
@@ -487,12 +589,20 @@ fn local_file_location(
         size_bytes: meta.len().to_string(),
         modified_ns,
         unix_identity,
+        entry_kind: meta.is_dir().then_some(SessionTargetEntryKind::Directory),
     })
 }
 
-#[cfg(unix)]
 pub(crate) fn open_regular_file(
     path: &Path,
+) -> Result<(std::fs::File, std::fs::Metadata), SdkError> {
+    open_local_entry(path, false)
+}
+
+#[cfg(unix)]
+fn open_local_entry(
+    path: &Path,
+    allow_directory: bool,
 ) -> Result<(std::fs::File, std::fs::Metadata), SdkError> {
     use nix::fcntl::{open, openat, OFlag};
     use nix::sys::stat::Mode;
@@ -538,6 +648,9 @@ pub(crate) fn open_regular_file(
     let file = std::fs::File::from(fd);
     let before = file.metadata().map_err(map_io_error)?;
     if before.is_dir() {
+        if allow_directory {
+            return Ok((file, before));
+        }
         return Err(SdkError::new(
             SdkErrorCode::InvalidArgument,
             "暂不支持直接打开目录，请指定具体文件路径。",
@@ -596,7 +709,10 @@ fn read_regular_file_bytes(path: &Path, max_bytes: u64) -> Result<Vec<u8>, SdkEr
 }
 
 #[cfg(windows)]
-pub(crate) fn open_regular_file(path: &Path) -> Result<(std::fs::File, std::fs::Metadata), SdkError> {
+fn open_local_entry(
+    path: &Path,
+    allow_directory: bool,
+) -> Result<(std::fs::File, std::fs::Metadata), SdkError> {
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
@@ -615,6 +731,9 @@ pub(crate) fn open_regular_file(path: &Path) -> Result<(std::fs::File, std::fs::
         ));
     }
     if meta.is_dir() {
+        if allow_directory {
+            return Ok((file, meta));
+        }
         return Err(SdkError::new(
             SdkErrorCode::InvalidArgument,
             "暂不支持直接打开目录，请指定具体文件路径。",
@@ -1201,7 +1320,8 @@ impl MorphzRuntime {
                 .deliver_session_attachment(principal_id, &session, trimmed_path, &request, mode)
                 .await;
         }
-        let clean_path = validate_requested_path(&request.path)?;
+        let clean_path =
+            validate_requested_path_for_delivery(&request.path, local_open_target_id.is_some())?;
         let max_bytes = request
             .max_bytes
             .unwrap_or(MAX_SESSION_TARGET_FILE_BYTES)
@@ -1248,6 +1368,12 @@ impl MorphzRuntime {
                 }
                 let profile = self.inner.permissions.profile_for_session(&session.id);
                 let native = local_open_target_id == Some(target.id.as_str());
+                if !native && (clean_path.ends_with('/') || clean_path.ends_with('\\')) {
+                    return Err(SdkError::new(
+                        SdkErrorCode::InvalidArgument,
+                        "暂不支持直接打开目录，请指定具体文件路径。",
+                    ));
+                }
                 let local = target.clone();
                 let delivery = tokio::task::spawn_blocking(move || {
                     let resolved = authorized_local_file_path(
@@ -1256,7 +1382,7 @@ impl MorphzRuntime {
                         local.workspace_root.as_deref(),
                     )?;
                     if native {
-                        return local_file_location(&resolved, local.id)
+                        return local_file_location(&resolved, local.id, true)
                             .map(SessionTargetFileDelivery::Location);
                     }
                     let name = resolved
@@ -1332,6 +1458,12 @@ impl MorphzRuntime {
 
                 if mode == FileDeliveryMode::LocationOnly {
                     return Err(location_unavailable());
+                }
+                if clean_path.ends_with('/') || clean_path.ends_with('\\') {
+                    return Err(SdkError::new(
+                        SdkErrorCode::InvalidArgument,
+                        "暂不支持直接打开远端目录，请指定具体文件路径。",
+                    ));
                 }
                 let destination_target = self
                     .inner
@@ -1951,6 +2083,158 @@ mod tests {
             validate_requested_path("/tmp/out.pdf").unwrap(),
             "/tmp/out.pdf"
         );
+    }
+
+    #[test]
+    fn path_validation_for_native_delivery_allows_home_and_directories_safely() {
+        assert_eq!(
+            validate_requested_path_for_delivery(
+                "~/Codes/morphz-ai-biz/docs/whitepaper/edition-2026-12/",
+                true
+            )
+            .unwrap(),
+            "~/Codes/morphz-ai-biz/docs/whitepaper/edition-2026-12/"
+        );
+        assert_eq!(
+            validate_requested_path_for_delivery("~/Codes/doc.md", false).unwrap(),
+            "~/Codes/doc.md"
+        );
+        assert!(validate_requested_path_for_delivery("~/Codes/dir/", false).is_err());
+        assert_eq!(
+            validate_requested_path_for_delivery("/tmp/docs/", true).unwrap(),
+            "/tmp/docs/"
+        );
+        for invalid in [
+            "~/",
+            "~//etc",
+            "~/../secret",
+            "~/a/../b/",
+            "~/./file.md",
+            "~/a//",
+            "~/a\\b",
+            "/",
+            "C:\\",
+            "C:/",
+            "//server/share",
+        ] {
+            assert!(
+                validate_requested_path_for_delivery(invalid, true).is_err(),
+                "expected error for {invalid}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn native_local_directory_location_enforces_mode_home_and_protected_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let db = TempSqliteDb::new().unwrap();
+        let folder = dir.path().join("edition-2026-12");
+        let home_folder = home.path().join("Codes/whitepaper/edition-2026-12");
+        let env_file = home.path().join(".env");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::create_dir_all(&home_folder).unwrap();
+        std::fs::write(&env_file, b"SECRET=1").unwrap();
+
+        let runtime = build_test_runtime(dir.path(), db.path(), true).await;
+        let principal = runtime.identity().principal_id.clone();
+        let session = create_test_session(&runtime, "s-dir").await;
+
+        // Native location succeeds for directory with and without trailing slash.
+        for req_path in [
+            format!("{}/", folder.display()),
+            folder.display().to_string(),
+        ] {
+            let loc = runtime
+                .prepare_session_target_file(
+                    &principal,
+                    &session.id,
+                    SessionTargetFileRead {
+                        path: req_path,
+                        target_id: None,
+                        thread_id: None,
+                        root_turn_id: None,
+                        max_bytes: None,
+                    },
+                    Some(DEFAULT_EXECUTION_TARGET_ID),
+                )
+                .await
+                .unwrap();
+            let SessionTargetFileDelivery::Location(SessionTargetFileLocation::LocalPath {
+                resolved_path,
+                entry_kind,
+                ..
+            }) = loc
+            else {
+                panic!("expected local directory location receipt");
+            };
+            assert_eq!(Path::new(&resolved_path), folder.canonicalize().unwrap());
+            assert_eq!(entry_kind, Some(SessionTargetEntryKind::Directory));
+        }
+
+        // Non-native delivery (web preview / download) must reject directories.
+        let err = runtime
+            .prepare_session_target_file(
+                &principal,
+                &session.id,
+                SessionTargetFileRead {
+                    path: format!("{}/", folder.display()),
+                    target_id: None,
+                    thread_id: None,
+                    root_turn_id: None,
+                    max_bytes: None,
+                },
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, SdkErrorCode::InvalidArgument);
+
+        // Home-relative resolution expands against injected home_dir without mutating process env.
+        let profile = runtime.inner.permissions.profile_for_session(&session.id);
+        let resolved_home = authorized_local_file_path_with_home(
+            &profile,
+            "~/Codes/whitepaper/edition-2026-12/",
+            None,
+            Some(home.path()),
+        )
+        .unwrap();
+        assert_eq!(resolved_home, home_folder.canonicalize().unwrap());
+        let protected_home = authorized_local_file_path_with_home(
+            &profile,
+            "~/.env",
+            None,
+            Some(home.path()),
+        )
+        .unwrap_err();
+        assert_eq!(protected_home.code, SdkErrorCode::Forbidden);
+
+        // Remote EdgeNode must reject directories immediately without starting a transfer.
+        let edge_target_id = "edge-remote-dir-test";
+        pair_online_edge_target(
+            &runtime,
+            "node-remote-dir-test",
+            edge_target_id,
+            "Remote Mac",
+            ExecutionNodeStatus::Online,
+        )
+        .await;
+        let edge_err = runtime
+            .prepare_session_target_file(
+                &principal,
+                &session.id,
+                SessionTargetFileRead {
+                    path: "~/Codes/whitepaper/".to_string(),
+                    target_id: Some(edge_target_id.to_string()),
+                    thread_id: None,
+                    root_turn_id: None,
+                    max_bytes: None,
+                },
+                Some(DEFAULT_EXECUTION_TARGET_ID),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(edge_err.code, SdkErrorCode::InvalidArgument);
     }
 
     #[tokio::test]
