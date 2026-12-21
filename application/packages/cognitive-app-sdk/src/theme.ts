@@ -1,6 +1,6 @@
-/** Pure CSS token alignment and live theme mirroring for Morphz sandboxed UIs.
- * Mirrors semantic tokens from `apps/web/src/styles/tokens.css` with zero I/O. */
-export const MORPHZ_THEME_TOKEN_NAMES = Object.freeze([
+/** Pure CSS theme alignment and live theme mirroring for Morphz sandboxed UIs.
+ * Mirrors semantic theme variables from `apps/web/src/styles/tokens.css` with zero I/O. */
+export const MORPHZ_THEME_VARIABLE_NAMES = Object.freeze([
   "--font-ui",
   "--font-editorial",
   "--font-mono",
@@ -306,7 +306,7 @@ export function buildMorphzThemeCssVariables(
   };
 }
 
-export function applyMorphzThemeTokens(
+export function applyMorphzTheme(
   root: {
     setAttribute(name: string, value: string): void;
     style: { setProperty(name: string, value: string): void };

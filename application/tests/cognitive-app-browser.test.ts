@@ -467,7 +467,7 @@ test(
       "tsconfig.build.json",
       "README.md",
       "LICENSE",
-      ...["index", "protocol", "domain-wire", "browser", "browser-wire", "in-process", "server", "tokens"].map(
+      ...["index", "protocol", "domain-wire", "browser", "browser-wire", "in-process", "server", "theme"].map(
         (name) => `src/${name}.ts`,
       ),
     ])

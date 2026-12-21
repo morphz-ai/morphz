@@ -246,7 +246,7 @@ Morphz 的认知应用不是运行在通用桌面里的任意第三方插件，�
 | `@morphz/cognitive-app-sdk/protocol` | 零运行时副作用（仅 Zod） | 不可变定义解析（新增 `trustTier` / `scopes` / `authority` / `sidebar` / `inspector` / `toolbar` / `composer`）、放宽后的 JSON Schema 子集校验、请求身份规范化 |
 | `@morphz/cognitive-app-sdk/browser` | 仅浏览器沙箱（MessagePort） | `connectMorphz()`、强类型 `invoke` 泛型封装、托管 `saveState`（自动跟踪与冲突重协调）、`AppPrivateStore` 客户端、`ConversationStream` 与 `AppInvalidationStream` Hooks、左/右/顶栏扩展注册与 `bindProject` |
 | `@morphz/cognitive-app-sdk/server` | **v1 新增（形态 B/C 后端开发套件）** | `defineCognitiveApp` / `defineOperation`、统一请求预算限制与 `HostDelegation` 验签中间件、内置幂等命令账本与回执状态机助手（将当前 [`examples/cognitive-notes/service.mjs`](../examples/cognitive-notes/service.mjs) ~800 行样板压缩至 ~80 行）、本机 Socket/Stdio 适配 |
-| `@morphz/cognitive-app-sdk/tokens` | **v1 新增（纯 CSS Tokens / 轻量主题适配）** | 对齐 `tokens.css` 的无副作用语义变量表与自动主题切换工具，让第三方 GUI 直接拥有 Morphz 的排版、圆角与明暗对比度质感 |
+| `@morphz/cognitive-app-sdk/theme` | **v1 新增（纯 CSS 变量 / 轻量主题适配）** | 对齐 `tokens.css` 的无副作用语义变量表与自动主题切换工具，让第三方 GUI 直接拥有 Morphz 的排版、圆角与明暗对比度质感 |
 | `morphz app` CLI 工具 | 独立开发调试工具 | `morphz app dev`（本地 Mock Host 热重载面板 + 消息流模拟器）、`morphz app validate`（静态检查有界读取、Schema 预算、幂等回执与权限合规）、`morphz app pack` |
 
 ### 8.2 现网 `0.3.0` 工程缺口与明确待修清单
@@ -278,7 +278,7 @@ Morphz 的认知应用不是运行在通用桌面里的任意第三方插件，�
 - **核心交付**：
   1. 落地 **形态 A（纯离线零后端）** 安装流、Electron 主进程硬断网、`compose()` 控制字符净化、`App-Private Store` 及跨信任档位升级强制隔离；
   2. 落地 **形态 B（本机受管进程 / Unix Socket）** 连接器（同步解决 Windows 可用性并淘汰手配 `0600` JSON）与 **形态 C** 的凭据托管 UX；
-  3. 推出 `@morphz/cognitive-app-sdk/server`、`@morphz/cognitive-app-sdk/tokens` 与 `morphz app dev/validate` CLI，放宽 Schema 子集与多资产包并解耦 UI/Domain 版本；将 [`examples/cognitive-notes`](../examples/cognitive-notes/README.md) 与官方纯离线示例重写为标杆模板。
+  3. 推出 `@morphz/cognitive-app-sdk/server`、`@morphz/cognitive-app-sdk/theme` 与 `morphz app dev/validate` CLI，放宽 Schema 子集与多资产包并解耦 UI/Domain 版本；将 [`examples/cognitive-notes`](../examples/cognitive-notes/README.md) 与官方纯离线示例重写为标杆模板。
 - **验收标准**：对抗安全测试覆盖主进程强断网、间接提示词注入净化、离线升联网不继承旧私有库、以及高历史数据下的有界游标与 SQLite/PostgreSQL 查询计划验证。
 
 #### Phase 3：高阶桌面协同与生态完善

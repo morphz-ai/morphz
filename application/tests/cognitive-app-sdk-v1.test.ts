@@ -25,10 +25,10 @@ import {
   type ConversationProjectionItem,
 } from "../packages/cognitive-app-sdk/src/browser.js";
 import {
-  MORPHZ_THEME_TOKEN_NAMES,
-  applyMorphzThemeTokens,
+  MORPHZ_THEME_VARIABLE_NAMES,
+  applyMorphzTheme,
   buildMorphzThemeCssVariables,
-} from "../packages/cognitive-app-sdk/src/tokens.js";
+} from "../packages/cognitive-app-sdk/src/theme.js";
 import {
   CognitiveOperationRejection,
   createSqliteIdempotentLedger,
@@ -249,7 +249,7 @@ test("SDK v1.1 protocol validates trustTier capability fences, extended JSON Sch
   assert.equal(unsubscribed, 1);
 });
 
-test("@morphz/cognitive-app-sdk/tokens mirrors host semantic variables cleanly", () => {
+test("@morphz/cognitive-app-sdk/theme mirrors host semantic variables cleanly", () => {
   const vars = buildMorphzThemeCssVariables({
     appearance: "dark",
     resolvedScheme: "dark",
@@ -257,8 +257,8 @@ test("@morphz/cognitive-app-sdk/tokens mirrors host semantic variables cleanly",
     motion: "reduced",
     nativeContrast: true,
   });
-  for (const name of MORPHZ_THEME_TOKEN_NAMES) {
-    assert.ok(name in vars, `missing token ${name}`);
+  for (const name of MORPHZ_THEME_VARIABLE_NAMES) {
+    assert.ok(name in vars, `missing theme variable ${name}`);
   }
   assert.equal(vars["--motion-feedback"], "0ms");
   assert.equal(vars["--morphz-accent"], "#a58cff");
@@ -268,7 +268,7 @@ test("@morphz/cognitive-app-sdk/tokens mirrors host semantic variables cleanly",
 
   const attrs = new Map<string, string>();
   const styles = new Map<string, string>();
-  applyMorphzThemeTokens(
+  applyMorphzTheme(
     {
       setAttribute: (k, v) => attrs.set(k, v),
       style: { setProperty: (k, v) => styles.set(k, v) },

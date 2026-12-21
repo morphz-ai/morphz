@@ -24,6 +24,7 @@ Agent 无需 GUI，沿真实输入或后台来源调用同一领域网关；Huma
   不从主入口自动导出或建立连接。
 - `@morphz/cognitive-app-sdk/in-process`：进程内可信认知应用适配器入口。
 - `@morphz/cognitive-app-sdk/server`：Node 侧作者 Service 辅助入口（幂等命令账本与 Host 委托校验，依赖 Node 内置模块如 `node:sqlite`）。
+- `@morphz/cognitive-app-sdk/theme`：零副作用主题适配入口（导出语义 CSS 变量表 `MORPHZ_THEME_VARIABLE_NAMES`、`buildMorphzThemeCssVariables` 与 `applyMorphzTheme`，供沙箱界面自动同步 Morphz 明暗外观、强调色与系统无障碍偏好）。
 
 核心协议子入口的唯一第三方运行依赖为固定版本 `zod@4.6.6`（`./server` 仅在 Node 服务端使用，调用 Node 内置模块）。本包核心子入口不导入 Host、Runtime 或浏览器私有实现，不读取环境、凭据或文件，也不自动发起网络请求。
 
@@ -223,4 +224,4 @@ Service 脚手架，不赋予任意网络或宿主代码执行权限。
 
 ## v1 演进规划
 
-面向后续迭代，SDK 计划新增对**纯离线 Air-Gapped 沙箱（零后端＋全量隐私只读授权＋App-Private Store）**、**本机工具进程**、**UI 扩展槽位（左栏声明式子树／顶栏动作／右栏单槽）**、**受控 `ConversationStream` 与 `AppInvalidationStream`**，以及 `@morphz/cognitive-app-sdk/server` 开发套件的支持。详见仓库架构规范 `application/docs/47-cognitive-app-sdk-architecture.md`。
+面向后续迭代，SDK 计划新增对**纯离线 Air-Gapped 沙箱（零后端＋全量隐私只读授权＋App-Private Store）**、**本机工具进程**、**UI 扩展槽位（左栏声明式子树／顶栏动作／右栏单槽）**、**受控 `ConversationStream` 与 `AppInvalidationStream`**，以及 `@morphz/cognitive-app-sdk/server` 与 `@morphz/cognitive-app-sdk/theme` 开发套件的支持。详见仓库架构规范 `application/docs/47-cognitive-app-sdk-architecture.md`。

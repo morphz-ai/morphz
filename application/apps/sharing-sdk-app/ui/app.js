@@ -28,7 +28,7 @@
       '<rect x="5" y="7" width="14" height="10" rx="2"/><circle cx="9.5" cy="12" r="1"/><circle cx="14.5" cy="12" r="1"/><path d="M12 4v3"/>',
   };
 
-  // Mirrors @morphz/cognitive-app-sdk/tokens 1:1 for air-gapped plain JS execution.
+  // Mirrors @morphz/cognitive-app-sdk/theme 1:1 for air-gapped plain JS execution.
   const ACCENT_PALETTE = {
     cyan: {
       light: {

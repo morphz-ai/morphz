@@ -27,6 +27,6 @@
     "src/browser-wire.ts",
     "src/in-process.ts",
     "src/server.ts",
-    "src/tokens.ts"
+    "src/theme.ts"
   ]
 }

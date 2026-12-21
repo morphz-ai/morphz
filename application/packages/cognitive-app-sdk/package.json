@@ -33,9 +33,9 @@
       "types": "./dist/server.d.ts",
       "import": "./dist/server.js"
     },
-    "./tokens": {
-      "types": "./dist/tokens.d.ts",
-      "import": "./dist/tokens.js"
+    "./theme": {
+      "types": "./dist/theme.d.ts",
+      "import": "./dist/theme.js"
     }
   },
   "files": [

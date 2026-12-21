@@ -19,7 +19,7 @@ import {
 } from "./browser-wire.js";
 import { canonicalJsonBytes } from "./domain-wire.js";
 import { type JsonValue } from "./protocol.js";
-import { applyMorphzThemeTokens } from "./tokens.js";
+import { applyMorphzTheme } from "./theme.js";
 
 export * from "./browser-wire.js";
 export type BrowserErrorCode =
@@ -214,7 +214,7 @@ export function connectMorphz(): Promise<CognitiveBrowserClient> {
   const syncTheme = (next: BrowserContext) => {
     try {
       if (typeof document !== "undefined" && document.documentElement) {
-        applyMorphzThemeTokens(document.documentElement, next.theme);
+        applyMorphzTheme(document.documentElement, next.theme);
       }
     } catch {
       /* Theme mirroring failures never break the channel. */

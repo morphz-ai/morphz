@@ -41,7 +41,7 @@ test("experimental author package declares only pure public ESM and portable typ
     "./in-process",
     "./protocol",
     "./server",
-    "./tokens",
+    "./theme",
   ]);
   assert.deepEqual(pkg.files, [
     "dist/*.js",
@@ -144,7 +144,7 @@ test(
         "src/browser-wire.ts",
         "src/in-process.ts",
         "src/server.ts",
-        "src/tokens.ts",
+        "src/theme.ts",
       ])
         copyFileSync(join(packageRoot, filename), join(author, filename));
       await npm("author dependency installation", installArgs, author);
@@ -175,7 +175,7 @@ test(
           "browser-wire",
           "in-process",
           "server",
-          "tokens",
+          "theme",
         ].flatMap((name) => [`dist/${name}.js`, `dist/${name}.d.ts`]),
       ].sort();
       assert.deepEqual(
@@ -196,7 +196,7 @@ test(
           imports.every(
             (name) =>
               name === "zod" ||
-              /^\.\/(?:protocol|domain-wire|browser-wire|tokens)\.js$/.test(name),
+              /^\.\/(?:protocol|domain-wire|browser-wire|theme)\.js$/.test(name),
           ),
         );
         const isServer = /^dist\/server\./.test(filename);
@@ -292,6 +292,7 @@ import { parseCognitiveAppDefinition, parseInvokeRequest, parseInvokeResponse, p
 import { parseOperationResources } from "@morphz/cognitive-app-sdk/protocol";
 import { canonicalInvokeIdentityBytes, parseDescribeRequest } from "@morphz/cognitive-app-sdk/domain-wire";
 import { connectMorphz, parseBrowserContext, parseBrowserNavigationState, type CognitiveBrowserClient, type BrowserNavigationState } from "@morphz/cognitive-app-sdk/browser";
+import { MORPHZ_THEME_VARIABLE_NAMES, applyMorphzTheme, buildMorphzThemeCssVariables, type MorphzHostThemeSnapshot } from "@morphz/cognitive-app-sdk/theme";
 const browserFactory: () => Promise<CognitiveBrowserClient> = connectMorphz;
 const contextParser: typeof parseBrowserContext = parseBrowserContext;
 if (typeof browserFactory !== "function" || typeof contextParser !== "function") throw new Error("browser subentry unavailable");
@@ -310,7 +311,14 @@ const value: JsonValue = result.result;
 if (value !== "Original" || parsePortableText("中文\\n😀") !== "中文\\n😀") throw new Error("exact consumer data failed");
 if (parseOperationResources(operation.scope, request.delegation.resources)[0]!.objectId !== "original") throw new Error("opaque references failed");
 if (canonicalInvokeIdentityBytes(request, "read", operation.scope).byteLength < 1) throw new Error("identity bytes failed");
-export { definition, describe, request, result, value };
+const themeSnapshot: MorphzHostThemeSnapshot = { appearance: "dark", accent: "cyan" };
+const themeVars = buildMorphzThemeCssVariables(themeSnapshot);
+if (MORPHZ_THEME_VARIABLE_NAMES.length < 1 || !themeVars["--morphz-accent"]) throw new Error("theme variables failed");
+const themeAttrs = new Map<string, string>();
+const themeStyles = new Map<string, string>();
+applyMorphzTheme({ setAttribute: (k, v) => themeAttrs.set(k, v), style: { setProperty: (k, v) => themeStyles.set(k, v) } }, themeSnapshot);
+if (themeAttrs.get("data-accent") !== "cyan" || !themeStyles.get("--morphz-canvas")) throw new Error("applyMorphzTheme failed");
+export { definition, describe, request, result, value, themeVars };
 `;
       writeFileSync(join(consumer, "consumer.ts"), client);
       writeFileSync(
@@ -386,7 +394,7 @@ export { definition, describe, request, result, value };
       const consumerModule = join(consumer, "runtime.mjs");
       writeFileSync(
         consumerModule,
-        `import * as sdk from "@morphz/cognitive-app-sdk"; import * as protocol from "@morphz/cognitive-app-sdk/protocol"; import * as wire from "@morphz/cognitive-app-sdk/domain-wire"; import * as browser from "@morphz/cognitive-app-sdk/browser"; if (sdk.parsePortableText !== protocol.parsePortableText || sdk.parseDomainReceipt !== wire.parseDomainReceipt || typeof browser.connectMorphz !== "function" || "connectMorphz" in sdk) throw new Error("entry mismatch"); await browser.connectMorphz().then(()=>{throw Error("Node acquired a browser channel")},error=>{if(error.code!=="unsupported")throw error;}); for (const name of ["CognitiveAppBindings", "CognitiveAppTransport", "PlatformStore", "createApp", "fetch", "BrowserBridge"]) if (name in sdk || name in browser) throw new Error("private implementation exported"); try { await import("@morphz/cognitive-app-sdk/src/protocol.js"); throw new Error("source subpath exposed"); } catch (error) { if (error.code !== "ERR_PACKAGE_PATH_NOT_EXPORTED") throw error; } console.log(JSON.stringify({ sdk: true, exports: Object.keys(sdk).sort() }));`,
+        `import * as sdk from "@morphz/cognitive-app-sdk"; import * as protocol from "@morphz/cognitive-app-sdk/protocol"; import * as wire from "@morphz/cognitive-app-sdk/domain-wire"; import * as browser from "@morphz/cognitive-app-sdk/browser"; import * as theme from "@morphz/cognitive-app-sdk/theme"; if (sdk.parsePortableText !== protocol.parsePortableText || sdk.parseDomainReceipt !== wire.parseDomainReceipt || typeof browser.connectMorphz !== "function" || "connectMorphz" in sdk) throw new Error("entry mismatch"); if (typeof theme.applyMorphzTheme !== "function" || typeof theme.buildMorphzThemeCssVariables !== "function" || !Array.isArray(theme.MORPHZ_THEME_VARIABLE_NAMES) || "applyMorphzTheme" in sdk) throw new Error("theme entry mismatch"); await browser.connectMorphz().then(()=>{throw Error("Node acquired a browser channel")},error=>{if(error.code!=="unsupported")throw error;}); for (const name of ["CognitiveAppBindings", "CognitiveAppTransport", "PlatformStore", "createApp", "fetch", "BrowserBridge"]) if (name in sdk || name in browser) throw new Error("private implementation exported"); try { await import("@morphz/cognitive-app-sdk/src/protocol.js"); throw new Error("source subpath exposed"); } catch (error) { if (error.code !== "ERR_PACKAGE_PATH_NOT_EXPORTED") throw error; } try { await import("@morphz/cognitive-app-sdk/tokens"); throw new Error("removed tokens subpath still exported"); } catch (error) { if (error.code !== "ERR_PACKAGE_PATH_NOT_EXPORTED") throw error; } console.log(JSON.stringify({ sdk: true, exports: Object.keys(sdk).sort() }));`,
       );
       const runtime = JSON.parse(
         (
@@ -400,7 +408,7 @@ export { definition, describe, request, result, value };
       );
       assert.equal(runtime.sdk, true);
       console.log(
-        `[independent SDK package] ${JSON.stringify({ name: "@morphz/cognitive-app-sdk", version: "0.3.0", runtimeDependency: "zod@4.6.6", packedFiles: expectedFiles, tarballIntegrity: archive.integrity, bytes: archive.size, strictConsumer: true, invalidConsumerRejected: true, realNodeImports: [".", "./protocol", "./domain-wire", "./browser"], offline: true })}`,
+        `[independent SDK package] ${JSON.stringify({ name: "@morphz/cognitive-app-sdk", version: "0.3.0", runtimeDependency: "zod@4.6.6", packedFiles: expectedFiles, tarballIntegrity: archive.integrity, bytes: archive.size, strictConsumer: true, invalidConsumerRejected: true, realNodeImports: [".", "./protocol", "./domain-wire", "./browser", "./theme"], offline: true })}`,
       );
     } finally {
       rmSync(directory, { recursive: true, force: true });
