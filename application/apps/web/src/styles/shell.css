@@ -4597,3 +4597,98 @@
     inset: -6px;
   }
 }
+
+@media (max-width: 560px) {
+  .app .workspace {
+    --inspector-toolbar-height: 48px;
+    --inspector-controls-height: 32px;
+    --inspector-controls-space: 40px;
+  }
+  .app .workspace-canvas > .topbar,
+  .app[data-desktop="mac"].sidebar-hidden .topbar {
+    min-height: calc(48px + env(safe-area-inset-top, 0px));
+    padding-right: calc(var(--inspector-controls-space) + 12px);
+  }
+  .app .workspace:not([data-inspector-mode="docked"]) .workspace-canvas > .topbar,
+  .app .workspace:not([data-inspector-mode="docked"]) .browser-toolbar {
+    padding-right: calc(var(--inspector-controls-space) + 12px);
+  }
+  .app
+    .workspace:not([data-inspector-mode]):has(
+      .topbar
+        :is(
+          .page-toolbar-slot:not([hidden]):not(:empty),
+          .detail-toolbar-slot:not([hidden]):not(:empty)
+        )
+    )
+    .workspace-canvas
+    > .topbar {
+    padding-right: calc(var(--inspector-controls-space) + 14px);
+  }
+  .app .workspace:not([data-inspector-mode]) > .workspace-inspector-controls {
+    top: calc(
+      env(safe-area-inset-top, 0px) +
+        (48px - var(--inspector-controls-height, 32px)) / 2
+    );
+  }
+  .app .workspace > .workspace-inspector-controls > button,
+  .app .mobile-nav-trigger,
+  .app .topbar .navigation-history > button,
+  .app .top-actions .icon-button,
+  .app .detail-toolbar-slot .icon-button,
+  .app .detail-toolbar-slot [data-compact-doc-action],
+  .app .page-toolbar-slot .icon-button,
+  .app .mobile-sidebar-close {
+    position: relative;
+    width: 32px;
+    min-width: 32px;
+    height: 32px;
+    min-height: 32px;
+  }
+  .app .topbar .application-strip {
+    height: 40px;
+  }
+  .app .topbar .toolbar-title,
+  .app .topbar .toolbar-app-back-title {
+    font-size: 14px;
+  }
+  .app .workspace-canvas > .topbar .detail-toolbar-slot {
+    flex-shrink: 1;
+    min-width: 0;
+    max-width: 68%;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .app .workspace-canvas > .topbar .detail-toolbar-slot::-webkit-scrollbar {
+    display: none;
+  }
+  .app .workspace-canvas > .topbar .reader-toolbar .icon-button {
+    width: 30px;
+    min-width: 30px;
+    height: 30px;
+    min-height: 30px;
+  }
+  .app .reading-app .reader-page-turn.icon-button {
+    width: 24px;
+    min-width: 24px;
+    height: 48px;
+    min-height: 48px;
+    padding: 0;
+  }
+}
+
+@media (pointer: coarse) and (max-width: 560px) {
+  .app .workspace > .workspace-inspector-controls > button::after,
+  .app .mobile-nav-trigger::after,
+  .app .topbar .navigation-history > button::after,
+  .app .top-actions .icon-button::after,
+  .app .detail-toolbar-slot .icon-button::after,
+  .app .detail-toolbar-slot [data-compact-doc-action]::after,
+  .app .page-toolbar-slot .icon-button::after,
+  .app .mobile-sidebar-close::after,
+  .app .workspace-canvas > .topbar .reader-toolbar .icon-button::after {
+    content: "";
+    position: absolute;
+    inset: -5px;
+  }
+}

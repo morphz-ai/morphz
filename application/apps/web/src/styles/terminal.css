@@ -296,18 +296,26 @@
     .app .terminal-tabs button,
     .app .terminal-toolbar .icon-button,
     .terminal-access {
-      min-height: 44px;
+      min-height: 36px;
     }
     .app .terminal-toolbar .icon-button,
     .terminal-access {
-      width: 44px;
-      min-width: 44px;
+      width: 36px;
+      min-width: 36px;
+      height: 36px;
     }
   }
 
   @media (max-width: 560px) {
     .terminal-empty {
       padding: 20px;
+    }
+    .terminal-screen {
+      font-size: 12px;
+      padding-bottom: max(
+        64px,
+        calc(var(--exchange-overlay-height, 56px) + env(safe-area-inset-bottom, 0px) + 12px)
+      );
     }
   }
 }

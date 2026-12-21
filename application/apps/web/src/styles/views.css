@@ -23,12 +23,14 @@ button:disabled {
   line-height: 1.4;
   font-size: 12px;
 }
-:where(
-  .app button:hover:not(:disabled),
-  .startup button:hover,
-  .connection-screen button:hover:not(:disabled)
-) {
-  background: var(--soft);
+@media (hover: hover) {
+  :where(
+    .app button:hover:not(:disabled),
+    .startup button:hover,
+    .connection-screen button:hover:not(:disabled)
+  ) {
+    background: var(--soft);
+  }
 }
 .app input:not(
   [type="checkbox"],
@@ -109,21 +111,23 @@ button:disabled {
   width: 100%;
 }
 @media (pointer: coarse) {
-  .app button {
+  .app button:not([data-size="xs"], [data-size="icon-xs"], [data-variant="link"]) {
     min-height: 44px;
   }
   .app textarea,
   .app input,
-  .app select,
   .connection-screen textarea,
-  .connection-screen input,
-  .connection-screen select {
+  .connection-screen input {
     font-size: 16px;
+  }
+  .app select,
+  .connection-screen select {
+    font-size: 13px;
   }
   .connection-screen input {
     min-height: 44px;
   }
-  .app .icon-button,
+  .app .icon-button:not([data-size="icon-xs"]),
   .app .send {
     width: 44px;
     height: 44px;
@@ -132,8 +136,25 @@ button:disabled {
     min-height: 44px;
     min-width: 44px;
   }
-  .app .icon-button[data-size="icon-xs"] {
-    --ui-control-size: 44px;
+  .app button[data-size="icon-sm"]:not(.icon-button) {
+    width: 34px;
+    height: 34px;
+    min-width: 34px;
+    min-height: 34px;
+  }
+  .app button[data-size="icon-xs"] {
+    width: 28px;
+    height: 28px;
+    min-width: 28px;
+    min-height: 28px;
+  }
+  :where(.app button[data-size="icon-xs"]) {
+    position: relative;
+  }
+  .app button[data-size="icon-xs"]::after {
+    content: "";
+    position: absolute;
+    inset: -6px;
   }
 }
 @media (prefers-reduced-motion: no-preference) {
@@ -10674,17 +10695,27 @@ summary:focus-visible {
 }
 @media (pointer: coarse) {
   .app .task-toggle {
-    flex-basis: 40px;
-    width: 40px;
-    height: 40px;
+    flex-basis: 36px;
+    width: 36px;
+    height: 36px;
   }
   .app .task-property select,
+  .app .task-prop-select {
+    min-height: 32px;
+    height: 32px;
+    line-height: 30px;
+    font-size: 13px;
+  }
+  .app .task-property select {
+    max-width: 140px;
+  }
   .app .task-property input,
-  .app .task-prop-select,
   .app .task-prop-date,
   .app .task-prop-time {
-    min-height: 40px;
-    font-size: 16px;
+    min-height: 34px;
+    height: 34px;
+    line-height: 32px;
+    font-size: 13px;
   }
 }
 
@@ -18595,12 +18626,14 @@ button.needs-input::before,
 }
 .composer-entry-copy {
   display: flex;
+  flex: 0 1 auto;
   flex-direction: column;
   min-width: 0;
   gap: 2px;
 }
 .composer-entry-heading,
-.composer-entry-detail {
+.composer-entry-detail,
+.composer-entry-idle {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -19495,13 +19528,16 @@ button.needs-input::before,
   .app .composer-capacity-menu input,
   .app .personality-name .personality-inline-editor > input,
   .app .personality-custom textarea,
-  .app .task-detail :is(input, textarea, select),
+  .app .task-detail :is(input:not([type="date"], [type="time"]), textarea),
   .app .task-date-panel input,
-  .app .task-list select,
-  .app .read-aloud-player select,
-  .app .model-picker select,
   .app .interactive-field input {
     font-size: 16px;
+  }
+  .app .task-list select,
+  .app .task-detail select,
+  .app .read-aloud-player select,
+  .app .model-picker select {
+    font-size: 13px;
   }
 }
 
@@ -27525,9 +27561,232 @@ button.needs-input::before,
     left: 12px;
     right: 12px;
     top: auto;
-    bottom: 12px;
+    bottom: max(
+      12px,
+      calc(var(--exchange-overlay-height, 0px) + env(safe-area-inset-bottom, 0px) + 8px)
+    );
     width: auto;
     max-height: 60vh;
+  }
+}
+
+/* Comprehensive mobile typography, compact control & safe-area polish */
+@media (pointer: coarse) {
+  .app .task-compose-role-group button,
+  .app .task-compose-schedule-group button {
+    height: 28px;
+    min-height: 28px;
+    padding: 0 8px;
+    font-size: 12px;
+  }
+  .app .task-compose-submit {
+    height: 28px;
+    min-height: 28px;
+    padding-inline: 10px;
+    font-size: 12px;
+  }
+  .app .task-compose-project {
+    height: 28px;
+    min-height: 28px;
+    line-height: 28px;
+    font-size: 12px;
+  }
+  .app .task-filter-panel select {
+    height: 32px;
+    min-height: 32px;
+    font-size: 13px;
+  }
+  .app .task-drawer-toggle,
+  .app .relation-chip-remove,
+  .app .task-date-property .composer-more {
+    height: 28px;
+    min-height: 28px;
+  }
+  .app .content-tag-chip {
+    height: 24px;
+    min-height: 24px;
+    font-size: 11px;
+  }
+  .app .library-active-tag-chip,
+  .app .library-active-tag-chip button,
+  .app .artifact-tag-add-btn {
+    height: 26px;
+    min-height: 26px;
+    font-size: 12px;
+  }
+  .app .cognitive-toolbar-segment-item {
+    height: 28px;
+    min-height: 28px;
+    font-size: 12px;
+  }
+  .app .library-graph-toggle-btn,
+  .app .library-graph-add-btn,
+  .app .library-graph-focus-chip,
+  .app .cognition-raw-toggle {
+    height: 28px;
+    min-height: 28px;
+    font-size: 12px;
+  }
+  .app .cognition-close-icon {
+    width: 28px;
+    height: 28px;
+    min-width: 28px;
+    min-height: 28px;
+  }
+  .app .doc-mark-color-dot-btn {
+    width: 32px;
+    height: 32px;
+    min-width: 32px;
+    min-height: 32px;
+  }
+  .app .message-save-doc,
+  .app .message-forward {
+    height: 26px;
+    min-height: 26px;
+  }
+  .app .message-submission {
+    width: 28px;
+    height: 28px;
+    min-width: 28px;
+    min-height: 28px;
+  }
+  .app .conversation-starter-chip {
+    min-height: 32px;
+    font-size: 12px;
+  }
+  .app .execution-activity-density-toggle,
+  .app .monitor-filter-btn {
+    height: 28px;
+    min-height: 28px;
+    font-size: 12px;
+  }
+  .app .monitor-link-toggle,
+  .app .routine-text-link {
+    min-height: 24px;
+    height: auto;
+  }
+  .app .routine-rhythm-option,
+  .app .routine-preset-chip {
+    min-height: 34px;
+    height: 34px;
+    font-size: 12px;
+  }
+  .app .appearance-settings .appearance-butterfly-reset {
+    width: 24px;
+    height: 24px;
+    min-width: 24px;
+    min-height: 24px;
+  }
+  .app .search-field[data-size="compact"] {
+    height: 34px;
+    min-height: 34px;
+  }
+  .app .search-field[data-size="compact"] input {
+    font-size: 14px;
+  }
+  .app .search-field[data-size="compact"] button {
+    width: 28px;
+    height: 28px;
+    min-width: 28px;
+    min-height: 28px;
+  }
+  .app .library-select-pill {
+    height: 32px;
+    min-height: 32px;
+    font-size: 12px;
+  }
+  .app .cognition-search-wrap input.cognition-search-input,
+  .app .cognition-select-wrap select.cognition-session-select {
+    font-size: 13px;
+  }
+  .app .human-message:has(.message-meta[data-work-actions]) {
+    margin-bottom: 52px;
+  }
+  .app .browser-toolbar button {
+    height: 32px;
+    min-height: 32px;
+    min-width: 32px;
+  }
+}
+
+@media (max-width: 640px) {
+  .app .object-toolbar .editor-actions > button {
+    width: 30px;
+    min-width: 30px;
+    height: 30px;
+    min-height: 30px;
+  }
+}
+
+@media (max-width: 560px) {
+  .app .collection h1 {
+    font-size: 18px;
+  }
+  .app .object-paper h1 {
+    font-size: 20px;
+  }
+  .app .task-stream-inner {
+    padding-bottom: max(
+      88px,
+      calc(var(--exchange-overlay-height, 56px) + env(safe-area-inset-bottom, 0px) + 28px)
+    );
+  }
+  .app .cognition-inspector,
+  .app .library-graph-inspector {
+    bottom: max(
+      62px,
+      calc(var(--exchange-overlay-height, 56px) + env(safe-area-inset-bottom, 0px) + 8px)
+    );
+  }
+  .app .cognition-field-row,
+  .app .cognitive-app-manager-connection dl > div,
+  .app .cognitive-app-manager-uncertain dl > div {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .app .personality-speaking > div {
+    grid-template-columns: repeat(auto-fit, minmax(84px, 1fr));
+  }
+  .app .personality-speaking > div button {
+    min-height: 34px;
+    font-size: 12px;
+  }
+  .app .project-hub-nav,
+  .app .collab-toolbar,
+  .app .collab-discovery-row {
+    flex-wrap: wrap;
+  }
+  .app .project-hub-tablist {
+    gap: 12px;
+  }
+  .app .collab-direct-composer-dock {
+    width: 100%;
+    padding: 6px 12px max(10px, env(safe-area-inset-bottom, 0px));
+  }
+  .app .collab-partner-grid,
+  .app .collab-check-grid {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  }
+  .app .monitor-app {
+    padding-bottom: max(
+      76px,
+      calc(var(--exchange-overlay-height, 56px) + env(safe-area-inset-bottom, 0px) + 20px)
+    );
+  }
+  .app .monitor-slot-footer {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    row-gap: 8px;
+  }
+  .app .subject-objective-preview,
+  .app .sent-text-quote-preview,
+  .app .composer-error-details,
+  .app .composer-settings-menu {
+    max-width: calc(100vw - 16px);
+  }
+}
+@container monitor (max-width: 500px) {
+  .app .monitor-slot-footer {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    row-gap: 8px;
   }
 }
 }

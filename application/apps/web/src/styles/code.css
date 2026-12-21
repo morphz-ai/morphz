@@ -205,4 +205,42 @@
 .code-dir-picker-empty p{margin:0}
 
 @container (max-width:510px){.code-list{padding-inline:10px}.code-payload{margin-left:4px;padding-left:8px}.code-status{max-width:72px}.code-step>summary{gap:5px;padding-inline:3px}.code-prompt{max-width:100%}}
+@media (pointer: coarse) {
+  .app .code-diff-line,
+  .app .code-file-line {
+    min-height: 24px;
+  }
+  .app .code-thread-pill,
+  .app .code-filter-btn,
+  .app .code-segmented-pair button,
+  .app .code-diff-hunk-actions button {
+    min-height: 28px;
+    height: 28px;
+    font-size: 12px;
+  }
+}
+@media (max-width: 640px) {
+  .code-main-body.has-split {
+    flex-direction: column;
+  }
+  .code-main-body.has-split > .code-workspace-pane {
+    min-width: 0;
+    width: 100%;
+    border-left: 0;
+    border-top: 1px solid var(--studio-hairline);
+  }
+  .code-diff-split-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .code-diff-split-cell + .code-diff-split-cell {
+    border-left: 0;
+    border-top: 1px dashed var(--studio-hairline);
+  }
+  .code-workspace-pane-body {
+    padding-bottom: max(
+      80px,
+      calc(var(--exchange-overlay-height, 56px) + env(safe-area-inset-bottom, 0px) + 24px)
+    );
+  }
+}
 }

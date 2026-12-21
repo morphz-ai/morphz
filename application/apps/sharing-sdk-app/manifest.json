@@ -2,7 +2,7 @@
   "format": "morphz-cognitive-app/v1.1",
   "protocol": "morphz-domain/v1",
   "id": "io.morphz.sharing",
-  "version": "1.0.5",
+  "version": "1.0.6",
   "title": "共享智能体",
   "description": "邀请亲友共用同一个智能体，按成员管理通道与使用边界。",
   "icon": "globe",
@@ -24,7 +24,7 @@
   },
   "harness": null,
   "ui": {
-    "packageVersion": "1.0.5",
+    "packageVersion": "1.0.6",
     "sha256": "6b3ec834a7fcf2c1bb12675f6262c7ebed1996d208cd33dcd004d36a4625fcaa",
     "entry": "ui/index.html",
     "assets": [
@@ -37,8 +37,8 @@
       {
         "path": "ui/app.css",
         "mediaType": "text/css;charset=utf-8",
-        "sha256": "b488a6d6f88fdf274d0b82ff9defec85bc2dd16f1012c74cfd3bde7ccf573c6e",
-        "byteLength": 27609
+        "sha256": "bbf1788d90ccacc8db6f9ee63194f2eea578d08095a9a3ab0cb7d65c8070ebb4",
+        "byteLength": 28024
       },
       {
         "path": "ui/app.js",

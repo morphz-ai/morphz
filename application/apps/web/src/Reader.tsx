@@ -2939,7 +2939,9 @@ function ReadingBook({
                     className={`reader-text ${isPdf ? "reader-pdf" : ""}`}
                     style={
                       {
-                        fontSize: preferences.fontSize,
+                        "--reader-font-size": `${preferences.fontSize}px`,
+                        fontSize:
+                          "var(--reader-effective-font-size, var(--reader-font-size, 20px))",
                         fontFamily:
                           preferences.font === "serif"
                             ? '"Noto Serif CJK SC", "Songti SC", "STSong", serif'

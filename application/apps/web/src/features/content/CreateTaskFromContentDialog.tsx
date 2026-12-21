@@ -203,7 +203,7 @@ export function CreateTaskFromContentDialog({
             onChange={(e) => setDescription(e.target.value)}
           />
         </label>
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <label className="field">
             <span>{t("library.taskDialog.fieldAssignee")}</span>
             <Select

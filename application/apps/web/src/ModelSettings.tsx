@@ -1520,7 +1520,7 @@ export function ModelSettings({
                   : t("settings.model.login.hintDefault")}
             </p>
             {login.userCode && (
-              <p className="flex items-center gap-2">
+              <p className="flex flex-wrap items-center gap-2">
                 <span>
                   {t("settings.model.login.codeLabel")}
                   <strong className="model-user-code">{login.userCode}</strong>

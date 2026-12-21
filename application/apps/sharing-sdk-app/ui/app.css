@@ -1322,19 +1322,45 @@ dialog.studio-dialog::backdrop {
   .quota-inputs {
     grid-template-columns: minmax(0, 1fr);
   }
+
+  .detail-hero,
+  .item-row {
+    flex-wrap: wrap;
+  }
 }
 
 /* Touch targets */
 @media (pointer: coarse) {
   .btn,
   .btn-sm,
-  .btn-icon,
-  .btn-icon-sm,
   .member-row,
-  .filter-tab,
-  .preset-chip,
   .popover-menu-item {
-    min-height: 44px;
+    min-height: 40px;
+  }
+  .btn-icon,
+  .btn-icon-sm {
+    width: 34px;
+    height: 34px;
+    min-width: 34px;
+    min-height: 34px;
+  }
+  .filter-tab,
+  .segment-option {
+    min-height: 32px;
+    height: 32px;
+    font-size: 12px;
+  }
+  .preset-chip {
+    min-height: 28px;
+    height: 28px;
+    font-size: 12px;
+  }
+  input.field-control,
+  textarea.field-control {
+    font-size: 16px;
+  }
+  select.field-control {
+    font-size: 14px;
   }
 }
 

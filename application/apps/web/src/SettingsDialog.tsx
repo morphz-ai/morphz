@@ -343,7 +343,7 @@ export function SettingsDialog({
             <Search size={14} className="settings-search-icon" aria-hidden="true" />
             <Input
               type="search"
-              className="settings-search-input pl-8 pr-7"
+              className="settings-search-input pl-8 pr-9 [@media(pointer:coarse)]:h-9 [@media(pointer:coarse)]:text-[14px]"
               aria-label={t("settings.search.aria")}
               placeholder={t("settings.search.placeholder")}
               value={searchQuery}

@@ -232,6 +232,10 @@
     line-height: 20px;
   }
 
+  .app .create-dialog :where(select:not([multiple], [size])) {
+    font-size: var(--ui-dialog-select-font-size, var(--ui-dialog-control-font-size));
+  }
+
   .app
     .create-dialog
     :where(
@@ -300,7 +304,7 @@
     min-height: var(--ui-dialog-control-height);
     padding: 5px 12px;
     border-radius: var(--ui-radius-control);
-    font-size: var(--ui-dialog-control-font-size);
+    font-size: var(--ui-dialog-button-font-size, var(--ui-dialog-control-font-size));
     line-height: 20px;
   }
 
@@ -308,6 +312,8 @@
     .create-dialog {
       --ui-dialog-control-height: 44px;
       --ui-dialog-control-font-size: 16px;
+      --ui-dialog-select-font-size: 14px;
+      --ui-dialog-button-font-size: 13px;
     }
   }
 
@@ -603,7 +609,7 @@
     appearance: none;
   }
 
-  .settings-search-clear {
+  .app .settings-dialog .settings-search-clear {
     position: absolute;
     right: 4px;
     width: 22px;
@@ -1556,6 +1562,12 @@
       flex: 0 0 auto;
       padding: 5px 10px;
     }
+    .app .settings-dialog .settings-navigation > button,
+    .app .settings-dialog .settings-nav-group > button {
+      min-height: 34px;
+      height: 34px;
+      font-size: 13px;
+    }
     .settings-content {
       padding: 4px 2px 14px;
     }
@@ -1567,9 +1579,49 @@
     .settings-shortcuts {
       grid-template-columns: minmax(0, 1fr);
     }
+    .model-account-list.is-embedded > li {
+      flex-wrap: wrap;
+    }
+  }
+
+  @media (pointer: coarse) {
+    .app .settings-dialog .settings-search-input {
+      height: 36px;
+      min-height: 36px;
+      font-size: 14px;
+      padding-right: 36px;
+    }
+    .app .settings-dialog .settings-search-clear {
+      width: 28px;
+      height: 28px;
+      min-width: 28px;
+      min-height: 28px;
+    }
+    .app .settings-dialog .settings-segmented-btn {
+      height: 30px;
+      min-height: 30px;
+      padding: 0 10px;
+      font-size: 12px;
+    }
+    .app .settings-dialog .settings-accent-chip {
+      height: 36px;
+      min-height: 36px;
+    }
+    .app .settings-dialog .settings-search-result {
+      min-height: 36px;
+    }
+    .app .create-dialog .model-settings-heading > button {
+      width: 34px;
+      height: 34px;
+      min-width: 34px;
+      min-height: 34px;
+    }
   }
 
   @media (max-width: 560px) {
+    .app .create-dialog:not(.search-dialog, .html-preview-dialog) {
+      width: min(var(--ui-dialog-width, 460px), calc(100vw - 24px));
+    }
     .app .settings-dialog[open] {
       height: min(
         680px,
@@ -1614,6 +1666,12 @@
       flex: 0 0 auto;
       padding: 5px 10px;
     }
+    .app .settings-dialog .settings-navigation > button,
+    .app .settings-dialog .settings-nav-group > button {
+      min-height: 34px;
+      height: 34px;
+      font-size: 13px;
+    }
     .settings-content {
       padding: 4px 2px 14px;
     }
@@ -1624,6 +1682,43 @@
     .settings-connection-facts,
     .settings-shortcuts {
       grid-template-columns: minmax(0, 1fr);
+    }
+    .model-account-list.is-embedded > li {
+      flex-wrap: wrap;
+    }
+  }
+
+  @media (pointer: coarse) {
+    .app .settings-dialog .settings-search-input {
+      height: 36px;
+      min-height: 36px;
+      font-size: 14px;
+      padding-right: 36px;
+    }
+    .app .settings-dialog .settings-search-clear {
+      width: 28px;
+      height: 28px;
+      min-width: 28px;
+      min-height: 28px;
+    }
+    .app .settings-dialog .settings-segmented-btn {
+      height: 30px;
+      min-height: 30px;
+      padding: 0 10px;
+      font-size: 12px;
+    }
+    .app .settings-dialog .settings-accent-chip {
+      height: 36px;
+      min-height: 36px;
+    }
+    .app .settings-dialog .settings-search-result {
+      min-height: 36px;
+    }
+    .app .create-dialog .model-settings-heading > button {
+      width: 34px;
+      height: 34px;
+      min-width: 34px;
+      min-height: 34px;
     }
   }
 

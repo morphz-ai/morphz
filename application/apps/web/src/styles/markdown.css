@@ -582,21 +582,29 @@
       font-size: 13px;
       line-height: 1.55;
     }
+    .app .markdown-code-header {
+      flex-wrap: wrap;
+      row-gap: 4px;
+    }
   }
 
   @media (pointer: coarse) {
     .app .markdown-code-copy,
     .app .markdown-code-toggle {
-      min-height: 36px;
-      padding: 4px 10px;
+      min-height: 30px;
+      height: 30px;
+      padding: 0 9px;
+      font-size: 12px;
     }
     .app .markdown-code-copy {
-      min-width: 72px;
+      min-width: 56px;
     }
     .app .markdown-code-actions :is(.markdown-code-preview, .markdown-code-download),
     .app .markdown-code-footer :is(.markdown-code-footer-preview, .markdown-code-footer-copy) {
-      min-height: 36px;
-      padding-inline: 10px;
+      min-height: 30px;
+      height: 30px;
+      padding-inline: 9px;
+      font-size: 12px;
     }
   }
 }

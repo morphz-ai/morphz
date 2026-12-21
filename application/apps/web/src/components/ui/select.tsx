@@ -21,8 +21,6 @@ export function Select({
               !isListbox && "h-8 appearance-none pr-7 cursor-pointer",
               "focus-visible:outline-2 focus-visible:outline-ring focus-visible:-outline-offset-2 focus:shadow-none",
               "disabled:cursor-not-allowed disabled:opacity-50",
-              !isListbox && "[@media(pointer:coarse)]:h-[44px]",
-              "[@media(pointer:coarse)]:text-[16px]",
               className,
             )
       }

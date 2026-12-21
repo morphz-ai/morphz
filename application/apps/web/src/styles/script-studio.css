@@ -1186,14 +1186,30 @@
     min-width: 36px;
     min-height: 36px;
   }
-  .script-studio :is(input:not([type="checkbox"]), textarea, select) {
+  .script-studio :is(input:not([type="checkbox"]), textarea) {
     font-size: 16px;
+  }
+  .script-studio select {
+    font-size: 13px;
+    min-height: 34px;
+  }
+  .app .script-studio .script-tabs button,
+  .app .script-studio .script-guide,
+  .app .script-studio .script-candidate-list button {
+    min-height: 32px;
+    font-size: 12px;
   }
 }
 @media (max-width: 560px) {
   .script-toolbar {
     flex-wrap: wrap;
     row-gap: 6px;
+  }
+  .script-main {
+    padding-bottom: max(
+      68px,
+      calc(var(--exchange-overlay-height, 56px) + env(safe-area-inset-bottom, 0px) + 16px)
+    );
   }
   .script-dependency,
   .script-export-toolbar {

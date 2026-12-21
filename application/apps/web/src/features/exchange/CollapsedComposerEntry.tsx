@@ -161,7 +161,9 @@ export function CollapsedComposerEntry({
             )}
           </>
         ) : (
-          <span>{t("conversation.collapsed.inputTo", { agent: agentName })}</span>
+          <span className="composer-entry-idle">
+            {t("conversation.collapsed.inputTo", { agent: agentName })}
+          </span>
         )}
       </span>
     </Button>

@@ -415,12 +415,13 @@
   }
   @media (pointer: coarse) {
     .computer-tile button {
-      min-width: 44px;
-      min-height: 44px;
+      min-width: 34px;
+      min-height: 34px;
+      height: 34px;
     }
     .computer-tile input {
       font-size: 16px;
-      min-height: 44px;
+      min-height: 38px;
     }
     .computer-stage[data-external="false"][data-count="1"]:not(
         [data-immersive="true"]
@@ -432,7 +433,10 @@
       );
     }
     .computer-stage[data-external="false"] {
-      inset: auto 8px max(8px, env(safe-area-inset-bottom));
+      inset: auto 8px max(
+        8px,
+        calc(var(--exchange-overlay-height, 0px) + env(safe-area-inset-bottom, 0px) + 8px)
+      );
       inline-size: auto;
     }
   }

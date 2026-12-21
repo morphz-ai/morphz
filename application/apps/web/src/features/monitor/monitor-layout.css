@@ -15,11 +15,11 @@
 }
 .app .monitor-mini [data-metric="cache"] .monitor-mini-section h3 { display: flex; align-items: center; }
 .app .monitor-mini-section h3 > .monitor-cache-hint {
-  width: 22px; height: 22px; min-width: 22px; margin: 0; padding: 0; color: var(--studio-muted); cursor: help;
+  width: 22px; height: 22px; min-width: 22px; min-height: 22px; margin: 0; padding: 0; color: var(--studio-muted); cursor: help;
 }
 .app .monitor-mini-section h3 > .monitor-cache-hint:is(:hover, :focus-visible) { color: var(--studio-ink); }
 .app .ui-tooltip.monitor-cache-tooltip {
-  width: 312px; text-align: left; color: var(--studio-ink); font-weight: 400; line-height: 1.55;
+  width: 312px; max-width: calc(100vw - 16px); text-align: left; color: var(--studio-ink); font-weight: 400; line-height: 1.55;
 }
 .app .monitor-cache-tooltip .monitor-cache-explanation {
   display: grid; gap: 6px; color: var(--studio-ink); text-wrap: pretty; cursor: auto;
@@ -85,7 +85,7 @@
 }
 .app .monitor-layout-popup .monitor-layout-title { justify-content: space-between; font-weight: 600; padding: 0 0 6px 4px; border-bottom: 1px solid var(--studio-hairline); margin-bottom: 5px; }
 .app .monitor-layout-popup .monitor-layout-row > span:first-child { padding-left: 4px; flex: 1; font-size: 13px; color: var(--studio-ink); }
-.app .monitor-layout-row > button { color: var(--studio-muted); width: 26px; padding: 0; }
+.app .monitor-layout-row > button { color: var(--studio-muted); width: 26px; min-width: 26px; height: 26px; min-height: 26px; padding: 0; }
 .app .monitor-layout-row > [data-slot=switch] { margin-inline: 5px; }
 .app .monitor-layout-popup > button { margin-top: 8px; color: var(--studio-muted); }
 .app .monitor-memory-line, .app .monitor-rate-line { display: flex; align-items: center; gap: 10px; color: var(--studio-muted); font-size: 12px; line-height: 1.65; }

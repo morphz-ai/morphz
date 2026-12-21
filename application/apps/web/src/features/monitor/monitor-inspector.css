@@ -74,7 +74,7 @@
 .app .monitor-mini-grid button[aria-pressed="true"]::after { width: 2px; }
 .app .monitor-mini-point { margin-top: 6px; }
 .app .monitor-mini-note:popover-open {
-  position: fixed; inset: auto; margin: 0; width: 316px; box-sizing: border-box;
+  position: fixed; inset: auto; margin: 0; width: 316px; max-width: calc(100vw - 16px); box-sizing: border-box;
   padding: 12px 14px; overflow: auto; overscroll-behavior: contain;
   -webkit-app-region: no-drag; text-align: left; color: var(--studio-ink);
   display: grid; grid-template-columns: minmax(0, 1fr);
@@ -123,7 +123,7 @@
   align-items: center; min-width: 0; text-align: right; line-height: 26px;
   white-space: nowrap;
 }
-.app .monitor-mini-list button { padding: 0; border: none; background: transparent; font: inherit; font-size: 12px; line-height: 26px; color: inherit; cursor: pointer; }
+.app .monitor-mini-list button { padding: 0; border: none; background: transparent; font: inherit; font-size: 12px; line-height: 26px; min-height: 26px; color: inherit; cursor: pointer; }
 .app .monitor-mini-list :is(h3,time) { text-align: left; }
 .app .monitor-mini-list h3 { grid-column: span 2; }
 .app .monitor-mini-list b { font-weight: 550; }
