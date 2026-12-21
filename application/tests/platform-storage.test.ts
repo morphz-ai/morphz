@@ -5465,11 +5465,31 @@ async function exercise(store: PlatformStore) {
     (error: unknown) =>
       error instanceof PlatformStorageError && error.code === "conflict",
   );
+  // 人类本人可直接标记完成并重新打开智能体负责的事项，但不能操作其他人类成员负责的事项
+  await store.setTaskCompleted(alice, {
+    commandId: "alice-complete-agent-task",
+    taskId: "agent-work-task",
+    expectedRevision: 1,
+    completed: true,
+  });
+  const aliceCompletedAgent = await store.taskVersion(alice, "agent-work-task");
+  assert.equal(aliceCompletedAgent.execution, "completed");
+  assert.equal(aliceCompletedAgent.delivery, "accepted");
+  await store.setTaskCompleted(alice, {
+    commandId: "alice-reopen-agent-task",
+    taskId: "agent-work-task",
+    expectedRevision: 2,
+    completed: false,
+  });
+  const aliceReopenedAgent = await store.taskVersion(alice, "agent-work-task");
+  assert.equal(aliceReopenedAgent.execution, "planned");
+  assert.equal(aliceReopenedAgent.delivery, "none");
+  // 跨人类成员隔离保持不变：alice 不能直接完成 bob 负责的事项
   await assert.rejects(
     store.setTaskCompleted(alice, {
       ...reopen,
-      commandId: "reopen-agent-task",
-      taskId: "agent-work-task",
+      commandId: "alice-reject-bob-task",
+      taskId: "bob-private-task",
       expectedRevision: 1,
     }),
     (error: unknown) =>

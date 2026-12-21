@@ -771,20 +771,32 @@ test("事项支持静默无抓手拖拽排序、Esc 取消、键盘 Alt+方向�
     const startX = fromBox.x + fromBox.width * 0.45;
     const startY = fromBox.y + fromBox.height * 0.5;
     const targetX = toBox.x + toBox.width * 0.45 + 18;
-    const targetY = options?.saveShot ? toBox.y - 24 : toBox.y + 4;
+    const targetY = toBox.y + 4;
 
     await page.mouse.move(startX, startY);
     await page.mouse.down();
     await page.mouse.move(startX + 2, startY - 14, { steps: 4 });
     await page.mouse.move(targetX, targetY, { steps: 12 });
 
-    await expect(fromRow).toHaveAttribute("data-dragging", "true");
-    await expect(list).toHaveAttribute("data-task-dragging", "true");
-    await expect(mineList).toHaveAttribute("data-drop", "true");
-    const dropY = await mineList.evaluate((el) =>
-      getComputedStyle(el).getPropertyValue("--drop-y").trim(),
+    const ghost = page.locator(
+      '.app-drag-ghost[data-variant="list-row"][data-intent="reorder-list"]',
     );
-    expect(dropY.length).toBeGreaterThan(0);
+    await expect(ghost).toBeVisible();
+    await expect(page.locator(":root")).toHaveAttribute(
+      "data-app-dragging",
+      "true",
+    );
+    await expect(mineList).toHaveAttribute("data-drag-over", "true");
+    await expect(mineList).toHaveAttribute("data-drag-reordering", "true");
+    await expect(fromRow).toHaveAttribute("data-drag-source", "true");
+    await expect
+      .poll(async () =>
+        toRow.evaluate((el) => {
+          const shift = getComputedStyle(el).getPropertyValue("--task-drag-shift").trim();
+          return Number.parseFloat(shift) || 0;
+        }),
+      )
+      .toBeGreaterThan(0);
 
     if (options?.saveShot && process.env.MORPHZ_SAVE_REVIEW_SHOTS === "1") {
       const shotDir =
@@ -795,17 +807,17 @@ test("事项支持静默无抓手拖拽排序、Esc 取消、键盘 Alt+方向�
 
     if (options?.cancelWithEscape) {
       await page.keyboard.press("Escape");
-      await expect(fromRow).not.toHaveAttribute("data-dragging", "true");
-      await expect(list).not.toHaveAttribute("data-task-dragging", "true");
+      await expect(ghost).toHaveCount(0);
+      await expect(mineList).not.toHaveAttribute("data-drag-reordering", "true");
+      await expect(fromRow).not.toHaveAttribute("data-drag-source", "true");
       await page.mouse.up();
-      await expect(fromRow).not.toHaveAttribute("data-settling", "true");
       return;
     }
 
     await page.mouse.up();
-    await expect(fromRow).not.toHaveAttribute("data-dragging", "true");
-    await expect(list).not.toHaveAttribute("data-task-dragging", "true");
-    await expect(fromRow).not.toHaveAttribute("data-settling", "true");
+    await expect(ghost).toHaveCount(0);
+    await expect(mineList).not.toHaveAttribute("data-drag-reordering", "true");
+    await expect(fromRow).not.toHaveAttribute("data-drag-source", "true");
   };
 
   // 1) 拖拽途中按 Escape：取消且零网络请求，顺序不变
@@ -890,4 +902,96 @@ test("事项支持静默无抓手拖拽排序、Esc 取消、键盘 Alt+方向�
   await expect
     .poll(() => reloadedMine.locator(".task-row h3").allTextContents())
     .toEqual(afterKeyTitles);
+});
+
+test("人类可直接勾选完成并重新打开智能体与外部协作伙伴事项", async ({ page }) => {
+  const http = new HttpApplicationClient("http://127.0.0.1:65421");
+  const source = await PlatformClient.connect(http);
+  const suffix = randomUUID().slice(0, 8);
+  const prefix = `TEST 代点完成 ${suffix}`;
+  const projectId = randomUUID();
+  await source.createProject(`${prefix} 项目`, randomUUID(), projectId);
+  const builtinTaskId = randomUUID();
+  await source.createTask({
+    commandId: randomUUID(),
+    taskId: builtinTaskId,
+    projectId,
+    title: `${prefix} 内置智能体事项`,
+    assigneeId: "morphz-agent",
+  });
+
+  const collabCreated = (await http.call(
+    "collaborators.create",
+    {
+      name: `Antigravity-${suffix}`,
+      kind: "agent",
+      scopes: ["tasks:read", "tasks:write"],
+      projectAccess: "selected",
+      projectIds: [projectId],
+    },
+    { identityGeneration: source.boot.csrfToken },
+  )) as { collaborator: { id: string; actantId: string } };
+  const collabTaskId = randomUUID();
+  await source.createTask({
+    commandId: randomUUID(),
+    taskId: collabTaskId,
+    projectId,
+    title: `${prefix} 协作伙伴事项`,
+    assigneeId: collabCreated.collaborator.actantId,
+  });
+
+  const list = await openTaskList(page, prefix);
+  await expect(list.locator(".task-row")).toHaveCount(2, { timeout: 15_000 });
+
+  // 1) 内置智能体事项：列表左侧直接有勾选框，点击标记完成并持久写入 Platform
+  const builtinCheckbox = list.getByRole("checkbox", {
+    name: `标记完成：${prefix} 内置智能体事项`,
+  });
+  await expect(builtinCheckbox).toBeVisible();
+  await builtinCheckbox.click();
+  await expect(
+    page.getByRole("status").filter({ hasText: `已完成：${prefix} 内置智能体事项` }),
+  ).toBeVisible();
+  const builtinHead = await source.taskHead(builtinTaskId);
+  expect(builtinHead.execution).toBe("completed");
+  expect(builtinHead.headVersion.delivery).toBe("accepted");
+
+  // 2) 协作伙伴事项：详情页显示「标记完成」按钮，完成后可「重新打开」
+  await list
+    .getByRole("button", { name: `打开事项：${prefix} 协作伙伴事项` })
+    .click();
+  const inspector = page.locator(".task-inspector-panel");
+  await expect(inspector).toContainText("由协作伙伴推进并提交交付");
+  const markCompleteBtn = inspector.getByRole("button", {
+    name: "标记完成",
+    exact: true,
+  });
+  await expect(markCompleteBtn).toBeVisible();
+  await markCompleteBtn.click();
+  await expect
+    .poll(async () => (await source.taskHead(collabTaskId)).execution)
+    .toBe("completed");
+  expect((await source.taskHead(collabTaskId)).headVersion.delivery).toBe(
+    "accepted",
+  );
+
+  const reopenBtn = inspector.getByRole("button", {
+    name: "重新打开",
+    exact: true,
+  });
+  await expect(reopenBtn).toBeVisible();
+  await reopenBtn.click();
+  await expect
+    .poll(async () => (await source.taskHead(collabTaskId)).execution)
+    .toBe("planned");
+  expect((await source.taskHead(collabTaskId)).headVersion.delivery).toBe("none");
+
+  // 清理合成协作伙伴，避免污染后续用例列表
+  await http.call(
+    "collaborators.revoke",
+    {
+      collaboratorId: collabCreated.collaborator.id,
+    },
+    { identityGeneration: source.boot.csrfToken },
+  );
 });

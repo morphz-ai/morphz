@@ -9272,11 +9272,20 @@ summary:focus-visible {
 }
 .task-stream-list,
 .task-drawer-list {
-  margin: 0;
-  padding: 0;
+  position: relative;
+  margin: -4px;
+  padding: 4px;
+  border-radius: 10px;
   list-style: none;
   display: grid;
   gap: 2px;
+  transition:
+    background-color 140ms var(--motion-ease),
+    box-shadow 140ms var(--motion-ease);
+}
+:is(.task-stream-list, .task-drawer-list)[data-drag-over="true"] {
+  background: var(--studio-drag-zone-bg);
+  box-shadow: var(--studio-drag-zone-ring);
 }
 .task-stream-quiet-note {
   margin: 6px 4px;
@@ -9301,106 +9310,82 @@ summary:focus-visible {
   background: var(--studio-selection);
   box-shadow: inset 0 1px 0 color-mix(in oklab, var(--studio-border-strong) 55%, transparent);
 }
-:root[data-task-dragging="true"],
-:root[data-task-dragging="true"] *,
-.task-workbench[data-task-dragging="true"],
-.task-workbench[data-task-dragging="true"] * {
-  cursor: grabbing !important;
-  user-select: none;
-  -webkit-user-select: none;
-}
-.task-workbench[data-task-dragging="true"] .task-stream-pane {
+.task-workbench[data-drag-active="true"] .task-stream-pane {
   touch-action: none;
-}
-.task-stream-list[data-reordering="true"],
-.task-drawer-list[data-reordering="true"] {
-  position: relative;
-}
-.app .task-stream-list[data-reordering="true"] > .task-stream-item:not([data-dragging="true"]),
-.app .task-drawer-list[data-reordering="true"] > .task-stream-item:not([data-dragging="true"]) {
-  opacity: 0.78;
-  transition: opacity var(--motion-feedback) ease;
-}
-.app .task-stream-list[data-reordering="true"] > .task-stream-item:not([data-dragging="true"]):not([data-selected="true"]):hover,
-.app .task-drawer-list[data-reordering="true"] > .task-stream-item:not([data-dragging="true"]):not([data-selected="true"]):hover {
-  background: transparent;
-}
-.app .task-stream-item[data-dragging="true"] {
-  position: relative;
-  z-index: var(--z-floating);
-  pointer-events: none;
-  scale: 1.02;
-  background: var(--studio-surface-raised);
-  box-shadow:
-    0 18px 38px -10px light-dark(rgba(15, 23, 42, 0.22), rgba(0, 0, 0, 0.65)),
-    0 4px 12px -2px light-dark(rgba(15, 23, 42, 0.1), rgba(0, 0, 0, 0.42)),
-    0 0 0 1.5px color-mix(in oklab, var(--studio-accent) 48%, var(--studio-border-strong)),
-    var(--studio-top-highlight);
-  transition:
-    scale 140ms var(--motion-ease),
-    background-color var(--motion-feedback) ease,
-    box-shadow 140ms var(--motion-ease);
-  will-change: translate, transform;
-}
-.app .task-stream-item[data-dragging="true"] .task-row-quick-actions {
-  opacity: 0;
-  pointer-events: none;
 }
 .app .task-stream-item[data-settling="true"] {
   position: relative;
   z-index: var(--z-floating);
 }
-:is(.task-stream-list, .task-drawer-list)[data-drop="true"]::before {
-  content: "";
-  position: fixed;
-  z-index: calc(var(--z-floating) - 1);
-  left: var(--drop-x);
-  top: var(--drop-y);
-  width: var(--drop-w);
-  height: 2px;
-  border-radius: var(--radius-pill);
-  background: var(--studio-accent);
-  box-shadow: 0 0 8px color-mix(in oklab, var(--studio-accent) 45%, transparent);
-  pointer-events: none;
-  translate: 0 -50%;
+@media (prefers-reduced-motion: no-preference) {
+  .app :is(.task-stream-list, .task-drawer-list)[data-drag-reordering="true"] > .task-stream-item {
+    transform: translate3d(0, var(--task-drag-shift, 0px), 0);
+    transition:
+      transform var(--studio-drag-shift-duration) var(--motion-ease),
+      opacity 140ms var(--motion-ease);
+  }
 }
-:is(.task-stream-list, .task-drawer-list)[data-drop="true"]::after {
-  content: "";
-  position: fixed;
-  z-index: calc(var(--z-floating) - 1);
-  left: var(--drop-x);
-  top: var(--drop-y);
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  border: 2px solid var(--studio-accent);
-  background: var(--studio-canvas);
-  box-shadow: 0 0 0 1px var(--studio-canvas);
+.app :is(.task-stream-list, .task-drawer-list)[data-drag-reordering="true"] > .task-stream-item[data-drag-source="true"] {
+  opacity: 0;
   pointer-events: none;
-  translate: -35% -50%;
+}
+.app :is(.task-stream-list, .task-drawer-list)[data-drag-reordering="true"] > .task-stream-item:not([data-drag-source="true"]):not([data-selected="true"]):hover {
+  background: transparent;
 }
 @media (prefers-reduced-motion: reduce) {
-  .app .task-stream-item[data-dragging="true"] {
-    scale: 1;
+  .app :is(.task-stream-list, .task-drawer-list)[data-drag-reordering="true"] > .task-stream-item {
+    transform: none;
     transition: none;
   }
+  .app .task-stream-item[data-drop-before="true"]::before,
+  .app :is(.task-stream-list, .task-drawer-list)[data-drop-end="true"]::after {
+    content: "";
+    position: absolute;
+    left: 8px;
+    right: 8px;
+    height: 2.5px;
+    border-radius: var(--radius-pill);
+    background: var(--studio-accent);
+    pointer-events: none;
+    z-index: 2;
+  }
+  .app .task-stream-item[data-drop-before="true"]::before {
+    top: -2px;
+  }
+  .app :is(.task-stream-list, .task-drawer-list)[data-drop-end="true"]::after {
+    bottom: 2px;
+  }
+}
+:root[data-app-motion="reduce"] .app :is(.task-stream-list, .task-drawer-list)[data-drag-reordering="true"] > .task-stream-item {
+  transform: none;
+  transition: none;
+}
+:root[data-app-motion="reduce"] .app .task-stream-item[data-drop-before="true"]::before,
+:root[data-app-motion="reduce"] .app :is(.task-stream-list, .task-drawer-list)[data-drop-end="true"]::after {
+  content: "";
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  height: 2.5px;
+  border-radius: var(--radius-pill);
+  background: var(--studio-accent);
+  pointer-events: none;
+  z-index: 2;
+}
+:root[data-app-motion="reduce"] .app .task-stream-item[data-drop-before="true"]::before {
+  top: -2px;
+}
+:root[data-app-motion="reduce"] .app :is(.task-stream-list, .task-drawer-list)[data-drop-end="true"]::after {
+  bottom: 2px;
 }
 @media (forced-colors: active) {
-  .app .task-stream-list[data-reordering="true"] > .task-stream-item:not([data-dragging="true"]),
-  .app .task-drawer-list[data-reordering="true"] > .task-stream-item:not([data-dragging="true"]) {
-    opacity: 1;
-  }
-  .app .task-stream-item[data-dragging="true"] {
+  :is(.task-stream-list, .task-drawer-list)[data-drag-over="true"] {
     outline: 2px solid Highlight;
+    box-shadow: none;
   }
-  :is(.task-stream-list, .task-drawer-list)[data-drop="true"]::before {
+  .app .task-stream-item[data-drop-before="true"]::before,
+  .app :is(.task-stream-list, .task-drawer-list)[data-drop-end="true"]::after {
     background: Highlight;
-    box-shadow: none;
-  }
-  :is(.task-stream-list, .task-drawer-list)[data-drop="true"]::after {
-    border-color: Highlight;
-    background: Canvas;
-    box-shadow: none;
   }
 }
 .app .task-toggle,
@@ -16055,9 +16040,8 @@ button.needs-input::before,
 .application-dock[data-dragging="true"]
   .application-dock-pins[data-dock-drop-over="true"] {
   border-radius: 10px;
-  background: color-mix(in oklab, var(--studio-accent-soft) 36%, transparent);
-  box-shadow: inset 0 0 0 1px
-    color-mix(in oklab, var(--studio-accent) 32%, transparent);
+  background: var(--studio-drag-zone-bg);
+  box-shadow: var(--studio-drag-zone-ring);
 }
 .application-dock[data-dragging="true"]
   .application-dock-shortcut[data-drop-before] {
@@ -16356,6 +16340,53 @@ button.needs-input::before,
   padding: 0;
   border-radius: 12px;
 }
+.app .app-drag-ghost[data-variant="list-row"] .app-drag-ghost-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: var(--drag-ghost-width, 320px);
+  padding: 8px 10px;
+  border-radius: 9px;
+}
+.app .app-drag-ghost[data-variant="list-row"] .app-drag-ghost-icon {
+  width: 22px;
+  height: 22px;
+  margin-top: 1px;
+  color: var(--studio-accent);
+}
+.app .app-drag-ghost[data-variant="list-row"] .app-drag-ghost-icon > svg {
+  width: 15px;
+  height: 15px;
+}
+.app .app-drag-ghost-body {
+  display: grid;
+  gap: 3px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.app .app-drag-ghost-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.app .app-drag-ghost[data-variant="list-row"] .app-drag-ghost-label {
+  font-size: 13px;
+  font-weight: 550;
+  line-height: 1.45;
+}
+.app .app-drag-ghost-trailing {
+  flex: none;
+}
+.app .app-drag-ghost-subtitle {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--studio-ink-secondary);
+}
 .app .app-drag-ghost-icon {
   position: relative;
   width: 24px;
@@ -16429,20 +16460,19 @@ button.needs-input::before,
     [data-intent="pin-sidebar"],
     [data-intent="pin-dock"],
     [data-intent="reorder-dock"],
-    [data-intent="reorder-sidebar"]
+    [data-intent="reorder-sidebar"],
+    [data-intent="reorder-list"]
   )
   .app-drag-ghost-card {
-  border-color: color-mix(in oklab, var(--studio-accent) 60%, transparent);
-  box-shadow:
-    var(--studio-elevation-floating),
-    var(--studio-glass-rim),
-    0 0 0 2px var(--studio-accent-soft);
+  border-color: var(--studio-drag-card-border);
+  box-shadow: var(--studio-drag-card-shadow);
 }
 .app
-  .app-drag-ghost:is([data-variant="sidebar-row"], [data-variant="sidebar-compact"]):is(
-    [data-intent="pin-sidebar"],
-    [data-intent="reorder-sidebar"]
-  )
+  .app-drag-ghost:is(
+    [data-variant="sidebar-row"],
+    [data-variant="sidebar-compact"],
+    [data-variant="list-row"]
+  ):is([data-intent="pin-sidebar"], [data-intent="reorder-sidebar"], [data-intent="reorder-list"])
   .app-drag-ghost-icon
   > svg {
   color: var(--studio-accent);
@@ -16496,7 +16526,8 @@ button.needs-input::before,
     [data-intent="pin-sidebar"],
     [data-intent="pin-dock"],
     [data-intent="reorder-dock"],
-    [data-intent="reorder-sidebar"]
+    [data-intent="reorder-sidebar"],
+    [data-intent="reorder-list"]
   )
   .app-drag-ghost-hint {
   border-color: color-mix(in oklab, var(--studio-accent) 42%, transparent);
@@ -24913,6 +24944,9 @@ button.needs-input::before,
   font-size: 12px;
   line-height: 18px;
   color: var(--studio-ink-secondary);
+}
+.task-detail-actions-row > .task-detail-collaborator-note {
+  margin: 0;
 }
 
 /* =========================================================================

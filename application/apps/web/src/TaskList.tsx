@@ -31,6 +31,7 @@ import {
   type TaskRuntime,
 } from "../../../packages/core/src/task-runtime.js";
 import type { WorkspaceClient } from "./client.js";
+import { AppDragGhost, type AppDragGhostState } from "./AppDragGhost.js";
 import { ComposerOptions } from "./ComposerOptions.js";
 import { RunningActivityIcon } from "./RunningActivityIcon.js";
 import { useTaskArrangement } from "./TaskArrangement.js";
@@ -62,6 +63,7 @@ import { useObservedRead } from "./useObservedRead.js";
 import { useTaskDragReorder } from "./useTaskDragReorder.js";
 import {
   isBuiltinMorphzAgent,
+  isCollaboratorActantId,
   isCollaboratorAssignableToProject,
 } from "./collaborators/collaborator-helpers.js";
 import {
@@ -769,6 +771,32 @@ export function TaskList({
     />
   );
 
+  function renderTaskStatusGlyph(a: TaskArtifact) {
+    const task = a.content;
+    const actor = actors.get(task.assigneeId ?? "");
+    const own =
+      actor?.kind === "human" && task.assigneeId === client.boot!.actantId;
+    const progress = presented(a);
+    const done = progress.state === "completed";
+    const ended = done || progress.state === "cancelled";
+    const readyForReview = !ended && task.delivery === "ready" && !own;
+    const isBuiltinAgent = isBuiltinMorphzAgent(task.assigneeId ?? "");
+    const activeAgentRunning = isBuiltinAgent && progress.state === "active";
+    const isLiveRow =
+      !ended &&
+      isBuiltinAgent &&
+      (progress.state === "active" ||
+        progress.label === "正在确认执行安排" ||
+        progress.label === "已排队");
+    if (readyForReview) return <CircleDot aria-hidden="true" />;
+    if (progress.state === "completed") return <CircleCheck aria-hidden="true" />;
+    if (progress.state === "cancelled") return <Ban aria-hidden="true" />;
+    if (isLiveRow) return <RunningActivityIcon />;
+    if (progress.state === "waiting") return <Clock3 aria-hidden="true" />;
+    if (activeAgentRunning) return <CircleDot aria-hidden="true" />;
+    return <Circle aria-hidden="true" />;
+  }
+
   function renderTaskRow(
     a: TaskArtifact,
     dragContext?: {
@@ -785,13 +813,12 @@ export function TaskList({
       : undefined;
     const own =
       actor?.kind === "human" && task.assigneeId === client.boot!.actantId;
+    const isAgentOrCollaborator =
+      actor?.kind === "agent" ||
+      isCollaboratorActantId(task.assigneeId ?? "");
     const progress = presented(a);
     const done = progress.state === "completed";
     const ended = done || progress.state === "cancelled";
-    const canComplete =
-      own &&
-      task.execution !== "cancelled" &&
-      client.boot!.capabilities.taskCompletion;
     const readyForReview = !ended && task.delivery === "ready" && !own;
     const humanDecision =
       !ended && isTaskNeedsDecision(a, client.boot!.principalId, actors);
@@ -803,6 +830,11 @@ export function TaskList({
       (progress.state === "active" ||
         progress.label === "正在确认执行安排" ||
         progress.label === "已排队");
+    const canComplete =
+      (own || isAgentOrCollaborator) &&
+      !isLiveRow &&
+      task.execution !== "cancelled" &&
+      client.boot!.capabilities.taskCompletion;
     const dateLabel = task.dueDate ?? task.scheduledFor ?? null;
     const dateOverdue = !ended && isDueOverdue(task.dueDate, today);
     const hasScheduleMeta =
@@ -1144,16 +1176,58 @@ export function TaskList({
     </div>
   );
 
+  const dragPreview = dragReorder.dragPreview;
+  const draggedTask = dragPreview
+    ? allCandidateTasks.find((item) => item.id === dragPreview.taskId) ?? null
+    : null;
+  const draggedTaskDateLabel = draggedTask
+    ? draggedTask.content.dueDate ?? draggedTask.content.scheduledFor ?? null
+    : null;
+  const draggedTaskEnded =
+    draggedTask?.content.execution === "completed" ||
+    draggedTask?.content.execution === "cancelled";
+  const draggedTaskOverdue =
+    Boolean(draggedTask) &&
+    !draggedTaskEnded &&
+    isDueOverdue(draggedTask!.content.dueDate, today);
+  const taskDragGhost: AppDragGhostState | null =
+    dragPreview && draggedTask
+      ? {
+          x: dragPreview.x,
+          y: dragPreview.y,
+          offsetX: dragPreview.offsetX,
+          offsetY: dragPreview.offsetY,
+          variant: "list-row",
+          width: dragPreview.width,
+          icon: renderTaskStatusGlyph(draggedTask),
+          label: draggedTask.title,
+          trailing: draggedTaskDateLabel ? (
+            <span
+              className="task-due tabular-nums"
+              data-overdue={draggedTaskOverdue}
+            >
+              {formatDueLabel(draggedTaskDateLabel, today)}
+            </span>
+          ) : undefined,
+          subtitle:
+            state.projects.length > 1
+              ? projectTitles.get(draggedTask.projectId)
+              : undefined,
+          intent: "reorder-list",
+        }
+      : null;
+
   return (
     <section
       ref={listRoot}
       className="task-workbench"
       aria-label={t("tasks.list.aria")}
       aria-busy={reorderPending ? "true" : undefined}
-      data-task-dragging={dragReorder.isDragging ? "true" : undefined}
+      data-drag-active={dragReorder.isDragging ? "true" : undefined}
       tabIndex={-1}
       onKeyDown={handleContainerKeyDown}
     >
+      <AppDragGhost ghost={taskDragGhost} />
       {toolbarTarget ? createPortal(topbar, toolbarTarget) : topbar}
 
       <div
@@ -1493,7 +1567,7 @@ export function TaskList({
                     </h2>
                     <ul
                       className="task-stream-list"
-                      {...dragReorder.getListProps(sectionKey)}
+                      {...dragReorder.getListProps(sectionKey, sectionTaskIds)}
                     >
                       {section.tasks.map((a, index) =>
                         renderTaskRow(a, {
@@ -1556,7 +1630,7 @@ export function TaskList({
                       return (
                         <ul
                           className="task-drawer-list"
-                          {...dragReorder.getListProps(snoozedKey)}
+                          {...dragReorder.getListProps(snoozedKey, snoozedIds)}
                         >
                           {overview.snoozedTasks.map((a, index) =>
                             renderTaskRow(a, {

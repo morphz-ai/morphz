@@ -7,6 +7,7 @@ export type AppDragGhostIntent =
   | "reorder-dock"
   | "pin-sidebar"
   | "reorder-sidebar"
+  | "reorder-list"
   | "remove";
 
 export type AppDragGhostState = Readonly<{
@@ -14,10 +15,17 @@ export type AppDragGhostState = Readonly<{
   y: number;
   offsetX?: number;
   offsetY?: number;
-  variant: "dock-icon" | "dock-pill" | "sidebar-row" | "sidebar-compact";
+  variant:
+    | "dock-icon"
+    | "dock-pill"
+    | "sidebar-row"
+    | "sidebar-compact"
+    | "list-row";
   width?: number;
   icon: ReactNode;
   label: string;
+  subtitle?: ReactNode;
+  trailing?: ReactNode;
   intent: AppDragGhostIntent;
   hint?: string;
   hintPlacement?: "above" | "below";
@@ -37,14 +45,14 @@ export function elementCssZoom(element: HTMLElement): number {
 
 let activeDragCursorCount = 0;
 
-function retainDragCursor() {
+export function retainAppDragCursor() {
   activeDragCursorCount += 1;
   if (typeof document !== "undefined") {
     document.documentElement.dataset.appDragging = "true";
   }
 }
 
-function releaseDragCursor() {
+export function releaseAppDragCursor() {
   activeDragCursorCount = Math.max(0, activeDragCursorCount - 1);
   if (activeDragCursorCount === 0 && typeof document !== "undefined") {
     delete document.documentElement.dataset.appDragging;
@@ -58,7 +66,7 @@ export function AppDragGhost({ ghost }: { ghost: AppDragGhostState | null }) {
   useLayoutEffect(() => {
     const element = ghostRef.current;
     if (!active || !element) return;
-    retainDragCursor();
+    retainAppDragCursor();
     if (typeof element.showPopover === "function") {
       try {
         element.showPopover();
@@ -67,7 +75,7 @@ export function AppDragGhost({ ghost }: { ghost: AppDragGhostState | null }) {
       }
     }
     return () => {
-      releaseDragCursor();
+      releaseAppDragCursor();
       if (typeof element.hidePopover === "function") {
         try {
           element.hidePopover();
@@ -86,14 +94,22 @@ export function AppDragGhost({ ghost }: { ghost: AppDragGhostState | null }) {
     const ty = ghost.y / zoom - (ghost.offsetY ?? 22);
     element.style.transform = `translate3d(${tx}px, ${ty}px, 0)`;
     if (ghost.width !== undefined) {
+      const maxWidth = ghost.variant === "list-row" ? 480 : 248;
       element.style.setProperty(
         "--drag-ghost-width",
-        `${Math.max(156, Math.min(248, ghost.width))}px`,
+        `${Math.max(156, Math.min(maxWidth, ghost.width))}px`,
       );
     } else {
       element.style.removeProperty("--drag-ghost-width");
     }
-  }, [ghost?.x, ghost?.y, ghost?.offsetX, ghost?.offsetY, ghost?.width]);
+  }, [
+    ghost?.x,
+    ghost?.y,
+    ghost?.offsetX,
+    ghost?.offsetY,
+    ghost?.width,
+    ghost?.variant,
+  ]);
 
   if (!ghost) return null;
 
@@ -124,10 +140,24 @@ export function AppDragGhost({ ghost }: { ghost: AppDragGhostState | null }) {
         <span className="app-drag-ghost-icon" aria-hidden="true">
           {ghost.icon}
         </span>
-        {ghost.variant !== "sidebar-compact" &&
+        {ghost.variant === "list-row" ? (
+          <span className="app-drag-ghost-body">
+            <span className="app-drag-ghost-heading">
+              <span className="app-drag-ghost-label">{ghost.label}</span>
+              {ghost.trailing && (
+                <span className="app-drag-ghost-trailing">{ghost.trailing}</span>
+              )}
+            </span>
+            {ghost.subtitle && (
+              <span className="app-drag-ghost-subtitle">{ghost.subtitle}</span>
+            )}
+          </span>
+        ) : (
+          ghost.variant !== "sidebar-compact" &&
           ghost.variant !== "dock-icon" && (
             <span className="app-drag-ghost-label">{ghost.label}</span>
-          )}
+          )
+        )}
       </div>
       {hintPlacement === "below" && hintElement}
     </PopoverSurface>

@@ -17059,7 +17059,24 @@ export class PlatformStore {
       if (!current) throw new PlatformStorageError("not_found", "事项不存在。");
       if (current.project_id !== scope.project_id)
         throw new PlatformStorageError("conflict", "事项所属项目已变化。");
-      if (current.assignee_id !== decisionHumanActantId)
+      const isSelfOwned = current.assignee_id === decisionHumanActantId;
+      let isHumanCompletableDelegatedTask = false;
+      if (
+        !isSelfOwned &&
+        actor.kind === "human" &&
+        current.assignee_id !== null
+      ) {
+        if (current.assignee_id.startsWith("act_collab_")) {
+          isHumanCompletableDelegatedTask = true;
+        } else {
+          const assignee = await this.capabilities.resolveActant({
+            tenantId: actor.tenantId,
+            actantId: current.assignee_id,
+          });
+          isHumanCompletableDelegatedTask = assignee?.kind === "agent";
+        }
+      }
+      if (!isSelfOwned && !isHumanCompletableDelegatedTask)
         throw new PlatformStorageError(
           "forbidden",
           "只有当前负责人可以操作这件事项。",
@@ -17081,7 +17098,7 @@ export class PlatformStore {
           "conflict",
           "事项状态已变化，请查看当前版本后操作。",
         );
-      if (request.completed) {
+      if (request.completed && isSelfOwned) {
         const dependent = await q.all(
           "SELECT 1 AS present FROM tasks t JOIN task_version_refs r ON r.tenant_id=t.tenant_id AND r.task_id=t.task_id AND r.revision=t.revision WHERE t.tenant_id=? AND t.deleted_at IS NULL AND t.execution NOT IN ('completed','cancelled') AND r.ref_kind='dependency' AND r.ref_id=? LIMIT 1",
           [actor.tenantId, request.taskId],
@@ -17101,18 +17118,24 @@ export class PlatformStore {
       if (!previous) throw new Error("事项当前版本缺失，拒绝更改状态。");
       const nextExecution = request.completed ? "completed" : "planned";
       const nextAssignment = request.completed ? "accepted" : previous.assignment;
+      const nextDelivery = isSelfOwned
+        ? previous.delivery
+        : request.completed
+          ? "accepted"
+          : "none";
       const nextSnoozeUntil = request.completed ? null : previous.snooze_until;
       const changed = await q.change(
-        "UPDATE tasks SET assignment=?,execution=?,snooze_until=?,revision=revision+1,updated_at=? WHERE tenant_id=? AND task_id=? AND revision=? AND assignee_id=?",
+        "UPDATE tasks SET assignment=?,execution=?,delivery=?,snooze_until=?,revision=revision+1,updated_at=? WHERE tenant_id=? AND task_id=? AND revision=? AND assignee_id=?",
         [
           nextAssignment,
           nextExecution,
+          nextDelivery,
           nextSnoozeUntil,
           now,
           actor.tenantId,
           request.taskId,
           request.expectedRevision,
-          decisionHumanActantId,
+          current.assignee_id,
         ],
       );
       if (changed !== 1)
@@ -17125,6 +17148,7 @@ export class PlatformStore {
         revision: request.expectedRevision + 1,
         assignment: nextAssignment,
         execution: nextExecution,
+        delivery: nextDelivery,
         snooze_until: nextSnoozeUntil,
         author_principal_id: actor.principalId,
         author_actant_id: actor.actantId,

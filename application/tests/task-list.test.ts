@@ -123,7 +123,7 @@ test("本人勾选完成与重新打开保留版本、回应和幂等回执；�
   const fixture = await platformRuntimeHostFixture();
   const createTask = async (
     title: string,
-    extra: { assigneeId?: string; dependsOnIds?: string[] } = {},
+    extra: { assigneeId?: string | null; dependsOnIds?: string[] } = {},
   ) => {
     const taskId = randomUUID();
     await fixture.session().createPlatformTask({
@@ -212,11 +212,36 @@ test("本人勾选完成与重新打开保留版本、回应和幂等回执；�
     const agentId = await createTask("Agent事项", {
       assigneeId: "morphz-agent",
     });
+    await fixture.session().completePlatformTask({
+      commandId: randomUUID(),
+      taskId: agentId,
+      expectedRevision: 1,
+      completed: true,
+    });
+    const completedAgentTask = await fixture
+      .session()
+      .getPlatformTaskVersion({ taskId: agentId });
+    assert.equal(completedAgentTask.execution, "completed");
+    assert.equal(completedAgentTask.delivery, "accepted");
+    await fixture.session().completePlatformTask({
+      commandId: randomUUID(),
+      taskId: agentId,
+      expectedRevision: 2,
+      completed: false,
+    });
+    const reopenedAgentTask = await fixture
+      .session()
+      .getPlatformTaskVersion({ taskId: agentId });
+    assert.equal(reopenedAgentTask.execution, "planned");
+    assert.equal(reopenedAgentTask.delivery, "none");
+    const unassignedId = await createTask("未指派事项", {
+      assigneeId: null,
+    });
     await assert.rejects(
       fixture.session().completePlatformTask({
         ...command,
         commandId: randomUUID(),
-        taskId: agentId,
+        taskId: unassignedId,
       }),
       /只有当前负责人/,
     );

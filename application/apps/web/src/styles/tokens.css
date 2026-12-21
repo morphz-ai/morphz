@@ -326,6 +326,23 @@
     rgba(15, 123, 136, 0.11),
     rgba(86, 208, 222, 0.15)
   );
+  --studio-drag-zone-bg: color-mix(
+    in oklab,
+    var(--studio-accent-soft) 44%,
+    transparent
+  );
+  --studio-drag-zone-ring: inset 0 0 0 1.5px
+    color-mix(in oklab, var(--studio-accent) 44%, transparent);
+  --studio-drag-card-border: color-mix(
+    in oklab,
+    var(--studio-accent) 60%,
+    transparent
+  );
+  --studio-drag-card-shadow:
+    var(--studio-elevation-floating),
+    var(--studio-glass-rim),
+    0 0 0 2px var(--studio-accent-soft);
+  --studio-drag-shift-duration: 180ms;
   --studio-shadow: light-dark(rgba(0, 0, 0, 0.06), rgba(0, 0, 0, 0.28));
   --studio-morpho-wing-root: light-dark(
     rgba(16, 72, 204, 0.92),

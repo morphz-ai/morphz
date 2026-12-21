@@ -1,5 +1,9 @@
 import { useLayoutEffect, useRef, type PointerEvent as ReactPointerEvent } from 'react';
-import { elementCssZoom } from '../../AppDragGhost.js';
+import {
+  elementCssZoom,
+  releaseAppDragCursor,
+  retainAppDragCursor,
+} from '../../AppDragGhost.js';
 import type { Metric } from './MonitorLayout.js';
 
 // Only move the existing surfaces. Reordering live cards in the DOM on every
@@ -35,6 +39,7 @@ export function useMetricSort(order: Metric[], move: (id: Metric, index: number)
       cancel.current = null;
       if (source.hasPointerCapture(pointerId)) source.releasePointerCapture(pointerId);
       if (!active) return;
+      releaseAppDragCursor();
       delete list.dataset.sorting;
       delete source.dataset.lifted;
       for (const item of items) item.style.removeProperty('--sort-y');
@@ -75,6 +80,7 @@ export function useMetricSort(order: Metric[], move: (id: Metric, index: number)
       if (!active) {
         if (Math.abs(y - startY) < 4) return;
         active = true;
+        retainAppDragCursor();
         list.dataset.sorting = 'true';
         source.dataset.lifted = 'true';
       }

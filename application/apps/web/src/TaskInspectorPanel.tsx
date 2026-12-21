@@ -802,7 +802,9 @@ export function TaskInspectorPanel({
         </div>
         <div className="task-detail-header-right">
           <CopyResourceButton resource={{ kind: "task", id: task.id }} />
-          {ended && !decisionMode && (
+          {content.execution === "completed" &&
+            !decisionMode &&
+            (isMine || isAgentAssignee || isCollaboratorAssignee) && (
             <Button
               variant="secondary"
               size="xs"
@@ -1189,9 +1191,29 @@ export function TaskInspectorPanel({
               !ended &&
               isCollaboratorAssignee &&
               content.delivery !== "ready" && (
-                <p className="task-detail-collaborator-note">
-                  {t("tasks.inspector.collaboratorNote")}
-                </p>
+                <div className="task-detail-actions-row">
+                  <p className="task-detail-collaborator-note">
+                    {t("tasks.inspector.collaboratorNote")}
+                  </p>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={allBusy}
+                    onClick={() =>
+                      void runAction(() =>
+                        client.execute({
+                          type: "set-task-completed",
+                          taskId: task.id,
+                          expectedRevision: task.revision,
+                          completed: true,
+                        }),
+                      )
+                    }
+                  >
+                    <CheckCircle2 aria-hidden="true" />
+                    <span>{t("tasks.inspector.markComplete")}</span>
+                  </Button>
+                </div>
               )}
 
             {!decisionMode &&

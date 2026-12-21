@@ -39,9 +39,14 @@
 .app .monitor-mini-plots > [data-metric] { display: flow-root; padding-bottom: 8px; }
 .app .monitor-mini-plots > [data-metric] .monitor-mini-section { margin-top: 0; }
 .app .monitor-mini-plots > [data-metric]:first-child .monitor-mini-section { padding-top: 8px; border-top: 1px solid transparent; }
+.app .monitor-mini [data-sorting="true"] {
+  border-radius: 10px;
+  background: var(--studio-drag-zone-bg);
+  box-shadow: var(--studio-drag-zone-ring);
+}
 .app .monitor-mini [data-sorting] > [data-sort-key] {
   transform: translateY(var(--sort-y, 0px));
-  transition: transform var(--motion-surface) ease-out;
+  transition: transform var(--studio-drag-shift-duration) var(--motion-ease);
 }
 .app .monitor-mini [data-sorting] > [data-lifted] {
   z-index: 2;
@@ -54,14 +59,21 @@
   pointer-events: none;
   inset: 0 -6px;
   z-index: -1;
-  background: var(--studio-surface-raised);
-  border-radius: 10px;
-  box-shadow: var(--studio-elevation-card), inset 0 0 0 1px var(--studio-hairline);
+  border: 1px solid var(--studio-drag-card-border);
+  border-radius: 9px;
+  background-color: var(--studio-surface-popover);
+  background-image: var(--studio-popover-sheen);
+  -webkit-backdrop-filter: var(--studio-popup-blur);
+  backdrop-filter: var(--studio-popup-blur);
+  box-shadow: var(--studio-drag-card-shadow);
 }
 .app .monitor-mini [data-lifted] .monitor-mini-section { border-top-color: transparent; }
 .app .monitor-mini [data-lifted] > * { pointer-events: none; }
 @media (prefers-reduced-motion: reduce) {
   .app .monitor-mini [data-sorting] > [data-sort-key] { transition: none; }
+}
+:root[data-app-motion="reduce"] .app .monitor-mini [data-sorting] > [data-sort-key] {
+  transition: none;
 }
 .app .monitor-layout-popup {
   position: fixed; inset: auto; margin: 0; box-sizing: border-box; width: 276px; padding: 10px 12px;
