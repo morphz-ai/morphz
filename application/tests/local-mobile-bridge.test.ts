@@ -959,6 +959,31 @@ test("LocalMobileBridgeManager mobile-edge pairing-code enforces owner-only Bear
     });
     assert.ok(!avatarClearPost.text.includes("无权访问此接口"));
     assert.ok(avatarClearPost.status !== 403 || avatarClearPost.text.includes("智能体身份尚未可靠连接"));
+
+    // 9. Routines & schedule control routes reachable by owner Bearer
+    const routinesReq = encodeURIComponent(JSON.stringify({ request: { action: "list", limit: 8 } }));
+    const routinesGet = await pinnedHttpsRequest(`${baseUrl}/api/platform/routines?request=${routinesReq}`, fp, {
+      headers: ownerHeaders,
+    });
+    assert.notEqual(routinesGet.status, 403, `routinesGet unexpected 403: ${routinesGet.text}`);
+    assert.notEqual(routinesGet.status, 400, `routinesGet unexpected 400: ${routinesGet.text}`);
+    const scheduleCtrlPost = await pinnedHttpsRequest(`${baseUrl}/api/schedules/control`, fp, {
+      method: "POST",
+      headers: { ...ownerHeaders, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        scope: {
+          projectId: "proj_test",
+          conversationId: "conv_test",
+          artifactId: null,
+          inputId: "in_test",
+          threadId: "th_test",
+        },
+        scheduleId: "sched_test",
+        revision: 1,
+        action: "pause",
+      }),
+    });
+    assert.ok(!scheduleCtrlPost.text.includes("无权访问此接口"));
   } finally {
     await bridge.shutdown();
     await new Promise<void>((resolve) => runtimeMock.close(() => resolve()));

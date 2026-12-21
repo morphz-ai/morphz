@@ -335,6 +335,13 @@ function authorizeBearerRoute(
       requireScope("projects:read");
       return;
     }
+    if (pathname === "/api/platform/routines") {
+      if (auth.collaborator) {
+        throw new DomainError("forbidden", "外部协作者无权访问此日常安排。");
+      }
+      requireAnyScope("tasks:read", "chat:read");
+      return;
+    }
     if (
       pathname === "/api/platform/tasks" ||
       pathname === "/api/platform/tasks/counts" ||
@@ -439,7 +446,9 @@ function authorizeBearerRoute(
       pathname === "/api/platform/projects/rename" ||
       pathname === "/api/platform/projects/update" ||
       pathname === "/api/platform/projects/state" ||
-      pathname === "/api/executions/control"
+      pathname === "/api/executions/control" ||
+      pathname === "/api/platform/routines" ||
+      pathname === "/api/schedules/control"
     ) {
       requireOwnerScope("tasks:admin");
       return;

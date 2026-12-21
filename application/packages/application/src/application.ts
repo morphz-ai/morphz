@@ -5012,9 +5012,16 @@ export class ApplicationSession {
       actor: Parameters<PlatformStore["getAppPrivateStoreEntry"]>[0],
       tenantId: string,
     ) => Promise<T>,
+    options?: { allowOwnerBearer?: boolean },
   ): Promise<T> {
     this.active();
-    this.assertForegroundHuman();
+    if (options?.allowOwnerBearer) {
+      if (this.authContext?.collaborator) {
+        throw new DomainError("forbidden", "外部协作者无权访问此日常安排。");
+      }
+    } else {
+      this.assertForegroundHuman();
+    }
     const platform =
       this.options.platformDocuments?.platform ??
       this.options.platformScripts?.platform ??
@@ -5038,7 +5045,9 @@ export class ApplicationSession {
   }
   async routine(raw:unknown) {
     const result=await this.withPlatformPrivateStore((platform, actor)=>
-      new RoutineService(platform,this.runtime().routineRuntime()).call(actor,raw));
+      new RoutineService(platform,this.runtime().routineRuntime()).call(actor,raw),
+      { allowOwnerBearer: true },
+    );
     this.active();
     return result;
   }
