@@ -120,7 +120,7 @@ test("bundled io.morphz.sharing: 默认自动预置、幂等重启、卸载不�
       (v) => v.appId === "io.morphz.sharing",
     );
     assert.ok(sharing1, "io.morphz.sharing must be auto-provisioned");
-    assert.equal(sharing1.version, "1.0.1");
+    assert.equal(sharing1.version, "1.0.2");
     assert.equal(sharing1.format, "morphz-cognitive-app/v1.1");
     assert.equal(sharing1.runtimeMode, "sandbox-only");
     assert.equal(sharing1.trustTier, "air-gapped");
@@ -442,7 +442,7 @@ test("openApplicationDomainsHost 默认不启用 bundledCognitiveApps 时保持�
   }
 });
 
-test("bundled io.morphz.sharing: 从旧版 1.0.0 平滑升级到 1.0.1、保留私有数据并尊重停用/卸载状态", async () => {
+test("bundled io.morphz.sharing: 从旧版 1.0.0 平滑升级到 1.0.2、保留私有数据并尊重停用/卸载状态", async () => {
   const dir = mkdtempSync(join(tmpdir(), "morphz-bundled-upgrade-"));
   try {
     const bundle101 = JSON.parse(
@@ -474,7 +474,7 @@ test("bundled io.morphz.sharing: 从旧版 1.0.0 平滑升级到 1.0.1、保留�
       },
     });
 
-    // Case A: active 1.0.0 + private store data -> auto-upgrades to single active 1.0.1 keeping private store
+    // Case A: active 1.0.0 + private store data -> auto-upgrades to single active 1.0.2 keeping private store
     let host = await startHost(dir, { bundledCognitiveApps: false });
     let client = new HttpApplicationClient(host.origin);
     let boot = (await client.call("platform.bootstrap")) as { csrfToken: string };
@@ -517,7 +517,7 @@ test("bundled io.morphz.sharing: 从旧版 1.0.0 平滑升级到 1.0.1、保留�
       (v) => v.appId === "io.morphz.sharing",
     );
     assert.equal(sharingVersions.length, 1);
-    assert.equal(sharingVersions[0]!.version, "1.0.1");
+    assert.equal(sharingVersions[0]!.version, "1.0.2");
     assert.equal(sharingVersions[0]!.grant?.state, "active");
     await host.close();
 
@@ -573,7 +573,7 @@ test("bundled io.morphz.sharing: 旧版已停用升级后保持停用、旧版�
     },
   };
   try {
-    // Disabled 1.0.0 -> 1.0.1 stays disabled
+    // Disabled 1.0.0 -> 1.0.2 stays disabled
     let host = await startHost(dirDisabled, { bundledCognitiveApps: false });
     let client = new HttpApplicationClient(host.origin);
     let boot = (await client.call("platform.bootstrap")) as { csrfToken: string };
@@ -595,11 +595,11 @@ test("bundled io.morphz.sharing: 旧版已停用升级后保持停用、旧版�
     );
     let sharingVersions = catalog.versions.filter((v) => v.appId === "io.morphz.sharing");
     assert.equal(sharingVersions.length, 1);
-    assert.equal(sharingVersions[0]!.version, "1.0.1");
+    assert.equal(sharingVersions[0]!.version, "1.0.2");
     assert.equal(sharingVersions[0]!.grant?.state, "disabled");
     await host.close();
 
-    // Uninstalled 1.0.0 -> 1.0.1 does NOT resurrect
+    // Uninstalled 1.0.0 -> 1.0.2 does NOT resurrect
     host = await startHost(dirUninstalled, { bundledCognitiveApps: false });
     client = new HttpApplicationClient(host.origin);
     boot = (await client.call("platform.bootstrap")) as { csrfToken: string };

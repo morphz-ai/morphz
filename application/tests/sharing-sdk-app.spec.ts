@@ -266,7 +266,7 @@ test("io.morphz.sharing 完整第三方 SDK 端到端链路：敏感能力确认
   ).toHaveCount(0);
 
   const frame = sharingFrame(page);
-  await expect(frame.getByRole("heading", { name: "共享", exact: true })).toBeVisible({
+  await expect(frame.getByRole("heading", { name: "共享智能体", exact: true })).toBeVisible({
     timeout: 15_000,
   });
 
@@ -277,9 +277,9 @@ test("io.morphz.sharing 完整第三方 SDK 端到端链路：敏感能力确认
     )
     .toBe("light");
 
-  // 3. Verify clean topbar title ("共享", no "应用管理 >" breadcrumb), icon refresh button, and "⋯" menu.
+  // 3. Verify clean topbar title ("共享智能体", no "应用管理 >" breadcrumb), icon refresh button, and "⋯" menu.
   const topbar = page.locator("header.topbar");
-  await expect(topbar.locator("h1.toolbar-title")).toHaveText("共享");
+  await expect(topbar.locator("h1.toolbar-title")).toHaveText("共享智能体");
   await expect(topbar).not.toContainText("应用管理");
   await expect(topbar.getByRole("button", { name: "刷新", exact: true })).toBeVisible();
   const moreHostBtn = topbar.getByRole("button", { name: "更多界面操作", exact: true });
@@ -409,6 +409,7 @@ test("io.morphz.sharing 完整第三方 SDK 端到端链路：敏感能力确认
     })
     .toBe("dark");
   await expect(frame.locator("#memberList")).toContainText("妈妈");
+  await page.waitForTimeout(220);
 
   await page.screenshot({
     path: join(SCREENSHOT_DIR, "sharing-app-dark.png"),
@@ -527,7 +528,7 @@ test("bundledCognitiveApps=default 免导入直接展示「共享」图标与描
       page.getByRole("dialog", { name: /选择连接|连接目标/ }),
     ).toHaveCount(0);
     const frame = sharingFrame(page);
-    await expect(frame.getByRole("heading", { name: "共享", exact: true })).toBeVisible({
+    await expect(frame.getByRole("heading", { name: "共享智能体", exact: true })).toBeVisible({
       timeout: 15_000,
     });
     await expect(

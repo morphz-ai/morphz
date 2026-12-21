@@ -35,6 +35,8 @@ export const MORPHZ_THEME_VARIABLE_NAMES = Object.freeze([
   "--morphz-hover",
   "--morphz-selection",
   "--morphz-control-fill",
+  "--morphz-control-glass",
+  "--morphz-control-glass-hover",
   "--morphz-segment-track",
   "--morphz-segment-active",
   "--morphz-ink",
@@ -67,6 +69,7 @@ export const MORPHZ_THEME_VARIABLE_NAMES = Object.freeze([
   "--morphz-elevation-popover",
   "--morphz-elevation-modal",
   "--morphz-glass-rim",
+  "--morphz-glass-specular-edge",
 ] as const);
 
 export type MorphzHostThemeSnapshot = Readonly<{
@@ -241,6 +244,20 @@ export function buildMorphzThemeCssVariables(
     "--morphz-hover": isDark ? "#2e2e35" : "#e7e7ec",
     "--morphz-selection": isDark ? "#36363e" : "#e8e8ee",
     "--morphz-control-fill": isDark ? "#2b2b31" : "#ffffff",
+    "--morphz-control-glass": solidSurfaces
+      ? isDark
+        ? "#2b2b31"
+        : "#ffffff"
+      : isDark
+        ? "linear-gradient(180deg, rgba(255, 255, 255, 0.08) 0%, rgba(255, 255, 255, 0.032) 100%) #2b2b31"
+        : "linear-gradient(180deg, rgba(255, 255, 255, 0.98) 0%, rgba(242, 244, 248, 0.92) 100%) #ffffff",
+    "--morphz-control-glass-hover": solidSurfaces
+      ? isDark
+        ? "#2e2e35"
+        : "#e7e7ec"
+      : isDark
+        ? "linear-gradient(180deg, rgba(255, 255, 255, 0.125) 0%, rgba(255, 255, 255, 0.055) 100%) #2e2e35"
+        : "linear-gradient(180deg, rgba(255, 255, 255, 1) 0%, rgba(235, 238, 245, 0.96) 100%) #e7e7ec",
     "--morphz-segment-track": isDark
       ? "rgba(255, 255, 255, 0.06)"
       : "rgba(24, 24, 27, 0.055)",
@@ -303,6 +320,11 @@ export function buildMorphzThemeCssVariables(
       : isDark
         ? "inset 0 1px 0 rgba(255, 255, 255, 0.11), inset 0 -0.5px 0 rgba(0, 0, 0, 0.45)"
         : "inset 0 1px 0 rgba(255, 255, 255, 0.88), inset 0 -0.5px 0 rgba(15, 23, 42, 0.06)",
+    "--morphz-glass-specular-edge": solidSurfaces
+      ? "none"
+      : isDark
+        ? "inset 0 1px 0 rgba(255, 255, 255, 0.13), inset 0 -1px 0 rgba(0, 0, 0, 0.24)"
+        : "inset 0 1px 0 rgba(255, 255, 255, 0.96), inset 0 -1px 0 rgba(15, 23, 42, 0.045)",
   };
 }
 

@@ -64,7 +64,7 @@ test("sharing-sdk-app 保持 100% 第三方纯度（零 Morphz 内部包依赖�
     const outPath = join(packDir, "io.morphz.sharing.morphzapp.json");
     const packed = packCognitiveAppDir(appDir, { outPath });
     assert.equal(packed.appId, "io.morphz.sharing");
-    assert.equal(packed.version, "1.0.1");
+    assert.equal(packed.version, "1.0.2");
     assert.equal(packed.assetCount, 3);
     bundle = JSON.parse(readFileSync(outPath, "utf8"));
   } finally {
@@ -343,7 +343,7 @@ test("ensureSandboxCognitiveConnection 建立本地受控绑定并打通安装�
       opts,
     )) as { appId: string; version: string; registeredInCatalog: boolean; runtimeMode: string };
     assert.equal(installed.appId, "io.morphz.sharing");
-    assert.equal(installed.version, "1.0.1");
+    assert.equal(installed.version, "1.0.2");
     assert.equal(installed.registeredInCatalog, true);
     assert.equal(installed.runtimeMode, "sandbox-only");
 

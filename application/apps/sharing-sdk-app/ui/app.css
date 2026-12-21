@@ -21,6 +21,14 @@
   --s-hover: var(--morphz-hover, #e7e7ec);
   --s-selection: var(--morphz-selection, #e8e8ee);
   --s-control-fill: var(--morphz-control-fill, #ffffff);
+  --s-control-glass: var(
+    --morphz-control-glass,
+    linear-gradient(180deg, rgba(255, 255, 255, 0.98) 0%, rgba(242, 244, 248, 0.92) 100%) #ffffff
+  );
+  --s-control-glass-hover: var(
+    --morphz-control-glass-hover,
+    linear-gradient(180deg, rgba(255, 255, 255, 1) 0%, rgba(235, 238, 245, 0.96) 100%) #e7e7ec
+  );
   --s-segment-track: var(--morphz-segment-track, rgba(24, 24, 27, 0.055));
   --s-segment-active: var(--morphz-segment-active, #ffffff);
   --s-ink: var(--morphz-ink, #18181b);
@@ -49,6 +57,11 @@
   --s-elevation-popover: var(--morphz-elevation-popover, 0 14px 36px -6px rgba(15, 23, 42, 0.15), 0 2px 8px rgba(15, 23, 42, 0.07));
   --s-elevation-modal: var(--morphz-elevation-modal, 0 32px 80px -14px rgba(15, 23, 42, 0.24), 0 4px 14px rgba(15, 23, 42, 0.08));
   --s-glass-rim: var(--morphz-glass-rim, inset 0 1px 0 rgba(255, 255, 255, 0.88), inset 0 -0.5px 0 rgba(15, 23, 42, 0.06));
+  --s-glass-specular-edge: var(
+    --morphz-glass-specular-edge,
+    inset 0 1px 0 rgba(255, 255, 255, 0.96),
+    inset 0 -1px 0 rgba(15, 23, 42, 0.045)
+  );
   --s-motion: var(--motion-feedback, 140ms);
 }
 
@@ -189,36 +202,41 @@ textarea:focus-visible,
   flex-direction: column;
   align-items: center;
   text-align: center;
-  max-width: 380px;
-  gap: 12px;
+  width: 100%;
+  max-width: 440px;
+  padding: 44px 32px;
+  gap: 10px;
+  border-radius: var(--s-radius-card);
+  border: 1px solid var(--s-border);
+  background: color-mix(in oklab, var(--s-surface) 65%, transparent);
+  box-shadow: var(--s-elevation-small);
 }
 
 .empty-icon {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   justify-content: center;
-  color: var(--s-muted);
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  background: var(--s-accent-soft);
+  color: var(--s-accent-strong);
+  box-shadow: inset 0 0 0 1px var(--s-border);
   flex-shrink: 0;
 }
 
-.empty-heading-row {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-}
-
 .empty-title {
-  margin: 0;
-  font-size: 16px;
+  margin: 2px 0 0;
+  font-size: 14px;
   font-weight: 600;
   letter-spacing: -0.01em;
   color: var(--s-ink);
 }
 
 .empty-desc {
-  margin: 0;
-  font-size: 13px;
+  margin: 0 0 6px;
+  max-width: 340px;
+  font-size: 12px;
   line-height: 1.6;
   color: var(--s-muted);
 }
@@ -793,7 +811,27 @@ textarea:focus-visible,
   line-height: 1;
   white-space: nowrap;
   cursor: pointer;
-  transition: background-color var(--s-motion) ease, border-color var(--s-motion) ease, color var(--s-motion) ease, opacity var(--s-motion) ease;
+  transition:
+    background-color var(--s-motion) ease,
+    border-color var(--s-motion) ease,
+    color var(--s-motion) ease,
+    box-shadow var(--s-motion) ease,
+    transform var(--s-motion) ease,
+    opacity var(--s-motion) ease;
+}
+
+.btn:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .btn:active:not(:disabled) {
+    transform: none;
+  }
+}
+
+:root[data-app-motion="reduce"] .btn:active:not(:disabled) {
+  transform: none;
 }
 
 .btn:disabled {
@@ -803,8 +841,8 @@ textarea:focus-visible,
 }
 
 .btn-sm {
-  height: 28px;
-  padding: 0 10px;
+  height: 30px;
+  padding: 0 11px;
   font-size: 12px;
 }
 
@@ -819,7 +857,11 @@ textarea:focus-visible,
 .btn-primary {
   background: var(--s-accent);
   color: var(--s-on-accent);
-  box-shadow: var(--s-elevation-small);
+  box-shadow: var(--s-elevation-small), inset 0 1px 0 rgba(255, 255, 255, 0.28);
+}
+
+:root[data-scheme="dark"] .btn-primary {
+  box-shadow: var(--s-elevation-small), inset 0 1px 0 rgba(255, 255, 255, 0.18);
 }
 
 .btn-primary:hover:not(:disabled) {
@@ -828,13 +870,13 @@ textarea:focus-visible,
 
 .btn-secondary {
   border-color: var(--s-control-border);
-  background: var(--s-control-fill);
+  background: var(--s-control-glass);
   color: var(--s-ink);
-  box-shadow: var(--s-elevation-small);
+  box-shadow: var(--s-elevation-small), var(--s-glass-specular-edge);
 }
 
 .btn-secondary:hover:not(:disabled) {
-  background: var(--s-hover);
+  background: var(--s-control-glass-hover);
   border-color: var(--s-border-strong);
 }
 

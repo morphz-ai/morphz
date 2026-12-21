@@ -3,14 +3,14 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>共享</title>
+    <title>共享智能体</title>
     <link rel="stylesheet" href="./app.css" />
   </head>
   <body>
-    <h1 class="sr-only">共享</h1>
+    <h1 class="sr-only">共享智能体</h1>
 
     <div id="fallbackBar" class="fallback-bar" hidden>
-      <span class="fallback-title">共享</span>
+      <span class="fallback-title">共享智能体</span>
       <div class="fallback-actions">
         <button id="btnFallbackRefresh" class="btn btn-ghost btn-icon" type="button" aria-label="刷新" title="刷新">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -20,7 +20,7 @@
             <path d="M3 21v-5h5" />
           </svg>
         </button>
-        <button id="btnFallbackInvite" class="btn btn-primary btn-sm" type="button">
+        <button id="btnFallbackInvite" class="btn btn-secondary btn-sm" type="button">
           <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M12 5v14" />
             <path d="M5 12h14" />
@@ -41,19 +41,17 @@
 
       <section id="emptyStage" class="sharing-empty-stage" hidden aria-label="空状态">
         <div class="empty-card">
-          <div class="empty-heading-row">
-            <span class="empty-icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
-                <circle cx="9" cy="7" r="4" />
-                <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
-                <path d="M16 3.13a4 4 0 0 1 0 7.75" />
-              </svg>
-            </span>
-            <h2 class="empty-title">邀请亲友共用这个智能体</h2>
+          <div class="empty-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="8" cy="14" r="4" />
+              <path d="M11.2 11.2 20 3" />
+              <path d="M16 7l3 3" />
+              <path d="M18 5l2.5 2.5" />
+            </svg>
           </div>
+          <h2 class="empty-title">邀请亲友共用这个智能体</h2>
           <p class="empty-desc">共同延续记忆与理解，各自的私聊记录、你的项目资料与认知图谱彼此不可见。</p>
-          <button id="btnEmptyInvite" class="btn btn-primary" type="button">
+          <button id="btnEmptyInvite" class="btn btn-secondary btn-sm" type="button">
             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M12 5v14" />
               <path d="M5 12h14" />
