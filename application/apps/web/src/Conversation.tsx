@@ -80,6 +80,7 @@ import {
 import {
   Wrench,
   ChevronRight,
+  CornerDownRight,
   Copy,
   Check,
   Square,
@@ -145,6 +146,8 @@ import {
   useConversationMessageReveal,
   type ExchangePosition,
 } from "./features/exchange/useConversationViewport.js";
+import { deriveConversationNavAnchors } from "./features/exchange/conversation-navigation-model.js";
+import { ConversationMessageNavigator } from "./features/exchange/ConversationMessageNavigator.js";
 
 export type { ExchangePosition } from "./features/exchange/useConversationViewport.js";
 import { t, useLocale } from "./i18n/index.js";
@@ -797,6 +800,24 @@ export function Conversation({
       : 0;
   const visibleTimeline =
     sliceOffset > 0 ? timeline.slice(sliceOffset) : timeline;
+  const streamingInputIds = new Set<string>();
+  for (const row of timeline) {
+    if (row.reply?.streaming && row.reply.inputId) {
+      streamingInputIds.add(row.reply.inputId);
+    }
+  }
+  const { anchors: navAnchors, delayedRepliesByInputId } =
+    deriveConversationNavAnchors({
+      timeline,
+      groupMessagesByInputId,
+      stateInputById,
+      seenReplies,
+      waitingInputIds: currentWaitingInputIds,
+      streamingInputIds,
+      fallbackSourceLabel: t("conversation.sourceUnavailable"),
+      fallbackUntitledLabel: t("conversation.nav.untitled"),
+      runningHintLabel: t("conversation.nav.runningHint"),
+    });
   const contentVersion =
     timeline
       .map(
@@ -1854,6 +1875,39 @@ export function Conversation({
                         onOpen={() => onInspect?.(item.id)}
                       />
                     )}
+                    {item && (() => {
+                      const delayed = delayedRepliesByInputId.get(item.id);
+                      if (!delayed) return null;
+                      const delayedTime = new Date(delayed.createdAt);
+                      const formattedTime = Number.isNaN(delayedTime.getTime())
+                        ? ""
+                        : delayedTime.toLocaleTimeString(intlLocale(), {
+                            hour: "2-digit",
+                            minute: "2-digit",
+                            hour12: false,
+                          });
+                      const label =
+                        delayed.count > 1
+                          ? t("conversation.nav.delayedReplyMultiple", {
+                              count: delayed.count,
+                            })
+                          : t("conversation.nav.delayedReplySingle", {
+                              time: formattedTime,
+                            });
+                      return (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="xs"
+                          className="message-delayed-reply-link"
+                          aria-label={t("conversation.nav.delayedReplyAria")}
+                          onClick={() => revealMessage(delayed.latestMessageId)}
+                        >
+                          <CornerDownRight size={12} aria-hidden="true" />
+                          <span>{label}</span>
+                        </Button>
+                      );
+                    })()}
                     {reply?.kind !== "tool" && (
                       <div
                         className="message-meta"
@@ -2374,6 +2428,19 @@ export function Conversation({
           </Button>
         </div>
       )}
+      <ConversationMessageNavigator
+        scrollerRef={scroller}
+        anchors={navAnchors}
+        contentVersion={contentVersion}
+        hasEarlierHistory={hasEarlierHistory}
+        loadingEarlier={loadingEarlier}
+        onLoadEarlier={
+          hasEarlierHistory && onLoadEarlierHistory
+            ? () => void loadEarlier()
+            : undefined
+        }
+        onReveal={revealMessage}
+      />
     </section>
   );
 }

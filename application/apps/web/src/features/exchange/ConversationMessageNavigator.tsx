@@ -1,0 +1,543 @@
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
+import { createPortal } from "react-dom";
+import { ChevronUp, CornerDownRight, CornerLeftUp } from "lucide-react";
+import { Button } from "../../components/ui/index.js";
+import { intlLocale } from "../../i18n/format.js";
+import { t, useLocale } from "../../i18n/index.js";
+import {
+  computeVisibleNavWindow,
+  findActiveAnchorIndex,
+  type ConversationNavAnchor,
+} from "./conversation-navigation-model.js";
+
+const MAX_VISIBLE_TICKS = 22;
+const HOVER_CLOSE_DELAY_MS = 150;
+const SCRUB_DRAG_THRESHOLD_PX = 6;
+
+function formatAnchorTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toLocaleTimeString(intlLocale(), {
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+}
+
+export function ConversationMessageNavigator({
+  scrollerRef,
+  anchors,
+  contentVersion,
+  hasEarlierHistory,
+  loadingEarlier,
+  onLoadEarlier,
+  onReveal,
+}: {
+  scrollerRef: RefObject<HTMLElement | null>;
+  anchors: readonly ConversationNavAnchor[];
+  contentVersion: string;
+  hasEarlierHistory?: boolean;
+  loadingEarlier?: boolean;
+  onLoadEarlier?: () => void;
+  onReveal: (messageId: string) => void;
+}) {
+  useLocale();
+  const [hostEl, setHostEl] = useState<HTMLElement | null>(null);
+  const [currentIndex, setCurrentIndex] = useState(() =>
+    Math.max(0, anchors.length - 1),
+  );
+  const [windowAnchorIndex, setWindowAnchorIndex] = useState<number | null>(
+    null,
+  );
+  const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const [previewTop, setPreviewTop] = useState<number | null>(null);
+  const [scrubbing, setScrubbing] = useState(false);
+
+  const layerRef = useRef<HTMLDivElement>(null);
+  const railRef = useRef<HTMLDivElement>(null);
+  const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const rafRef = useRef<number | null>(null);
+  const scrubRef = useRef<{
+    pointerId: number;
+    startY: number;
+    dragging: boolean;
+    anchorId: string | null;
+  } | null>(null);
+  const suppressClickRef = useRef(false);
+  const hoveredIdRef = useRef<string | null>(null);
+  hoveredIdRef.current = hoveredId;
+
+  const visible = anchors.length >= 3;
+
+  // Resolve the nearest non-scrolling shell wrapper so the rail stays pinned to the right edge.
+  useEffect(() => {
+    const el = scrollerRef.current;
+    if (!el || !visible) {
+      setHostEl(null);
+      return;
+    }
+    const host =
+      el.closest<HTMLElement>(".exchange-surface") ??
+      el.closest<HTMLElement>(".collab-conversation-shell");
+    setHostEl(host);
+  }, [scrollerRef, visible]);
+
+  // Keep the rail vertically aligned with the conversation viewport, clearing topbar and composer.
+  useLayoutEffect(() => {
+    const scroller = scrollerRef.current;
+    const layer = layerRef.current;
+    if (!scroller || !hostEl || !layer || !visible) return;
+    const syncGeometry = () => {
+      const hostRect = hostEl.getBoundingClientRect();
+      const scrollRect = scroller.getBoundingClientRect();
+      const top = Math.max(0, Math.round(scrollRect.top - hostRect.top));
+      const height = Math.max(0, Math.round(scrollRect.height));
+      layer.style.setProperty("--conv-nav-top", `${top}px`);
+      layer.style.setProperty("--conv-nav-height", `${height}px`);
+    };
+    syncGeometry();
+    const observer = new ResizeObserver(syncGeometry);
+    observer.observe(scroller, { box: "border-box" });
+    observer.observe(hostEl, { box: "border-box" });
+    window.addEventListener("resize", syncGeometry);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", syncGeometry);
+    };
+  }, [scrollerRef, hostEl, visible]);
+
+  const measureCurrent = useCallback(() => {
+    const scroller = scrollerRef.current;
+    if (!scroller || !anchors.length) return;
+    const rect = scroller.getBoundingClientRect();
+    if (rect.height <= 0) return;
+    if (
+      scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <=
+      10
+    ) {
+      setCurrentIndex(anchors.length - 1);
+      return;
+    }
+    const positions = anchors.map((anchor) => {
+      const node = scroller.querySelector<HTMLElement>(
+        `[data-message-id="${CSS.escape(anchor.messageId)}"]`,
+      );
+      if (!node) return { top: Number.POSITIVE_INFINITY, bottom: Number.POSITIVE_INFINITY };
+      const r = node.getBoundingClientRect();
+      return { top: r.top, bottom: r.bottom };
+    });
+    const next = findActiveAnchorIndex(positions, rect.top, rect.height);
+    if (next >= 0) setCurrentIndex(next);
+  }, [scrollerRef, anchors]);
+
+  useEffect(() => {
+    if (!visible) return;
+    measureCurrent();
+  }, [visible, hostEl, contentVersion, measureCurrent]);
+
+  useEffect(() => {
+    const scroller = scrollerRef.current;
+    if (!scroller || !visible) return;
+    const onScroll = () => {
+      if (rafRef.current !== null) return;
+      rafRef.current = window.requestAnimationFrame(() => {
+        rafRef.current = null;
+        measureCurrent();
+      });
+    };
+    scroller.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      scroller.removeEventListener("scroll", onScroll);
+      if (rafRef.current !== null) {
+        window.cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+    };
+  }, [scrollerRef, hostEl, visible, measureCurrent]);
+
+  // Reset manual wheel offset when current reading position changes outside hover.
+  useEffect(() => {
+    setWindowAnchorIndex(null);
+  }, [currentIndex, anchors.length]);
+
+  const clampedCurrent = Math.max(0, Math.min(anchors.length - 1, currentIndex));
+  const navWindow = useMemo(
+    () =>
+      computeVisibleNavWindow(
+        anchors.length,
+        windowAnchorIndex ?? clampedCurrent,
+        MAX_VISIBLE_TICKS,
+      ),
+    [anchors.length, windowAnchorIndex, clampedCurrent],
+  );
+  const visibleAnchors = useMemo(
+    () => anchors.slice(navWindow.start, navWindow.end),
+    [anchors, navWindow.start, navWindow.end],
+  );
+
+  const hoveredAnchor = useMemo(
+    () => (hoveredId ? anchors.find((a) => a.id === hoveredId) ?? null : null),
+    [anchors, hoveredId],
+  );
+
+  const clearCloseTimer = useCallback(() => {
+    if (closeTimerRef.current !== null) {
+      clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleClose = useCallback(() => {
+    clearCloseTimer();
+    closeTimerRef.current = setTimeout(() => {
+      closeTimerRef.current = null;
+      if (!scrubRef.current?.dragging) {
+        setHoveredId(null);
+        setPreviewTop(null);
+      }
+    }, HOVER_CLOSE_DELAY_MS);
+  }, [clearCloseTimer]);
+
+  useEffect(() => () => clearCloseTimer(), [clearCloseTimer]);
+
+  const updatePreviewAnchor = useCallback(
+    (anchorId: string, tickEl?: HTMLElement | null) => {
+      clearCloseTimer();
+      setHoveredId(anchorId);
+      const layer = layerRef.current;
+      if (layer && tickEl) {
+        const layerRect = layer.getBoundingClientRect();
+        const tickRect = tickEl.getBoundingClientRect();
+        const centerY = tickRect.top + tickRect.height / 2 - layerRect.top;
+        setPreviewTop(centerY);
+      }
+    },
+    [clearCloseTimer],
+  );
+
+  const findTickAtClientY = useCallback((clientY: number) => {
+    const rail = railRef.current;
+    if (!rail) return null;
+    const ticks = Array.from(
+      rail.querySelectorAll<HTMLElement>("[data-nav-anchor-id]"),
+    );
+    if (!ticks.length) return null;
+    let closest = ticks[0]!;
+    let minDist = Number.POSITIVE_INFINITY;
+    for (const tick of ticks) {
+      const r = tick.getBoundingClientRect();
+      const center = r.top + r.height / 2;
+      const dist = Math.abs(clientY - center);
+      if (dist < minDist) {
+        minDist = dist;
+        closest = tick;
+      }
+    }
+    return closest;
+  }, []);
+
+  // Keyboard shortcuts: Alt+ArrowUp / Alt+ArrowDown jump between loaded anchors.
+  useEffect(() => {
+    if (!visible) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        !event.altKey ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.shiftKey ||
+        event.isComposing ||
+        event.keyCode === 229 ||
+        (event.key !== "ArrowUp" && event.key !== "ArrowDown")
+      ) {
+        return;
+      }
+      const scroller = scrollerRef.current;
+      const scope =
+        scroller?.closest(".exchange-surface") ??
+        scroller?.closest(".collab-conversation-shell");
+      const active = document.activeElement;
+      if (!scope || (active && active !== document.body && !scope.contains(active))) {
+        return;
+      }
+      event.preventDefault();
+      const delta = event.key === "ArrowUp" ? -1 : 1;
+      const nextIdx = Math.max(
+        0,
+        Math.min(anchors.length - 1, clampedCurrent + delta),
+      );
+      const target = anchors[nextIdx];
+      if (!target) return;
+      setCurrentIndex(nextIdx);
+      onReveal(target.messageId);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [visible, scrollerRef, anchors, clampedCurrent, onReveal]);
+
+  if (!visible || !hostEl) return null;
+
+  const previewAnchor = hoveredAnchor;
+  const totalLabel = hasEarlierHistory
+    ? `${anchors.length}+`
+    : String(anchors.length);
+
+  return createPortal(
+    <div
+      ref={layerRef}
+      className="conversation-nav-layer"
+      aria-label={t("conversation.nav.regionAria")}
+      role="navigation"
+    >
+      <div
+        ref={railRef}
+        className="conversation-nav-rail"
+        data-scrubbing={scrubbing || undefined}
+        onPointerEnter={clearCloseTimer}
+        onPointerLeave={scheduleClose}
+        onWheel={(event) => {
+          if (anchors.length <= MAX_VISIBLE_TICKS) return;
+          const step = event.deltaY > 0 ? 3 : -3;
+          const base = windowAnchorIndex ?? clampedCurrent;
+          const next = Math.max(0, Math.min(anchors.length - 1, base + step));
+          if (next !== base) {
+            event.preventDefault();
+            setWindowAnchorIndex(next);
+          }
+        }}
+        onPointerDown={(event) => {
+          if (event.button !== 0) return;
+          const tick = findTickAtClientY(event.clientY);
+          const anchorId = tick?.dataset.navAnchorId ?? null;
+          scrubRef.current = {
+            pointerId: event.pointerId,
+            startY: event.clientY,
+            dragging: false,
+            anchorId,
+          };
+          suppressClickRef.current = false;
+        }}
+        onPointerMove={(event) => {
+          const state = scrubRef.current;
+          if (!state || state.pointerId !== event.pointerId) return;
+          if (
+            !state.dragging &&
+            Math.abs(event.clientY - state.startY) > SCRUB_DRAG_THRESHOLD_PX
+          ) {
+            state.dragging = true;
+            setScrubbing(true);
+            try {
+              event.currentTarget.setPointerCapture(event.pointerId);
+            } catch {
+              // Ignore synthetic pointer capture failures.
+            }
+          }
+          if (state.dragging) {
+            const tick = findTickAtClientY(event.clientY);
+            const anchorId = tick?.dataset.navAnchorId;
+            if (anchorId && anchorId !== state.anchorId) {
+              state.anchorId = anchorId;
+              updatePreviewAnchor(anchorId, tick);
+            }
+          }
+        }}
+        onPointerUp={(event) => {
+          const state = scrubRef.current;
+          if (!state || state.pointerId !== event.pointerId) return;
+          scrubRef.current = null;
+          if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+            try {
+              event.currentTarget.releasePointerCapture(event.pointerId);
+            } catch {
+              // Ignore if already released.
+            }
+          }
+          if (state.dragging) {
+            setScrubbing(false);
+            suppressClickRef.current = true;
+            const target = anchors.find((a) => a.id === state.anchorId);
+            if (target) onReveal(target.messageId);
+          }
+        }}
+        onPointerCancel={() => {
+          scrubRef.current = null;
+          setScrubbing(false);
+        }}
+      >
+        {hasEarlierHistory && navWindow.start === 0 && onLoadEarlier && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            className="conversation-nav-load-earlier"
+            aria-label={t("conversation.nav.loadEarlier")}
+            title={t("conversation.nav.loadEarlier")}
+            disabled={loadingEarlier}
+            onClick={(event) => {
+              event.stopPropagation();
+              onLoadEarlier();
+            }}
+          >
+            <ChevronUp size={12} aria-hidden="true" />
+          </Button>
+        )}
+
+        {navWindow.hasMoreAbove && (
+          <span className="conversation-nav-edge-hint" aria-hidden="true" />
+        )}
+
+        <div className="conversation-nav-ticks" role="list">
+          {visibleAnchors.map((anchor, localIdx) => {
+            const absoluteIdx = navWindow.start + localIdx;
+            const isCurrent = absoluteIdx === clampedCurrent;
+            const isHovered = hoveredId === anchor.id;
+            const isLinked = Boolean(
+              hoveredAnchor &&
+                hoveredAnchor.id !== anchor.id &&
+                hoveredAnchor.inputId &&
+                anchor.inputId === hoveredAnchor.inputId,
+            );
+            const ariaLabel =
+              anchor.kind === "delayed-reply"
+                ? t("conversation.nav.tickReplyAria", {
+                    index: anchor.index,
+                    title: anchor.title,
+                  })
+                : t("conversation.nav.tickInputAria", {
+                    index: anchor.index,
+                    title: anchor.title,
+                  });
+
+            return (
+              <div key={anchor.id} role="listitem" className="conversation-nav-item">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  className="conversation-nav-tick"
+                  data-nav-anchor-id={anchor.id}
+                  data-kind={anchor.kind}
+                  data-current={isCurrent || undefined}
+                  data-hovered={isHovered || undefined}
+                  data-linked={isLinked || undefined}
+                  data-unread={anchor.unread || undefined}
+                  data-active={anchor.active || undefined}
+                  aria-label={ariaLabel}
+                  aria-current={isCurrent ? "location" : undefined}
+                  onPointerEnter={(event) => {
+                    if (!scrubRef.current?.dragging) {
+                      updatePreviewAnchor(anchor.id, event.currentTarget);
+                    }
+                  }}
+                  onFocus={(event) =>
+                    updatePreviewAnchor(anchor.id, event.currentTarget)
+                  }
+                  onBlur={() => {
+                    if (hoveredIdRef.current === anchor.id) scheduleClose();
+                  }}
+                  onClick={() => {
+                    if (suppressClickRef.current) {
+                      suppressClickRef.current = false;
+                      return;
+                    }
+                    setCurrentIndex(absoluteIdx);
+                    onReveal(anchor.messageId);
+                  }}
+                >
+                  {anchor.kind === "delayed-reply" && (
+                    <span
+                      className="conversation-nav-reply-dot"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span className="conversation-nav-bar" aria-hidden="true" />
+                </Button>
+              </div>
+            );
+          })}
+        </div>
+
+        {navWindow.hasMoreBelow && (
+          <span className="conversation-nav-edge-hint" aria-hidden="true" />
+        )}
+      </div>
+
+      {previewAnchor && (
+        <div
+          className="conversation-nav-preview"
+          role="tooltip"
+          data-kind={previewAnchor.kind}
+          style={
+            previewTop !== null
+              ? ({ "--conv-nav-preview-y": `${previewTop}px` } as React.CSSProperties)
+              : undefined
+          }
+          onPointerEnter={clearCloseTimer}
+          onPointerLeave={scheduleClose}
+        >
+          <p className="conversation-nav-preview-title">
+            {previewAnchor.kind === "delayed-reply" && (
+              <span className="conversation-nav-preview-reply-tag">
+                <CornerDownRight size={12} aria-hidden="true" />
+                <span>{t("conversation.nav.replyPrefix")}</span>
+              </span>
+            )}
+            <span>{previewAnchor.title}</span>
+          </p>
+          {previewAnchor.preview && (
+            <p className="conversation-nav-preview-body">
+              {previewAnchor.preview}
+            </p>
+          )}
+          <div className="conversation-nav-preview-footer">
+            <span className="conversation-nav-preview-index">
+              {previewAnchor.index} / {totalLabel}
+            </span>
+            {previewAnchor.linkedTargetMessageId && (
+              <Button
+                type="button"
+                variant="link"
+                size="xs"
+                className="conversation-nav-jump-link"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  const targetId = previewAnchor.linkedTargetMessageId!;
+                  clearCloseTimer();
+                  setHoveredId(null);
+                  setPreviewTop(null);
+                  onReveal(targetId);
+                }}
+              >
+                {previewAnchor.kind === "delayed-reply" ? (
+                  <>
+                    <CornerLeftUp size={11} aria-hidden="true" />
+                    <span>{t("conversation.nav.jumpToPrompt")}</span>
+                  </>
+                ) : (
+                  <>
+                    <CornerDownRight size={11} aria-hidden="true" />
+                    <span>{t("conversation.nav.jumpToReply")}</span>
+                  </>
+                )}
+              </Button>
+            )}
+            <time
+              className="conversation-nav-preview-time"
+              dateTime={previewAnchor.createdAt}
+            >
+              {formatAnchorTime(previewAnchor.createdAt)}
+            </time>
+          </div>
+        </div>
+      )}
+    </div>,
+    hostEl,
+  );
+}
