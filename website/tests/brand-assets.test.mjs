@@ -10,22 +10,14 @@ const sizes = [16, 24, 32, 48, 64, 128, 256, 512];
 test("brand masters preserve the silhouette with seamless monochrome wings", async () => {
   const sources = await Promise.all(names.map((name) => readFile(new URL(`${name}.svg`, root), "utf8")));
   const paths = (svg) => [...svg.matchAll(/<path d="([^"]+)"/g)].map((match) => match[1]);
-  const shadedPaths = [
-    "M8 4 38 31 38 70 8 92Z",
-    "M88 4 58 31 58 70 88 92Z",
-    "M38 31 48 40 38 40Z",
-    "M58 31 48 40 58 40Z",
-  ];
-  // The monochrome contours include the folds in each wing. Separate adjacent
-  // paths leave a translucent antialiasing seam along x=38 and x=58.
-  const seamlessPaths = [
-    "M8 4 48 40 38 40 38 70 8 92Z",
-    "M88 4 48 40 58 40 58 70 88 92Z",
+  const curvedPaths = [
+    "M13 18C13 10.8 21.4 7.6 26.8 12.2C33.8 18.2 40.6 29.2 44.6 38.4C45.6 40.7 45.6 43.3 44.8 45.6C41.8 54.4 39.2 66.2 35.8 73.6C32.2 81.4 23.2 84.8 16.6 80.2C11.4 76.6 10.4 69.2 12.4 60.4C14.2 52.6 13 43.2 13 34Z",
+    "M83 18C83 10.8 74.6 7.6 69.2 12.2C62.2 18.2 55.4 29.2 51.4 38.4C50.4 40.7 50.4 43.3 51.2 45.6C54.2 54.4 56.8 66.2 60.2 73.6C63.8 81.4 72.8 84.8 79.4 80.2C84.6 76.6 85.6 69.2 83.6 60.4C81.8 52.6 83 43.2 83 34Z",
   ];
   for (const [index, svg] of sources.entries()) {
     assert.match(svg, /viewBox="0 0 96 96"/);
     assert.match(svg, /<title id="title">Morphz<\/title>/);
-    assert.deepEqual(paths(svg), index === 0 ? shadedPaths : seamlessPaths, names[index]);
+    assert.deepEqual(paths(svg), curvedPaths, names[index]);
     assert.doesNotMatch(svg, /<(?:image|script|foreignObject|filter|text)\b/);
     assert.doesNotMatch(svg, /(?:href|src)\s*=/);
   }
@@ -69,11 +61,11 @@ test("GitHub avatar preserves the website mark with room for a circular crop", a
   assert.deepEqual(paths(avatar), paths(mark));
   assert.match(avatar, /fill="#56d0de"/);
   assert.match(avatar, /<rect width="256" height="256" fill="#17191d"/);
-  assert.match(avatar, /translate\(36\.8 36\.8\) scale\(1\.9\)/);
+  assert.match(avatar, /translate\(25\.28 29\.2\) scale\(2\.14\)/);
   // Every corner of the mark's bounding box fits inside the avatar's circle.
-  for (const x of [8, 88]) {
-    for (const y of [4, 92]) {
-      assert.ok(Math.hypot(x * 1.9 + 36.8 - 128, y * 1.9 + 36.8 - 128) < 128);
+  for (const x of [11, 85]) {
+    for (const y of [10, 82]) {
+      assert.ok(Math.hypot(x * 2.14 + 25.28 - 128, y * 2.14 + 29.2 - 128) < 128);
     }
   }
   const png = await readFile(new URL("../../assets/brand/morphz-avatar-cyan-512.png", import.meta.url));

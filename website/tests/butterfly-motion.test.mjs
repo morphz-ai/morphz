@@ -19,11 +19,11 @@ test("the butterfly morph ends at the exact M outline, with a continuous wing", 
   const numbers = end.match(/-?\d+(?:\.\d+)?/g).map(Number);
   const endpoints = [[numbers[0], numbers[1]]];
   for (let i = 2; i < numbers.length; i += 6) endpoints.push([numbers[i + 4], numbers[i + 5]]);
-  const expected = [[8, 4], [8, 92], [38, 70], [38, 40], [48, 40], [30, 23.8], [8, 4]];
+  const expected = [[13, 18], [13, 34], [12.4, 60.4], [16.6, 80.2], [35.8, 73.6], [44.8, 45.6], [44.6, 38.4], [26.8, 12.2], [13, 18]];
   expected.forEach((point, i) => point.forEach((value, j) => assert.ok(Math.abs(endpoints[i][j] - value * 8 / 3) < .001)));
   for (let t = 0; t <= 1; t += .01) {
     const path = butterflyWingPath(t);
-    assert.equal((path.match(/C/g) || []).length, 6);
+    assert.equal((path.match(/C/g) || []).length, 8);
     assert.doesNotMatch(path, /NaN|Infinity/);
   }
   assert.equal(butterflyWingPath(-1), butterflyWingPath(0));

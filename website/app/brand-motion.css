@@ -2,7 +2,7 @@
    visible and interactive through loading, cancellation, and reduced motion. */
 .brand__icon { position: relative; display: block; flex: none; width: 28px; height: 28px; }
 .brand__wings { position: absolute; inset: 0; display: block; opacity: 0; fill: #56d0de; pointer-events: none; }
-.brand__wing { transform-box: view-box; transform-origin: 48px 40px; }
+.brand__wing { transform-box: view-box; transform-origin: 48px 42px; }
 
 .butterfly-arrival {
   position: fixed;

@@ -19,16 +19,27 @@ const originalCurves: Curve[] = [
   [[56, 138], [75, 153], [99, 153], [119, 140]],
   [[119, 140], [103, 105], [68, 56], [26, 26]],
 ];
-const butterfly = originalCurves.flatMap(split);
+const [c0a, c0bc] = split(originalCurves[0]);
+const [c0b, c0c] = split(c0bc);
+const [c1a, c1bc] = split(originalCurves[1]);
+const [c1b, c1c] = split(c1bc);
+const [c2a, c2b] = split(originalCurves[2]);
+const butterfly: Curve[] = [c0a, c0b, c0c, c1a, c1b, c1c, c2a, c2b];
 
-// Original 96-unit mark in the butterfly's 256-unit coordinate system.
-const corners: Point[] = [[8, 4], [8, 92], [38, 70], [38, 40], [48, 40], [30, 23.8], [8, 4]];
-const mark: Curve[] = corners.slice(0, -1).map((corner, index) => {
-  const a: Point = [corner[0] * 8 / 3, corner[1] * 8 / 3];
-  const next = corners[index + 1];
-  const b: Point = [next[0] * 8 / 3, next[1] * 8 / 3];
-  return [a, mix(a, b, 1 / 3), mix(a, b, 2 / 3), b];
-});
+// Direction A curved fluid butterfly-M left wing in the butterfly's 256-unit coordinate system.
+const scalePoint = ([x, y]: Point): Point => [x * 8 / 3, y * 8 / 3];
+const lineCurve = (a: Point, b: Point): Curve => [a, mix(a, b, 1 / 3), mix(a, b, 2 / 3), b];
+const rawMarkCurves: Curve[] = [
+  lineCurve([13, 18], [13, 34]),
+  [[13, 34], [13, 43.2], [14.2, 52.6], [12.4, 60.4]],
+  [[12.4, 60.4], [10.4, 69.2], [11.4, 76.6], [16.6, 80.2]],
+  [[16.6, 80.2], [23.2, 84.8], [32.2, 81.4], [35.8, 73.6]],
+  [[35.8, 73.6], [39.2, 66.2], [41.8, 54.4], [44.8, 45.6]],
+  [[44.8, 45.6], [45.6, 43.3], [45.6, 40.7], [44.6, 38.4]],
+  [[44.6, 38.4], [40.6, 29.2], [33.8, 18.2], [26.8, 12.2]],
+  [[26.8, 12.2], [21.4, 7.6], [13, 10.8], [13, 18]],
+];
+const mark: Curve[] = rawMarkCurves.map((c) => c.map(scalePoint) as unknown as Curve);
 
 export function butterflyWingPath(progress: number): string {
   const t = clamp(progress);
