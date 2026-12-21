@@ -719,12 +719,14 @@ impl SessionHandle {
         } else {
             None
         };
-        // A one-shot caller choice must be online and authorized at ingress.
-        // An inherited Session default is only snapshotted if it is currently
-        // usable; when it is offline or unavailable, plain dialogue and
-        // RuntimeHost tools proceed normally and physical tool preflight
-        // enforces target availability only when a physical tool is called.
-        let target_id = if let Some(target_id) = target_id {
+        // A one-shot caller choice must exist and be authorized at ingress.
+        // If it is temporarily offline, preserve it as `deferred_target_id`
+        // (leaving `thread.target_id` unbound) so plain dialogue and
+        // RuntimeHost tools proceed normally while physical tool preflight
+        // enforces target availability without falling back locally.
+        // An inherited Session default follows the same deferred rule when
+        // it is offline or unavailable.
+        let (target_id, deferred_target_id) = if let Some(target_id) = target_id {
             let target_id = target_id.trim().to_string();
             if target_id.is_empty() {
                 return Err(Box::new(MessageIngressError::new(
@@ -754,13 +756,11 @@ impl SessionHandle {
                     ),
                 )));
             }
-            if !target.status.accepts_jobs() {
-                return Err(Box::new(MessageIngressError::new(
-                    MessageIngressErrorKind::Conflict,
-                    format!("Execution Target '{target_id}' is not online"),
-                )));
+            if target.status.accepts_jobs() {
+                (Some(target_id), None)
+            } else {
+                (None, Some(target_id))
             }
-            Some(target_id)
         } else if input_destination.is_none() {
             if let Some(default_id) = session
                 .default_target_id
@@ -779,15 +779,15 @@ impl SessionHandle {
                         || target.owner_principal_id.as_deref() == Some(principal_id.as_str()))
                         && target.status.accepts_jobs()
                 }) {
-                    Some(default_id.to_string())
+                    (Some(default_id.to_string()), None)
                 } else {
-                    None
+                    (None, None)
                 }
             } else {
-                None
+                (None, None)
             }
         } else {
-            None
+            (None, None)
         };
         let mut target_id = target_id;
         let request_roots = if write_roots.is_empty() {
@@ -799,6 +799,7 @@ impl SessionHandle {
                 || !config.edge_execution.capability_leases_enabled
                 || target_id
                     .as_deref()
+                    .or(deferred_target_id.as_deref())
                     .or(session.default_target_id.as_deref())
                     .is_some_and(|id| id != local)
             {
@@ -1070,6 +1071,9 @@ impl SessionHandle {
         if let Some(target_id) = target_id {
             payload.insert("target_id".to_string(), json!(target_id));
         }
+        if let Some(deferred_target_id) = deferred_target_id {
+            payload.insert("deferred_target_id".to_string(), json!(deferred_target_id));
+        }
         if !canonical_references.is_empty() {
             payload.insert("references".to_string(), Value::Array(canonical_references));
         }
@@ -1134,6 +1138,9 @@ impl SessionHandle {
                 "harness_id":payload.get("requested_harness_id"), "harness_version":payload.get("requested_harness_version"),
                 "harness_hash":payload.get("requested_harness_artifact_hash"),
             });
+            if let Some(deferred) = payload.get("deferred_target_id") {
+                input.binding.execution["deferred_target_id"] = deferred.clone();
+            }
             if let Some(preference) = initial_posture {
                 input.binding.execution["initial_posture"] = json!(preference);
             }
@@ -1607,9 +1614,23 @@ impl SessionHandle {
                         == Some(false)
             });
             if target_recovery_required {
-                let target_id = session.default_target_id.clone().ok_or(
-                    "connect and select an online Execution Target before continuing this task",
-                )?;
+                let target_id = session
+                    .default_target_id
+                    .clone()
+                    .or_else(|| {
+                        result_event.as_ref().and_then(|event| {
+                            event
+                                .payload
+                                .get("selected_target_id")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|id| !id.is_empty())
+                                .map(ToOwned::to_owned)
+                        })
+                    })
+                    .ok_or(
+                        "connect and select an online Execution Target before continuing this task",
+                    )?;
                 let target = self
                     .runtime
                     .inner

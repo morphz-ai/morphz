@@ -10,13 +10,35 @@ impl Orchestrator {
         principal_id: Option<&str>,
         routing: crate::tool::ToolExecutionRouting,
     ) -> Result<String, DynError> {
-        let session_default = session_store
-            .get_session(&thread.session_id)
+        let deferred_target_id = self
+            .store
+            .query(crate::memory::QueryFilter {
+                event_id: Some(thread.root_turn_id.clone()),
+                session_id: Some(thread.session_id.clone()),
+                ..Default::default()
+            })
             .await?
-            .and_then(|session| session.default_target_id)
-            .map(|id| id.trim().to_string())
-            .filter(|id| !id.is_empty());
-        let Some(selected_id) = session_default else {
+            .into_iter()
+            .find(|event| event.id == thread.root_turn_id)
+            .and_then(|event| {
+                event
+                    .payload
+                    .get("deferred_target_id")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                    .map(ToOwned::to_owned)
+            });
+        let selected_id = match deferred_target_id {
+            Some(id) => Some(id),
+            None => session_store
+                .get_session(&thread.session_id)
+                .await?
+                .and_then(|session| session.default_target_id)
+                .map(|id| id.trim().to_string())
+                .filter(|id| !id.is_empty()),
+        };
+        let Some(selected_id) = selected_id else {
             return Ok(crate::execution_target::DEFAULT_EXECUTION_TARGET_ID.to_string());
         };
         let target = dispatcher

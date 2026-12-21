@@ -1632,11 +1632,36 @@ impl Orchestrator {
                         .and_then(|thread| thread.target_id),
                     None => None,
                 };
-                let session_default_target_id = if thread_target_id.is_none() {
-                    session_store
-                        .get_session(session_id)
+                let deferred_target_id = match (thread_target_id.as_deref(), activation_route) {
+                    (None, Some(route)) => self
+                        .store
+                        .query(crate::memory::QueryFilter {
+                            event_id: Some(route.root_turn_id.clone()),
+                            session_id: Some(session_id.to_string()),
+                            ..Default::default()
+                        })
                         .await?
-                        .and_then(|session| session.default_target_id)
+                        .into_iter()
+                        .find(|event| event.id == route.root_turn_id)
+                        .and_then(|event| {
+                            event
+                                .payload
+                                .get("deferred_target_id")
+                                .and_then(serde_json::Value::as_str)
+                                .map(str::trim)
+                                .filter(|id| !id.is_empty())
+                                .map(ToOwned::to_owned)
+                        }),
+                    _ => None,
+                };
+                let session_default_target_id = if thread_target_id.is_none() {
+                    match deferred_target_id {
+                        Some(id) => Some(id),
+                        None => session_store
+                            .get_session(session_id)
+                            .await?
+                            .and_then(|session| session.default_target_id),
+                    }
                 } else {
                     None
                 };
