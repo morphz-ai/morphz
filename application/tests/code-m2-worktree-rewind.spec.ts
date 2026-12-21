@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import type { Locator } from "@playwright/test";
+import { enableExperimentalApps } from "./interaction-helpers.js";
 import {
   mkdirSync,
   mkdtempSync,
@@ -525,6 +526,7 @@ test("Code M2 跨项目树、Worktree 创建/强删、Turn Diff、快照回滚/�
       .getByRole("navigation", { name: "主导航" })
       .getByRole("button", { name: "对话", exact: true })
       .click();
+    await enableExperimentalApps(page);
     await page.getByRole("button", { name: "全部应用", exact: true }).click();
     await page.getByRole("button", { name: "打开Code", exact: true }).click();
 

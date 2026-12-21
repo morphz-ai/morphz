@@ -78,6 +78,32 @@ export async function openWorkspaceDesk(page: Page) {
   await expect(page.locator("dialog[open]")).toHaveCount(0);
 }
 
+/** Enable experimental built-in apps (Labs) via Settings -> 高级 -> 实验室. */
+export async function enableExperimentalApps(page: Page) {
+  await page
+    .getByRole("button", { name: "用户菜单", exact: true })
+    .filter({ visible: true })
+    .click();
+  await page
+    .getByRole("group", { name: "用户菜单", exact: true })
+    .getByRole("button", { name: "设置", exact: true })
+    .click();
+  const settingsDialog = page.getByRole("dialog", { name: "设置", exact: true });
+  await expect(settingsDialog).toBeVisible();
+  await settingsDialog.getByRole("button", { name: "高级", exact: true }).click();
+  const toggle = settingsDialog.getByRole("switch", {
+    name: "显示实验性应用",
+    exact: true,
+  });
+  await expect(toggle).toBeVisible();
+  if (!(await toggle.isChecked())) {
+    await toggle.click();
+  }
+  await expect(toggle).toBeChecked();
+  await settingsDialog.getByRole("button", { name: "关闭设置" }).click();
+  await expect(settingsDialog).toHaveCount(0);
+}
+
 export async function openAppShortcutMenuItem(
   page: Page,
   target: Locator,

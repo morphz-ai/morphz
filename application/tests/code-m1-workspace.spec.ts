@@ -13,6 +13,7 @@ import type {
 import type { LiveMessage } from "../packages/core/src/live-conversation.js";
 import { localAccess, morphzAgentAccess } from "../packages/core/src/model.js";
 import { expect, test } from "./project-conversation-fixture.js";
+import { enableExperimentalApps } from "./interaction-helpers.js";
 
 test.use({ localFiles: true });
 if (process.env.MORPHZ_TEST_BROWSER_EXECUTABLE)
@@ -309,6 +310,7 @@ test("Code M1 左栏目录、右栏工作区单槽、分屏 Diff/轻编辑与隐
       .getByRole("navigation", { name: "主导航" })
       .getByRole("button", { name: "对话", exact: true })
       .click();
+    await enableExperimentalApps(page);
     await page.getByRole("button", { name: "全部应用", exact: true }).click();
     await page.getByRole("button", { name: "打开Code", exact: true }).click();
 

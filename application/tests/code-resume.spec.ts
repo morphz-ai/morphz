@@ -8,6 +8,7 @@ import {
   type ExecutionActivity,
 } from "../packages/core/src/conversation.js";
 import type { PlatformHistory } from "../apps/web/src/platform-client.js";
+import { enableExperimentalApps } from "./interaction-helpers.js";
 
 test("中途打开 Code 自动恢复已执行的修改、命令和当前进度，按需审阅", async ({
   page,
@@ -127,6 +128,7 @@ test("中途打开 Code 自动恢复已执行的修改、命令和当前进度�
   await expect(
     page.getByText(input.body, { exact: true }).first(),
   ).toBeVisible();
+  await enableExperimentalApps(page);
   await page.getByRole("button", { name: "全部应用", exact: true }).click();
   await page.getByRole("button", { name: "打开Code", exact: true }).click();
   const view = page.locator(".code-view");

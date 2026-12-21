@@ -798,7 +798,7 @@ export const settingsEn: Readonly<Record<keyof typeof settingsZh, string>> = {
     "settings.search.system.connection.keywords": "connection runtime status endpoint token diagnostics",
     "settings.search.system.labs.title": "Labs",
     "settings.search.system.labs.desc": "Show or hide experimental built-in applications",
-    "settings.search.system.labs.keywords": "labs experimental reader writing script terminal",
+    "settings.search.system.labs.keywords": "labs experimental reader writing script terminal code",
     "settings.search.system.developer.title": "Developer tools",
     "settings.search.system.developer.desc": "Enable developer mode and open Runtime Dashboard",
     "settings.search.system.developer.keywords": "developer debug runtime dashboard",

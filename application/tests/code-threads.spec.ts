@@ -8,6 +8,7 @@ import {
   type ExecutionActivity,
 } from "../packages/core/src/conversation.js";
 import type { PlatformHistory } from "../apps/web/src/platform-client.js";
+import { enableExperimentalApps } from "./interaction-helpers.js";
 
 test("Code 吸顶线程轨仅切换本会话活动线程，支持总览与单线程双视角，结束后移除", async ({
   page,
@@ -101,6 +102,7 @@ test("Code 吸顶线程轨仅切换本会话活动线程，支持总览与单线
     .getByRole("navigation", { name: "主导航" })
     .getByRole("button", { name: "对话", exact: true })
     .click();
+  await enableExperimentalApps(page);
   await page.getByRole("button", { name: "全部应用", exact: true }).click();
   await page.getByRole("button", { name: "打开Code", exact: true }).click();
 

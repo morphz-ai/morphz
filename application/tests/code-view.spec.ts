@@ -6,7 +6,7 @@ import {
 import { disconnectedRuntime } from "../packages/core/src/conversation.js";
 import type { LiveMessage } from "../packages/core/src/live-conversation.js";
 import type { PlatformHistory } from "../apps/web/src/platform-client.js";
-import { openInput } from "./interaction-helpers.js";
+import { enableExperimentalApps, openInput } from "./interaction-helpers.js";
 
 test("从普通对话进入 Code，保留草稿、实时执行与按输入读取的历史", async ({
   page,
@@ -183,6 +183,7 @@ test("从普通对话进入 Code，保留草稿、实时执行与按输入读取
     .poll(() => page.evaluate(() => Reflect.get(window, "codeStreams").size))
     .toBeGreaterThan(0);
   await publish();
+  await enableExperimentalApps(page);
   await page.getByRole("button", { name: "全部应用", exact: true }).click();
   await page
     .getByRole("button", { name: "打开Code", exact: true })

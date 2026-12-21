@@ -3,7 +3,7 @@ import {
   test,
   mockPlatformConversation,
 } from "./platform-conversation-fixture.js";
-import { openInput } from "./interaction-helpers.js";
+import { enableExperimentalApps, openInput } from "./interaction-helpers.js";
 import { disconnectedRuntime } from "../packages/core/src/conversation.js";
 import type { PlatformHistory } from "../apps/web/src/platform-client.js";
 
@@ -42,6 +42,7 @@ test("Code 跟随末行避让悬浮输入，翻看历史时不被抢回底部", 
     .getByRole("navigation", { name: "主导航" })
     .getByRole("button", { name: "对话", exact: true })
     .click();
+  await enableExperimentalApps(page);
   await openInput(page);
   await page.getByRole("button", { name: "全部应用", exact: true }).click();
   await page.getByRole("button", { name: "打开Code", exact: true }).click();

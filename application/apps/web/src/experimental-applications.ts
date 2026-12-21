@@ -44,6 +44,15 @@ export const EXPERIMENTAL_APPS_INFO: readonly ExperimentalAppInfo[] = [
       return t("applications.experimental.terminal.summary");
     },
   },
+  {
+    id: "morphz.code",
+    get title() {
+      return t("applications.experimental.code.title");
+    },
+    get summary() {
+      return t("applications.experimental.code.summary");
+    },
+  },
 ];
 
 export function getExperimentalAppsInfo(): readonly ExperimentalAppInfo[] {

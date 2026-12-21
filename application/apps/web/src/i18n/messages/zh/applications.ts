@@ -39,6 +39,9 @@ export const applicationsZh = {
     "applications.experimental.terminal.title": "终端",
     "applications.experimental.terminal.summary":
       "交互式终端界面与布局体验仍在完善中",
+    "applications.experimental.code.title": "Code",
+    "applications.experimental.code.summary":
+      "代码工作区、多项目开发流与改动审阅仍在完善中",
 
     // Trust tier & privacy
     "applications.trust.conversation.none": "不读取",

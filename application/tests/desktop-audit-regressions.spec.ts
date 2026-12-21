@@ -526,7 +526,7 @@ test("全局应用保持独立不挂在项目下、阅读与写作严格隔离�
     .click();
   await expect(page.getByLabel(`${projectTitle}项目主页`)).toBeVisible();
 
-  // 2. 默认关闭「实验室」开关时：Dock 默认不显示剧本工作室，「全部应用」隐藏阅读/写作/剧本工作室/终端
+  // 2. 默认关闭「实验室」开关时：Dock 默认不显示剧本工作室，「全部应用」隐藏阅读/写作/剧本工作室/终端/Code
   await openInput(page);
   await page.getByRole("button", { name: "全部应用", exact: true }).click();
   await expect(page.getByRole("button", { name: "打开活动监视器", exact: true })).toBeVisible();
@@ -534,6 +534,7 @@ test("全局应用保持独立不挂在项目下、阅读与写作严格隔离�
   await expect(page.getByRole("button", { name: "打开写作", exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "打开剧本工作室", exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "打开Terminal", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "打开Code", exact: true })).toHaveCount(0);
   await page.keyboard.press("Escape");
 
   // 打开「设置 → 实验室」开启显示实验性应用，确认四个应用恢复并带有「实验版」标记
@@ -562,6 +563,7 @@ test("全局应用保持独立不挂在项目下、阅读与写作严格隔离�
   await expect(appChooser.getByRole("button", { name: "打开写作", exact: true })).toContainText("实验版");
   await expect(appChooser.getByRole("button", { name: "打开剧本工作室", exact: true })).toContainText("实验版");
   await expect(appChooser.getByRole("button", { name: "打开Terminal", exact: true })).toContainText("实验版");
+  await expect(appChooser.getByRole("button", { name: "打开Code", exact: true })).toContainText("实验版");
   await appChooser.getByRole("button", { name: "打开阅读", exact: true }).click();
   await expect(page.locator(".topbar .toolbar-title")).toHaveText("阅读");
   await expect(page.locator(".topbar .toolbar-project-title")).toHaveCount(0);

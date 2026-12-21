@@ -41,6 +41,9 @@ export const applicationsEn: Readonly<Record<keyof typeof applicationsZh, string
     "applications.experimental.terminal.title": "Terminal",
     "applications.experimental.terminal.summary":
       "Interactive terminal UI and layout experience are still being refined",
+    "applications.experimental.code.title": "Code",
+    "applications.experimental.code.summary":
+      "Code workspace, multi-project flows, and diff review are still being refined",
 
     // Trust tier & privacy
     "applications.trust.conversation.none": "No access",

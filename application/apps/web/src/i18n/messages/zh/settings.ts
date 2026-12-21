@@ -726,7 +726,7 @@ export const settingsZh = {
     "settings.search.system.connection.keywords": "连接 诊断 服务 状态 凭据 错误 connection runtime",
     "settings.search.system.labs.title": "实验室",
     "settings.search.system.labs.desc": "显示或隐藏仍在打磨中的实验性内置应用",
-    "settings.search.system.labs.keywords": "实验室 实验 应用 阅读器 写作 剧本 终端 labs experimental",
+    "settings.search.system.labs.keywords": "实验室 实验 应用 阅读器 写作 剧本 终端 代码 code labs experimental",
     "settings.search.system.developer.title": "开发者工具",
     "settings.search.system.developer.desc": "开启开发者模式并打开 Runtime Dashboard",
     "settings.search.system.developer.keywords": "开发者 调试 面板 dashboard developer debug runtime",
