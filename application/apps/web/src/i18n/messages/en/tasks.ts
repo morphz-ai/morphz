@@ -199,6 +199,10 @@ export const tasksEn: Readonly<Record<keyof typeof tasksZh, string>> = {
     "tasks.list.cancelledDrawerAria": "Cancelled tasks",
     "tasks.list.loadingMore": "Loading…",
     "tasks.list.loadMore": "Load more tasks",
+    "tasks.list.reorderFailed": "Failed to save task order.",
+    "tasks.list.reorderRangeTooLarge": "Cannot reorder across more than 500 tasks at once.",
+    "tasks.list.reorderedStatus": "Moved \"{title}\" to position {position} of {total}.",
+    "tasks.list.reorderCancelled": "Cancelled reordering \"{title}\".",
     "tasks.list.detailEmptyTitle": "Select a task to view details",
     "tasks.list.detailEmptyDesc": "Edit details, update schedule, or check activity.",
 

@@ -22,6 +22,7 @@ import {
   X,
 } from "lucide-react";
 import {
+  orderedTasks,
   type TaskContent,
   type Workspace,
 } from "../../../packages/core/src/model.js";
@@ -36,6 +37,7 @@ import { useTaskArrangement } from "./TaskArrangement.js";
 import { TaskInspectorPanel } from "./TaskInspectorPanel.js";
 import { WorkspaceToast } from "./WorkspaceNotice.js";
 import {
+  computeSectionReorder,
   formatDueLabel,
   formatEverySecondsLabel,
   formatScheduleTimeLabel,
@@ -44,6 +46,7 @@ import {
   isDueOverdue,
   isTaskNeedsDecision,
   localDay,
+  MAX_TASK_REORDER_SELECTION,
   nextLocalDay,
   snoozePresetIso,
   taskGroups,
@@ -56,6 +59,7 @@ import {
 } from "./task-list.js";
 import { t, useLocale } from "./i18n/index.js";
 import { useObservedRead } from "./useObservedRead.js";
+import { useTaskDragReorder } from "./useTaskDragReorder.js";
 import {
   isBuiltinMorphzAgent,
   isCollaboratorAssignableToProject,
@@ -167,6 +171,33 @@ export function TaskList({
   const [optimisticTasks, setOptimisticTasks] = useState<
     Map<string, Record<string, unknown>>
   >(() => new Map());
+  const [optimisticOrder, setOptimisticOrder] = useState<{
+    taskOrder: string[];
+    baseRevision: number;
+    identityKey: string;
+  } | null>(null);
+  const [reorderPending, setReorderPending] = useState(false);
+  const reorderPendingRef = useRef(false);
+  const [reorderAnnouncement, setReorderAnnouncement] = useState("");
+  const streamPaneRef = useRef<HTMLDivElement>(null);
+  const identityKey = `${client.boot?.centerId ?? ""}:${client.boot?.principalId ?? ""}:${client.boot?.csrfToken ?? ""}`;
+  const activeOptimisticOrder =
+    optimisticOrder &&
+    optimisticOrder.identityKey === identityKey &&
+    optimisticOrder.baseRevision === rawState.taskOrderRevision
+      ? optimisticOrder.taskOrder
+      : null;
+
+  useEffect(() => {
+    if (!optimisticOrder) return;
+    if (
+      optimisticOrder.identityKey !== identityKey ||
+      optimisticOrder.baseRevision !== rawState.taskOrderRevision
+    ) {
+      setOptimisticOrder(null);
+    }
+  }, [identityKey, optimisticOrder, rawState.taskOrderRevision]);
+
   const setOptimisticTaskPatch = (
     taskId: string,
     patch: Record<string, unknown> | null,
@@ -179,23 +210,29 @@ export function TaskList({
     });
   };
   const state: Workspace =
-    optimisticTasks.size === 0
+    optimisticTasks.size === 0 && !activeOptimisticOrder
       ? rawState
       : {
           ...rawState,
-          artifacts: rawState.artifacts.map((artifact) => {
-            const patch = optimisticTasks.get(artifact.id);
-            if (!patch || artifact.content.kind !== "task") return artifact;
-            const { projectId, ...contentPatch } = patch;
-            return {
-              ...artifact,
-              ...(typeof projectId === "string" ? { projectId } : {}),
-              content: {
-                ...artifact.content,
-                ...contentPatch,
-              } as TaskContent,
-            };
-          }),
+          ...(activeOptimisticOrder ? { taskOrder: activeOptimisticOrder } : {}),
+          ...(optimisticTasks.size === 0
+            ? {}
+            : {
+                artifacts: rawState.artifacts.map((artifact) => {
+                  const patch = optimisticTasks.get(artifact.id);
+                  if (!patch || artifact.content.kind !== "task")
+                    return artifact;
+                  const { projectId, ...contentPatch } = patch;
+                  return {
+                    ...artifact,
+                    ...(typeof projectId === "string" ? { projectId } : {}),
+                    content: {
+                      ...artifact.content,
+                      ...contentPatch,
+                    } as TaskContent,
+                  };
+                }),
+              }),
         };
 
   const edit = useTaskArrangement(client, setOptimisticTaskPatch);
@@ -541,6 +578,72 @@ export function TaskList({
     }
   }
 
+  async function commitReorder(
+    _sectionKey: string,
+    sectionTaskIds: string[],
+    fromIndex: number,
+    toIndex: number,
+    movedTask: { id: string; title: string },
+  ): Promise<boolean> {
+    if (reorderPendingRef.current || !client.online) return false;
+    const baseOrder = orderedTasks(state).map((task) => task.id);
+    const plan = computeSectionReorder(
+      baseOrder,
+      sectionTaskIds,
+      fromIndex,
+      toIndex,
+    );
+    if (!plan) return false;
+    if (plan.affectedTaskIds.length > MAX_TASK_REORDER_SELECTION) {
+      setError(t("tasks.list.reorderRangeTooLarge"));
+      return false;
+    }
+    const baseRevision = rawState.taskOrderRevision;
+    const currentIdentityKey = identityKey;
+    reorderPendingRef.current = true;
+    setReorderPending(true);
+    setError("");
+    setOptimisticOrder({
+      taskOrder: plan.nextTaskOrder,
+      baseRevision,
+      identityKey: currentIdentityKey,
+    });
+    setReorderAnnouncement(
+      t("tasks.list.reorderedStatus", {
+        title: movedTask.title,
+        position: toIndex + 1,
+        total: sectionTaskIds.length,
+      }),
+    );
+    try {
+      await client.execute({
+        type: "reorder-tasks",
+        taskIds: plan.affectedTaskIds,
+        expectedOrderRevision: baseRevision,
+      });
+      return true;
+    } catch (cause) {
+      setOptimisticOrder(null);
+      setError(
+        cause instanceof Error
+          ? cause.message
+          : t("tasks.list.reorderFailed"),
+      );
+      return false;
+    } finally {
+      reorderPendingRef.current = false;
+      setReorderPending(false);
+    }
+  }
+
+  const dragReorder = useTaskDragReorder({
+    scrollPaneRef: streamPaneRef,
+    enabled: client.online && !reorderPending,
+    onCommitReorder: commitReorder,
+    onCancelAnnounce: (title) =>
+      setReorderAnnouncement(t("tasks.list.reorderCancelled", { title })),
+  });
+
   function handleContainerKeyDown(e: React.KeyboardEvent<HTMLElement>) {
     const target = e.target as HTMLElement | null;
     if (
@@ -551,6 +654,9 @@ export function TaskList({
     if (e.key === "Escape" && mobileDetail) {
       e.preventDefault();
       setMobileDetail(false);
+      return;
+    }
+    if (e.altKey || e.ctrlKey || e.metaKey) {
       return;
     }
     if (
@@ -663,7 +769,15 @@ export function TaskList({
     />
   );
 
-  function renderTaskRow(a: TaskArtifact) {
+  function renderTaskRow(
+    a: TaskArtifact,
+    dragContext?: {
+      sectionKey: string;
+      index: number;
+      sectionTaskIds: readonly string[];
+      reorderable: boolean;
+    },
+  ) {
     const task = a.content;
     const actor = actors.get(task.assigneeId ?? "");
     const taskCollaborator = !actor
@@ -713,6 +827,16 @@ export function TaskList({
         data-status={progress.state}
         data-delivery={task.delivery}
         data-task-id={a.id}
+        {...(dragContext
+          ? dragReorder.getRowProps(
+              dragContext.sectionKey,
+              a.id,
+              a.title,
+              dragContext.index,
+              dragContext.sectionTaskIds,
+              dragContext.reorderable,
+            )
+          : {})}
       >
         {readyForReview ? (
           <span
@@ -1025,6 +1149,8 @@ export function TaskList({
       ref={listRoot}
       className="task-workbench"
       aria-label={t("tasks.list.aria")}
+      aria-busy={reorderPending ? "true" : undefined}
+      data-task-dragging={dragReorder.isDragging ? "true" : undefined}
       tabIndex={-1}
       onKeyDown={handleContainerKeyDown}
     >
@@ -1034,7 +1160,7 @@ export function TaskList({
         className="task-workbench-grid"
         data-mobile-detail={mobileDetail ? "true" : "false"}
       >
-      <div className="task-stream-pane">
+      <div ref={streamPaneRef} className="task-stream-pane">
         <div className="task-stream-inner">
           {(error || edit.feedback) && (
             <div className="task-list-error" role="alert">
@@ -1342,25 +1468,45 @@ export function TaskList({
             />
           ) : (
             <div className="task-stream-sections">
-              {sections.map((section) => (
-                <section
-                  className="task-stream-section"
-                  key={section.label}
-                  aria-label={section.label}
-                  data-section-id={section.id}
-                >
-                  <h2
-                    className="task-section-heading"
-                    data-section-tone={section.id}
+              {sections.map((section) => {
+                const sectionReorderable =
+                  section.id !== "filtered" ||
+                  (options.status !== "completed" &&
+                    options.status !== "cancelled");
+                const sectionKey = `section:${section.id}:${section.label}`;
+                const sectionTaskIds = section.tasks.map((task) => task.id);
+                return (
+                  <section
+                    className="task-stream-section"
+                    key={section.label}
+                    aria-label={section.label}
+                    data-section-id={section.id}
                   >
-                    <span>{section.label}</span>
-                    <small className="tabular-nums">{section.tasks.length}</small>
-                  </h2>
-                  <ul className="task-stream-list">
-                    {section.tasks.map((a) => renderTaskRow(a))}
-                  </ul>
-                </section>
-              ))}
+                    <h2
+                      className="task-section-heading"
+                      data-section-tone={section.id}
+                    >
+                      <span>{section.label}</span>
+                      <small className="tabular-nums">
+                        {section.tasks.length}
+                      </small>
+                    </h2>
+                    <ul
+                      className="task-stream-list"
+                      {...dragReorder.getListProps(sectionKey)}
+                    >
+                      {section.tasks.map((a, index) =>
+                        renderTaskRow(a, {
+                          sectionKey,
+                          index,
+                          sectionTaskIds,
+                          reorderable: sectionReorderable,
+                        }),
+                      )}
+                    </ul>
+                  </section>
+                );
+              })}
 
               {sections.length === 0 &&
                 (options.status === "open" || options.status === "all") && (
@@ -1402,11 +1548,27 @@ export function TaskList({
                         {overview.snoozedTasks.length}
                       </small>
                     </Button>
-                    {showSnoozed && (
-                      <ul className="task-drawer-list">
-                        {overview.snoozedTasks.map((a) => renderTaskRow(a))}
-                      </ul>
-                    )}
+                    {showSnoozed && (() => {
+                      const snoozedKey = "drawer:snoozed";
+                      const snoozedIds = overview.snoozedTasks.map(
+                        (task) => task.id,
+                      );
+                      return (
+                        <ul
+                          className="task-drawer-list"
+                          {...dragReorder.getListProps(snoozedKey)}
+                        >
+                          {overview.snoozedTasks.map((a, index) =>
+                            renderTaskRow(a, {
+                              sectionKey: snoozedKey,
+                              index,
+                              sectionTaskIds: snoozedIds,
+                              reorderable: true,
+                            }),
+                          )}
+                        </ul>
+                      );
+                    })()}
                   </section>
                 )}
 
@@ -1499,6 +1661,14 @@ export function TaskList({
               </Button>
             </div>
           )}
+          <p
+            className="sr-only"
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+          >
+            {reorderAnnouncement}
+          </p>
         </div>
       </div>
 

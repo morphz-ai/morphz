@@ -22,6 +22,8 @@ import {
   formatDueLabel,
   formatScheduleTimeLabel,
   formatEverySecondsLabel,
+  computeSectionReorder,
+  MAX_TASK_REORDER_SELECTION,
 } from "../apps/web/src/task-list.js";
 import { viewModelFixture } from "./view-model-fixture.js";
 import { platformRuntimeHostFixture } from "./platform-runtime-host-fixture.js";
@@ -308,12 +310,65 @@ test("单页四层流：待验收、我的事项、智能体及底部延后/已�
     "2026-12-13",
     nowIso,
   );
+  // Active sections strictly honor authoritative taskOrder (no implicit override by due date or running state).
   assert.deepEqual(
     overview.activeSections.map((s) => [s.label, s.tasks.map((t) => t.id)]),
     [
       ["需要你", ["t-review"]],
+      ["我的事项", ["t-backlog", "t-today"]],
+      ["智能体", ["t-agent-active", "t-agent-idle"]],
+    ],
+  );
+  // Explicit manual order persists when moving overdue/active tasks ahead or undated/idle tasks ahead.
+  fixture.state.taskOrder = [
+    "t-today",
+    "t-backlog",
+    "t-agent-active",
+    "t-agent-idle",
+    "t-review",
+    "t-snoozed",
+    "t-done",
+  ];
+  const reordered = taskOverviewModel(
+    fixture.state,
+    localAccess.principalId,
+    defaultTaskList,
+    "2026-12-13",
+    nowIso,
+  );
+  assert.deepEqual(
+    reordered.activeSections.map((s) => [s.label, s.tasks.map((t) => t.id)]),
+    [
+      ["需要你", ["t-review"]],
       ["我的事项", ["t-today", "t-backlog"]],
       ["智能体", ["t-agent-active", "t-agent-idle"]],
+    ],
+  );
+  fixture.state.taskOrder = [
+    "t-backlog",
+    "t-today",
+    "t-agent-idle",
+    "t-agent-active",
+    "t-review",
+    "t-snoozed",
+    "t-done",
+  ];
+  const manualBacklogFirst = taskOverviewModel(
+    fixture.state,
+    localAccess.principalId,
+    defaultTaskList,
+    "2026-12-13",
+    nowIso,
+  );
+  assert.deepEqual(
+    manualBacklogFirst.activeSections.map((s) => [
+      s.label,
+      s.tasks.map((t) => t.id),
+    ]),
+    [
+      ["需要你", ["t-review"]],
+      ["我的事项", ["t-backlog", "t-today"]],
+      ["智能体", ["t-agent-idle", "t-agent-active"]],
     ],
   );
   assert.deepEqual(
@@ -484,4 +539,57 @@ test("已完成与已取消事项按最近更新倒序排列（总览抽屉与�
     cancelledOnly[0]?.tasks.map((t) => t.id),
     ["x-new", "x-old"],
   );
+});
+
+test("computeSectionReorder 仅重排受影响切片并保留其他分组与未加载槽位", () => {
+  // No-op & invalid inputs
+  assert.equal(computeSectionReorder(["a", "b"], ["a", "b"], 0, 0), null);
+  assert.equal(computeSectionReorder(["a"], ["a"], 0, 0), null);
+  assert.equal(computeSectionReorder(["a", "b"], ["a", "b"], -1, 1), null);
+  assert.equal(computeSectionReorder(["a", "b"], ["a", "b"], 0, 2), null);
+
+  // Move up across interleaved tasks from other sections/pages
+  const baseOrder = ["other-0", "m1", "other-1", "m2", "other-2", "m3", "m4", "other-3"];
+  const section = ["m1", "m2", "m3", "m4"];
+  const upPlan = computeSectionReorder(baseOrder, section, 2, 0);
+  assert.ok(upPlan);
+  assert.deepEqual(upPlan.affectedTaskIds, ["m3", "m1", "m2"]);
+  assert.deepEqual(upPlan.nextTaskOrder, [
+    "other-0",
+    "m3",
+    "other-1",
+    "m1",
+    "other-2",
+    "m2",
+    "m4",
+    "other-3",
+  ]);
+
+  // Move down inside a minimal slice (does not touch leading item m1)
+  const downPlan = computeSectionReorder(baseOrder, section, 1, 3);
+  assert.ok(downPlan);
+  assert.deepEqual(downPlan.affectedTaskIds, ["m3", "m4", "m2"]);
+  assert.deepEqual(downPlan.nextTaskOrder, [
+    "other-0",
+    "m1",
+    "other-1",
+    "m3",
+    "other-2",
+    "m4",
+    "m2",
+    "other-3",
+  ]);
+
+  // Appends section tasks missing from baseTaskOrder (e.g. paginated loadMoreTasks)
+  const partialBase = ["m1", "m2"];
+  const partialPlan = computeSectionReorder(partialBase, ["m1", "m2", "m3"], 2, 0);
+  assert.ok(partialPlan);
+  assert.deepEqual(partialPlan.affectedTaskIds, ["m3", "m1", "m2"]);
+  assert.deepEqual(partialPlan.nextTaskOrder, ["m3", "m1", "m2"]);
+
+  // Range over 500 is observable via affectedTaskIds.length > MAX_TASK_REORDER_SELECTION
+  const big = Array.from({ length: MAX_TASK_REORDER_SELECTION + 2 }, (_, i) => `t-${i}`);
+  const bigPlan = computeSectionReorder(big, big, big.length - 1, 0);
+  assert.ok(bigPlan);
+  assert.ok(bigPlan.affectedTaskIds.length > MAX_TASK_REORDER_SELECTION);
 });

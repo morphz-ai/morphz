@@ -197,6 +197,10 @@ export const tasksZh = {
     "tasks.list.cancelledDrawerAria": "已取消事项",
     "tasks.list.loadingMore": "加载中…",
     "tasks.list.loadMore": "加载更多事项",
+    "tasks.list.reorderFailed": "未能保存事项顺序。",
+    "tasks.list.reorderRangeTooLarge": "单次跨度超过 500 项，请分段调整顺序。",
+    "tasks.list.reorderedStatus": "已将「{title}」移至第 {position} 位，共 {total} 项。",
+    "tasks.list.reorderCancelled": "已取消调整「{title}」的顺序。",
     "tasks.list.detailEmptyTitle": "选择一项以查看详情",
     "tasks.list.detailEmptyDesc": "可编辑内容、调整安排或查看动态。",
 

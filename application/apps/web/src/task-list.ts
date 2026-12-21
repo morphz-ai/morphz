@@ -625,42 +625,9 @@ export function taskOverviewModel(
     }
   }
 
-  const isUrgentHuman = (a: TaskArtifact) => {
-    const due = a.content.dueDate;
-    const scheduled = a.content.scheduledFor;
-    const parsedNow = Date.parse(nowIso);
-    const nowMs = Number.isNaN(parsedNow) ? Date.now() : parsedNow;
-    return Boolean(
-      isDueTodayOrBefore(due, today, nowMs) || (scheduled && scheduled <= today),
-    );
-  };
-  const isAgentActive = (a: TaskArtifact) => {
-    const presentation = runs ? taskPresentation(a.content, false, runs[a.id]) : null;
-    return (
-      presentation?.state === "active" ||
-      presentation?.state === "waiting" ||
-      a.content.execution === "active" ||
-      a.content.execution === "waiting" ||
-      a.content.runRequested > 0 ||
-      a.content.latestRun?.threadStatus === "open"
-    );
-  };
-
-  decisionTasks.sort((a, b) => {
-    const ar = a.content.delivery === "ready" ? 0 : 1;
-    const br = b.content.delivery === "ready" ? 0 : 1;
-    return ar - br || byOrder(a, b);
-  });
-  mineTasks.sort((a, b) => {
-    const ua = isUrgentHuman(a) ? 0 : 1;
-    const ub = isUrgentHuman(b) ? 0 : 1;
-    return ua - ub || byOrder(a, b);
-  });
-  agentTasks.sort((a, b) => {
-    const aa = isAgentActive(a) ? 0 : 1;
-    const ab = isAgentActive(b) ? 0 : 1;
-    return aa - ab || byOrder(a, b);
-  });
+  decisionTasks.sort(byOrder);
+  mineTasks.sort(byOrder);
+  agentTasks.sort(byOrder);
   snoozedTasks.sort(byOrder);
   completedTasks.sort((a, b) => byRecentDesc(a, b, order));
   cancelledTasks.sort((a, b) => byRecentDesc(a, b, order));
@@ -711,5 +678,81 @@ export function taskOverviewModel(
       totalActive:
         decisionTasks.length + mineTasks.length + agentTasks.length + unassignedTasks.length,
     },
+  };
+}
+
+export const MAX_TASK_REORDER_SELECTION = 500;
+
+export interface SectionReorderPlan {
+  fromIndex: number;
+  toIndex: number;
+  affectedTaskIds: string[];
+  nextTaskOrder: string[];
+}
+
+export function computeSectionReorder(
+  baseTaskOrder: readonly string[],
+  sectionTaskIds: readonly string[],
+  fromIndex: number,
+  toIndex: number,
+): SectionReorderPlan | null {
+  if (sectionTaskIds.length <= 1) return null;
+  if (
+    !Number.isInteger(fromIndex) ||
+    !Number.isInteger(toIndex) ||
+    fromIndex < 0 ||
+    toIndex < 0 ||
+    fromIndex >= sectionTaskIds.length ||
+    toIndex >= sectionTaskIds.length ||
+    fromIndex === toIndex
+  ) {
+    return null;
+  }
+
+  const lo = Math.min(fromIndex, toIndex);
+  const hi = Math.max(fromIndex, toIndex);
+  const affectedTaskIds = sectionTaskIds.slice(lo, hi + 1);
+  const localFrom = fromIndex - lo;
+  const localTo = toIndex - lo;
+  const [moved] = affectedTaskIds.splice(localFrom, 1);
+  if (!moved) return null;
+  affectedTaskIds.splice(localTo, 0, moved);
+
+  const fullOrder: string[] = [];
+  const seen = new Set<string>();
+  for (const id of baseTaskOrder) {
+    if (!seen.has(id)) {
+      seen.add(id);
+      fullOrder.push(id);
+    }
+  }
+  for (const id of sectionTaskIds) {
+    if (!seen.has(id)) {
+      seen.add(id);
+      fullOrder.push(id);
+    }
+  }
+
+  const affectedSet = new Set(affectedTaskIds);
+  const slotIndices: number[] = [];
+  for (let i = 0; i < fullOrder.length; i++) {
+    if (affectedSet.has(fullOrder[i]!)) {
+      slotIndices.push(i);
+    }
+  }
+  if (slotIndices.length !== affectedTaskIds.length) {
+    return null;
+  }
+
+  const nextTaskOrder = fullOrder.slice();
+  for (let i = 0; i < slotIndices.length; i++) {
+    nextTaskOrder[slotIndices[i]!] = affectedTaskIds[i]!;
+  }
+
+  return {
+    fromIndex,
+    toIndex,
+    affectedTaskIds,
+    nextTaskOrder,
   };
 }

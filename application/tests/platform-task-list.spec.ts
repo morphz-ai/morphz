@@ -724,3 +724,170 @@ test("事项页快速新建输入框不被三个指派按钮挤窄（分栏桌�
   await page.setViewportSize({ width: 390, height: 844 });
   await assertComfortableLayout();
 });
+
+test("事项支持静默无抓手拖拽排序、Esc 取消、键盘 Alt+方向键重排、持久化和失败回滚", async ({
+  page,
+}) => {
+  const { prefix } = await seedTasks();
+  const list = await openTaskList(page, prefix);
+  const mineSection = list.locator('section[data-section-id="mine"]');
+  const mineList = mineSection.locator("ul.task-stream-list");
+  await expect(mineList.locator(".task-row")).toHaveCount(4, {
+    timeout: 15_000,
+  });
+
+  // 静息态无任何抓手元素，且普通单击依然打开右侧详情
+  await expect(
+    mineList.locator('[class*="grip"], [class*="handle"], [aria-label*="拖动"]'),
+  ).toHaveCount(0);
+  const initialTitles = await mineList.locator(".task-row h3").allTextContents();
+  expect(initialTitles).toEqual([
+    `${prefix} 今天`,
+    `${prefix} 逾期`,
+    `${prefix} 之后`,
+    `${prefix} 无日期`,
+  ]);
+  await mineList
+    .getByRole("button", { name: `打开事项：${prefix} 之后` })
+    .click();
+  await expect(
+    list.getByRole("complementary", { name: `事项详情：${prefix} 之后` }),
+  ).toBeVisible();
+
+  const reorderRequests: string[] = [];
+  page.on("request", (req) => {
+    if (req.url().includes("reorder")) reorderRequests.push(req.url());
+  });
+
+  const dragRowAbove = async (
+    fromTitle: string,
+    toTitle: string,
+    options?: { cancelWithEscape?: boolean; saveShot?: boolean },
+  ) => {
+    const fromRow = mineList.locator(".task-row").filter({ hasText: fromTitle });
+    const toRow = mineList.locator(".task-row").filter({ hasText: toTitle });
+    const fromBox = (await fromRow.boundingBox())!;
+    const toBox = (await toRow.boundingBox())!;
+    const startX = fromBox.x + fromBox.width * 0.45;
+    const startY = fromBox.y + fromBox.height * 0.5;
+    const targetX = toBox.x + toBox.width * 0.45 + 18;
+    const targetY = options?.saveShot ? toBox.y - 24 : toBox.y + 4;
+
+    await page.mouse.move(startX, startY);
+    await page.mouse.down();
+    await page.mouse.move(startX + 2, startY - 14, { steps: 4 });
+    await page.mouse.move(targetX, targetY, { steps: 12 });
+
+    await expect(fromRow).toHaveAttribute("data-dragging", "true");
+    await expect(list).toHaveAttribute("data-task-dragging", "true");
+    await expect(mineList).toHaveAttribute("data-drop", "true");
+    const dropY = await mineList.evaluate((el) =>
+      getComputedStyle(el).getPropertyValue("--drop-y").trim(),
+    );
+    expect(dropY.length).toBeGreaterThan(0);
+
+    if (options?.saveShot && process.env.MORPHZ_SAVE_REVIEW_SHOTS === "1") {
+      const shotDir =
+        "/Users/shafreeck/.gemini/antigravity/brain/4f420df9-3f7c-4819-bafd-9791c980bba6/screenshots";
+      mkdirSync(shotDir, { recursive: true });
+      await page.screenshot({ path: `${shotDir}/tasks-drag-active.png` });
+    }
+
+    if (options?.cancelWithEscape) {
+      await page.keyboard.press("Escape");
+      await expect(fromRow).not.toHaveAttribute("data-dragging", "true");
+      await expect(list).not.toHaveAttribute("data-task-dragging", "true");
+      await page.mouse.up();
+      await expect(fromRow).not.toHaveAttribute("data-settling", "true");
+      return;
+    }
+
+    await page.mouse.up();
+    await expect(fromRow).not.toHaveAttribute("data-dragging", "true");
+    await expect(list).not.toHaveAttribute("data-task-dragging", "true");
+    await expect(fromRow).not.toHaveAttribute("data-settling", "true");
+  };
+
+  // 1) 拖拽途中按 Escape：取消且零网络请求，顺序不变
+  await dragRowAbove(`${prefix} 无日期`, `${prefix} 今天`, {
+    cancelWithEscape: true,
+  });
+  await expect
+    .poll(() => mineList.locator(".task-row h3").allTextContents())
+    .toEqual(initialTitles);
+  expect(reorderRequests).toHaveLength(0);
+
+  // 2) 将下方「无日期」拖到「逾期/今天」最上方：触发真实持久化并覆盖截止日期启发式
+  const reorderResponse = page.waitForResponse(
+    (res) =>
+      res.url().includes("/api/platform/tasks/reorder-selection") &&
+      res.request().method() === "POST",
+  );
+  await dragRowAbove(`${prefix} 无日期`, `${prefix} 今天`, { saveShot: true });
+  expect((await reorderResponse).status()).toBe(200);
+
+  const afterDragTitles = [
+    `${prefix} 无日期`,
+    `${prefix} 今天`,
+    `${prefix} 逾期`,
+    `${prefix} 之后`,
+  ];
+  await expect
+    .poll(() => mineList.locator(".task-row h3").allTextContents())
+    .toEqual(afterDragTitles);
+  expect(reorderRequests.length).toBeGreaterThanOrEqual(1);
+
+  // 3) 刷新页面后自定义顺序依然保留（不会弹回）
+  await page.reload();
+  const reloadedList = page.getByLabel("事项列表", { exact: true });
+  await page.getByLabel("搜索事项").filter({ visible: true }).fill(prefix);
+  const reloadedMine = reloadedList.locator(
+    'section[data-section-id="mine"] ul.task-stream-list',
+  );
+  await expect(reloadedMine.locator(".task-row")).toHaveCount(4, {
+    timeout: 15_000,
+  });
+  await expect
+    .poll(() => reloadedMine.locator(".task-row h3").allTextContents())
+    .toEqual(afterDragTitles);
+
+  // 4) 键盘 Alt+ArrowDown 将第一项「无日期」下移一位并持久化
+  const firstOpen = reloadedMine.getByRole("button", {
+    name: `打开事项：${prefix} 无日期`,
+  });
+  await firstOpen.focus();
+  const keyReorderResp = page.waitForResponse(
+    (res) =>
+      res.url().includes("/api/platform/tasks/reorder-selection") &&
+      res.request().method() === "POST",
+  );
+  await page.keyboard.press("Alt+ArrowDown");
+  expect((await keyReorderResp).status()).toBe(200);
+  await expect(reloadedList).not.toHaveAttribute("aria-busy", "true");
+  const afterKeyTitles = [
+    `${prefix} 今天`,
+    `${prefix} 无日期`,
+    `${prefix} 逾期`,
+    `${prefix} 之后`,
+  ];
+  await expect
+    .poll(() => reloadedMine.locator(".task-row h3").allTextContents())
+    .toEqual(afterKeyTitles);
+  await expect(firstOpen).toBeFocused();
+
+  // 5) 服务端返回 503 时显示错误提示并回滚到原顺序
+  await page.route("**/api/platform/tasks/reorder-selection", (route) =>
+    route.fulfill({ status: 503, json: { message: "TEST 顺序保存失败" } }),
+  );
+  const failResp = page.waitForResponse(
+    (res) =>
+      res.url().includes("/api/platform/tasks/reorder-selection") &&
+      res.status() === 503,
+  );
+  await page.keyboard.press("Alt+ArrowUp");
+  await failResp;
+  await expect(page.getByRole("alert")).toContainText("TEST 顺序保存失败");
+  await expect
+    .poll(() => reloadedMine.locator(".task-row h3").allTextContents())
+    .toEqual(afterKeyTitles);
+});
