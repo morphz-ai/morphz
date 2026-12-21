@@ -33,26 +33,32 @@ pub(super) fn is_host_locked(path: &Path) -> bool {
     })
 }
 
-fn manifest_bytes(exe: &Path, host_name: &str, origin: &str) -> Result<Vec<u8>> {
+pub(super) fn manifest_bytes(exe: &Path, host_name: &str, origins: &[&str]) -> Result<Vec<u8>> {
     Ok(serde_json::to_vec_pretty(&json!({
         "name": host_name,
         "description": "Morphz browser connection",
         "path": exe,
         "type": "stdio",
-        "allowed_origins": [origin],
+        "allowed_origins": origins,
     }))?)
 }
 
-fn write_manifest_checked(
+pub(super) fn write_manifest_checked(
     dest: &Path,
     bytes: &[u8],
     host_name: &str,
-    origin: &str,
+    origins: &[&str],
     suffix: &str,
 ) -> Result<()> {
     if dest.exists() {
         let old: Value = from_slice(&fs::read(dest)?)?;
-        if old["name"] != host_name || old["allowed_origins"] != json!([origin]) {
+        let owned_origins = old["allowed_origins"].as_array().is_some_and(|list| {
+            !list.is_empty()
+                && list
+                    .iter()
+                    .all(|item| item.as_str().is_some_and(|s| origins.contains(&s)))
+        });
+        if old["name"] != host_name || !owned_origins {
             return Err("another host already owns this manifest".into());
         }
     }
@@ -163,10 +169,10 @@ mod unix {
         _base: &Path,
         exe: &Path,
         host_name: &str,
-        origin: &str,
+        origins: &[&str],
         temp_suffix: &str,
     ) -> Result<()> {
-        let bytes = manifest_bytes(exe, host_name, origin)?;
+        let bytes = manifest_bytes(exe, host_name, origins)?;
         #[cfg(target_os = "macos")]
         let (config_root, required, optional): (PathBuf, &[&str], &[&str]) = (
             app_support_dir()?,
@@ -192,7 +198,7 @@ mod unix {
             let folder = config_root.join(product).join("NativeMessagingHosts");
             fs::create_dir_all(&folder)?;
             let suffix = format!("{temp_suffix}.{idx}");
-            write_manifest_checked(&folder.join(&filename), &bytes, host_name, origin, &suffix)?;
+            write_manifest_checked(&folder.join(&filename), &bytes, host_name, origins, &suffix)?;
         }
         for (idx, product) in optional.iter().enumerate() {
             let parent = config_root.join(product);
@@ -202,7 +208,7 @@ mod unix {
             let folder = parent.join("NativeMessagingHosts");
             fs::create_dir_all(&folder)?;
             let suffix = format!("{temp_suffix}.opt.{idx}");
-            write_manifest_checked(&folder.join(&filename), &bytes, host_name, origin, &suffix)?;
+            write_manifest_checked(&folder.join(&filename), &bytes, host_name, origins, &suffix)?;
         }
         Ok(())
     }
@@ -556,12 +562,12 @@ mod windows {
         base: &Path,
         exe: &Path,
         host_name: &str,
-        origin: &str,
+        origins: &[&str],
         temp_suffix: &str,
     ) -> Result<()> {
-        let bytes = manifest_bytes(exe, host_name, origin)?;
+        let bytes = manifest_bytes(exe, host_name, origins)?;
         let manifest_path = base.join(format!("{host_name}.json"));
-        write_manifest_checked(&manifest_path, &bytes, host_name, origin, temp_suffix)?;
+        write_manifest_checked(&manifest_path, &bytes, host_name, origins, temp_suffix)?;
         for subkey in [
             format!(r"Software\Google\Chrome\NativeMessagingHosts\{host_name}"),
             format!(r"Software\Microsoft\Edge\NativeMessagingHosts\{host_name}"),

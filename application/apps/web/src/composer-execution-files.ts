@@ -17,6 +17,7 @@ import {
   readBrowserNickname,
 } from "../../../packages/browser-edge/src/presentation.js";
 import { openBrowserWorkspace } from "../../../packages/browser-edge/src/workspace.js";
+import { OFFICIAL_BROWSER_EXTENSION_IDS } from "../../../packages/core/src/browser-extension.js";
 import {
   browserWorkspaceSelection,
   browserWorkspaceEntries,
@@ -192,21 +193,22 @@ export function useComposerExecutionFiles(
       }
     ).chrome?.runtime;
     if (!runtime?.sendMessage) return;
-    try {
-      void runtime
-        .sendMessage("pbnclfhggfiijhlpkcjpkkachoaenabd", {
-          type: "workspace-state",
-          scope,
-          name: latestTitle.current.slice(0, 60),
-          binding: {
-            node_id: targetId,
-            target_id: targetId,
-            profile_id: profileId,
-          },
-        })
-        .catch(() => {});
-    } catch {
-      // Chromium also throws synchronously while the extension is reloaded.
+    const payload = {
+      type: "workspace-state",
+      scope,
+      name: latestTitle.current.slice(0, 60),
+      binding: {
+        node_id: targetId,
+        target_id: targetId,
+        profile_id: profileId,
+      },
+    };
+    for (const extensionId of OFFICIAL_BROWSER_EXTENSION_IDS) {
+      try {
+        void runtime.sendMessage(extensionId, payload).catch(() => {});
+      } catch {
+        // Chromium also throws synchronously while the extension is reloaded.
+      }
     }
   }, [boundBrowser, generation, browserScope]);
 

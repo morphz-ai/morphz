@@ -100,6 +100,7 @@ Morphz 仅访问你明确授权的标签页与网站，不出售用户数据、�
 | Asset | Dimensions | Status | Filename |
 | --- | --- | --- | --- |
 | Store Icon `[REQUIRED]` | 128×128 PNG | ✅ Ready | `application/dist/store-submission/store-icon-128x128.png` |
+| Edge Store Logo | 300×300 PNG | ✅ Ready | `application/dist/store-submission/store-logo-300x300.png` |
 | Screenshot 1 `[REQUIRED]` | 1280×800 PNG | ✅ Ready | `application/dist/store-submission/screenshot-1-install-1280x800.png` |
 | Screenshot 2 `[RECOMMENDED]` | 1280×800 PNG | ✅ Ready | `application/dist/store-submission/screenshot-2-popup-1280x800.png` |
 | Small Promo Tile `[RECOMMENDED]` | 440×280 PNG | ⬜ Optional | 可后续按需要补图 |
@@ -166,8 +167,13 @@ Morphz 仅访问你明确授权的标签页与网站，不出售用户数据、�
 ## 7. Microsoft Edge Add-ons 同步上架说明
 
 1. Edge Add-ons 开发者账号免费（[Microsoft Partner Center](https://partner.microsoft.com/dashboard/microsoftedge/overview)）。
-2. 直接上传同一个 `Morphz-Browser-0.1.4-store.zip`，复用以上英文/中文描述、权限说明、图标与截图即可。
+2. 直接上传同一个 `Morphz-Browser-0.1.4-store.zip` 与 `store-logo-300x300.png`（300×300 商店 Logo），复用以上英文描述、权限说明与 1280×800 截图。
 3. 支持相同的 **Hidden（不公开，仅链接可见）** 过渡模式。
+4. **已创建隐藏草稿（2026-12-21）**：
+   - CRX ID / Extension ID：`olaolggancmjpfgpelmpjmiampikifhj`（已加入前后端与 `morphz-edge` 白名单）
+   - Store ID：`0RDCKGDTV2B8`
+   - Product ID：`bd07b7d9-2902-400f-b5c8-41cf8a67ded4`
+   - 草稿页：`https://partner.microsoft.com/en-us/dashboard/microsoftedge/bd07b7d9-2902-400f-b5c8-41cf8a67ded4/packages/dashboard`
 
 ---
 
@@ -187,3 +193,4 @@ Morphz 仅访问你明确授权的标签页与网站，不出售用户数据、�
 | Version | Date | Changes | Status |
 | --- | --- | --- | --- |
 | `0.1.4` | 2026-12-20 | Added `/app/` cloud workspace connector support, store-ready multi-size PNG icons, omitted `"key"` in `--store` archive. | Draft |
+| `0.1.4` | 2026-12-21 | Created Microsoft Edge Add-ons Hidden draft (`olaolggancmjpfgpelmpjmiampikifhj` / `0RDCKGDTV2B8`) and added Edge Extension ID to web and `morphz-edge` allowlists. | In draft |

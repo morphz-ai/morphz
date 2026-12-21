@@ -17,7 +17,13 @@ use tokio::{
     sync::mpsc,
     time::timeout,
 };
-pub(crate) const ORIGIN: &str = "chrome-extension://pbnclfhggfiijhlpkcjpkkachoaenabd/";
+pub(crate) const ORIGINS: &[&str] = &[
+    "chrome-extension://pbnclfhggfiijhlpkcjpkkachoaenabd/",
+    "chrome-extension://olaolggancmjpfgpelmpjmiampikifhj/",
+];
+pub(crate) fn is_allowed_origin(arg: &std::ffi::OsStr) -> bool {
+    arg.to_str().is_some_and(|s| ORIGINS.contains(&s))
+}
 const HOST: &str = "ai.morphz.browser";
 const FRAME: usize = 900 * 1024;
 mod files;
@@ -82,7 +88,7 @@ fn install(base: &Path) -> Result<()> {
     if !exe.is_absolute() || !exe.is_file() {
         return Err("browser host executable path must be an absolute file".into());
     }
-    platform::install_manifests(base, &exe, HOST, ORIGIN, &random()?)
+    platform::install_manifests(base, &exe, HOST, ORIGINS, &random()?)
 }
 pub(crate) fn manage(args: &clap::ArgMatches) -> Result<()> {
     let base = root()?;
@@ -509,5 +515,48 @@ mod tests {
         let resp = read(&mut client).await.unwrap();
         assert_eq!(resp["pong"], true);
         server.await.unwrap();
+    }
+    #[test]
+    fn allowed_origins_and_manifest_upgrade_accept_edge_store_and_legacy_ids() {
+        use std::ffi::OsStr;
+        assert!(is_allowed_origin(OsStr::new(
+            "chrome-extension://pbnclfhggfiijhlpkcjpkkachoaenabd/"
+        )));
+        assert!(is_allowed_origin(OsStr::new(
+            "chrome-extension://olaolggancmjpfgpelmpjmiampikifhj/"
+        )));
+        assert!(!is_allowed_origin(OsStr::new(
+            "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/"
+        )));
+
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("ai.morphz.browser.json");
+        let exe = Path::new("/usr/local/bin/morphz-edge");
+        let legacy = serde_json::to_vec_pretty(&json!({
+            "name": HOST,
+            "description": "Morphz browser connection",
+            "path": exe,
+            "type": "stdio",
+            "allowed_origins": ["chrome-extension://pbnclfhggfiijhlpkcjpkkachoaenabd/"],
+        }))
+        .unwrap();
+        fs::write(&dest, &legacy).unwrap();
+
+        let upgraded = platform::manifest_bytes(exe, HOST, ORIGINS).unwrap();
+        platform::write_manifest_checked(&dest, &upgraded, HOST, ORIGINS, "tmp1").unwrap();
+        let parsed: Value = from_slice(&fs::read(&dest).unwrap()).unwrap();
+        assert_eq!(parsed["allowed_origins"], json!(ORIGINS));
+
+        // Refuse to overwrite a manifest owned by an unrelated extension.
+        let foreign = serde_json::to_vec_pretty(&json!({
+            "name": HOST,
+            "description": "Other host",
+            "path": exe,
+            "type": "stdio",
+            "allowed_origins": ["chrome-extension://bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/"],
+        }))
+        .unwrap();
+        fs::write(&dest, &foreign).unwrap();
+        assert!(platform::write_manifest_checked(&dest, &upgraded, HOST, ORIGINS, "tmp2").is_err());
     }
 }

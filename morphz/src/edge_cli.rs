@@ -67,7 +67,7 @@ pub struct EdgeCliRuntimeContext {
 pub async fn run_browser_native_host_if_requested() -> Result<bool, AppError> {
     if std::env::args_os()
         .nth(1)
-        .is_some_and(|v| v == crate::browser_use::native::ORIGIN)
+        .is_some_and(|v| crate::browser_use::native::is_allowed_origin(&v))
     {
         crate::browser_use::native::host().await?;
         return Ok(true);

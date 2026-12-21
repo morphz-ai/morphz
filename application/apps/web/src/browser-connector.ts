@@ -1,5 +1,8 @@
 import { z } from "zod";
-import { extensionBinding } from "../../../packages/core/src/browser-extension.js";
+import {
+  extensionBinding,
+  isOfficialBrowserExtensionId,
+} from "../../../packages/core/src/browser-extension.js";
 import {
   browserSessionBinding,
   browserMountedDirectory,
@@ -75,7 +78,7 @@ async function credentials({ scope, binding }: Workspace, signal: AbortSignal) {
 function connect() {
   if (stopped) return;
   if (
-    id !== "pbnclfhggfiijhlpkcjpkkachoaenabd" ||
+    !isOfficialBrowserExtensionId(id) ||
     !key ||
     !z.uuid().safeParse(key).success ||
     window.top !== window ||

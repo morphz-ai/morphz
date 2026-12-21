@@ -141,5 +141,19 @@ export const extensionWork = z
     task: extensionTask,
   })
   .strict();
+export const OFFICIAL_BROWSER_EXTENSION_IDS = [
+  "pbnclfhggfiijhlpkcjpkkachoaenabd",
+  "olaolggancmjpfgpelmpjmiampikifhj",
+] as const;
+
+export function isOfficialBrowserExtensionId(
+  id: string | null | undefined,
+): id is string {
+  return (
+    typeof id === "string" &&
+    (OFFICIAL_BROWSER_EXTENSION_IDS as readonly string[]).includes(id)
+  );
+}
+
 export type ExtensionWork = z.infer<typeof extensionWork>;
 export type ExtensionBinding = z.infer<typeof extensionBinding>;
