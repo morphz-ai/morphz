@@ -171,6 +171,10 @@
         <div class="qr-panel">
           <p id="wechatStatusText" class="qr-status" aria-live="polite">正在生成专属二维码…</p>
           <div id="wechatQrBox" class="qr-box"></div>
+          <div id="wechatVerifyBox" class="qr-verify-row" hidden>
+            <input id="wechatVerifyInput" class="field-control" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="16" placeholder="输入手机上显示的验证码" aria-label="安全验证码" />
+            <button id="btnSubmitWechatVerify" class="btn btn-primary btn-sm" type="button">提交验证码</button>
+          </div>
           <p class="field-hint qr-hint">请让受邀人用自己的微信扫描上方二维码，确认后即可开始对话。</p>
         </div>
         <div class="dialog-foot">

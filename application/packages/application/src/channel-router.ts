@@ -931,8 +931,52 @@ export class ChannelRouter {
       this.activeLogins.set(snapshot.loginId, entry);
       if (chosenRaw.status === "confirmed") {
         await this.finalizeConfirmedLogin(entry, chosenRaw);
+      } else if (earlyRaw) {
+        this.broadcastToOwner(
+          entry.ownerPrincipalId,
+          { type: "login_update", snapshot: entry.snapshot },
+          entry.loginId,
+        );
       }
       return entry.snapshot;
+    });
+  }
+
+  async getSharedInviteeWechatLogin(
+    access: AccessContext,
+    loginId: string,
+    assertActive: () => void = () => {},
+  ): Promise<{ memberId: string; snapshot: ChannelLoginSnapshot } | null> {
+    return this.options.human.withSession(access, assertActive, async () => {
+      const entry = this.activeLogins.get(loginId);
+      if (
+        !entry ||
+        entry.ownerPrincipalId !== access.principalId ||
+        entry.purpose !== "shared_invitee" ||
+        !entry.memberId
+      ) {
+        return null;
+      }
+      if (
+        ["confirmed", "expired", "cancelled", "failed"].includes(
+          entry.snapshot.status,
+        ) &&
+        (!entry.finalizing || entry.accountId)
+      ) {
+        return {
+          memberId: entry.memberId,
+          snapshot: this.mergeConfirmedFields(entry.snapshot, entry),
+        };
+      }
+      const rawSnap = await this.options.supervisor.getLogin(loginId);
+      entry.snapshot = this.mergeConfirmedFields(
+        this.mapGatewayLoginSnapshot(rawSnap),
+        entry,
+      );
+      if (rawSnap.status === "confirmed") {
+        await this.finalizeConfirmedLogin(entry, rawSnap);
+      }
+      return { memberId: entry.memberId, snapshot: entry.snapshot };
     });
   }
 
@@ -950,6 +994,45 @@ export class ChannelRouter {
       return null;
     }
     return { memberId: entry.memberId, snapshot: entry.snapshot };
+  }
+
+  async submitSharedInviteeWechatVerifyCode(
+    access: AccessContext,
+    loginId: string,
+    code: string,
+    assertActive: () => void = () => {},
+  ): Promise<{ memberId: string; snapshot: ChannelLoginSnapshot }> {
+    const entry = this.activeLogins.get(loginId);
+    if (
+      !entry ||
+      entry.ownerPrincipalId !== access.principalId ||
+      entry.purpose !== "shared_invitee" ||
+      !entry.memberId
+    ) {
+      throw new DomainError("not_found", "未找到该扫码登录会话。");
+    }
+    const snapshot = await this.submitVerifyCode(
+      access,
+      { loginId, code },
+      assertActive,
+    );
+    return { memberId: entry.memberId, snapshot };
+  }
+
+  async cancelSharedInviteeWechatLogin(
+    access: AccessContext,
+    loginId: string,
+    assertActive: () => void = () => {},
+  ): Promise<ChannelLoginSnapshot> {
+    const entry = this.activeLogins.get(loginId);
+    if (
+      !entry ||
+      entry.ownerPrincipalId !== access.principalId ||
+      entry.purpose !== "shared_invitee"
+    ) {
+      throw new DomainError("not_found", "未找到该扫码登录会话。");
+    }
+    return this.cancelLogin(access, { loginId }, assertActive);
   }
 
   async stopSharedAccounts(
@@ -1850,6 +1933,12 @@ export class ChannelRouter {
         status: "failed",
         message: err instanceof Error ? err.message : "完成通道绑定失败。",
       };
+      if (entry.purpose === "shared_invitee" && entry.memberId) {
+        this.options.onSharingChanged?.(
+          entry.ownerPrincipalId,
+          `wechat_failed:${entry.memberId}`,
+        );
+      }
       this.broadcastToOwner(
         entry.ownerPrincipalId,
         { type: "login_update", snapshot: entry.snapshot },

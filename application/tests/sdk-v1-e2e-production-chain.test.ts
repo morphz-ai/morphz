@@ -64,7 +64,7 @@ test("sharing-sdk-app 保持 100% 第三方纯度（零 Morphz 内部包依赖�
     const outPath = join(packDir, "io.morphz.sharing.morphzapp.json");
     const packed = packCognitiveAppDir(appDir, { outPath });
     assert.equal(packed.appId, "io.morphz.sharing");
-    assert.equal(packed.version, "1.0.2");
+    assert.equal(packed.version, "1.0.3");
     assert.equal(packed.assetCount, 3);
     bundle = JSON.parse(readFileSync(outPath, "utf8"));
   } finally {
@@ -279,7 +279,7 @@ test("Mode B Unix Socket 经 CognitiveAppBindings + CognitiveAppTransport 端到
   }
 });
 
-test("HTTP 客户端映射全部 30 个新增路由且无不支持报错", async () => {
+test("HTTP 客户端映射全部 31 个新增路由且无不支持报错", async () => {
   const seenPaths: string[] = [];
   const client = new HttpApplicationClient("http://127.0.0.1:18804", async (input) => {
     seenPaths.push(new URL(String(input)).pathname);
@@ -293,12 +293,13 @@ test("HTTP 客户端映射全部 30 个新增路由且无不支持报错", async
     ...Object.keys(cognitiveAppSdkApplicationRoutes),
     ...Object.keys(sharingApplicationRoutes),
   ] as Parameters<HttpApplicationClient["call"]>[0][];
-  assert.equal(allMethods.length, 30);
+  assert.equal(allMethods.length, 31);
   for (const method of allMethods) {
     await client.call(method, {});
   }
-  assert.equal(seenPaths.length, 30);
+  assert.equal(seenPaths.length, 31);
   assert.ok(seenPaths.includes("/api/platform/sharing/members/list"));
+  assert.ok(seenPaths.includes("/api/platform/sharing/channels/wechat/verify"));
   assert.ok(seenPaths.includes("/api/platform/cognitive-app-sdk/package/install"));
   assert.ok(seenPaths.includes("/api/platform/app-private-store/set"));
 });
@@ -343,7 +344,7 @@ test("ensureSandboxCognitiveConnection 建立本地受控绑定并打通安装�
       opts,
     )) as { appId: string; version: string; registeredInCatalog: boolean; runtimeMode: string };
     assert.equal(installed.appId, "io.morphz.sharing");
-    assert.equal(installed.version, "1.0.2");
+    assert.equal(installed.version, "1.0.3");
     assert.equal(installed.registeredInCatalog, true);
     assert.equal(installed.runtimeMode, "sandbox-only");
 

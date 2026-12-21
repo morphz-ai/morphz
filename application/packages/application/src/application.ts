@@ -472,10 +472,26 @@ export type ApplicationOptions = {
       memberId: string,
       assertActive: () => void,
     ): Promise<ChannelLoginSnapshot>;
+    getSharedInviteeWechatLogin?(
+      access: AccessContext,
+      loginId: string,
+      assertActive: () => void,
+    ): Promise<{ memberId: string; snapshot: ChannelLoginSnapshot } | null>;
     getSharedInviteeLoginSnapshot?(
       ownerPrincipalId: string,
       loginId: string,
     ): { memberId: string; snapshot: ChannelLoginSnapshot } | null;
+    submitSharedInviteeWechatVerifyCode?(
+      access: AccessContext,
+      loginId: string,
+      code: string,
+      assertActive: () => void,
+    ): Promise<{ memberId: string; snapshot: ChannelLoginSnapshot }>;
+    cancelSharedInviteeWechatLogin?(
+      access: AccessContext,
+      loginId: string,
+      assertActive: () => void,
+    ): Promise<ChannelLoginSnapshot>;
     stopSharedAccounts?(
       accounts: ReadonlyArray<{
         accountId: string;
@@ -9219,6 +9235,21 @@ export class ApplicationSession {
     }));
   }
 
+  private formatSharedWechatLogin(memberId: string, snap: ChannelLoginSnapshot) {
+    const qrSvgDataUrl = toQrSvgDataUrl(snap.qrUrl);
+    return {
+      loginId: snap.loginId,
+      memberId,
+      status: snap.status,
+      qrUrl: snap.qrUrl ?? null,
+      ...(qrSvgDataUrl ? { qrSvgDataUrl } : {}),
+      expiresInSecs: snap.expiresInSecs ?? null,
+      message: snap.message ?? null,
+      ...(snap.hint ? { hint: snap.hint } : {}),
+      ...(snap.retry !== undefined ? { retry: snap.retry } : {}),
+    };
+  }
+
   async sharingChannelsWechatStart(raw: unknown) {
     this.assertSharingOwner();
     const req = z
@@ -9232,16 +9263,7 @@ export class ApplicationSession {
       req.memberId,
       () => this.active(),
     );
-    const qrSvgDataUrl = toQrSvgDataUrl(snap.qrUrl);
-    return {
-      loginId: snap.loginId,
-      memberId: req.memberId,
-      status: snap.status,
-      qrUrl: snap.qrUrl ?? null,
-      ...(qrSvgDataUrl ? { qrSvgDataUrl } : {}),
-      expiresInSecs: snap.expiresInSecs ?? null,
-      message: snap.message ?? null,
-    };
+    return this.formatSharedWechatLogin(req.memberId, snap);
   }
 
   async sharingChannelsWechatGet(raw: unknown) {
@@ -9250,23 +9272,57 @@ export class ApplicationSession {
       .object({ loginId: z.string().min(1).max(128) })
       .strict()
       .parse(raw);
-    if (!this.options.channels?.getSharedInviteeLoginSnapshot)
+    if (
+      !this.options.channels?.getSharedInviteeWechatLogin &&
+      !this.options.channels?.getSharedInviteeLoginSnapshot
+    )
       throw new ApplicationUnavailable("消息通道服务尚未启用。");
-    const info = this.options.channels.getSharedInviteeLoginSnapshot(
+    const info = this.options.channels.getSharedInviteeWechatLogin
+      ? await this.options.channels.getSharedInviteeWechatLogin(
+          this.access,
+          req.loginId,
+          () => this.active(),
+        )
+      : this.options.channels.getSharedInviteeLoginSnapshot!(
+          this.access.principalId,
+          req.loginId,
+        );
+    if (!info) throw new DomainError("not_found", "未找到该扫码登录会话。");
+    return this.formatSharedWechatLogin(info.memberId, info.snapshot);
+  }
+
+  async sharingChannelsWechatVerify(raw: unknown) {
+    this.assertSharingOwner();
+    const req = z
+      .object({
+        loginId: z.string().min(1).max(128),
+        code: z.string().trim().min(1).max(32),
+      })
+      .strict()
+      .parse(raw);
+    if (!this.options.channels)
+      throw new ApplicationUnavailable("消息通道服务尚未启用。");
+    if (this.options.channels.submitSharedInviteeWechatVerifyCode) {
+      const info =
+        await this.options.channels.submitSharedInviteeWechatVerifyCode(
+          this.access,
+          req.loginId,
+          req.code,
+          () => this.active(),
+        );
+      return this.formatSharedWechatLogin(info.memberId, info.snapshot);
+    }
+    const existing = this.options.channels.getSharedInviteeLoginSnapshot?.(
       this.access.principalId,
       req.loginId,
     );
-    if (!info) throw new DomainError("not_found", "未找到该扫码登录会话。");
-    const qrSvgDataUrl = toQrSvgDataUrl(info.snapshot.qrUrl);
-    return {
-      loginId: info.snapshot.loginId,
-      memberId: info.memberId,
-      status: info.snapshot.status,
-      qrUrl: info.snapshot.qrUrl ?? null,
-      ...(qrSvgDataUrl ? { qrSvgDataUrl } : {}),
-      expiresInSecs: info.snapshot.expiresInSecs ?? null,
-      message: info.snapshot.message ?? null,
-    };
+    if (!existing) throw new DomainError("not_found", "未找到该扫码登录会话。");
+    const snapshot = await this.options.channels.submitVerifyCode(
+      this.access,
+      { loginId: req.loginId, code: req.code },
+      () => this.active(),
+    );
+    return this.formatSharedWechatLogin(existing.memberId, snapshot);
   }
 
   async sharingChannelsWechatCancel(raw: unknown) {
@@ -9277,6 +9333,13 @@ export class ApplicationSession {
       .parse(raw);
     if (!this.options.channels)
       throw new ApplicationUnavailable("消息通道服务尚未启用。");
+    if (this.options.channels.cancelSharedInviteeWechatLogin) {
+      return this.options.channels.cancelSharedInviteeWechatLogin(
+        this.access,
+        req.loginId,
+        () => this.active(),
+      );
+    }
     return this.options.channels.cancelLogin(
       this.access,
       { loginId: req.loginId },
@@ -9924,6 +9987,8 @@ export function invokeApplication(
       return session.sharingChannelsWechatGet(params);
     case "sharing.channels.wechat.cancel":
       return session.sharingChannelsWechatCancel(params);
+    case "sharing.channels.wechat.verify":
+      return session.sharingChannelsWechatVerify(params);
     case "sharing.channels.unbind":
       return session.sharingChannelsUnbind(params);
     case "sharing.usage.summary":

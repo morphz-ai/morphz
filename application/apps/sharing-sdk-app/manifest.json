@@ -2,7 +2,7 @@
   "format": "morphz-cognitive-app/v1.1",
   "protocol": "morphz-domain/v1",
   "id": "io.morphz.sharing",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "title": "共享智能体",
   "description": "邀请亲友共用同一个智能体，按成员管理通道与使用边界。",
   "icon": "globe",
@@ -24,27 +24,27 @@
   },
   "harness": null,
   "ui": {
-    "packageVersion": "1.0.2",
-    "sha256": "64d1ab596215892e63f905f7d9b3507923767b4eec4e30fb599fe5cc45bd0528",
+    "packageVersion": "1.0.3",
+    "sha256": "328e3dee1b79ea58171c7268c89311463376c5dc2fbb70e0cf475e808b7212c7",
     "entry": "ui/index.html",
     "assets": [
       {
         "path": "ui/index.html",
         "mediaType": "text/html;charset=utf-8",
-        "sha256": "64d1ab596215892e63f905f7d9b3507923767b4eec4e30fb599fe5cc45bd0528",
-        "byteLength": 12562
+        "sha256": "328e3dee1b79ea58171c7268c89311463376c5dc2fbb70e0cf475e808b7212c7",
+        "byteLength": 12982
       },
       {
         "path": "ui/app.css",
         "mediaType": "text/css;charset=utf-8",
-        "sha256": "7773dc12fa7afd58789fa5658ad8798e0f86ecbab220f7f2f663001db6d5f7f2",
-        "byteLength": 27019
+        "sha256": "b488a6d6f88fdf274d0b82ff9defec85bc2dd16f1012c74cfd3bde7ccf573c6e",
+        "byteLength": 27609
       },
       {
         "path": "ui/app.js",
         "mediaType": "application/javascript;charset=utf-8",
-        "sha256": "4439f6a6abc1bd0ca22a3d388c289c1096793703ac19385ed0910659fece389b",
-        "byteLength": 65454
+        "sha256": "1c50b798cad3fe8ab43c01475c7f385af72dfe2bc183ab60f94bb8f84e901b67",
+        "byteLength": 70998
       }
     ]
   },

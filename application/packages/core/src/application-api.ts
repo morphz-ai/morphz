@@ -397,6 +397,7 @@ export const applicationMethods = [
   "sharing.channels.wechat.start",
   "sharing.channels.wechat.get",
   "sharing.channels.wechat.cancel",
+  "sharing.channels.wechat.verify",
   "sharing.channels.unbind",
   "sharing.usage.summary",
 ] as const;

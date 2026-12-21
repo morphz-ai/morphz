@@ -11,7 +11,7 @@ import { WorkspaceStore } from "../packages/application/src/store.js";
 import { localAccess } from "../packages/core/src/model.js";
 import { openWorkspaceDesk } from "./interaction-helpers.js";
 
-import type { ChannelLoginSnapshot } from "../packages/core/src/channels.js";
+import type { ChannelLiveEvent, ChannelLoginSnapshot } from "../packages/core/src/channels.js";
 
 const WEB_ROOT =
   process.env.MORPHZ_SHARING_E2E_WEB_ROOT ?? "/tmp/morphz-sharing-web-dist";
@@ -35,6 +35,20 @@ const wechatLogins = new Map<
   string,
   { ownerPrincipalId: string; memberId: string; snapshot: ChannelLoginSnapshot }
 >();
+const channelLoginSubscribers = new Set<{
+  ownerPrincipalId: string;
+  loginId?: string;
+  emit: (event: ChannelLiveEvent) => void;
+}>();
+let wechatSeq = 1;
+
+function emitWechatLoginUpdate(ownerPrincipalId: string, snapshot: ChannelLoginSnapshot) {
+  for (const sub of [...channelLoginSubscribers]) {
+    if (sub.ownerPrincipalId !== ownerPrincipalId) continue;
+    if (sub.loginId && sub.loginId !== snapshot.loginId) continue;
+    sub.emit({ type: "login_update", snapshot });
+  }
+}
 
 function seedOwnerBotAndSecretTranscript(dir: string) {
   const db = new DatabaseSync(join(dir, "platform.sqlite"));
@@ -135,31 +149,85 @@ test.beforeAll(async () => {
         access: { principalId: string },
         memberId: string,
       ): Promise<ChannelLoginSnapshot> {
-        const loginId = `wx_e2e_${Date.now()}`;
+        const loginId = `wx_e2e_${wechatSeq++}`;
         const snapshot: ChannelLoginSnapshot = {
           loginId,
           channel: "wechat",
           mode: "qr",
-          status: "qr_ready",
-          qrUrl: "https://wx.qq.com/qr/morphz-sharing-e2e-code",
-          message: "等待受邀人扫码确认",
-          expiresInSecs: 300,
+          status: "starting",
         };
         wechatLogins.set(loginId, {
           ownerPrincipalId: access.principalId,
           memberId,
           snapshot,
         });
+        setTimeout(() => {
+          const entry = wechatLogins.get(loginId);
+          if (!entry || entry.snapshot.status !== "starting") return;
+          entry.snapshot = {
+            ...entry.snapshot,
+            status: "qr_ready",
+            qrUrl: `https://wx.qq.com/qr/morphz-sharing-e2e-${loginId}`,
+            expiresInSecs: 300,
+          };
+          emitWechatLoginUpdate(entry.ownerPrincipalId, entry.snapshot);
+        }, 120);
         return snapshot;
+      },
+      async getSharedInviteeWechatLogin(
+        access: { principalId: string },
+        loginId: string,
+      ) {
+        const entry = wechatLogins.get(loginId);
+        if (!entry || entry.ownerPrincipalId !== access.principalId) return null;
+        return { memberId: entry.memberId, snapshot: entry.snapshot };
       },
       getSharedInviteeLoginSnapshot(ownerPrincipalId: string, loginId: string) {
         const entry = wechatLogins.get(loginId);
         if (!entry || entry.ownerPrincipalId !== ownerPrincipalId) return null;
         return { memberId: entry.memberId, snapshot: entry.snapshot };
       },
+      async cancelSharedInviteeWechatLogin(
+        access: { principalId: string },
+        loginId: string,
+      ) {
+        const entry = wechatLogins.get(loginId);
+        if (entry && entry.ownerPrincipalId === access.principalId) {
+          entry.snapshot = { ...entry.snapshot, status: "cancelled" };
+          wechatLogins.delete(loginId);
+        }
+        return {
+          loginId,
+          channel: "wechat",
+          mode: "qr",
+          status: "cancelled",
+        };
+      },
       async cancelLogin(_access: unknown, req: { loginId: string }) {
         wechatLogins.delete(req.loginId);
-        return { cancelled: true };
+        return {
+          loginId: req.loginId,
+          channel: "wechat",
+          mode: "qr",
+          status: "cancelled",
+        };
+      },
+      observeEvents(
+        access: { principalId: string },
+        scope: { loginId?: string },
+        emit: (event: ChannelLiveEvent) => void,
+        onClose: () => void,
+        signal?: AbortSignal,
+      ) {
+        const sub = { ownerPrincipalId: access.principalId, loginId: scope.loginId, emit };
+        channelLoginSubscribers.add(sub);
+        const close = () => {
+          channelLoginSubscribers.delete(sub);
+          onClose();
+        };
+        signal?.addEventListener("abort", close, { once: true });
+        emit({ type: "connected" });
+        return close;
       },
     },
   );
@@ -374,11 +442,13 @@ test("io.morphz.sharing 完整第三方 SDK 端到端链路：敏感能力确认
     timeout: 10_000,
   });
 
-  // 6. Test WeChat invitee QR login flow + live status push update.
+  // 6. Test realistic async WeChat invitee QR flow: starting -> SSE qr_ready -> scanned -> failed -> retry -> qr_ready
+  //    (strictly via /api/platform/channels/stream?loginId=..., NO manual bumpChannelsNavigationInternal!).
   await topbarInviteBtn.click();
   await frame.locator("#inviteModeSelect").selectOption({ label: "妈妈 · 最亲家人" });
   await frame.locator('input[name="channelKind"][value="wechat"]').check({ force: true });
   await frame.locator("#btnSubmitInvite").click();
+  // Wait for async login_update pushing qr_ready over channel stream.
   await expect(frame.locator("#wechatStatusText")).toContainText("等待对方扫码", {
     timeout: 10_000,
   });
@@ -387,14 +457,29 @@ test("io.morphz.sharing 完整第三方 SDK 端到端链路：敏感能力确认
   await expect(qrImg).toBeVisible({ timeout: 10_000 });
   const qrSrc = await qrImg.getAttribute("src");
   expect(qrSrc).toMatch(/^data:image\/svg\+xml;base64,/);
-  // Simulate scanned push update from channel router.
+  // Push scanned update over channel stream (without bumping workspace/channels nav).
   for (const entry of wechatLogins.values()) {
     entry.snapshot = { ...entry.snapshot, status: "scanned" };
+    emitWechatLoginUpdate(entry.ownerPrincipalId, entry.snapshot);
   }
-  await domains.content.platform.bumpChannelsNavigationInternal(tenantId);
   await expect(frame.locator("#wechatStatusText")).toContainText("已扫码", {
     timeout: 10_000,
   });
+  // Push failed update -> verify error status and retry button appear cleanly.
+  for (const entry of wechatLogins.values()) {
+    entry.snapshot = { ...entry.snapshot, status: "failed", message: "模拟网关超时" };
+    emitWechatLoginUpdate(entry.ownerPrincipalId, entry.snapshot);
+  }
+  await expect(frame.locator("#wechatStatusText")).toContainText("模拟网关超时", {
+    timeout: 10_000,
+  });
+  await expect(frame.locator("#btnRetryWechat")).toBeVisible({ timeout: 10_000 });
+  // Retry generates a fresh login session that asynchronously transitions starting -> qr_ready.
+  await frame.locator("#btnRetryWechat").click();
+  await expect(frame.locator("#wechatStatusText")).toContainText("等待对方扫码", {
+    timeout: 10_000,
+  });
+  await expect(frame.locator("#wechatQrBox img.qr-image")).toBeVisible({ timeout: 10_000 });
   await frame.locator("#btnCancelWechat").click();
 
   // 7. Switch Morphz to Dark mode via the real 「外观设置」 UI control (no reload!) and verify live theme mirroring.

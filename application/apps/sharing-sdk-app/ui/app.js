@@ -329,13 +329,29 @@
               return;
             }
             const domains = (msg.event && msg.event.domains) || [];
+            const reason = (msg.event && msg.event.reason) || "";
+            if (
+              reason === "channel_login_update" ||
+              reason === "channel_login_sync"
+            ) {
+              if (state.startingWechat) {
+                state.pendingWechatSync = true;
+                return;
+              }
+              if (state.activeWechatLoginId) {
+                void checkWechatLogin(state.activeWechatLoginId);
+              }
+              return;
+            }
             if (
               domains.includes("sharing") ||
               domains.includes("channels") ||
               domains.includes("workspace")
             ) {
               void refreshAll();
-              if (state.activeWechatLoginId) {
+              if (state.startingWechat) {
+                state.pendingWechatSync = true;
+              } else if (state.activeWechatLoginId) {
                 void checkWechatLogin(state.activeWechatLoginId);
               }
             }
@@ -356,9 +372,15 @@
             pending.delete(msg.requestId);
             if (!msg.ok) {
               const code = (msg.error && msg.error.code) || "unavailable";
-              entry.reject(
-                new Error(code === "forbidden" ? "没有权限执行该操作。" : "操作未能完成，请重试。"),
-              );
+              const messages = {
+                forbidden: "没有权限执行该操作。",
+                unavailable: "消息通道服务暂不可用，请确认服务已启动后重试。",
+                not_found: "找不到对应成员或扫码会话，请重试。",
+                conflict: "状态已变更，请刷新后重试。",
+                busy: "操作正在处理中，请稍候重试。",
+                invalid: "请求参数无效，请重试。",
+              };
+              entry.reject(new Error(messages[code] || "操作未能完成，请重试。"));
             } else {
               entry.resolve(msg.result);
             }
@@ -394,6 +416,11 @@
     mobileDetailOpen: false,
     activeWechatLoginId: null,
     activeWechatMemberId: null,
+    startingWechat: false,
+    pendingWechatSync: false,
+    wechatChecking: false,
+    wechatCheckQueued: false,
+    submittingWechatVerify: false,
     lastInviteCode: "",
     lastInviteChannelLabel: "",
     confirmAction: null,
@@ -1464,6 +1491,10 @@
       clearTimeout(state.copyTimer);
       state.copyTimer = null;
     }
+    state.startingWechat = false;
+    state.pendingWechatSync = false;
+    state.wechatCheckQueued = false;
+    state.submittingWechatVerify = false;
     if (state.activeWechatLoginId) {
       const id = state.activeWechatLoginId;
       state.activeWechatLoginId = null;
@@ -1485,45 +1516,109 @@
     }
   }
 
+  function isTerminalWechatStatus(status) {
+    return (
+      status === "confirmed" ||
+      status === "expired" ||
+      status === "cancelled" ||
+      status === "failed" ||
+      status === "error"
+    );
+  }
+
   async function startWechatFlow(memberId) {
     setInviteError("");
+    if (state.activeWechatLoginId) {
+      const prevId = state.activeWechatLoginId;
+      state.activeWechatLoginId = null;
+      void capabilityCall("channels:bind", "wechat.cancel", {
+        loginId: prevId,
+      }).catch(() => {});
+    }
     el("inviteForm").hidden = true;
     el("inviteStepWechat").hidden = false;
     el("inviteStepCode").hidden = true;
     el("btnRetryWechat").hidden = true;
+    el("wechatVerifyBox").hidden = true;
+    el("wechatVerifyInput").value = "";
     el("wechatStatusText").textContent = "正在生成专属二维码…";
-    el("wechatQrBox").textContent = "等待生成…";
+    const qrBox = el("wechatQrBox");
+    qrBox.classList.remove("is-error", "is-muted");
+    qrBox.textContent = "等待生成…";
     state.activeWechatMemberId = memberId;
+    state.startingWechat = true;
+    state.pendingWechatSync = false;
     try {
       const snap = await capabilityCall("channels:bind", "wechat.start", {
         memberId,
       });
+      state.startingWechat = false;
       state.activeWechatLoginId = snap.loginId;
       renderWechatSnap(snap);
+      if (
+        state.pendingWechatSync &&
+        state.activeWechatLoginId === snap.loginId &&
+        !isTerminalWechatStatus(snap.status)
+      ) {
+        state.pendingWechatSync = false;
+        void checkWechatLogin(snap.loginId);
+      }
     } catch (err) {
+      state.startingWechat = false;
+      state.pendingWechatSync = false;
+      state.activeWechatLoginId = null;
       el("wechatStatusText").textContent =
         err instanceof Error ? err.message : "启动微信扫码失败";
+      qrBox.classList.remove("is-muted");
+      qrBox.classList.add("is-error");
+      clearChildren(qrBox);
+      qrBox.textContent = "二维码生成失败";
       el("btnRetryWechat").hidden = false;
     }
   }
 
   function renderWechatSnap(snap) {
     const statusMap = {
-      starting: "正在准备微信登录…",
+      starting: "正在生成专属二维码…",
       qr_ready: "等待对方扫码",
-      scanned: "已扫码，请在手机上确认",
-      verify_code_required: "请在手机上完成安全验证",
+      scanned: snap.hint || "已扫码，请在手机上确认",
+      verify_code_required: snap.retry
+        ? "验证码有误，请重新输入手机上显示的验证码"
+        : "请输入手机上显示的安全验证码",
       confirmed: "已成功连接微信",
       expired: "二维码已过期，请重新生成",
       cancelled: "已取消扫码",
+      failed: snap.message || "微信扫码失败，请重试",
       error: snap.message || "微信扫码失败，请重试",
     };
     el("wechatStatusText").textContent = statusMap[snap.status] || snap.status;
+    const verifyBox = el("wechatVerifyBox");
+    const needsVerify = snap.status === "verify_code_required";
+    verifyBox.hidden = !needsVerify;
+    if (needsVerify) {
+      queueMicrotask(() => el("wechatVerifyInput").focus());
+    }
     const qrImageSrc =
       snap.qrSvgDataUrl ||
       (snap.qrUrl && snap.qrUrl.startsWith("data:image/") ? snap.qrUrl : null);
     const qrBox = el("wechatQrBox");
-    if (qrImageSrc) {
+    const hadQrImage = Boolean(qrBox.querySelector("img.qr-image"));
+    if (snap.status === "failed" || snap.status === "error") {
+      state.activeWechatLoginId = null;
+      qrBox.classList.remove("is-muted");
+      qrBox.classList.add("is-error");
+      clearChildren(qrBox);
+      qrBox.textContent = hadQrImage ? "绑定未完成" : "二维码生成失败";
+      el("btnRetryWechat").hidden = false;
+    } else if (snap.status === "expired") {
+      state.activeWechatLoginId = null;
+      qrBox.classList.remove("is-error");
+      qrBox.classList.add("is-muted");
+      clearChildren(qrBox);
+      qrBox.textContent = "二维码已过期";
+      el("btnRetryWechat").hidden = false;
+    } else if (qrImageSrc) {
+      qrBox.classList.remove("is-error", "is-muted");
       clearChildren(qrBox);
       const img = document.createElement("img");
       img.className = "qr-image";
@@ -1531,22 +1626,32 @@
       img.src = qrImageSrc;
       qrBox.appendChild(img);
     } else if (snap.qrUrl) {
+      qrBox.classList.remove("is-error", "is-muted");
+      clearChildren(qrBox);
       qrBox.textContent = snap.qrUrl;
+    } else if (snap.status === "starting") {
+      qrBox.classList.remove("is-error", "is-muted");
+      clearChildren(qrBox);
+      qrBox.textContent = "正在获取二维码…";
     }
     if (snap.status === "confirmed") {
       state.activeWechatLoginId = null;
       el("btnRetryWechat").hidden = true;
+      verifyBox.hidden = true;
       showToast("已成功连接微信", "success");
       setTimeout(() => {
         closeInviteDialog();
         void refreshAll();
       }, 600);
-    } else if (snap.status === "expired" || snap.status === "error") {
-      el("btnRetryWechat").hidden = false;
     }
   }
 
   async function checkWechatLogin(loginId) {
+    if (state.wechatChecking) {
+      state.wechatCheckQueued = true;
+      return;
+    }
+    state.wechatChecking = true;
     try {
       const snap = await capabilityCall("channels:bind", "wechat.get", {
         loginId,
@@ -1555,6 +1660,45 @@
       renderWechatSnap(snap);
     } catch {
       /* ignore transient lookup errors */
+    } finally {
+      state.wechatChecking = false;
+      if (state.wechatCheckQueued) {
+        state.wechatCheckQueued = false;
+        if (state.activeWechatLoginId) {
+          void checkWechatLogin(state.activeWechatLoginId);
+        }
+      }
+    }
+  }
+
+  async function submitWechatVerifyCode() {
+    if (state.submittingWechatVerify || !state.activeWechatLoginId) return;
+    const input = el("wechatVerifyInput");
+    const code = input.value.trim();
+    if (!code) {
+      el("wechatStatusText").textContent = "请先输入手机上显示的验证码";
+      input.focus();
+      return;
+    }
+    const loginId = state.activeWechatLoginId;
+    const btn = el("btnSubmitWechatVerify");
+    state.submittingWechatVerify = true;
+    btn.disabled = true;
+    try {
+      const snap = await capabilityCall("channels:bind", "wechat.verify", {
+        loginId,
+        code,
+      });
+      input.value = "";
+      if (state.activeWechatLoginId === loginId) {
+        renderWechatSnap(snap);
+      }
+    } catch (err) {
+      el("wechatStatusText").textContent =
+        err instanceof Error ? err.message : "提交验证码失败，请重试";
+    } finally {
+      state.submittingWechatVerify = false;
+      btn.disabled = false;
     }
   }
 
@@ -1693,6 +1837,15 @@
   el("btnRetryWechat").addEventListener("click", () => {
     if (state.activeWechatMemberId) {
       void startWechatFlow(state.activeWechatMemberId);
+    }
+  });
+  el("btnSubmitWechatVerify").addEventListener("click", () => {
+    void submitWechatVerifyCode();
+  });
+  el("wechatVerifyInput").addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") {
+      ev.preventDefault();
+      void submitWechatVerifyCode();
     }
   });
   el("btnCopyCode").addEventListener("click", async () => {

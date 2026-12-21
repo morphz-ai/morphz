@@ -1,11 +1,16 @@
 import assert from "node:assert/strict";
+import http from "node:http";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import { localAccess, morphzAgentAccess } from "../packages/core/src/model.js";
+import { Application } from "../packages/application/src/application.js";
+import { openApplicationDomainsHost } from "../packages/application/src/application-domains-host.js";
+import type { RuntimeBridge } from "../packages/application/src/runtime.js";
+import { WorkspaceStore } from "../packages/application/src/store.js";
+import { DomainError, localAccess, morphzAgentAccess } from "../packages/core/src/model.js";
 import { extractSharedInviteCode } from "../packages/core/src/sharing.js";
 import { deriveSharedPrincipalId } from "../packages/application/src/runtime-principal.js";
 import { platformSchemaSql } from "../packages/platform/src/schema.js";
@@ -666,6 +671,306 @@ test("shared invitation claim verifies channel_accounts owner and uses atomic pe
     });
     assert.equal(revoked.status, "claimed");
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("生产装配链路：domains.channels 真实贯通共享微信扫码 starting→SSE→qr_ready、catch-up、verify_code、解绑停机与越权隔离", async () => {
+  const dir = makeTempDir("morphz-sharing-wx-live-");
+  const socketPath = join(dir, "morphlink.sock");
+  const token = "mock-ml-token-123456";
+  let loginSeq = 1;
+  const logins = new Map<string, Record<string, unknown>>();
+  const sseClients = new Set<http.ServerResponse>();
+  const startedAccounts: Array<{ channel: string; externalAccountId: string }> = [];
+  const stoppedAccounts: Array<{ channel: string; externalAccountId: string }> = [];
+  let getLoginCalls = 0;
+  let verifyCodeCalls: Array<{ loginId: string; code: string }> = [];
+
+  const pushSse = (eventName: string, payload: Record<string, unknown>) => {
+    const frame = `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
+    for (const res of sseClients) res.write(frame);
+  };
+
+  const mockGateway = http.createServer(async (req, res) => {
+    if (req.headers.authorization !== `Bearer ${token}`) {
+      res.writeHead(401, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "unauthorized" }));
+      return;
+    }
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    const method = req.method ?? "GET";
+    const path = url.pathname;
+    const readJson = async () => {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(c as Buffer);
+      return chunks.length ? (JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>) : {};
+    };
+
+    if (method === "GET" && path === "/v1/health") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, version: "test", supported_channels: ["wechat"], active_accounts: 0 }));
+      return;
+    }
+    if (method === "GET" && path === "/v1/channels") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ channels: [] }));
+      return;
+    }
+    if (method === "GET" && path === "/v1/events") {
+      res.writeHead(200, {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache",
+        Connection: "keep-alive",
+      });
+      res.flushHeaders();
+      sseClients.add(res);
+      req.on("close", () => sseClients.delete(res));
+      return;
+    }
+    if (method === "POST" && path === "/v1/logins") {
+      const body = await readJson();
+      const loginId = `login-wx-${loginSeq++}`;
+      const snap: Record<string, unknown> = {
+        login_id: loginId,
+        channel: String(body.channel),
+        mode: String(body.mode),
+        status: "starting",
+      };
+      logins.set(loginId, snap);
+      res.writeHead(202, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(snap));
+      return;
+    }
+    const verifyMatch = /^\/v1\/logins\/([^/]+)\/verify-code$/.exec(path);
+    if (method === "POST" && verifyMatch) {
+      const loginId = decodeURIComponent(verifyMatch[1]!);
+      const body = await readJson();
+      const code = String(body.code ?? "");
+      verifyCodeCalls.push({ loginId, code });
+      const prev = logins.get(loginId);
+      if (!prev) {
+        res.writeHead(404, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "not found" }));
+        return;
+      }
+      const confirmed = {
+        ...prev,
+        status: "confirmed",
+        external_account_id: "wx_invitee_ext_1",
+        display_name: "测试微信好友",
+        owner_peer_id: "wx_invitee_peer_1",
+        credential_file: "wechat/wx_invitee_ext_1.json",
+      };
+      logins.set(loginId, confirmed);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(confirmed));
+      return;
+    }
+    const loginMatch = /^\/v1\/logins\/([^/]+)$/.exec(path);
+    if (loginMatch) {
+      const loginId = decodeURIComponent(loginMatch[1]!);
+      const snap = logins.get(loginId);
+      if (!snap) {
+        res.writeHead(404, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "not found" }));
+        return;
+      }
+      if (method === "DELETE") {
+        const cancelled = { ...snap, status: "cancelled" };
+        logins.set(loginId, cancelled);
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(cancelled));
+        return;
+      }
+      getLoginCalls += 1;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(snap));
+      return;
+    }
+    const accMatch = /^\/v1\/accounts\/([^/]+)\/([^/]+)\/(start|stop)$/.exec(path);
+    if (method === "POST" && accMatch) {
+      const channel = decodeURIComponent(accMatch[1]!);
+      const externalAccountId = decodeURIComponent(accMatch[2]!);
+      const op = accMatch[3]!;
+      if (op === "start") {
+        startedAccounts.push({ channel, externalAccountId });
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ started: true }));
+      } else {
+        stoppedAccounts.push({ channel, externalAccountId });
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ stopped: true }));
+      }
+      return;
+    }
+    res.writeHead(404, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ error: "not found" }));
+  });
+
+  await new Promise<void>((resolve) => mockGateway.listen(socketPath, resolve));
+  const workspace = new WorkspaceStore(join(dir, "workspace.sqlite"));
+  const domains = await openApplicationDomainsHost(dir, workspace, undefined, {
+    channels: {
+      externalEndpoint: { transport: "unix", socketPath, token },
+    },
+  });
+
+  const noop = () => {};
+  const stubRuntime = {
+    usesTrustedGateway: false,
+    isTeamWorkspace: false,
+    principalId: (p: string) => p,
+    inputEvidenceReader: () => ({ read: async () => null }),
+    channelSessionId: (_projectId: string, conversationId: string) =>
+      `sess_${conversationId.replace(/[^A-Za-z0-9_-]/g, "_")}`,
+    observeChannelSession: async () => noop,
+    bindMessageAttachments: noop,
+    syncProjectContextModes: noop,
+    setProjectContextMode: noop,
+    bindSessionTitleResolver: noop,
+    setSharedMemberResolver: noop,
+    setCollaboratorResolver: noop,
+    bindPlatformInputAuthority: noop,
+    bindPlatformReadAuthority: noop,
+    bindPlatformSessionCandidates: noop,
+    bindPlatformAgentScope: noop,
+    taskRunStatusReader: () => ({ inspect: async () => null }),
+    subscribeChannelEvents: () => noop,
+    observeSessionEvents: () => noop,
+    subscribeEvents: () => noop,
+    syncPrincipalPolicy: async () => {},
+  } as unknown as RuntimeBridge;
+
+  let bound: ReturnType<typeof domains.bindRuntime> | undefined;
+  try {
+    bound = domains.bindRuntime(stubRuntime);
+    const app = new Application(workspace, {
+      runtime: stubRuntime,
+      channels: domains.channels,
+      platformWork: domains.work,
+      platformDocuments: domains.content,
+      platformScripts: domains.content,
+      platformReader: domains.reader,
+      profiles: domains.profiles,
+      workspaceChanges: domains.workspaceChanges,
+      notifications: domains.notifications,
+      cognitiveApps: domains.cognitiveApps,
+    }).session(localAccess);
+
+    const member = await app.sharingMembersCreate({
+      displayName: "测试好友",
+      relationshipLabel: "朋友",
+    });
+
+    // 1. Start shared invitee WeChat QR login -> MorphLink returns "starting" (no qrUrl yet).
+    const started = await app.sharingChannelsWechatStart({
+      memberId: member.memberId,
+    });
+    assert.equal(started.status, "starting");
+    assert.equal(started.qrUrl, null);
+    assert.equal(started.memberId, member.memberId);
+
+    // Subscribe to channel login events and push async SSE login_update -> qr_ready.
+    const receivedEvents: Array<{ type: string; status?: string }> = [];
+    const disposeEvents = await app.observeChannelEvents(
+      { kind: "channels", loginId: started.loginId },
+      (ev) => {
+        receivedEvents.push(
+          ev.type === "login_update"
+            ? { type: ev.type, status: ev.snapshot.status }
+            : { type: ev.type },
+        );
+      },
+      noop,
+    );
+    const qrPayload = "https://liteapp.weixin.qq.com/q/test-sharing-qr-1";
+    const qrSnap = {
+      login_id: started.loginId,
+      channel: "wechat",
+      mode: "qr",
+      status: "qr_ready",
+      qr_url: qrPayload,
+      expires_in_secs: 300,
+    };
+    logins.set(started.loginId, qrSnap);
+    pushSse("login_update", { type: "login_update", ...qrSnap });
+
+    const deadline = Date.now() + 3000;
+    while (
+      !receivedEvents.some((e) => e.type === "login_update" && e.status === "qr_ready") &&
+      Date.now() < deadline
+    ) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    disposeEvents();
+    assert.ok(
+      receivedEvents.some((e) => e.type === "login_update" && e.status === "qr_ready"),
+      "observeChannelEvents must deliver qr_ready login_update",
+    );
+
+    const gotQr = await app.sharingChannelsWechatGet({ loginId: started.loginId });
+    assert.equal(gotQr.status, "qr_ready");
+    assert.equal(gotQr.qrUrl, qrPayload);
+    assert.ok(gotQr.qrSvgDataUrl?.startsWith("data:image/svg+xml;base64,"));
+
+    // 2. Catch-up without SSE: update mock gateway directly to verify_code_required, then call Get.
+    const verifySnap = {
+      login_id: started.loginId,
+      channel: "wechat",
+      mode: "qr",
+      status: "verify_code_required",
+      retry: false,
+    };
+    logins.set(started.loginId, verifySnap);
+    const callsBefore = getLoginCalls;
+    const gotVerify = await app.sharingChannelsWechatGet({ loginId: started.loginId });
+    assert.equal(gotVerify.status, "verify_code_required");
+    assert.equal(gotVerify.retry, false);
+    assert.ok(getLoginCalls > callsBefore, "getSharedInviteeWechatLogin must poll gateway on catch-up");
+
+    // 3. Submit PIN via sharingChannelsWechatVerify -> confirmed + bound + startAccount.
+    const verified = await app.sharingChannelsWechatVerify({
+      loginId: started.loginId,
+      code: "654321",
+    });
+    assert.equal(verified.status, "confirmed");
+    assert.deepEqual(verifyCodeCalls, [{ loginId: started.loginId, code: "654321" }]);
+    assert.deepEqual(startedAccounts, [
+      { channel: "wechat", externalAccountId: "wx_invitee_ext_1" },
+    ]);
+
+    // 4. Negative isolation: sharing cancel/verify cannot touch an owner login session.
+    const ownerLogin = await app.startChannelLogin({
+      channel: "wechat",
+      mode: "qr",
+    });
+    await assert.rejects(
+      () => app.sharingChannelsWechatCancel({ loginId: ownerLogin.loginId }),
+      (err: unknown) => err instanceof DomainError && err.code === "not_found",
+    );
+    await assert.rejects(
+      () =>
+        app.sharingChannelsWechatVerify({
+          loginId: ownerLogin.loginId,
+          code: "000000",
+        }),
+      (err: unknown) => err instanceof DomainError && err.code === "not_found",
+    );
+
+    // 5. Revoke member -> domains.channels.stopSharedAccounts stops the invitee account on MorphLink.
+    await app.sharingMembersRevoke({ memberId: member.memberId });
+    assert.deepEqual(stoppedAccounts, [
+      { channel: "wechat", externalAccountId: "wx_invitee_ext_1" },
+    ]);
+  } finally {
+    if (bound) await domains.unbindRuntime(bound.authority);
+    await domains.close();
+    workspace.close();
+    for (const res of sseClients) res.destroy();
+    sseClients.clear();
+    mockGateway.closeAllConnections?.();
+    await new Promise<void>((resolve) => mockGateway.close(() => resolve()));
     rmSync(dir, { recursive: true, force: true });
   }
 });

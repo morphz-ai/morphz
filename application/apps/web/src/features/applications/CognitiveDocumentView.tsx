@@ -37,6 +37,17 @@ import {
 } from "../../host/cognitive-document-consumer.js";
 import { Button, PopoverSurface } from "../../components/ui/index.js";
 import { t, useLocale } from "../../i18n/index.js";
+import { subscribeChannelEvents } from "../../application-transport.js";
+
+function isTerminalChannelLoginStatus(status: unknown): boolean {
+  return (
+    status === "confirmed" ||
+    status === "expired" ||
+    status === "cancelled" ||
+    status === "failed" ||
+    status === "error"
+  );
+}
 
 export interface CognitiveDocumentViewProps {
   source: CognitiveAppViewUi | null;
@@ -85,6 +96,7 @@ type Mount = {
   controller: AbortController;
   live: boolean;
   consumer?: Consumer;
+  disposeChannelLoginStream?: () => void;
 };
 
 /** React lifetime/presentation leaf only. The parent supplies an authenticated
@@ -135,6 +147,8 @@ export function CognitiveDocumentView(props: CognitiveDocumentViewProps) {
   function stop(mount: Mount) {
     if (!mount.live) return;
     mount.live = false;
+    mount.disposeChannelLoginStream?.();
+    mount.disposeChannelLoginStream = undefined;
     mount.controller.abort();
     mount.consumer?.retire();
   }
@@ -182,6 +196,87 @@ export function CognitiveDocumentView(props: CognitiveDocumentViewProps) {
         container: container.current,
         routerPorts: {
           ...plan.routerPorts,
+          call: async (method, parameters, callOptions) => {
+            const res = await plan.routerPorts.call(
+              method,
+              parameters,
+              callOptions,
+            );
+            if (method === "sharing.channels.wechat.cancel") {
+              mount.disposeChannelLoginStream?.();
+              mount.disposeChannelLoginStream = undefined;
+            } else if (
+              method === "sharing.channels.wechat.start" &&
+              res &&
+              typeof res === "object"
+            ) {
+              const snap = res as { loginId?: unknown; status?: unknown };
+              mount.disposeChannelLoginStream?.();
+              mount.disposeChannelLoginStream = undefined;
+              if (
+                typeof snap.loginId === "string" &&
+                snap.loginId.length > 0 &&
+                !isTerminalChannelLoginStatus(snap.status) &&
+                current(mount)
+              ) {
+                const loginId = snap.loginId;
+                const dispose = subscribeChannelEvents(
+                  { kind: "channels", loginId },
+                  (event) => {
+                    if (
+                      event.type !== "login_update" ||
+                      event.snapshot.loginId !== loginId
+                    ) {
+                      return;
+                    }
+                    if (current(mount) && mount.consumer) {
+                      mount.consumer.emitEvent({
+                        type: "invalidated",
+                        reason: "channel_login_update",
+                        domains: ["channels"],
+                        objectIds: [loginId],
+                        accessChanged: false,
+                      });
+                    }
+                    if (
+                      isTerminalChannelLoginStatus(event.snapshot.status) &&
+                      mount.disposeChannelLoginStream === dispose
+                    ) {
+                      mount.disposeChannelLoginStream = undefined;
+                      dispose();
+                    }
+                  },
+                  {
+                    onOpen: () => {
+                      queueMicrotask(() => {
+                        if (!current(mount) || !mount.consumer) return;
+                        mount.consumer.emitEvent({
+                          type: "invalidated",
+                          reason: "channel_login_sync",
+                          domains: ["channels"],
+                          objectIds: [loginId],
+                          accessChanged: false,
+                        });
+                      });
+                    },
+                  },
+                );
+                mount.disposeChannelLoginStream = dispose;
+              }
+            } else if (
+              (method === "sharing.channels.wechat.get" ||
+                method === "sharing.channels.wechat.verify") &&
+              res &&
+              typeof res === "object"
+            ) {
+              const snap = res as { status?: unknown };
+              if (isTerminalChannelLoginStatus(snap.status)) {
+                mount.disposeChannelLoginStream?.();
+                mount.disposeChannelLoginStream = undefined;
+              }
+            }
+            return res;
+          },
           copyText:
             plan.routerPorts.copyText ??
             (async (text) => {

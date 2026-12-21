@@ -117,6 +117,7 @@ const CAPABILITY_ACTION_TO_METHOD: Record<string, Record<string, ApplicationMeth
     "wechat.start": "sharing.channels.wechat.start",
     "wechat.get": "sharing.channels.wechat.get",
     "wechat.cancel": "sharing.channels.wechat.cancel",
+    "wechat.verify": "sharing.channels.wechat.verify",
   },
 };
 

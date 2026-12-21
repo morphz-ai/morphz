@@ -147,11 +147,15 @@ export const sharedWechatLoginStateSchema = z
       "confirmed",
       "expired",
       "cancelled",
+      "failed",
       "error",
     ]),
     qrUrl: z.string().max(4096).nullable(),
+    qrSvgDataUrl: z.string().max(131072).optional(),
     expiresInSecs: z.number().int().min(0).nullable(),
     message: z.string().max(500).nullable(),
+    hint: z.string().max(500).nullable().optional(),
+    retry: z.boolean().optional(),
   })
   .strict();
 export type SharedWechatLoginState = z.infer<
@@ -210,6 +214,10 @@ export const sharingApplicationRoutes = Object.freeze({
   "sharing.channels.wechat.cancel": {
     method: "POST",
     path: "/api/platform/sharing/channels/wechat/cancel",
+  },
+  "sharing.channels.wechat.verify": {
+    method: "POST",
+    path: "/api/platform/sharing/channels/wechat/verify",
   },
   "sharing.channels.unbind": {
     method: "POST",

@@ -151,6 +151,12 @@ export function createCognitiveDocumentConsumer(options: {
             ),
         }
       : {}),
+    ...(options.routerPorts.copyText
+      ? {
+          copyText: (text, signal) =>
+            guarded(() => options.routerPorts.copyText!(text, signal), signal),
+        }
+      : {}),
     ...(options.routerPorts.setToolbarActions
       ? {
           setToolbarActions: (actions) => {

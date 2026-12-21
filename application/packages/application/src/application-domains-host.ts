@@ -1603,6 +1603,90 @@ export async function openApplicationDomainsHost(
             assertActive,
           );
         },
+        startSharedInviteeWechatLogin: (
+          access: AccessContext,
+          memberId: string,
+          assertActive: () => void,
+        ) => {
+          if (!activeAgent?.channels)
+            throw new ApplicationUnavailable(
+              "智能体运行服务尚未连接，无法启动微信扫码绑定。",
+            );
+          return activeAgent.channels.startSharedInviteeWechatLogin(
+            access,
+            memberId,
+            assertActive,
+          );
+        },
+        getSharedInviteeWechatLogin: (
+          access: AccessContext,
+          loginId: string,
+          assertActive: () => void,
+        ) => {
+          if (!activeAgent?.channels)
+            throw new ApplicationUnavailable(
+              "智能体运行服务尚未连接，无法查询微信扫码状态。",
+            );
+          return activeAgent.channels.getSharedInviteeWechatLogin(
+            access,
+            loginId,
+            assertActive,
+          );
+        },
+        getSharedInviteeLoginSnapshot: (
+          ownerPrincipalId: string,
+          loginId: string,
+        ) => {
+          return (
+            activeAgent?.channels?.getSharedInviteeLoginSnapshot(
+              ownerPrincipalId,
+              loginId,
+            ) ?? null
+          );
+        },
+        submitSharedInviteeWechatVerifyCode: (
+          access: AccessContext,
+          loginId: string,
+          code: string,
+          assertActive: () => void,
+        ) => {
+          if (!activeAgent?.channels)
+            throw new ApplicationUnavailable(
+              "智能体运行服务尚未连接，无法提交微信验证码。",
+            );
+          return activeAgent.channels.submitSharedInviteeWechatVerifyCode(
+            access,
+            loginId,
+            code,
+            assertActive,
+          );
+        },
+        cancelSharedInviteeWechatLogin: (
+          access: AccessContext,
+          loginId: string,
+          assertActive: () => void,
+        ) => {
+          if (!activeAgent?.channels)
+            throw new ApplicationUnavailable(
+              "智能体运行服务尚未连接，无法取消微信扫码。",
+            );
+          return activeAgent.channels.cancelSharedInviteeWechatLogin(
+            access,
+            loginId,
+            assertActive,
+          );
+        },
+        stopSharedAccounts: async (
+          accounts: ReadonlyArray<{
+            accountId: string;
+            channel: import("../../core/src/channels.js").ChannelKind;
+            externalAccountId: string;
+          }>,
+        ) => {
+          if (activeAgent?.channels) {
+            await activeAgent.channels.stopSharedAccounts(accounts);
+          }
+        },
         startLogin: (
           access: AccessContext,
           raw: unknown,

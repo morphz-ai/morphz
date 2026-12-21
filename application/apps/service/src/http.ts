@@ -3696,6 +3696,9 @@ export function createAppServer(
             case "sharing.channels.wechat.cancel":
               result = await business.sharingChannelsWechatCancel(payload);
               break;
+            case "sharing.channels.wechat.verify":
+              result = await business.sharingChannelsWechatVerify(payload);
+              break;
             case "sharing.channels.unbind":
               result = await business.sharingChannelsUnbind(payload);
               break;

@@ -1206,6 +1206,35 @@ dialog.studio-dialog::backdrop {
   object-fit: contain;
 }
 
+.qr-box.is-error {
+  border-color: color-mix(in oklab, var(--s-danger) 36%, var(--s-border));
+  background: color-mix(in oklab, var(--s-danger-soft) 55%, var(--s-surface));
+  color: var(--s-danger);
+  font-weight: 500;
+}
+
+.qr-box.is-muted {
+  background: var(--s-surface-subtle);
+  color: var(--s-muted);
+}
+
+.qr-verify-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  max-width: 280px;
+}
+
+.qr-verify-row .field-control {
+  flex: 1;
+  min-width: 0;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.12em;
+}
+
 .qr-hint {
   max-width: 300px;
 }
