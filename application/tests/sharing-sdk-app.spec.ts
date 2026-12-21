@@ -527,6 +527,15 @@ test("io.morphz.sharing 完整第三方 SDK 端到端链路：敏感能力确认
     timeout: 10_000,
   });
 
+  // 8b. Permanently delete the already-stopped member from the visible hero action button.
+  const deleteMemberBtn = frame.locator("#detailCanvas").getByRole("button", { name: "删除成员" });
+  await expect(deleteMemberBtn).toBeVisible({ timeout: 10_000 });
+  await deleteMemberBtn.click();
+  await expect(frame.locator("#confirmDialog")).toBeVisible();
+  await expect(frame.locator("#confirmTitle")).toHaveText("删除成员");
+  await frame.locator("#btnSubmitConfirm").click();
+  await expect(frame.locator("#emptyStage")).toBeVisible({ timeout: 10_000 });
+
   // 8. Assert zero transcript leakage in all sharing API payloads.
   for (const body of sharingApiResponses) {
     expect(body).not.toContain(SECRET_OWNER_MESSAGE);

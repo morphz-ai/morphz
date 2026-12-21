@@ -187,6 +187,10 @@ export const sharingApplicationRoutes = Object.freeze({
     method: "POST",
     path: "/api/platform/sharing/members/revoke",
   },
+  "sharing.members.delete": {
+    method: "POST",
+    path: "/api/platform/sharing/members/delete",
+  },
   "sharing.invitations.list": {
     method: "POST",
     path: "/api/platform/sharing/invitations/list",

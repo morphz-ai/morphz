@@ -106,6 +106,7 @@ const CAPABILITY_ACTION_TO_METHOD: Record<string, Record<string, ApplicationMeth
     "members.pause": "sharing.members.pause",
     "members.resume": "sharing.members.resume",
     "members.revoke": "sharing.members.revoke",
+    "members.delete": "sharing.members.delete",
     "invitations.list": "sharing.invitations.list",
     "invitations.create": "sharing.invitations.create",
     "invitations.revoke": "sharing.invitations.revoke",

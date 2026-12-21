@@ -74,7 +74,7 @@ test("actual embedded launcher wires the one shared cognitive Service before Run
       bundledSharing,
       "Bundled io.morphz.sharing must be provisioned automatically.",
     );
-    assert.equal(bundledSharing.version, "1.0.3");
+    assert.equal(bundledSharing.version, "1.0.4");
     assert.equal(bundledSharing.grant?.state, "active");
     assert.ok(
       before.connections.some(

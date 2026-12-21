@@ -12,6 +12,7 @@ import {
   listSharedInvitationsTx,
   listSharedMembersTx,
   revokeSharedInvitationTx,
+  deleteSharedMemberTx,
   setSharedMemberStatusTx,
   updateSharedMemberTx,
   type SharedMemberInternalRecord,
@@ -27413,6 +27414,45 @@ export class PlatformStore {
         }),
       );
       return { member: result.member, stoppedAccounts: result.stoppedAccountIds };
+    } catch (error) {
+      this.wrapSharedError(error);
+    }
+  }
+
+  async deleteSharedMember(
+    access: PlatformActor,
+    input: {
+      memberId: string;
+      now?: string;
+    },
+  ): Promise<{
+    deleted: true;
+    memberId: string;
+    stoppedAccounts: Array<{
+      accountId: string;
+      channel: ChannelKind;
+      externalAccountId: string;
+    }>;
+  }> {
+    const actor = await this.authorize(access);
+    if (actor.kind !== "human")
+      throw new PlatformStorageError("forbidden", "只有工作区所有者可以删除共享成员。");
+    try {
+      const result = await this.transaction(async (q) => {
+        const deleted = await deleteSharedMemberTx(q, {
+          tenantId: actor.tenantId,
+          ownerPrincipalId: actor.principalId,
+          memberId: input.memberId,
+          now: input.now ?? new Date().toISOString(),
+        });
+        await this.advanceNavigation(q, actor.tenantId, ["channels"]);
+        return deleted;
+      });
+      return {
+        deleted: true,
+        memberId: result.memberId,
+        stoppedAccounts: result.stoppedAccountIds,
+      };
     } catch (error) {
       this.wrapSharedError(error);
     }

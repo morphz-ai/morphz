@@ -390,6 +390,7 @@ export const applicationMethods = [
   "sharing.members.pause",
   "sharing.members.resume",
   "sharing.members.revoke",
+  "sharing.members.delete",
   "sharing.invitations.list",
   "sharing.invitations.create",
   "sharing.invitations.revoke",

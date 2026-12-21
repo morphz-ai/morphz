@@ -963,6 +963,90 @@ test("生产装配链路：domains.channels 真实贯通共享微信扫码 start
     assert.deepEqual(stoppedAccounts, [
       { channel: "wechat", externalAccountId: "wx_invitee_ext_1" },
     ]);
+
+    // 6. Seed invitation + quota usage for the revoked member, then permanently delete it.
+    await app.sharingMembersDelete({ memberId: member.memberId });
+    const afterDelete = await app.sharingMembersList({ limit: 50 });
+    assert.equal(afterDelete.members.some((m) => m.memberId === member.memberId), false);
+    // Duplicate delete returns not_found.
+    await assert.rejects(
+      () => app.sharingMembersDelete({ memberId: member.memberId }),
+      (err: unknown) => err instanceof PlatformStorageError && err.code === "not_found",
+    );
+
+    // 7. Deleting an active member with a bound WeChat account stops MorphLink, revokes identity, and cleans DB rows cleanly.
+    const member2 = await app.sharingMembersCreate({
+      displayName: "测试好友二",
+      relationshipLabel: "同事",
+    });
+    await app.sharingInvitationsCreate({
+      memberId: member2.memberId,
+      channel: "wechat",
+    });
+    const started2 = await app.sharingChannelsWechatStart({
+      memberId: member2.memberId,
+    });
+    const verifySnap2 = {
+      login_id: started2.loginId,
+      channel: "wechat",
+      mode: "qr",
+      status: "verify_code_required",
+      retry: false,
+    };
+    logins.set(started2.loginId, verifySnap2);
+    await app.sharingChannelsWechatGet({ loginId: started2.loginId });
+    await app.sharingChannelsWechatVerify({
+      loginId: started2.loginId,
+      code: "112233",
+    });
+    const stoppedBeforeDelete = stoppedAccounts.length;
+    const checkDbBefore = new DatabaseSync(join(dir, "platform.sqlite"));
+    let member2ProjectId = "";
+    try {
+      const row = checkDbBefore
+        .prepare("SELECT dialogue_project_id FROM shared_members WHERE member_id = ?")
+        .get(member2.memberId) as { dialogue_project_id: string };
+      member2ProjectId = row.dialogue_project_id;
+      checkDbBefore
+        .prepare("INSERT INTO shared_quota_usage(tenant_id, member_id, period_key, message_count, input_tokens, output_tokens, updated_at) SELECT tenant_id, member_id, '2026-12-21', 3, 10, 20, updated_at FROM shared_members WHERE member_id = ?")
+        .run(member2.memberId);
+    } finally {
+      checkDbBefore.close();
+    }
+    const deleted2 = await app.sharingMembersDelete({ memberId: member2.memberId });
+    assert.deepEqual(deleted2, { deleted: true, memberId: member2.memberId });
+    assert.equal(stoppedAccounts.length, stoppedBeforeDelete + 1);
+    assert.deepEqual(stoppedAccounts[stoppedAccounts.length - 1], {
+      channel: "wechat",
+      externalAccountId: "wx_invitee_ext_1",
+    });
+
+    const checkDbAfter = new DatabaseSync(join(dir, "platform.sqlite"), { readOnly: true });
+    try {
+      assert.equal(
+        (checkDbAfter.prepare("SELECT COUNT(*) AS c FROM shared_members WHERE member_id IN (?, ?)").get(member.memberId, member2.memberId) as { c: number }).c,
+        0,
+      );
+      assert.equal(
+        (checkDbAfter.prepare("SELECT COUNT(*) AS c FROM shared_invitations WHERE member_id = ?").get(member2.memberId) as { c: number }).c,
+        0,
+      );
+      assert.equal(
+        (checkDbAfter.prepare("SELECT COUNT(*) AS c FROM shared_quota_usage WHERE member_id = ?").get(member2.memberId) as { c: number }).c,
+        0,
+      );
+      const proj = checkDbAfter
+        .prepare("SELECT deleted_at FROM projects WHERE project_id = ?")
+        .get(member2ProjectId) as { deleted_at: string | null };
+      assert.ok(proj.deleted_at, "dialogue project must be soft-deleted");
+      assert.equal(
+        (checkDbAfter.prepare("SELECT COUNT(*) AS c FROM project_members WHERE project_id = ? AND principal_id LIKE 'shmem_%'").get(member2ProjectId) as { c: number }).c,
+        0,
+      );
+      assert.deepEqual(checkDbAfter.prepare("PRAGMA foreign_key_check").all(), []);
+    } finally {
+      checkDbAfter.close();
+    }
   } finally {
     if (bound) await domains.unbindRuntime(bound.authority);
     await domains.close();

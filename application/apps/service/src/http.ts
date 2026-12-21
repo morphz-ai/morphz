@@ -3675,6 +3675,9 @@ export function createAppServer(
             case "sharing.members.revoke":
               result = await business.sharingMembersRevoke(payload);
               break;
+            case "sharing.members.delete":
+              result = await business.sharingMembersDelete(payload);
+              break;
             case "sharing.invitations.list":
               result = await business.sharingInvitationsList(payload);
               break;

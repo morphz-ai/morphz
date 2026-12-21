@@ -678,6 +678,115 @@ export async function setSharedMemberStatusTx(
   return { member: view!, stoppedAccountIds };
 }
 
+export async function deleteSharedMemberTx(
+  q: Query,
+  params: {
+    tenantId: string;
+    ownerPrincipalId: string;
+    memberId: string;
+    now: string;
+  },
+): Promise<{
+  memberId: string;
+  deleted: true;
+  stoppedAccountIds: Array<{
+    accountId: string;
+    channel: ChannelKind;
+    externalAccountId: string;
+  }>;
+}> {
+  const existing = await getSharedMemberRowTx(
+    q,
+    params.tenantId,
+    params.memberId,
+    params.ownerPrincipalId,
+  );
+  if (!existing) {
+    throw new SharedAgentStoreError("not_found", "未找到该共享成员。");
+  }
+
+  await q.change(
+    `UPDATE channel_peer_bindings
+     SET state = 'blocked', updated_at = ?
+     WHERE tenant_id = ? AND conversation_id = ?`,
+    [params.now, params.tenantId, existing.dialogueConversationId],
+  );
+
+  const stoppedAccountIds: Array<{
+    accountId: string;
+    channel: ChannelKind;
+    externalAccountId: string;
+  }> = [];
+  const inviteeAccounts = await q.all<{
+    account_id: string;
+    channel: ChannelKind;
+    external_account_id: string;
+  }>(
+    `SELECT account_id, channel, external_account_id
+     FROM channel_accounts
+     WHERE tenant_id = ? AND owner_principal_id = ?
+       AND account_role = 'shared_invitee'
+       AND bound_member_id = ?
+       AND deleted_at IS NULL`,
+    [params.tenantId, params.ownerPrincipalId, params.memberId],
+  );
+  for (const acc of inviteeAccounts) {
+    await q.change(
+      `UPDATE channel_accounts
+       SET status = 'stopped', deleted_at = ?, bound_member_id = NULL, revision = revision + 1, updated_at = ?
+       WHERE tenant_id = ? AND account_id = ?`,
+      [params.now, params.now, params.tenantId, acc.account_id],
+    );
+    stoppedAccountIds.push({
+      accountId: acc.account_id,
+      channel: acc.channel,
+      externalAccountId: acc.external_account_id,
+    });
+  }
+  await q.change(
+    `UPDATE channel_accounts
+     SET bound_member_id = NULL, updated_at = ?
+     WHERE tenant_id = ? AND owner_principal_id = ? AND bound_member_id = ?`,
+    [params.now, params.tenantId, params.ownerPrincipalId, params.memberId],
+  );
+
+  await q.change(
+    `UPDATE principal_identities
+     SET revoked_at = ?, updated_at = ?
+     WHERE tenant_id = ? AND platform_principal_id = ? AND revoked_at IS NULL`,
+    [params.now, params.now, params.tenantId, existing.memberPrincipalId],
+  );
+
+  // Do NOT touch conversations.archived_at (CHECK requires default conversation archived_at IS NULL).
+  await q.change(
+    `DELETE FROM project_members
+     WHERE tenant_id = ? AND project_id = ? AND principal_id = ?`,
+    [params.tenantId, existing.dialogueProjectId, existing.memberPrincipalId],
+  );
+  await q.change(
+    `UPDATE projects
+     SET deleted_at = ?, revision = revision + 1, updated_at = ?
+     WHERE tenant_id = ? AND project_id = ? AND deleted_at IS NULL`,
+    [params.now, params.now, params.tenantId, existing.dialogueProjectId],
+  );
+
+  await q.change(
+    `DELETE FROM shared_invitations WHERE tenant_id = ? AND member_id = ?`,
+    [params.tenantId, params.memberId],
+  );
+  await q.change(
+    `DELETE FROM shared_quota_usage WHERE tenant_id = ? AND member_id = ?`,
+    [params.tenantId, params.memberId],
+  );
+  await q.change(
+    `DELETE FROM shared_members
+     WHERE tenant_id = ? AND member_id = ? AND owner_principal_id = ?`,
+    [params.tenantId, params.memberId, params.ownerPrincipalId],
+  );
+
+  return { memberId: existing.memberId, deleted: true, stoppedAccountIds };
+}
+
 export async function createSharedInvitationTx(
   q: Query,
   params: {

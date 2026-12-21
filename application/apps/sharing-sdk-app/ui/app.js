@@ -762,6 +762,18 @@
       actions.appendChild(moreBtn);
 
       hero.appendChild(actions);
+    } else {
+      const actions = document.createElement("div");
+      actions.className = "detail-hero-actions";
+
+      const deleteBtn = document.createElement("button");
+      deleteBtn.type = "button";
+      deleteBtn.className = "btn btn-secondary btn-sm btn-danger-ghost";
+      deleteBtn.textContent = "删除成员";
+      deleteBtn.addEventListener("click", () => promptDeleteMember(member));
+      actions.appendChild(deleteBtn);
+
+      hero.appendChild(actions);
     }
 
     canvas.appendChild(hero);
@@ -1937,6 +1949,32 @@
     state.editingProfile = true;
     renderDetailCanvas();
   });
+  function promptDeleteMember(member) {
+    openConfirmDialog({
+      title: "删除成员",
+      description:
+        member.status === "revoked"
+          ? "删除后将从列表中移除「" +
+            member.displayName +
+            "」及其邀请与统计记录，无法撤销。"
+          : "删除后将立即断开「" +
+            member.displayName +
+            "」的所有连接并从列表中移除该成员记录，无法撤销。不会影响你自己的使用。",
+      confirmText: "删除成员",
+      onConfirm: async () => {
+        await capabilityCall("sharing:manage", "members.delete", {
+          memberId: member.memberId,
+        });
+        if (state.selectedMemberId === member.memberId) {
+          state.selectedMemberId = null;
+          state.mobileDetailOpen = false;
+        }
+        showToast("已删除「" + member.displayName + "」", "success");
+        await refreshAll();
+      },
+    });
+  }
+
   el("menuStopSharing").addEventListener("click", () => {
     const member = state.members.find(
       (m) => m.memberId === state.selectedMemberId,
@@ -1958,6 +1996,14 @@
         await refreshAll();
       },
     });
+  });
+  el("menuDeleteMember").addEventListener("click", () => {
+    const member = state.members.find(
+      (m) => m.memberId === state.selectedMemberId,
+    );
+    hideMemberActionMenu();
+    if (!member) return;
+    promptDeleteMember(member);
   });
 
   document.addEventListener("pointerdown", (ev) => {

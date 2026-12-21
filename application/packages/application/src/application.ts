@@ -9187,6 +9187,20 @@ export class ApplicationSession {
     });
   }
 
+  async sharingMembersDelete(raw: unknown) {
+    this.assertSharingOwner();
+    const req = z.object({ memberId: z.string().min(1).max(128) }).strict().parse(raw);
+    return this.withPlatformPrivateStore(async (platform, actor) => {
+      const result = await platform.deleteSharedMember(actor, {
+        memberId: req.memberId,
+      });
+      if (result.stoppedAccounts.length && this.options.channels?.stopSharedAccounts) {
+        await this.options.channels.stopSharedAccounts(result.stoppedAccounts);
+      }
+      return { deleted: true, memberId: result.memberId };
+    });
+  }
+
   async sharingInvitationsList(raw: unknown) {
     this.assertSharingOwner();
     const req = z
@@ -9973,6 +9987,8 @@ export function invokeApplication(
       return session.sharingMembersResume(params);
     case "sharing.members.revoke":
       return session.sharingMembersRevoke(params);
+    case "sharing.members.delete":
+      return session.sharingMembersDelete(params);
     case "sharing.invitations.list":
       return session.sharingInvitationsList(params);
     case "sharing.invitations.create":
