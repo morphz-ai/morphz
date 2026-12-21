@@ -894,6 +894,71 @@ test("LocalMobileBridgeManager mobile-edge pairing-code enforces owner-only Bear
       body: JSON.stringify({ action: "read", ids: [], commandId: "00000000-0000-4000-8000-000000000001", expectedRevision: 0 }),
     });
     assert.notEqual(notifPost.status, 403);
+
+    // 8. Profile and SSE workspace/runtime streams reachable by owner Bearer
+    const profileGet = await pinnedHttpsRequest(`${baseUrl}/api/profile`, fp, { headers: ownerHeaders });
+    assert.equal(profileGet.status, 200);
+    const checkSseOpen = (path: string) =>
+      new Promise<{ status: number; contentType: string }>((resolve, reject) => {
+        const u = new URL(`${baseUrl}${path}`);
+        const req = https.request(
+          {
+            hostname: u.hostname,
+            port: Number(u.port || 443),
+            path: `${u.pathname}${u.search}`,
+            method: "GET",
+            headers: { ...ownerHeaders, Accept: "text/event-stream" },
+            agent: false,
+            rejectUnauthorized: false,
+          },
+          (res) => {
+            const info = {
+              status: res.statusCode ?? 0,
+              contentType: String(res.headers["content-type"] ?? ""),
+            };
+            req.destroy();
+            resolve(info);
+          },
+        );
+        req.on("error", (err) => {
+          if ((err as NodeJS.ErrnoException).code === "ECONNRESET") return;
+          reject(err);
+        });
+        req.end();
+      });
+    const wsSse = await checkSseOpen("/api/platform/workspace/stream?domains=1");
+    assert.equal(wsSse.status, 200);
+    assert.match(wsSse.contentType, /text\/event-stream/i);
+    const rtSse = await checkSseOpen("/api/platform/runtime/stream");
+    assert.equal(rtSse.status, 200);
+    assert.match(rtSse.contentType, /text\/event-stream/i);
+    const profilePost = await pinnedHttpsRequest(`${baseUrl}/api/profile`, fp, {
+      method: "POST",
+      headers: { ...ownerHeaders, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        subject: "agent",
+        commandId: "00000000-0000-4000-8000-000000000002",
+        expectedRevision: 0,
+        data: {
+          name: "Morphz",
+          traits: { humor: null, rigor: null, warmth: null, verbosity: null },
+          speechStyle: null,
+          customStyle: null,
+        },
+      }),
+    });
+    assert.ok(!profilePost.text.includes("无权访问此接口"));
+    const avatarClearPost = await pinnedHttpsRequest(`${baseUrl}/api/profile/avatar/clear`, fp, {
+      method: "POST",
+      headers: { ...ownerHeaders, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        subject: "agent",
+        commandId: "00000000-0000-4000-8000-000000000003",
+        expectedRevision: 0,
+      }),
+    });
+    assert.ok(!avatarClearPost.text.includes("无权访问此接口"));
+    assert.ok(avatarClearPost.status !== 403 || avatarClearPost.text.includes("智能体身份尚未可靠连接"));
   } finally {
     await bridge.shutdown();
     await new Promise<void>((resolve) => runtimeMock.close(() => resolve()));

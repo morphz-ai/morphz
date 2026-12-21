@@ -260,6 +260,14 @@ function authorizeBearerRoute(
   pathname: string,
   auth: AuthenticatedApiToken,
 ): void {
+  const requireAnyScope = (...scopes: OwnerTokenScope[]) => {
+    if (!scopes.some((scope) => hasScope(auth, scope))) {
+      throw new DomainError(
+        "forbidden",
+        `API 令牌缺少 ${scopes.join(" 或 ")} 权限。`,
+      );
+    }
+  };
   const requireScope = (scope: OwnerTokenScope) => {
     if (!hasScope(auth, scope))
       throw new DomainError("forbidden", `API 令牌缺少 ${scope} 权限。`);
@@ -275,9 +283,17 @@ function authorizeBearerRoute(
       pathname === "/api/health" ||
       pathname === "/api/platform/whoami" ||
       pathname === "/api/platform/bootstrap" ||
-      pathname === "/api/profile"
+      pathname === "/api/profile" ||
+      pathname === "/api/profile/avatar"
     )
       return;
+    if (
+      pathname === "/api/platform/workspace/stream" ||
+      pathname === "/api/platform/runtime/stream"
+    ) {
+      requireAnyScope("projects:read", "chat:read");
+      return;
+    }
     if (pathname === "/api/notifications") {
       requireScope("chat:read");
       return;
@@ -463,6 +479,14 @@ function authorizeBearerRoute(
       /^\/api\/inputs\/[a-zA-Z0-9_-]+\/cancel$/.test(pathname)
     ) {
       requireScope("chat:send");
+      return;
+    }
+    if (
+      pathname === "/api/profile" ||
+      pathname === "/api/profile/avatar" ||
+      pathname === "/api/profile/avatar/clear"
+    ) {
+      requireOwnerScope("chat:send");
       return;
     }
     throw new DomainError("forbidden", "该 API 令牌无权访问此接口。");
