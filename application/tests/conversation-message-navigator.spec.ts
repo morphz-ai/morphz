@@ -12,7 +12,7 @@ const SCREENSHOT_DIR =
 const historyRoute =
   /\/api\/platform\/projects\/[^/]+\/conversations\/[^/]+\/history(?:\?.*)?$/;
 
-test("右侧消息导览轨：紧凑垂直居中、纯横杠篇幅分级、高斯鱼眼波纹、交错双向联动及三图验收", async ({
+test("右侧消息导览轨：紧凑垂直居中、等长基线、正圆晚回复圆点横杠、高斯鱼眼波纹及三图验收", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: 820 });
@@ -123,8 +123,17 @@ test("右侧消息导览轨：紧凑垂直居中、纯横杠篇幅分级、高�
   const nav = page.getByRole("navigation", { name: "消息导览" });
   await expect(nav).toBeVisible({ timeout: 20_000 });
 
-  // 1) Pure dashes only: zero deformed reply dots anywhere
-  await expect(nav.locator(".conversation-nav-reply-dot")).toHaveCount(0);
+  // 1) Crisp 3x3 round dot strictly left of the bar on delayed-reply ticks only
+  const dotLoc = nav.locator(".conversation-nav-reply-dot");
+  await expect(dotLoc).toHaveCount(1);
+  const delayedTickInit = nav.locator('[data-nav-anchor-id="rep_a_late"]');
+  const dotBox = await delayedTickInit.locator(".conversation-nav-reply-dot").boundingBox();
+  const delayedBarBox = await delayedTickInit.locator(".conversation-nav-bar").boundingBox();
+  expect(dotBox).not.toBeNull();
+  expect(delayedBarBox).not.toBeNull();
+  expect(Math.round(dotBox!.width)).toBe(3);
+  expect(Math.round(dotBox!.height)).toBe(3);
+  expect(dotBox!.x + dotBox!.width).toBeLessThan(delayedBarBox!.x);
 
   // 2) Right-edge placement
   const messagesLog = page.getByRole("log", { name: "对话消息" });
@@ -145,13 +154,14 @@ test("右侧消息导览轨：紧凑垂直居中、纯横杠篇幅分级、高�
   const railCenterY = railBox!.y + railBox!.height / 2;
   expect(Math.abs(railCenterY - scrollerCenterY)).toBeLessThanOrEqual(4);
 
-  // 4) Tight pitch (9px..11px) and healthy bar geometry (height=2px, resting width 6..20px)
+  // 4) Uniform 8px resting bar widths (including delayed-reply bar!) and tight 9px..11px pitch
   const allTickMetrics = await nav.locator(".conversation-nav-tick").evaluateAll((els) =>
     els.map((el) => {
       const r = el.getBoundingClientRect();
       const bar = el.querySelector(".conversation-nav-bar")!.getBoundingClientRect();
       return {
         id: el.getAttribute("data-nav-anchor-id"),
+        isCurrent: el.hasAttribute("data-current"),
         tickCenterY: r.top + r.height / 2,
         tickHeight: r.height,
         barWidth: bar.width,
@@ -164,8 +174,11 @@ test("右侧消息导览轨：紧凑垂直居中、纯横杠篇幅分级、高�
     const m = allTickMetrics[i]!;
     expect(m.tickHeight).toBeLessThanOrEqual(11);
     expect(Math.round(m.barHeight)).toBe(2);
-    expect(m.barWidth).toBeGreaterThanOrEqual(6);
-    expect(m.barWidth).toBeLessThanOrEqual(20);
+    if (m.isCurrent) {
+      expect(Math.abs(m.barWidth - 14)).toBeLessThanOrEqual(0.5);
+    } else {
+      expect(Math.abs(m.barWidth - 8)).toBeLessThanOrEqual(0.5);
+    }
     if (i > 0) {
       const pitch = m.tickCenterY - allTickMetrics[i - 1]!.tickCenterY;
       expect(pitch).toBeGreaterThanOrEqual(9);
@@ -173,28 +186,24 @@ test("右侧消息导览轨：紧凑垂直居中、纯横杠篇幅分级、高�
     }
   }
 
-  // 5) Hover middle tick (in_09): verify smooth Gaussian fisheye wave widths & capture closeup!
+  // 5) Hover middle tick (in_09): verify smooth Gaussian fisheye wave 26 > 19 > 14 > 10 > 8
   const midTick = nav.locator('[data-nav-anchor-id="in_09"]');
   await midTick.hover();
   const preview = nav.locator(".conversation-nav-preview");
   await expect(preview).toBeVisible();
   await expect(preview).toContainText("展开讲一下消息导览的设计取舍");
-  // Wait for 160ms width transition to settle before measuring and capturing
   await page.waitForTimeout(260);
 
   const waveWidths = await nav.evaluate((root) => {
-    const ids = ["in_09", "in_08", "in_07", "in_05"];
+    const ids = ["in_09", "in_08", "in_07", "in_06", "in_05"];
     return ids.map((id) => {
       const bar = root.querySelector(
         `[data-nav-anchor-id="${id}"] .conversation-nav-bar`,
       )!;
-      return bar.getBoundingClientRect().width;
+      return Math.round(bar.getBoundingClientRect().width);
     });
   });
-  expect(waveWidths[0]!).toBeGreaterThanOrEqual(26);
-  expect(waveWidths[0]!).toBeGreaterThan(waveWidths[1]!);
-  expect(waveWidths[1]!).toBeGreaterThan(waveWidths[2]!);
-  expect(waveWidths[2]!).toBeGreaterThan(waveWidths[3]!);
+  expect(waveWidths).toEqual([26, 19, 14, 10, 8]);
 
   await page.screenshot({
     path: `${SCREENSHOT_DIR}/conversation-nav-light.png`,

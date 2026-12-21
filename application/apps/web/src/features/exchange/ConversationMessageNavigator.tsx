@@ -428,26 +428,24 @@ export function ConversationMessageNavigator({
             if (hoveredLocalIndex >= 0) {
               const dist = Math.abs(localIdx - hoveredLocalIndex);
               if (dist === 0) {
-                barWidthPx = 28;
+                barWidthPx = 26;
               } else if (dist === 1) {
-                barWidthPx = Math.max(anchor.barWidth + 10, 20);
+                barWidthPx = 19;
                 waveLevel = "1";
               } else if (dist === 2) {
-                barWidthPx = Math.max(anchor.barWidth + 6, 15);
+                barWidthPx = 14;
                 waveLevel = "2";
               } else if (dist === 3) {
-                barWidthPx = Math.max(anchor.barWidth + 2, 11);
+                barWidthPx = 10;
                 waveLevel = "3";
               } else {
-                barWidthPx = anchor.barWidth;
+                barWidthPx = 8;
               }
               if (isLinked) {
                 barWidthPx = Math.max(barWidthPx, 18);
               }
             } else {
-              barWidthPx = isCurrent
-                ? Math.max(anchor.barWidth + 6, 16)
-                : anchor.barWidth;
+              barWidthPx = isCurrent ? 14 : 8;
             }
             const ariaLabel =
               anchor.kind === "delayed-reply"
@@ -466,7 +464,7 @@ export function ConversationMessageNavigator({
                   type="button"
                   variant="ghost"
                   size="xs"
-                  className="conversation-nav-tick h-[10px] min-h-0 w-8 shrink-0 justify-end gap-0 rounded-full p-0 hover:bg-transparent hover:text-inherit active:scale-100 [@media(pointer:coarse)]:min-h-0"
+                  className="conversation-nav-tick h-[10px] min-h-0 w-9 shrink-0 justify-end gap-1 rounded-full p-0 hover:bg-transparent hover:text-inherit active:scale-100 [@media(pointer:coarse)]:min-h-0"
                   style={
                     { "--conv-nav-bar-w": `${barWidthPx}px` } as React.CSSProperties
                   }
@@ -500,6 +498,12 @@ export function ConversationMessageNavigator({
                     onReveal(anchor.messageId);
                   }}
                 >
+                  {anchor.kind === "delayed-reply" && (
+                    <span
+                      className="conversation-nav-reply-dot"
+                      aria-hidden="true"
+                    />
+                  )}
                   <span className="conversation-nav-bar" aria-hidden="true" />
                 </Button>
               </div>

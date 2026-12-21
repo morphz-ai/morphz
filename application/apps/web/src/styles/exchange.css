@@ -1468,8 +1468,8 @@
     display: inline-flex;
     align-items: center;
     justify-content: flex-end;
-    gap: 0;
-    width: 32px;
+    gap: 4px;
+    width: 36px;
     height: 10px;
     min-height: 0;
     padding: 0;
@@ -1494,6 +1494,18 @@
     outline-offset: 0;
   }
 
+  .conversation-nav-reply-dot {
+    display: block;
+    flex-shrink: 0;
+    width: 3px;
+    height: 3px;
+    border-radius: var(--radius-pill);
+    background: color-mix(in oklab, var(--studio-accent) 85%, transparent);
+    transition:
+      background-color 140ms ease,
+      opacity 140ms ease;
+  }
+
   .conversation-nav-bar {
     display: block;
     flex-shrink: 0;
@@ -1507,39 +1519,28 @@
       opacity 140ms ease;
   }
 
-  .conversation-nav-tick[data-kind="delayed-reply"] .conversation-nav-bar {
-    background: color-mix(in oklab, var(--studio-accent) 52%, transparent);
-  }
-
   .conversation-nav-tick[data-wave="3"] .conversation-nav-bar {
     background: color-mix(in oklab, var(--studio-ink) 26%, transparent);
-  }
-
-  .conversation-nav-tick[data-kind="delayed-reply"][data-wave="3"]
-    .conversation-nav-bar {
-    background: color-mix(in oklab, var(--studio-accent) 62%, transparent);
   }
 
   .conversation-nav-tick[data-wave="2"] .conversation-nav-bar {
     background: color-mix(in oklab, var(--studio-ink) 35%, transparent);
   }
 
-  .conversation-nav-tick[data-kind="delayed-reply"][data-wave="2"]
-    .conversation-nav-bar {
-    background: color-mix(in oklab, var(--studio-accent) 74%, transparent);
-  }
-
   .conversation-nav-tick[data-wave="1"] .conversation-nav-bar {
     background: color-mix(in oklab, var(--studio-ink) 48%, transparent);
   }
 
-  .conversation-nav-tick[data-kind="delayed-reply"][data-wave="1"]
-    .conversation-nav-bar {
-    background: color-mix(in oklab, var(--studio-accent) 86%, transparent);
-  }
-
   .conversation-nav-tick[data-unread] .conversation-nav-bar,
   .conversation-nav-tick[data-active] .conversation-nav-bar {
+    background: var(--studio-accent);
+  }
+
+  .conversation-nav-tick[data-unread] .conversation-nav-reply-dot,
+  .conversation-nav-tick[data-active] .conversation-nav-reply-dot,
+  .conversation-nav-tick[data-linked] .conversation-nav-reply-dot,
+  .conversation-nav-tick[data-hovered] .conversation-nav-reply-dot,
+  .conversation-nav-tick[data-current] .conversation-nav-reply-dot {
     background: var(--studio-accent);
   }
 
@@ -1611,7 +1612,7 @@
 
   .conversation-nav-preview {
     position: absolute;
-    right: calc(100% + 14px);
+    right: calc(100% + 8px);
     top: clamp(72px, var(--conv-nav-preview-y, 50%), max(72px, calc(100% - 72px)));
     transform: translateY(-50%);
     width: min(308px, calc(100vw - 96px));
@@ -1635,7 +1636,7 @@
     top: -6px;
     bottom: -6px;
     left: 100%;
-    width: 18px;
+    width: 16px;
   }
 
   @media (prefers-reduced-motion: no-preference) {

@@ -22,20 +22,11 @@ export type ConversationNavAnchor = {
   createdAt: string;
   unread: boolean;
   active: boolean;
-  barWidth: number;
   hasDelayedReply: boolean;
   delayedReplyCount: number;
   linkedTargetMessageId: string | null;
   delayedReplyCreatedAt: string | null;
 };
-
-/** Map plain-text length to a restrained 4-step resting bar width (px). */
-export function computeNavBarWidth(charLength: number): number {
-  if (charLength <= 40) return 6;
-  if (charLength <= 160) return 8;
-  if (charLength <= 420) return 10;
-  return 13;
-}
 
 export type DelayedReplySummary = {
   inputId: string;
@@ -158,7 +149,6 @@ export function deriveConversationNavAnchors({
   // Track which replies belong to a non-adjacent (interleaved) block so we don't mark
   // the original prompt anchor as unread for a reply that already has its own delayed tick.
   const delayedReplyIds = new Set<string>();
-  const delayedCharCountByAnchorId = new Map<string, number>();
 
   let lastAnchorKind: ConversationNavAnchorKind | null = null;
   let lastAnchorInputId: string | null = null;
@@ -173,7 +163,6 @@ export function deriveConversationNavAnchors({
       const title = summarizeInputTitle(input, fallbackUntitledLabel);
       const isActive =
         waitingInputIds.has(inputId) || streamingInputIds.has(inputId);
-      const promptLen = input.body ? plainTextPreview(input.body, 2000).length : 0;
 
       const anchor: ConversationNavAnchor = {
         id: entry.id,
@@ -186,7 +175,6 @@ export function deriveConversationNavAnchors({
         createdAt: entry.createdAt,
         unread: false,
         active: isActive,
-        barWidth: computeNavBarWidth(promptLen),
         hasDelayedReply: false,
         delayedReplyCount: 0,
         linkedTargetMessageId: null,
@@ -218,10 +206,6 @@ export function deriveConversationNavAnchors({
       if (lastAnchorKind === "delayed-reply" && lastAnchorInputId === replyInputId) {
         const currentDelayed = anchors[anchors.length - 1]!;
         delayedReplyIds.add(reply.id);
-        const replyLen = plainTextPreview(reply.text, 2000).length;
-        const nextTotalLen = (delayedCharCountByAnchorId.get(currentDelayed.id) ?? 0) + replyLen;
-        delayedCharCountByAnchorId.set(currentDelayed.id, nextTotalLen);
-        currentDelayed.barWidth = computeNavBarWidth(nextTotalLen);
         const textPreview = plainTextPreview(reply.text, 150);
         if (textPreview && (reply.kind === "reply" || !currentDelayed.preview)) {
           currentDelayed.preview = textPreview;
@@ -260,8 +244,6 @@ export function deriveConversationNavAnchors({
       reply.inputPreview ??
       fallbackSourceLabel;
     const hasPromptInTimeline = inputAnchorById.has(replyInputId);
-    const replyLen = plainTextPreview(reply.text, 2000).length;
-    delayedCharCountByAnchorId.set(entry.id, replyLen);
 
     anchors.push({
       id: entry.id,
@@ -274,7 +256,6 @@ export function deriveConversationNavAnchors({
       createdAt: entry.createdAt,
       unread: isReplyUnread(reply, seenReplies),
       active: Boolean(reply.streaming),
-      barWidth: computeNavBarWidth(replyLen),
       hasDelayedReply: false,
       delayedReplyCount: 0,
       linkedTargetMessageId: hasPromptInTimeline ? replyInputId : null,
@@ -284,11 +265,9 @@ export function deriveConversationNavAnchors({
     lastAnchorInputId = replyInputId;
   }
 
-  // Backfill prompt previews, unread state for adjacent replies, bar weights, and bidirectional delayed links.
+  // Backfill prompt previews, unread state for adjacent replies, and bidirectional delayed links.
   for (const anchor of anchors) {
     if (anchor.kind !== "input" || !anchor.inputId) continue;
-    const input = stateInputById.get(anchor.inputId);
-    let turnChars = input?.body ? plainTextPreview(input.body, 2000).length : 0;
     const msgs = groupMessagesByInputId.get(anchor.inputId) ?? [];
     let latestPreview = "";
     let adjacentUnread = false;
@@ -298,14 +277,10 @@ export function deriveConversationNavAnchors({
       if (!latestPreview && (m.kind === "reply" || m.kind === "error" || m.kind === "evaluation")) {
         latestPreview = plainTextPreview(m.text, 150);
       }
-      if (!delayedReplyIds.has(m.id)) {
-        turnChars += plainTextPreview(m.text, 2000).length;
-        if (isReplyUnread(m, seenReplies)) {
-          adjacentUnread = true;
-        }
+      if (!delayedReplyIds.has(m.id) && isReplyUnread(m, seenReplies)) {
+        adjacentUnread = true;
       }
     }
-    anchor.barWidth = computeNavBarWidth(turnChars);
     anchor.preview = latestPreview || (anchor.active ? runningHintLabel : "");
     anchor.unread = adjacentUnread;
 
