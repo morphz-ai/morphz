@@ -1001,6 +1001,10 @@ export class CollaboratorInvoker {
     string,
     { at: number; sessions: CollaboratorExternalSession[] }
   >();
+  private readonly bridgeLeases = new Map<
+    string,
+    { instanceId: string; startedAtMs: number; lastSeenAt: number }
+  >();
   private readonly bridgeWaiters = new Map<string, Set<() => void>>();
   private bridgePollingStopped = false;
 
@@ -1080,6 +1084,81 @@ export class CollaboratorInvoker {
     }
   }
 
+  private wakeBridgeWaitersForKey(key: string) {
+    const waiters = this.bridgeWaiters.get(key);
+    if (!waiters || waiters.size === 0) return;
+    for (const wake of [...waiters]) {
+      wake();
+    }
+  }
+
+  private evaluateBridgeLease(
+    key: string,
+    instanceId?: string,
+    startedAtMs?: number,
+    now = Date.now(),
+  ): { accepted: boolean; supersededOldWaiters: boolean } {
+    const existing = this.bridgeLeases.get(key);
+    const activeLease =
+      existing && now - existing.lastSeenAt <= BRIDGE_ONLINE_TTL_MS
+        ? existing
+        : undefined;
+    if (existing && !activeLease) {
+      this.bridgeLeases.delete(key);
+    }
+
+    const normalizedId = asNonEmptyString(instanceId);
+    if (normalizedId) {
+      const callerStartedAt =
+        typeof startedAtMs === "number" &&
+        Number.isFinite(startedAtMs) &&
+        startedAtMs > 0
+          ? Math.trunc(startedAtMs)
+          : now;
+      if (!activeLease) {
+        this.bridgeLeases.set(key, {
+          instanceId: normalizedId,
+          startedAtMs: callerStartedAt,
+          lastSeenAt: now,
+        });
+        return { accepted: true, supersededOldWaiters: false };
+      }
+      if (activeLease.instanceId === normalizedId) {
+        activeLease.lastSeenAt = now;
+        return { accepted: true, supersededOldWaiters: false };
+      }
+      if (callerStartedAt >= activeLease.startedAtMs) {
+        this.bridgeLeases.set(key, {
+          instanceId: normalizedId,
+          startedAtMs: callerStartedAt,
+          lastSeenAt: now,
+        });
+        return { accepted: true, supersededOldWaiters: true };
+      }
+      return { accepted: false, supersededOldWaiters: false };
+    }
+
+    if (activeLease) {
+      return { accepted: false, supersededOldWaiters: false };
+    }
+    return { accepted: true, supersededOldWaiters: false };
+  }
+
+  private isLeaseOwner(
+    key: string,
+    instanceId?: string,
+    now = Date.now(),
+  ): boolean {
+    const existing = this.bridgeLeases.get(key);
+    if (!existing) return true;
+    if (now - existing.lastSeenAt > BRIDGE_ONLINE_TTL_MS) {
+      this.bridgeLeases.delete(key);
+      return true;
+    }
+    const normalizedId = asNonEmptyString(instanceId);
+    return Boolean(normalizedId && existing.instanceId === normalizedId);
+  }
+
   private notifyBridgeWaiters(
     tenantId: string,
     ownerPrincipalId: string,
@@ -1093,11 +1172,7 @@ export class CollaboratorInvoker {
         : []),
     ];
     for (const key of keys) {
-      const waiters = this.bridgeWaiters.get(key);
-      if (!waiters || waiters.size === 0) continue;
-      for (const wake of [...waiters]) {
-        wake();
-      }
+      this.wakeBridgeWaitersForKey(key);
     }
   }
 
@@ -1212,16 +1287,34 @@ export class CollaboratorInvoker {
     return claimed;
   }
 
-  async pollBridge(
+  async pollBridgeResult(
     actor: PlatformActor,
-    options: { driver?: CollaboratorOutboundDriver; waitSeconds?: number } = {},
-  ): Promise<CollaboratorInvocationView[]> {
+    options: {
+      driver?: CollaboratorOutboundDriver;
+      waitSeconds?: number;
+      instanceId?: string;
+      startedAtMs?: number;
+    } = {},
+  ): Promise<{ invocations: CollaboratorInvocationView[]; superseded: boolean }> {
     const driver: CollaboratorOutboundDriver = options.driver ?? "agy";
     const scope = await this.options.platform.resolveCollaboratorBridgeScope(
       actor,
       driver,
     );
-    if (this.bridgePollingStopped) return [];
+    if (this.bridgePollingStopped) {
+      return { invocations: [], superseded: false };
+    }
+    const key = scope.collaboratorId
+      ? this.bridgeCollaboratorKey(scope.tenantId, scope.collaboratorId, driver)
+      : this.bridgeOwnerKey(scope.tenantId, scope.ownerPrincipalId, driver);
+    const instanceId = asNonEmptyString(options.instanceId) ?? undefined;
+    const lease = this.evaluateBridgeLease(key, instanceId, options.startedAtMs);
+    if (!lease.accepted) {
+      return { invocations: [], superseded: true };
+    }
+    if (lease.supersededOldWaiters) {
+      this.wakeBridgeWaitersForKey(key);
+    }
     this.touchBridgeHeartbeat(
       scope.tenantId,
       scope.ownerPrincipalId,
@@ -1235,15 +1328,12 @@ export class CollaboratorInvoker {
       }),
     );
     if (initial.length > 0 || this.bridgePollingStopped) {
-      return initial;
+      return { invocations: initial, superseded: false };
     }
     const waitSeconds = Math.max(0, Math.min(30, options.waitSeconds ?? 25));
     if (waitSeconds === 0) {
-      return [];
+      return { invocations: [], superseded: false };
     }
-    const key = scope.collaboratorId
-      ? this.bridgeCollaboratorKey(scope.tenantId, scope.collaboratorId, driver)
-      : this.bridgeOwnerKey(scope.tenantId, scope.ownerPrincipalId, driver);
     await new Promise<void>((resolve) => {
       let settled = false;
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -1264,19 +1354,46 @@ export class CollaboratorInvoker {
       timer = setTimeout(done, waitSeconds * 1000);
       timer.unref?.();
     });
-    if (this.bridgePollingStopped) return [];
+    if (this.bridgePollingStopped) {
+      return { invocations: [], superseded: false };
+    }
+    if (!this.isLeaseOwner(key, instanceId)) {
+      return { invocations: [], superseded: true };
+    }
+    if (instanceId) {
+      const currentLease = this.bridgeLeases.get(key);
+      if (currentLease && currentLease.instanceId === instanceId) {
+        currentLease.lastSeenAt = Date.now();
+      }
+    }
     this.touchBridgeHeartbeat(
       scope.tenantId,
       scope.ownerPrincipalId,
       scope.collaboratorId,
       driver,
     );
-    return this.claimPendingBridgeInvocations(
-      await this.options.platform.listCollaboratorBridgeInvocations(actor, {
-        driver,
-        limit: 10,
-      }),
-    );
+    return {
+      invocations: this.claimPendingBridgeInvocations(
+        await this.options.platform.listCollaboratorBridgeInvocations(actor, {
+          driver,
+          limit: 10,
+        }),
+      ),
+      superseded: false,
+    };
+  }
+
+  async pollBridge(
+    actor: PlatformActor,
+    options: {
+      driver?: CollaboratorOutboundDriver;
+      waitSeconds?: number;
+      instanceId?: string;
+      startedAtMs?: number;
+    } = {},
+  ): Promise<CollaboratorInvocationView[]> {
+    const result = await this.pollBridgeResult(actor, options);
+    return result.invocations;
   }
 
   async reportBridgeInvocation(
@@ -1326,6 +1443,7 @@ export class CollaboratorInvoker {
   async reportBridgeSessions(
     actor: PlatformActor,
     input: CollaboratorBridgeSessionsInput,
+    meta: { instanceId?: string; startedAtMs?: number } = {},
   ): Promise<{ ok: true; count: number }> {
     const driver = input.driver ?? "agy";
     const scope = await this.options.platform.resolveCollaboratorBridgeScope(
@@ -1335,6 +1453,17 @@ export class CollaboratorInvoker {
     const key = scope.collaboratorId
       ? this.bridgeCollaboratorKey(scope.tenantId, scope.collaboratorId, driver)
       : this.bridgeOwnerKey(scope.tenantId, scope.ownerPrincipalId, driver);
+    const lease = this.evaluateBridgeLease(
+      key,
+      asNonEmptyString(meta.instanceId) ?? undefined,
+      meta.startedAtMs,
+    );
+    if (!lease.accepted) {
+      return { ok: true, count: 0 };
+    }
+    if (lease.supersededOldWaiters) {
+      this.wakeBridgeWaitersForKey(key);
+    }
     const seen = new Set<string>();
     const sessions: CollaboratorExternalSession[] = [];
     for (const item of input.sessions) {

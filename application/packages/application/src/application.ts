@@ -2173,15 +2173,42 @@ export class ApplicationSession {
       );
     });
   }
-  reportCollaboratorBridgeSessions(raw: unknown = {}) {
+  reportCollaboratorBridgeSessions(
+    raw: unknown = {},
+    meta: { instanceId?: string; startedAtMs?: number } = {},
+  ) {
     const parsed = collaboratorBridgeSessionsInputSchema.parse(raw ?? {});
+    const parsedMeta = z
+      .object({
+        instanceId: z.string().trim().min(1).max(128).optional(),
+        startedAtMs: z.number().int().positive().optional(),
+      })
+      .strict()
+      .parse(meta ?? {});
     return this.work((_service, actor) => {
       if (!this.options.collaboratorInvoker)
         throw new DomainError("invalid", "当前宿主尚未启用协作者桌面桥接。");
       return this.options.collaboratorInvoker.reportBridgeSessions(
         actor,
         parsed,
+        parsedMeta,
       );
+    });
+  }
+  pollCollaboratorBridgeResult(raw: unknown = {}) {
+    const parsed = z
+      .object({
+        driver: collaboratorOutboundDriverSchema.optional(),
+        waitSeconds: z.number().int().min(0).max(30).optional(),
+        instanceId: z.string().trim().min(1).max(128).optional(),
+        startedAtMs: z.number().int().positive().optional(),
+      })
+      .strict()
+      .parse(raw ?? {});
+    return this.work((_service, actor) => {
+      if (!this.options.collaboratorInvoker)
+        throw new DomainError("invalid", "当前宿主尚未启用协作者桌面桥接。");
+      return this.options.collaboratorInvoker.pollBridgeResult(actor, parsed);
     });
   }
   pollCollaboratorBridge(raw: unknown = {}) {
@@ -2189,6 +2216,8 @@ export class ApplicationSession {
       .object({
         driver: collaboratorOutboundDriverSchema.optional(),
         waitSeconds: z.number().int().min(0).max(30).optional(),
+        instanceId: z.string().trim().min(1).max(128).optional(),
+        startedAtMs: z.number().int().positive().optional(),
       })
       .strict()
       .parse(raw ?? {});

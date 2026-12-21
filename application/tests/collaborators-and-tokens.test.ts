@@ -2849,3 +2849,187 @@ test("旧版升级后遗留的6权限令牌在首次鉴权时自动自愈补齐�
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test("HTTP bridge endpoints enforce single-active lease via instance headers", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "morphz-bridge-lease-http-"));
+  const repoDir = join(directory, "repo");
+  mkdirSync(repoDir, { recursive: true });
+  const transport = new WorkspaceStore(join(directory, "workspace.sqlite"), {
+    mode: "transport",
+  });
+  const domains = await openApplicationDomainsHost(directory, transport);
+  const invoker = new CollaboratorInvoker({
+    platform: domains.content.platform,
+    binaryResolver: () => null,
+  });
+  const app = new Application(transport, {
+    platformWork: domains.work,
+    platformDocuments: domains.content,
+    platformScripts: domains.content,
+    platformReader: domains.reader,
+    collaboratorInvoker: invoker,
+  });
+  const webRoot = join(directory, "web");
+  mkdirSync(webRoot, { recursive: true });
+  const server = createAppServer(transport, {
+    port: 0,
+    webRoot,
+    application: app,
+    platformWork: domains.work,
+    platformDocuments: domains.content,
+    platformScripts: domains.content,
+    platformReader: domains.reader,
+    collaboratorInvoker: invoker,
+  });
+
+  try {
+    await new Promise<void>((resolve) =>
+      server.listen(0, "127.0.0.1", () => resolve()),
+    );
+    const addr = server.address();
+    assert.ok(addr && typeof addr === "object");
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+    const owner = app.session(localAccess, () => {});
+    const agyCollab = await owner.createCollaborator({
+      name: "Antigravity",
+      kind: "agent",
+      outboundDriver: "agy",
+      outboundDefaultCwd: repoDir,
+    });
+    const ownerToken = await owner.createApiToken({ name: "owner-lease-http" });
+
+    // Start older instance poll
+    const pOld = await fetch(
+      `${baseUrl}/api/platform/collaborators/bridge/poll?driver=agy&waitSeconds=0`,
+      {
+        headers: {
+          Authorization: `Bearer ${agyCollab.plaintext}`,
+          "X-Morphz-Bridge-Instance": "inst-old",
+          "X-Morphz-Bridge-Started-At": "1000",
+        },
+      },
+    );
+    assert.equal(pOld.status, 200);
+    assert.deepEqual(await pOld.json(), { invocations: [] });
+
+    // Newer instance takes over the lease
+    const pNew = await fetch(
+      `${baseUrl}/api/platform/collaborators/bridge/poll?driver=agy&waitSeconds=0`,
+      {
+        headers: {
+          Authorization: `Bearer ${agyCollab.plaintext}`,
+          "X-Morphz-Bridge-Instance": "inst-new",
+          "X-Morphz-Bridge-Started-At": "2000",
+        },
+      },
+    );
+    assert.equal(pNew.status, 200);
+    assert.deepEqual(await pNew.json(), { invocations: [] });
+
+    // Session sync from stale instance is ignored
+    const syncNew = await fetch(
+      `${baseUrl}/api/platform/collaborators/bridge/sessions`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${agyCollab.plaintext}`,
+          "Content-Type": "application/json",
+          "X-Morphz-Bridge-Instance": "inst-new",
+          "X-Morphz-Bridge-Started-At": "2000",
+        },
+        body: JSON.stringify({
+          driver: "agy",
+          sessions: [{ id: "conv-live", title: "Live" }],
+        }),
+      },
+    );
+    assert.equal(syncNew.status, 200);
+    assert.deepEqual(await syncNew.json(), { ok: true, count: 1 });
+
+    const syncOld = await fetch(
+      `${baseUrl}/api/platform/collaborators/bridge/sessions`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${agyCollab.plaintext}`,
+          "Content-Type": "application/json",
+          "X-Morphz-Bridge-Instance": "inst-old",
+          "X-Morphz-Bridge-Started-At": "1000",
+        },
+        body: JSON.stringify({
+          driver: "agy",
+          sessions: [{ id: "conv-stale", title: "Stale" }],
+        }),
+      },
+    );
+    assert.equal(syncOld.status, 200);
+    assert.deepEqual(await syncOld.json(), { ok: true, count: 0 });
+
+    // Invoke and verify old/unidentified get superseded: true while new gets the invocation
+    const invRes = await fetch(
+      `${baseUrl}/api/platform/collaborators/${agyCollab.collaborator.id}/invoke`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${ownerToken.plaintext}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          prompt: "hello lease",
+          workingDirectory: repoDir,
+          permissionMode: "readonly",
+        }),
+      },
+    );
+    assert.equal(invRes.status, 200);
+    const inv = (await invRes.json()) as { id: string };
+
+    const pOldAfter = await fetch(
+      `${baseUrl}/api/platform/collaborators/bridge/poll?driver=agy&waitSeconds=0`,
+      {
+        headers: {
+          Authorization: `Bearer ${agyCollab.plaintext}`,
+          "X-Morphz-Bridge-Instance": "inst-old",
+          "X-Morphz-Bridge-Started-At": "1000",
+        },
+      },
+    );
+    assert.equal(pOldAfter.status, 200);
+    assert.deepEqual(await pOldAfter.json(), { invocations: [], superseded: true });
+
+    const pUnidentified = await fetch(
+      `${baseUrl}/api/platform/collaborators/bridge/poll?driver=agy&waitSeconds=0`,
+      {
+        headers: {
+          Authorization: `Bearer ${agyCollab.plaintext}`,
+        },
+      },
+    );
+    assert.equal(pUnidentified.status, 200);
+    assert.deepEqual(await pUnidentified.json(), { invocations: [], superseded: true });
+
+    const pNewAfter = await fetch(
+      `${baseUrl}/api/platform/collaborators/bridge/poll?driver=agy&waitSeconds=0`,
+      {
+        headers: {
+          Authorization: `Bearer ${agyCollab.plaintext}`,
+          "X-Morphz-Bridge-Instance": "inst-new",
+          "X-Morphz-Bridge-Started-At": "2000",
+        },
+      },
+    );
+    assert.equal(pNewAfter.status, 200);
+    const pNewJson = (await pNewAfter.json()) as { invocations: Array<{ id: string }> };
+    assert.deepEqual(
+      pNewJson.invocations.map((item) => item.id),
+      [inv.id],
+    );
+  } finally {
+    invoker.dispose();
+    server.closeStreams();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await domains.close();
+    transport.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

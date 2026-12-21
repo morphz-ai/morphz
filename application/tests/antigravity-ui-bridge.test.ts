@@ -48,7 +48,7 @@ type BridgeModule = {
     env?: NodeJS.ProcessEnv,
     deps?: Record<string, unknown>,
   ) => Promise<{ externalSessionId: string; outputText: string }>;
-  runBridgeLoop: (options?: Record<string, unknown>) => Promise<void>;
+  runBridgeLoop: (options?: Record<string, unknown>) => Promise<{ exitReason: string }>;
 };
 
 const {
@@ -860,4 +860,142 @@ test("dispatchToAntigravityUi never returns a stale prior-turn reply on unchange
   } finally {
     rmSync(output, { recursive: true, force: true });
   }
+});
+
+test("runBridgeLoop stops immediately when parent process exits (even mid-long-poll)", async () => {
+  let currentPpid = 4242;
+  let parentAlive = true;
+  let abortedDuringPoll = false;
+  let pollStarted!: () => void;
+  const pollStartedPromise = new Promise<void>((resolve) => {
+    pollStarted = resolve;
+  });
+
+  const loopPromise = runBridgeLoop({
+    env: {},
+    token: "mz_col_parent",
+    morphzUrl: "http://127.0.0.1:49999",
+    waitSeconds: 25,
+    watchParent: true,
+    parentCheckIntervalMs: 15,
+    getPpid: () => currentPpid,
+    isParentAlive: () => parentAlive,
+    fetchImpl: async (_input: string, init?: RequestInit) => {
+      pollStarted();
+      await new Promise<void>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => {
+          abortedDuringPoll = true;
+          reject(new Error("aborted"));
+        });
+      });
+      throw new Error("unreachable");
+    },
+  });
+
+  await pollStartedPromise;
+  parentAlive = false;
+  currentPpid = 1;
+  const result = await loopPromise;
+  assert.equal(result.exitReason, "parent-exited");
+  assert.equal(abortedDuringPoll, true);
+});
+
+test("runBridgeLoop never polls Morphz while Antigravity LS is unreachable and exits after threshold", async () => {
+  let morphzPolls = 0;
+  let lsCalls = 0;
+
+  const result = await runBridgeLoop({
+    env: {
+      ANTIGRAVITY_LS_ADDRESS: "127.0.0.1:53660",
+      ANTIGRAVITY_CSRF_TOKEN: "csrf_dead",
+    },
+    token: "mz_col_ls_dead",
+    morphzUrl: "http://127.0.0.1:49999",
+    waitSeconds: 0,
+    retryBackoffMs: 5,
+    initialLsFailureExitThreshold: 3,
+    fetchImpl: async (input: string) => {
+      if (input.includes("/product.v1.ConversationService/ListConversations")) {
+        lsCalls += 1;
+        throw new Error("fetch failed: ECONNREFUSED");
+      }
+      if (input.includes("/api/platform/collaborators/bridge/poll")) {
+        morphzPolls += 1;
+      }
+      return {
+        ok: true,
+        json: async () => ({ invocations: [] }),
+        text: async () => "",
+      };
+    },
+  });
+
+  assert.equal(result.exitReason, "ls-unreachable");
+  assert.equal(lsCalls, 3);
+  assert.equal(morphzPolls, 0);
+});
+
+test("runBridgeLoop exits cleanly when Morphz reports superseded", async () => {
+  let sentInstanceHeader: string | null = null;
+  let sentStartedHeader: string | null = null;
+
+  const result = await runBridgeLoop({
+    env: {},
+    token: "mz_col_superseded",
+    morphzUrl: "http://127.0.0.1:49999",
+    instanceId: "inst-old",
+    startedAtMs: 1700000000000,
+    waitSeconds: 0,
+    fetchImpl: async (input: string, init?: RequestInit) => {
+      if (input.includes("/api/platform/collaborators/bridge/poll")) {
+        const headers = (init?.headers ?? {}) as Record<string, string>;
+        sentInstanceHeader = headers["X-Morphz-Bridge-Instance"] ?? null;
+        sentStartedHeader = headers["X-Morphz-Bridge-Started-At"] ?? null;
+        return {
+          ok: true,
+          json: async () => ({ invocations: [], superseded: true }),
+          text: async () => "",
+        };
+      }
+      throw new Error(`unexpected fetch: ${input}`);
+    },
+  });
+
+  assert.equal(result.exitReason, "superseded");
+  assert.equal(sentInstanceHeader, "inst-old");
+  assert.equal(sentStartedHeader, "1700000000000");
+});
+
+test("dispatchToAntigravityUi does not retry send-message without --as-user on RPC transport failure", async () => {
+  const calls: string[][] = [];
+  const transportError =
+    'Warning: failed to record sidecar event: rpc error: code = Unavailable desc = connection error: desc = "transport: Error while dialing: dial tcp [::1]:53660: connect: connection refused"';
+
+  await assert.rejects(
+    () =>
+      dispatchToAntigravityUi(
+        {
+          id: "inv_transport",
+          prompt: "ping",
+          cwd: "/tmp/repo",
+          resumedSessionId: "2af49678-74aa-4633-acd0-75b82627144a",
+        },
+        {},
+        {
+          execAgentApi: async (args: string[]) => {
+            calls.push(args);
+            throw new Error(transportError);
+          },
+        },
+      ),
+    /connection refused/i,
+  );
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0], [
+    "send-message",
+    "--as-user",
+    "--",
+    "2af49678-74aa-4633-acd0-75b82627144a",
+    "ping",
+  ]);
 });

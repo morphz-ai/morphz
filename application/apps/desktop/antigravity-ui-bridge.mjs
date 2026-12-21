@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { execFile as execFileCb } from "node:child_process";
 import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync } from "node:fs";
 import { homedir } from "node:os";
@@ -8,6 +9,21 @@ const DEFAULT_POLL_TIMEOUT_MS = 15 * 60 * 1000;
 const DEFAULT_GET_CONVERSATION_INTERVAL_MS = 1000;
 const MAX_TRANSCRIPT_TAIL_BYTES = 256 * 1024;
 const SESSION_SYNC_INTERVAL_MS = 60_000;
+const DEFAULT_PARENT_CHECK_INTERVAL_MS = 2000;
+const DEFAULT_LS_FAILURE_EXIT_THRESHOLD = 3;
+const DEFAULT_INITIAL_LS_FAILURE_EXIT_THRESHOLD = 10;
+
+function buildBridgeHeaders(instanceId, startedAtMs) {
+  const id = trimOrNull(instanceId);
+  if (!id) return {};
+  const headers = {
+    "X-Morphz-Bridge-Instance": id,
+  };
+  if (typeof startedAtMs === "number" && Number.isFinite(startedAtMs) && startedAtMs > 0) {
+    headers["X-Morphz-Bridge-Started-At"] = String(Math.trunc(startedAtMs));
+  }
+  return headers;
+}
 
 function trimOrNull(value) {
   return typeof value === "string" && value.trim() ? value.trim() : null;
@@ -486,7 +502,11 @@ export async function dispatchToAntigravityUi(
         );
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        if (/as-user|sidecar/i.test(msg)) {
+        const isTransportFailure =
+          /connection refused|econnrefused|unavailable|deadline exceeded|rpc error|transport:/i.test(
+            msg,
+          );
+        if (/as-user|sidecar/i.test(msg) && !isTransportFailure) {
           sent = await execAgentApi(
             ["send-message", "--", conversationId, effectivePrompt],
             invocation.cwd,
@@ -674,13 +694,18 @@ export async function syncAntigravitySessions({
   env = process.env,
   lsAddress,
   csrfToken,
+  sessions: providedSessions,
+  instanceId,
+  startedAtMs,
 } = {}) {
   if (!morphzUrl || !token) return false;
-  const sessions = await listAntigravityConversations(env, {
-    fetchImpl,
-    lsAddress,
-    csrfToken,
-  }).catch(() => null);
+  const sessions = Array.isArray(providedSessions)
+    ? providedSessions
+    : await listAntigravityConversations(env, {
+        fetchImpl,
+        lsAddress,
+        csrfToken,
+      }).catch(() => null);
   if (!sessions) return false;
   const res = await fetchImpl(
     `${morphzUrl}/api/platform/collaborators/bridge/sessions`,
@@ -689,6 +714,7 @@ export async function syncAntigravitySessions({
       headers: {
         Authorization: `Bearer ${token}`,
         "Content-Type": "application/json",
+        ...buildBridgeHeaders(instanceId, startedAtMs),
       },
       body: JSON.stringify({
         driver: "agy",
@@ -741,17 +767,100 @@ export async function runBridgeLoop(options = {}) {
 
   const waitSeconds = options.waitSeconds ?? 25;
   const maxPolls = options.maxPolls ?? Infinity;
-  const signal = options.signal;
+  const externalSignal = options.signal;
+  const bridgeInstanceId = trimOrNull(options.instanceId) || randomUUID();
+  const bridgeStartedAtMs =
+    typeof options.startedAtMs === "number" &&
+    Number.isFinite(options.startedAtMs) &&
+    options.startedAtMs > 0
+      ? Math.trunc(options.startedAtMs)
+      : Date.now();
+  const bridgeHeaders = buildBridgeHeaders(bridgeInstanceId, bridgeStartedAtMs);
+
+  const watchParent =
+    options.watchParent === true ||
+    options.getPpid !== undefined ||
+    options.isParentAlive !== undefined;
+  const getPpid = options.getPpid || (() => process.ppid);
+  const checkParentAlive = options.isParentAlive || isProcessAlive;
+  const initialPpid = watchParent ? getPpid() : null;
+  const isParentGone = () => {
+    if (!watchParent) return false;
+    const currentPpid = getPpid();
+    if (process.platform !== "win32" && currentPpid <= 1) return true;
+    if (
+      initialPpid !== null &&
+      initialPpid > 1 &&
+      (currentPpid !== initialPpid || !checkParentAlive(initialPpid))
+    ) {
+      return true;
+    }
+    return false;
+  };
+
+  const loopController = new AbortController();
+  const loopSignal = loopController.signal;
+  let exitReason = "completed";
+  const onExternalAbort = () => {
+    if (exitReason === "completed") exitReason = "aborted";
+    loopController.abort();
+  };
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      exitReason = "aborted";
+      loopController.abort();
+    } else {
+      externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+    }
+  }
+
+  let parentCheckTimer = null;
+  if (watchParent && !loopSignal.aborted) {
+    if (isParentGone()) {
+      console.error("[morphz-antigravity-bridge] parent process exited, stopping.");
+      exitReason = "parent-exited";
+      loopController.abort();
+    } else {
+      parentCheckTimer = setInterval(() => {
+        if (isParentGone() && !loopSignal.aborted) {
+          console.error("[morphz-antigravity-bridge] parent process exited, stopping.");
+          exitReason = "parent-exited";
+          loopController.abort();
+        }
+      }, options.parentCheckIntervalMs ?? DEFAULT_PARENT_CHECK_INTERVAL_MS);
+      parentCheckTimer.unref?.();
+    }
+  }
+
+  const hasLs = Boolean(
+    trimOrNull(env.ANTIGRAVITY_LS_ADDRESS) && trimOrNull(env.ANTIGRAVITY_CSRF_TOKEN),
+  );
+  const sessionSyncIntervalMs = options.sessionSyncIntervalMs ?? SESSION_SYNC_INTERVAL_MS;
+  const lsFailureExitThreshold =
+    options.lsFailureExitThreshold ?? DEFAULT_LS_FAILURE_EXIT_THRESHOLD;
+  const initialLsFailureExitThreshold =
+    options.initialLsFailureExitThreshold ?? DEFAULT_INITIAL_LS_FAILURE_EXIT_THRESHOLD;
+
   const inFlight = new Set();
   const activeTasks = new Set();
   let errorStreak = 0;
   let polls = 0;
   let hasSyncedOnce = false;
   let lastSyncAt = 0;
+  let lsEverConnected = false;
+  let lsUnreachableStreak = 0;
+  let lastLsCheckAt = 0;
+  let forceLsCheck = true;
+  let pendingSessions = null;
 
-  const maybeSyncSessions = async (activeUrl, force = false) => {
+  const maybeSyncSessions = async (activeUrl, force = false, preFetchedSessions = null) => {
     const now = Date.now();
-    if (!force && hasSyncedOnce && now - lastSyncAt < SESSION_SYNC_INTERVAL_MS) {
+    if (
+      !Array.isArray(preFetchedSessions) &&
+      !force &&
+      hasSyncedOnce &&
+      now - lastSyncAt < sessionSyncIntervalMs
+    ) {
       return;
     }
     try {
@@ -760,102 +869,183 @@ export async function runBridgeLoop(options = {}) {
         morphzUrl: activeUrl,
         token,
         env,
+        sessions: Array.isArray(preFetchedSessions) ? preFetchedSessions : undefined,
+        instanceId: bridgeInstanceId,
+        startedAtMs: bridgeStartedAtMs,
       });
       if (synced) {
         hasSyncedOnce = true;
         lastSyncAt = Date.now();
+        pendingSessions = null;
       }
     } catch {
       // Best-effort session discovery sync; never block invocation polling.
     }
   };
 
-  while (polls < maxPolls && !signal?.aborted) {
-    polls += 1;
-    try {
-      if (!fixedMorphzUrl && (!morphzUrl || errorStreak > 0)) {
-        morphzUrl = discoverMorphzUrl(env, discoverOpts);
+  try {
+    while (polls < maxPolls && !loopSignal.aborted) {
+      if (isParentGone()) {
+        console.error("[morphz-antigravity-bridge] parent process exited, stopping.");
+        exitReason = "parent-exited";
+        loopController.abort();
+        break;
       }
-      if (!morphzUrl) {
-        throw new Error("无法定位本地 Morphz 服务地址。");
-      }
-      const activeUrl = morphzUrl;
-      if (!hasSyncedOnce || Date.now() - lastSyncAt >= SESSION_SYNC_INTERVAL_MS) {
-        await maybeSyncSessions(activeUrl, !hasSyncedOnce);
+      polls += 1;
+
+      if (
+        hasLs &&
+        (forceLsCheck ||
+          lsUnreachableStreak > 0 ||
+          Date.now() - lastLsCheckAt >= sessionSyncIntervalMs)
+      ) {
+        try {
+          const sessions = await listAntigravityConversations(env, { fetchImpl });
+          lsEverConnected = true;
+          lsUnreachableStreak = 0;
+          forceLsCheck = false;
+          lastLsCheckAt = Date.now();
+          pendingSessions = sessions;
+        } catch (err) {
+          if (loopSignal.aborted) break;
+          lsUnreachableStreak += 1;
+          pendingSessions = null;
+          const threshold = lsEverConnected
+            ? lsFailureExitThreshold
+            : initialLsFailureExitThreshold;
+          const msg = err instanceof Error ? err.message : String(err);
+          console.error(
+            `[morphz-antigravity-bridge] Antigravity LS unreachable (${lsUnreachableStreak}/${threshold}): ${msg}`,
+          );
+          if (lsUnreachableStreak >= threshold) {
+            exitReason = "ls-unreachable";
+            break;
+          }
+          const lsBackoffMs =
+            options.retryBackoffMs ?? Math.min(5000, 1000 * lsUnreachableStreak);
+          await sleep(lsBackoffMs, loopSignal);
+          continue;
+        }
+        if (loopSignal.aborted) break;
       }
 
-      const pollRes = await fetchImpl(
-        `${activeUrl}/api/platform/collaborators/bridge/poll?driver=agy&waitSeconds=${waitSeconds}`,
-        {
-          method: "GET",
-          headers: {
-            Authorization: `Bearer ${token}`,
+      try {
+        if (!fixedMorphzUrl && (!morphzUrl || errorStreak > 0)) {
+          morphzUrl = discoverMorphzUrl(env, discoverOpts);
+        }
+        if (!morphzUrl) {
+          throw new Error("无法定位本地 Morphz 服务地址。");
+        }
+        const activeUrl = morphzUrl;
+        if (hasLs && pendingSessions !== null) {
+          await maybeSyncSessions(activeUrl, true, pendingSessions);
+        } else if (
+          hasLs &&
+          (!hasSyncedOnce || Date.now() - lastSyncAt >= sessionSyncIntervalMs)
+        ) {
+          await maybeSyncSessions(activeUrl, !hasSyncedOnce);
+        }
+
+        const pollRes = await fetchImpl(
+          `${activeUrl}/api/platform/collaborators/bridge/poll?driver=agy&waitSeconds=${waitSeconds}`,
+          {
+            method: "GET",
+            headers: {
+              Authorization: `Bearer ${token}`,
+              ...bridgeHeaders,
+            },
+            signal: loopSignal,
           },
-          signal,
-        },
-      );
-      if (!pollRes.ok) {
-        const bodyText = await pollRes.text().catch(() => "");
-        throw new Error(`bridge poll failed (${pollRes.status}): ${bodyText}`);
+        );
+        if (!pollRes.ok) {
+          const bodyText = await pollRes.text().catch(() => "");
+          throw new Error(`bridge poll failed (${pollRes.status}): ${bodyText}`);
+        }
+        errorStreak = 0;
+        const payload = await pollRes.json();
+        if (payload?.superseded === true) {
+          console.error(
+            "[morphz-antigravity-bridge] bridge instance superseded by newer instance, exiting.",
+          );
+          exitReason = "superseded";
+          break;
+        }
+        const items = Array.isArray(payload?.invocations) ? payload.invocations : [];
+        for (const item of items) {
+          if (!item?.id || inFlight.has(item.id)) continue;
+          inFlight.add(item.id);
+          let task;
+          task = (async () => {
+            try {
+              await reportInvocation(fetchImpl, activeUrl, token, item.id, {
+                progressText: "已接入 Antigravity 桌面端，准备执行",
+              }).catch(() => {});
+              const result = await dispatchToAntigravityUi(item, env, {
+                ...options.dispatchDeps,
+                signal: loopSignal,
+                onProgress: async (progress) => {
+                  await reportInvocation(fetchImpl, activeUrl, token, item.id, {
+                    externalSessionId: progress.externalSessionId ?? null,
+                    progressText: progress.progressText ?? null,
+                  }).catch(() => {});
+                },
+              });
+              await reportInvocation(fetchImpl, activeUrl, token, item.id, {
+                status: "completed",
+                externalSessionId: result.externalSessionId ?? null,
+                outputText: result.outputText ?? null,
+                progressText: "已完成",
+                exitCode: 0,
+              });
+              if (hasLs) {
+                await maybeSyncSessions(activeUrl, true);
+              }
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : String(err);
+              if (
+                hasLs &&
+                /connection refused|econnrefused|unavailable|fetch failed|401|403/i.test(
+                  msg,
+                )
+              ) {
+                forceLsCheck = true;
+              }
+              await reportInvocation(fetchImpl, activeUrl, token, item.id, {
+                status: "failed",
+                errorMessage: msg,
+                progressText: "执行失败",
+                exitCode: 1,
+              }).catch(() => {});
+            } finally {
+              inFlight.delete(item.id);
+              activeTasks.delete(task);
+            }
+          })();
+          activeTasks.add(task);
+        }
+      } catch (err) {
+        if (loopSignal.aborted) break;
+        errorStreak += 1;
+        if (!fixedMorphzUrl) {
+          morphzUrl = null;
+        }
+        const backoffMs =
+          options.retryBackoffMs ?? Math.min(15_000, 1000 * Math.pow(2, errorStreak - 1));
+        await sleep(backoffMs, loopSignal);
       }
-      errorStreak = 0;
-      const payload = await pollRes.json();
-      const items = Array.isArray(payload?.invocations) ? payload.invocations : [];
-      for (const item of items) {
-        if (!item?.id || inFlight.has(item.id)) continue;
-        inFlight.add(item.id);
-        let task;
-        task = (async () => {
-          try {
-            await reportInvocation(fetchImpl, activeUrl, token, item.id, {
-              progressText: "已接入 Antigravity 桌面端，准备执行",
-            }).catch(() => {});
-            const result = await dispatchToAntigravityUi(item, env, {
-              ...options.dispatchDeps,
-              signal,
-              onProgress: async (progress) => {
-                await reportInvocation(fetchImpl, activeUrl, token, item.id, {
-                  externalSessionId: progress.externalSessionId ?? null,
-                  progressText: progress.progressText ?? null,
-                }).catch(() => {});
-              },
-            });
-            await reportInvocation(fetchImpl, activeUrl, token, item.id, {
-              status: "completed",
-              externalSessionId: result.externalSessionId ?? null,
-              outputText: result.outputText ?? null,
-              progressText: "已完成",
-              exitCode: 0,
-            });
-            await maybeSyncSessions(activeUrl, true);
-          } catch (err) {
-            const msg = err instanceof Error ? err.message : String(err);
-            await reportInvocation(fetchImpl, activeUrl, token, item.id, {
-              status: "failed",
-              errorMessage: msg,
-              progressText: "执行失败",
-              exitCode: 1,
-            }).catch(() => {});
-          } finally {
-            inFlight.delete(item.id);
-            activeTasks.delete(task);
-          }
-        })();
-        activeTasks.add(task);
-      }
-    } catch (err) {
-      if (signal?.aborted) break;
-      errorStreak += 1;
-      if (!fixedMorphzUrl) {
-        morphzUrl = null;
-      }
-      const backoffMs =
-        options.retryBackoffMs ?? Math.min(15_000, 1000 * Math.pow(2, errorStreak - 1));
-      await sleep(backoffMs, signal);
+    }
+  } finally {
+    if (parentCheckTimer !== null) {
+      clearInterval(parentCheckTimer);
+      parentCheckTimer = null;
+    }
+    if (externalSignal) {
+      externalSignal.removeEventListener("abort", onExternalAbort);
     }
   }
 
   await Promise.allSettled(activeTasks);
+  return { exitReason };
 }
 
 const isMain =
@@ -865,8 +1055,14 @@ if (isMain) {
   const stop = () => controller.abort();
   process.once("SIGTERM", stop);
   process.once("SIGINT", stop);
-  runBridgeLoop({ signal: controller.signal }).catch((err) => {
-    console.error("[morphz-antigravity-bridge]", err instanceof Error ? err.message : err);
-    process.exitCode = 1;
-  });
+  runBridgeLoop({ signal: controller.signal, watchParent: true })
+    .then((result) => {
+      if (result?.exitReason === "ls-unreachable") {
+        process.exitCode = 1;
+      }
+    })
+    .catch((err) => {
+      console.error("[morphz-antigravity-bridge]", err instanceof Error ? err.message : err);
+      process.exitCode = 1;
+    });
 }

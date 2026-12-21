@@ -206,6 +206,34 @@ function speechScope(req: IncomingMessage) {
       : {}),
   };
 }
+function parseBridgeMetaHeaders(req: IncomingMessage): {
+  instanceId?: string;
+  startedAtMs?: number;
+} {
+  const rawInstance = req.headers["x-morphz-bridge-instance"];
+  const instanceStr = Array.isArray(rawInstance) ? rawInstance[0] : rawInstance;
+  const trimmedInstance =
+    typeof instanceStr === "string" && instanceStr.trim()
+      ? instanceStr.trim().slice(0, 128)
+      : undefined;
+  const rawStartedAt = req.headers["x-morphz-bridge-started-at"];
+  const startedAtStr = Array.isArray(rawStartedAt)
+    ? rawStartedAt[0]
+    : rawStartedAt;
+  const parsedStartedAt =
+    typeof startedAtStr === "string" && startedAtStr.trim()
+      ? Number(startedAtStr.trim())
+      : NaN;
+  const startedAtMs =
+    Number.isSafeInteger(parsedStartedAt) && parsedStartedAt > 0
+      ? parsedStartedAt
+      : undefined;
+  return {
+    ...(trimmedInstance ? { instanceId: trimmedInstance } : {}),
+    ...(startedAtMs !== undefined ? { startedAtMs } : {}),
+  };
+}
+
 function platformQuery(url: URL, allowed: readonly string[]) {
   for (const key of url.searchParams.keys())
     if (!allowed.includes(key))
@@ -1254,14 +1282,22 @@ export function createAppServer(
         }
         if (url.pathname === "/api/platform/collaborators/bridge/poll") {
           const query = platformQuery(url, ["driver", "waitSeconds"]);
-          const invocations = await business.pollCollaboratorBridge({
+          const meta = parseBridgeMetaHeaders(req);
+          const result = await business.pollCollaboratorBridgeResult({
             driver: query.value("driver"),
             waitSeconds: query.number("waitSeconds"),
+            ...meta,
           });
           // A long-poll client immediately reuses the active socket. Drain this
           // reply without letting it keep Desktop alive during server.close().
           if (closing) res.setHeader("Connection", "close");
-          json(res, 200, { invocations });
+          json(
+            res,
+            200,
+            result.superseded
+              ? { invocations: [], superseded: true }
+              : { invocations: result.invocations },
+          );
           return;
         }
         const collaboratorBridgeStatusMatch =
@@ -3338,11 +3374,13 @@ export function createAppServer(
             json(res, 415, { message: "需要 JSON 请求。" });
             return;
           }
+          const meta = parseBridgeMetaHeaders(req);
           json(
             res,
             200,
             await business.reportCollaboratorBridgeSessions(
               await jsonBody(req, 128 * 1024),
+              meta,
             ),
           );
           return;

@@ -843,3 +843,122 @@ test("CollaboratorInvoker handles stdin EPIPE errors without crashing and escala
     await cleanup();
   }
 });
+
+test("CollaboratorInvoker supersedes older bridge instances and blocks legacy unidentified polls", async () => {
+  const { dir, store, cleanup } = await createPlatformHarness();
+  const invoker = new CollaboratorInvoker({
+    platform: store,
+    binaryResolver: () => null,
+  });
+  const owner = { credential: "owner" as const };
+  try {
+    const partner = await createPartner(store, "Antigravity lease test", "agy");
+    const tokenRes = await store.createApiToken(
+      owner,
+      { collaboratorId: partner.collaborator_id, name: "bridge-lease" },
+    );
+    const actorInfo = await store.authenticateApiToken(
+      "tenant-a",
+      tokenRes.plaintext,
+    );
+    assert.ok(actorInfo?.collaborator);
+    const agyActor = {
+      credential: "collaborator" as const,
+      tokenId: actorInfo.tokenId,
+      collaborator: actorInfo.collaborator,
+    };
+
+    // Older bridge starts a long-poll
+    const oldPollPromise = invoker.pollBridgeResult(agyActor, {
+      driver: "agy",
+      waitSeconds: 5,
+      instanceId: "bridge-old",
+      startedAtMs: 1_000,
+    });
+    await new Promise((r) => setTimeout(r, 20));
+
+    // Newer bridge registers and immediately supersedes the waiting old bridge
+    const newPoll = await invoker.pollBridgeResult(agyActor, {
+      driver: "agy",
+      waitSeconds: 0,
+      instanceId: "bridge-new",
+      startedAtMs: 2_000,
+    });
+    assert.equal(newPoll.superseded, false);
+    assert.deepEqual(newPoll.invocations, []);
+
+    const oldPollAfterTakeover = await oldPollPromise;
+    assert.equal(oldPollAfterTakeover.superseded, true);
+    assert.deepEqual(oldPollAfterTakeover.invocations, []);
+
+    // Older instance and unidentified legacy client are rejected and cannot overwrite sessions
+    const newSessions = await invoker.reportBridgeSessions(
+      agyActor,
+      {
+        driver: "agy",
+        sessions: [{ id: "conv-new", title: "Live Session" }],
+      },
+      { instanceId: "bridge-new", startedAtMs: 2_000 },
+    );
+    assert.equal(newSessions.count, 1);
+
+    const oldSessions = await invoker.reportBridgeSessions(
+      agyActor,
+      {
+        driver: "agy",
+        sessions: [{ id: "conv-old", title: "Stale Session" }],
+      },
+      { instanceId: "bridge-old", startedAtMs: 1_000 },
+    );
+    assert.equal(oldSessions.count, 0);
+
+    const listed = await invoker.listExternalSessions(
+      owner,
+      partner.collaborator_id,
+    );
+    assert.deepEqual(
+      listed.map((s) => s.id),
+      ["conv-new"],
+    );
+
+    const inv = await invoker.startInvocation(owner, partner, {
+      prompt: "ping active bridge",
+      cwd: dir,
+      permissionMode: "readonly",
+      waitSeconds: 0,
+    });
+
+    const oldSteal = await invoker.pollBridgeResult(agyActor, {
+      driver: "agy",
+      waitSeconds: 0,
+      instanceId: "bridge-old",
+      startedAtMs: 1_000,
+    });
+    assert.equal(oldSteal.superseded, true);
+    assert.deepEqual(oldSteal.invocations, []);
+
+    const unidentifiedSteal = await invoker.pollBridgeResult(agyActor, {
+      driver: "agy",
+      waitSeconds: 0,
+    });
+    assert.equal(unidentifiedSteal.superseded, true);
+    assert.deepEqual(unidentifiedSteal.invocations, []);
+
+    const newClaim = await invoker.pollBridgeResult(agyActor, {
+      driver: "agy",
+      waitSeconds: 0,
+      instanceId: "bridge-new",
+      startedAtMs: 2_000,
+    });
+    assert.equal(newClaim.superseded, false);
+    assert.deepEqual(
+      newClaim.invocations.map((i) => i.id),
+      [inv.id],
+    );
+
+    await invoker.cancelInvocation(owner, inv.id);
+    invoker.dispose();
+  } finally {
+    await cleanup();
+  }
+});
