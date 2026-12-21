@@ -414,16 +414,21 @@ export function LocalDirectoryView({
     );
   };
 
+  const showToolbarTitle = !toolbarTarget;
   const toolbarContent = (
     <div className="flex min-w-0 flex-1 items-center justify-between gap-2">
       <div className="flex min-w-0 items-center gap-2">
-        <FolderOpen
-          className="h-4 w-4 shrink-0 text-ink-secondary"
-          aria-hidden="true"
-        />
-        <span className="truncate text-sm font-medium text-ink">
-          {dirRecord.title}
-        </span>
+        {showToolbarTitle && (
+          <>
+            <FolderOpen
+              className="h-4 w-4 shrink-0 text-ink-secondary"
+              aria-hidden="true"
+            />
+            <span className="truncate text-sm font-medium text-ink">
+              {dirRecord.title}
+            </span>
+          </>
+        )}
         <Badge variant="outline" className="shrink-0 gap-1 text-[11px]">
           <HardDrive className="h-3 w-3" aria-hidden="true" />
           {t("localDocs.badge.localDirectory")}

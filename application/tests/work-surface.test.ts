@@ -987,3 +987,51 @@ test("Code 仅运行于 desk 并按 activeCodeProjectId 派生项目作用域与
     `${isolatedProjectId}:${codeInstance.id}:code:${isolatedProjectId}`,
   );
 });
+
+test("打开本机文档时退出对话画布与应用工作区，并派生独立 contextKey", () => {
+  const localDocId = "local-doc-123";
+  const dialogueInput = fixture({
+    prefs: preferences({ view: "dialogue", projectOpen: false, artifactId: null }),
+    activeLocalDocumentId: localDocId,
+  });
+  const dialogueSurface = deriveWorkSurface(dialogueInput);
+  assert.equal(dialogueSurface.dialogueCanvas, false);
+  assert.equal(dialogueSurface.applicationWorkspaceOpen, false);
+  assert.equal(dialogueSurface.artifact, undefined);
+  assert.equal(
+    dialogueSurface.contextKey,
+    `${dialogueSurface.conversationId}:local-doc:${localDocId}`,
+  );
+
+  const deskInput = fixture({
+    prefs: preferences({ view: "desk", projectOpen: false, artifactId: null }),
+    activeLocalDocumentId: localDocId,
+  });
+  const deskSurface = deriveWorkSurface(deskInput);
+  assert.equal(deskSurface.dialogueCanvas, false);
+  assert.equal(deskSurface.applicationWorkspaceOpen, false);
+  assert.equal(deskSurface.artifact, undefined);
+  assert.equal(
+    deskSurface.contextKey,
+    `${deskSurface.conversationId}:local-doc:${localDocId}`,
+  );
+
+  const projectInput = fixture({
+    prefs: preferences({
+      view: "projects",
+      projectId: otherProjectId,
+      projectOpen: true,
+      artifactId: "doc-in-project",
+    }),
+    activeLocalDocumentId: localDocId,
+  });
+  projectInput.state!.artifacts.push(object("doc-in-project", otherProjectId));
+  const projectSurface = deriveWorkSurface(projectInput);
+  assert.equal(projectSurface.dialogueCanvas, false);
+  assert.equal(projectSurface.applicationWorkspaceOpen, false);
+  assert.equal(projectSurface.artifact, undefined);
+  assert.equal(
+    projectSurface.contextKey,
+    `${projectSurface.conversationId}:local-doc:${localDocId}`,
+  );
+});

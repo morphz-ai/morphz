@@ -44,6 +44,7 @@ export type NavigationPreferences = WorkSurfacePreferences &
       localDocId: string;
       path: string;
       entryKind: "file" | "directory";
+      title?: string;
       selectedChildPath?: string;
     } | null;
     cognitiveLocation?: CognitiveNavigationLocation | null;
@@ -60,6 +61,7 @@ export type NavigationPlace = Pick<
   | "applications"
   | "scriptLocation"
   | "cognitiveLocation"
+  | "localDocument"
 >;
 type NavigationTrail = { places: NavigationPlace[]; index: number };
 export type PreferenceWriter<P> = (
@@ -81,6 +83,7 @@ export function isNavigationPreferenceChange(
     "applications" in change ||
     "scriptLocation" in change ||
     "cognitiveLocation" in change ||
+    "localDocument" in change ||
     "selectedConversations" in change
   );
 }
@@ -481,6 +484,7 @@ export function createWorkspaceNavigationCommands<
     if (
       !next.artifactId &&
       !next.scriptLocation &&
+      !next.localDocument &&
       !workspace?.projects.some((p) => p.id === next.projectId)
     ) {
       notice(t("common_host.navigation.locationUnavailable"));

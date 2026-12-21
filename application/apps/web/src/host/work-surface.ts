@@ -80,6 +80,7 @@ export type WorkSurfaceInput<
   activeChannelConversation?: Workspace["conversations"][number] | null;
   activeCollaboratorId?: string | null;
   activeCodeProjectId?: string | null;
+  activeLocalDocumentId?: string | null;
 };
 
 /** Derive the visible work surface without changing its objects or routing.
@@ -100,6 +101,7 @@ export function deriveWorkSurface<
   activeChannelConversation,
   activeCollaboratorId,
   activeCodeProjectId,
+  activeLocalDocumentId,
 }: WorkSurfaceInput<Draft, Script>) {
   const personalSpace = (kind: "desk" | "inbox" | "dialogue") =>
     state?.projects.find(
@@ -184,6 +186,7 @@ export function deriveWorkSurface<
     !(prefs.view === "projects" && i.applicationId === "morphz.code");
   const applicationWorkspaceOpen =
     !cognitiveSurface &&
+    !activeLocalDocumentId &&
     (!!deliveredScript ||
       prefs.view === "desk" ||
       (prefs.view === "projects" && prefs.projectOpen)) &&
@@ -251,8 +254,9 @@ export function deriveWorkSurface<
       activeInstance.applicationVersion,
     ).ui.presentation === "immersive"
   );
-  const artifact = !cognitiveSurface
-    ? state?.artifacts.find(
+  const artifact =
+    !cognitiveSurface && !activeLocalDocumentId
+      ? state?.artifacts.find(
         (a) =>
           activeInstance?.applicationId !== "morphz.script-studio" &&
           a.projectId === project?.id &&
@@ -311,7 +315,9 @@ export function deriveWorkSurface<
     ":" +
     (cognitiveSurface
       ? "cognitive:" + cognitiveWorkSurfaceKey(cognitiveSurface)
-      : (artifact?.id ??
+      : activeLocalDocumentId
+        ? "local-doc:" + activeLocalDocumentId
+        : (artifact?.id ??
         (collaboratorScopeId && rawActiveInstance
           ? `${rawActiveInstance.id}:collab:${collaboratorScopeId}`
           : codeTargetProject && rawActiveInstance
@@ -338,6 +344,7 @@ export function deriveWorkSurface<
   const dialogueCanvas =
     prefs.view === "dialogue" &&
     !cognitiveSurface &&
+    !activeLocalDocumentId &&
     !artifact &&
     !applicationWorkspaceOpen;
 

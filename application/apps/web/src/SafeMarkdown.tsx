@@ -445,7 +445,7 @@ function Link({
         if (
           !reveal &&
           (path || targetFile?.path) &&
-          !explicitTargetId &&
+          (!explicitTargetId || explicitTargetId === "target-default") &&
           window.morphzDesktop?.localDocuments &&
           actions?.openLocalDocument
         ) {
@@ -616,6 +616,18 @@ function Link({
           if (canOpenLocally && localPath) {
             // Routing chose this local file. Preserve its own failure
             // instead of silently reading the same path on another node.
+            if (
+              !reveal &&
+              !inCloudMode &&
+              window.morphzDesktop?.localDocuments &&
+              actions?.openLocalDocument
+            ) {
+              await actions.openLocalDocument({
+                path: localPath,
+                projectId: resourceScope?.projectId,
+              });
+              return;
+            }
             const result = await window.morphzDesktop.openLocalFile(
               localPath,
               reveal,

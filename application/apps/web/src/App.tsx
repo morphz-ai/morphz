@@ -2068,6 +2068,10 @@ function WorkspaceApp({
     },
     [codeProjectStore, lastCodeProjectSchema],
   );
+  const activeLocalDocument =
+    prefs.localDocument && isLocalDocumentsAvailable()
+      ? prefs.localDocument
+      : null;
   const workSurface = deriveWorkSurface({
     state,
     prefs,
@@ -2079,6 +2083,7 @@ function WorkspaceApp({
     activeChannelConversation,
     activeCollaboratorId: selectedActiveCollaborator?.id ?? null,
     activeCodeProjectId: selectedCodeProjectId,
+    activeLocalDocumentId: activeLocalDocument?.localDocId ?? null,
     restoredPlace,
     cognitiveSurface,
   });
@@ -2279,6 +2284,7 @@ function WorkspaceApp({
         (prefs.readerMode || artifact.content.kind === "publication")));
   const taskListCovered =
     !!artifact ||
+    !!activeLocalDocument ||
     applicationWorkspaceOpen ||
     cognitiveRequested ||
     creating === "document" ||
@@ -2391,6 +2397,7 @@ function WorkspaceApp({
   const presentLocalDocumentResult = useCallback(
     (opened: LocalDocumentOpenResult, selectedChildPath?: string) => {
       localDocInitialRef.current = opened;
+      setCreating(null);
       host.recordLocalDocumentVisit({
         localDocId: opened.document.localDocId,
         projectId: opened.document.projectId,
@@ -2404,11 +2411,15 @@ function WorkspaceApp({
           localDocId: opened.document.localDocId,
           path: opened.document.lastKnownPath,
           entryKind: opened.document.entryKind,
+          title: opened.document.title,
           ...(selectedChildPath ? { selectedChildPath } : {}),
         },
+        ...(prefs.interactions?.[workSurface.exchangeKey] === "history"
+          ? { interactions: { [workSurface.exchangeKey]: "recent" as const } }
+          : {}),
       });
     },
-    [host, prefer],
+    [host, prefer, prefs.interactions, setCreating, workSurface.exchangeKey],
   );
   const openLocalDocumentById = useCallback(
     async (localDocId: string): Promise<boolean> => {
@@ -2794,6 +2805,7 @@ function WorkspaceApp({
     applications: prefs.applications,
     scriptLocation: prefs.scriptLocation ?? null,
     cognitiveLocation: prefs.cognitiveLocation,
+    localDocument: prefs.localDocument ?? null,
   };
   useWorkspaceNavigationCommit(navigation, { place, travel });
   useExchangeControllerFocus(exchangeController);
@@ -7233,12 +7245,14 @@ function WorkspaceApp({
                 (!dialogueCanvas ||
                   applicationWorkspaceOpen ||
                   !!artifact ||
+                  !!activeLocalDocument ||
                   !!cognitiveView.requested)) ? (
                 <>
                   {!sidebarVisible && subjectLogoNode}
                   {(!dialogueCanvas ||
                     applicationWorkspaceOpen ||
                     !!artifact ||
+                    !!activeLocalDocument ||
                     !!cognitiveView.requested) && (
                     <Button
                       unstyled
@@ -7277,6 +7291,14 @@ function WorkspaceApp({
                 ? (cognitiveView.value?.manifest.title ??
                   t("shell.scope.appView"))
                 : undefined,
+            localDocumentTitle: activeLocalDocument
+              ? (activeLocalDocument.title ??
+                activeLocalDocument.path
+                  .split(/[\\/]/)
+                  .filter(Boolean)
+                  .at(-1) ??
+                activeLocalDocument.path)
+              : undefined,
             openingObject,
             creating,
           }}
@@ -7354,6 +7376,8 @@ function WorkspaceApp({
           onNavigateView={() => {
             if (creating === "document") {
               setCreating(null);
+            } else if (activeLocalDocument) {
+              prefer({ localDocument: null });
             } else if (prefs.view === "dialogue" && activeChannelAccount) {
               openCoreSurface("dialogue");
             } else {
@@ -7385,6 +7409,7 @@ function WorkspaceApp({
                   detached={
                     applicationWorkspaceOpen ||
                     cognitiveView.requested ||
+                    !!activeLocalDocument ||
                     !artifact ||
                     artifact.id !== readAloud.scope.artifactId
                   }
@@ -7403,6 +7428,7 @@ function WorkspaceApp({
               className={
                 (cognitiveView.requested ||
                   applicationWorkspaceOpen ||
+                  !!activeLocalDocument ||
                   (artifact &&
                     (prefs.readerMode ||
                       artifact.content.kind === "publication")) ||
@@ -7673,10 +7699,12 @@ function WorkspaceApp({
                                 entryKind: "directory",
                                 fileKind: "directory",
                                 title:
+                                  prefs.localDocument.title ??
                                   prefs.localDocument.path
                                     .split(/[\\/]/)
                                     .filter(Boolean)
-                                    .at(-1) ?? prefs.localDocument.path,
+                                    .at(-1) ??
+                                  prefs.localDocument.path,
                                 lastKnownPath: prefs.localDocument.path,
                                 lastSha256: null,
                                 sizeBytes: 0,

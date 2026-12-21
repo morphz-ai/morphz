@@ -773,13 +773,18 @@ export function LocalDocumentCanvas({
       .slice(0, 12);
   }, [tagDraft, tagInput, tagSuggestions]);
 
+  const showToolbarTitle = !(toolbarTarget && !embedded);
   const toolbarContent = doc && (
     <div className="flex min-w-0 flex-1 items-center justify-between gap-2">
       <div className="flex min-w-0 items-center gap-2">
-        <Icon className="h-4 w-4 shrink-0 text-ink-secondary" aria-hidden="true" />
-        <span className="truncate text-sm font-medium text-ink">
-          {doc.title}
-        </span>
+        {showToolbarTitle && (
+          <>
+            <Icon className="h-4 w-4 shrink-0 text-ink-secondary" aria-hidden="true" />
+            <span className="truncate text-sm font-medium text-ink">
+              {doc.title}
+            </span>
+          </>
+        )}
         <Badge variant="outline" className="shrink-0 gap-1 text-[11px]">
           <HardDrive className="h-3 w-3" aria-hidden="true" />
           {isDir
@@ -1273,7 +1278,7 @@ export function LocalDocumentCanvas({
             </div>
           </div>
         ) : editing ? (
-          <div className="mx-auto max-w-4xl px-6 py-6">
+          <div className="mx-auto max-w-4xl px-6 pt-6 pb-28">
             {doc.fileKind === "markdown" ? (
               <RichMarkdownEditor
                 value={draftText}
@@ -1293,7 +1298,7 @@ export function LocalDocumentCanvas({
             )}
           </div>
         ) : (
-          <div className="mx-auto max-w-4xl px-6 py-6">
+          <div className="mx-auto max-w-4xl px-6 pt-6 pb-28">
             {marksApi.fuzzyCount > 0 && (
               <div className="mb-3 text-xs text-ink-tertiary">
                 {t("localDocs.notice.fuzzyHint")}

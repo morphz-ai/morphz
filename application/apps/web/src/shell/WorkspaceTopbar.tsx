@@ -19,6 +19,7 @@ export type WorkspaceTopbarView = Readonly<{
   projectOpen: boolean;
   artifact: Readonly<{ title: string; kind: string }> | null;
   cognitiveTitle?: string;
+  localDocumentTitle?: string;
   openingObject: boolean;
   creating: "document" | "project" | null;
   collaborationVisible?: boolean;
@@ -204,6 +205,7 @@ export function WorkspaceTopbar({
             <h1 className="toolbar-title">
               {view.artifact ||
               view.cognitiveTitle ||
+              view.localDocumentTitle ||
               channelControls ||
               view.creating === "document" ? (
                 <Button unstyled onClick={onNavigateView}>
@@ -241,6 +243,12 @@ export function WorkspaceTopbar({
                 <strong>{view.cognitiveTitle}</strong>
               </>
             )}
+            {view.localDocumentTitle && (
+              <>
+                <ChevronRight />
+                <strong>{view.localDocumentTitle}</strong>
+              </>
+            )}
             {view.creating === "document" && (
               <>
                 <ChevronRight />
@@ -257,6 +265,7 @@ export function WorkspaceTopbar({
           view.applicationWorkspaceOpen ||
           !!view.artifact ||
           !!view.cognitiveTitle ||
+          !!view.localDocumentTitle ||
           view.creating === "document"
         }
       ></div>
@@ -267,6 +276,7 @@ export function WorkspaceTopbar({
           view.openingObject ||
           (!view.artifact &&
             !view.cognitiveTitle &&
+            !view.localDocumentTitle &&
             view.creating !== "document")
         }
       />

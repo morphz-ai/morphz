@@ -74,6 +74,7 @@ export type Preferences = InterfacePreferences & {
     localDocId: string;
     path: string;
     entryKind: "file" | "directory";
+    title?: string;
     selectedChildPath?: string;
   } | null;
 };
