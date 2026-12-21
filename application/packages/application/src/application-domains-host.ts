@@ -62,6 +62,11 @@ import {
   createCognitiveAppHost,
   type CognitiveAppHostOptions,
 } from "./cognitive-app-host.js";
+import {
+  createBundledCognitiveAppProvisioner,
+  loadBundledCognitiveAppPackages,
+  type BundledCognitiveAppsOption,
+} from "./bundled-cognitive-apps.js";
 import { sourceContainsSelection } from "./platform-message-source.js";
 import type { WorkspaceChangeDomain } from "../../core/src/workspace-changes.js";
 import {
@@ -303,6 +308,7 @@ export async function openApplicationDomainsHost(
       s3Client?: S3Client;
     };
     cognitiveApps?: CognitiveAppHostOptions;
+    bundledCognitiveApps?: BundledCognitiveAppsOption;
     searchCredentialsKey?: string;
     channels?: {
       binaryPath?: string;
@@ -1188,6 +1194,25 @@ export async function openApplicationDomainsHost(
       ...(options.cognitiveApps ? { config: options.cognitiveApps } : {}),
     });
     cognitiveHost.start();
+    const bundledPackages = loadBundledCognitiveAppPackages(
+      options.bundledCognitiveApps,
+    );
+    const bundledProvisioner = bundledPackages.length
+      ? createBundledCognitiveAppProvisioner({
+          tenantId,
+          platform,
+          cognitiveAppsService: cognitiveHost.service,
+          packages: bundledPackages,
+        })
+      : undefined;
+    if (bundledProvisioner && !identity) {
+      await human.withSession(
+        localAccess,
+        () => {},
+        (actor) =>
+          bundledProvisioner.ensureForActor(actor, localAccess.principalId),
+      );
+    }
     const channelSupervisor = new ChannelGatewaySupervisor({
       dataDir: join(directory, "morphlink"),
       binaryPath: options.channels?.binaryPath,
@@ -1204,6 +1229,9 @@ export async function openApplicationDomainsHost(
         authority: human,
         service: cognitiveHost.service,
         views: cognitiveHost.views,
+        ...(bundledProvisioner
+          ? { ensureBundledForActor: bundledProvisioner.ensureForActor }
+          : {}),
       },
       workspaceChanges: (() => {
         const platformSource = platform.changeSource();

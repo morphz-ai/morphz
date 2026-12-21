@@ -67,7 +67,27 @@ test("actual embedded launcher wires the one shared cognitive Service before Run
     const before = parseCognitiveAppCatalog(
       await host.connection.call("cognitive-apps.list", { limit: 10 }, options),
     );
-    assert.equal(before.versions.length, 0);
+    const bundledSharing = before.versions.find(
+      (entry) => entry.appId === "io.morphz.sharing",
+    );
+    assert.ok(
+      bundledSharing,
+      "Bundled io.morphz.sharing must be provisioned automatically.",
+    );
+    assert.equal(bundledSharing.version, "1.0.0");
+    assert.equal(bundledSharing.grant?.state, "active");
+    assert.ok(
+      before.connections.some(
+        (conn) =>
+          conn.appId === "io.morphz.sharing" &&
+          conn.serviceId === "morphz-sandbox" &&
+          conn.state === "active",
+      ),
+    );
+    assert.equal(
+      before.versions.some((entry) => entry.appId === definition.id),
+      false,
+    );
     const installed = parseCognitiveAppInstalled(
       await host.connection.call(
         "cognitive-apps.install",
@@ -90,9 +110,16 @@ test("actual embedded launcher wires the one shared cognitive Service before Run
     const catalog = parseCognitiveAppCatalog(
       await host.connection.call("cognitive-apps.list", { limit: 10 }, options),
     );
-    assert.equal(catalog.versions.length, 1);
-    assert.equal(catalog.versions[0]!.definitionHash, installed.definitionHash);
-    assert.equal(catalog.connections.length, 0);
+    assert.equal(catalog.versions.length, before.versions.length + 1);
+    const notesEntry = catalog.versions.find(
+      (entry) => entry.appId === definition.id,
+    );
+    assert.ok(notesEntry);
+    assert.equal(notesEntry.definitionHash, installed.definitionHash);
+    assert.equal(
+      catalog.connections.some((conn) => conn.appId === definition.id),
+      false,
+    );
     assert.equal(
       host.manifestPath,
       undefined,

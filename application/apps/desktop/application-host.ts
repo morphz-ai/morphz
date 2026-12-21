@@ -202,6 +202,7 @@ export async function openEmbeddedApplication(
     );
     domains = await openApplicationDomainsHost(directory, store, identity, {
       cognitiveApps: cognitiveAppLaunchConfig(),
+      bundledCognitiveApps: "default",
       channels: {
         resourcesPath: (process as { resourcesPath?: string }).resourcesPath,
         readOwnerApproval,

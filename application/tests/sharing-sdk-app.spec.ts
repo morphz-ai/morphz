@@ -1,5 +1,5 @@
 import { test, expect, type Page, type FrameLocator } from "@playwright/test";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { packCognitiveAppDir } from "../apps/cli/src/app-commands.js";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -114,11 +114,9 @@ function seedOwnerBotAndSecretTranscript(dir: string) {
 }
 
 test.beforeAll(async () => {
-  if (!existsSync(PACKAGE_PATH)) {
-    packCognitiveAppDir(resolve(process.cwd(), "apps/sharing-sdk-app"), {
-      outPath: PACKAGE_PATH,
-    });
-  }
+  packCognitiveAppDir(resolve(process.cwd(), "apps/sharing-sdk-app"), {
+    outPath: PACKAGE_PATH,
+  });
   tmpDir = mkdtempSync(join(tmpdir(), "morphz-sharing-e2e-"));
   workspace = new WorkspaceStore(join(tmpDir, "workspace.sqlite"));
   domains = await openApplicationDomainsHost(tmpDir, workspace);
@@ -450,4 +448,135 @@ test("io.morphz.sharing 完整第三方 SDK 端到端链路：敏感能力确认
   expect(
     consoleErrors.filter((e) => !e.includes("favicon")),
   ).toEqual([]);
+});
+
+test("bundledCognitiveApps=default 免导入直接展示「共享」图标与描述、直开界面、卸载后刷新与重启不复活", async ({
+  page,
+}) => {
+  const dir = mkdtempSync(join(tmpdir(), "morphz-sharing-bundled-e2e-"));
+  let ws: WorkspaceStore | undefined;
+  let dm: Awaited<ReturnType<typeof openApplicationDomainsHost>> | undefined;
+  let srv: ReturnType<typeof createAppServer> | undefined;
+  const start = async (port?: number) => {
+    ws = new WorkspaceStore(join(dir, "workspace.sqlite"));
+    dm = await openApplicationDomainsHost(dir, ws, undefined, {
+      bundledCognitiveApps: "default",
+    });
+    let listenPort = port;
+    if (!listenPort) {
+      const p = createServer();
+      await new Promise<void>((r) => p.listen(0, "127.0.0.1", r));
+      listenPort = (p.address() as { port: number }).port;
+      await new Promise<void>((r) => p.close(() => r()));
+    }
+    srv = createAppServer(ws, {
+      port: listenPort,
+      webRoot: WEB_ROOT,
+      uiPackages: dm.uiPackages,
+      cognitiveApps: dm.cognitiveApps,
+      platformWork: dm.work,
+      platformDocuments: dm.content,
+      platformScripts: dm.content,
+      platformReader: dm.reader,
+      profiles: dm.profiles,
+      workspaceChanges: dm.workspaceChanges,
+      notifications: dm.notifications,
+      channels: dm.channels,
+    });
+    await new Promise<void>((r) => srv!.listen(listenPort!, "127.0.0.1", r));
+    return { url: `http://127.0.0.1:${listenPort}`, port: listenPort };
+  };
+  const stop = async () => {
+    if (srv?.listening) {
+      const closing = srv;
+      closing.closeStreams?.();
+      await new Promise<void>((r) => {
+        closing.close(() => r());
+        setImmediate(() => closing.closeAllConnections?.());
+      });
+    }
+    await dm?.close();
+    ws?.close();
+    srv = undefined;
+    dm = undefined;
+    ws = undefined;
+  };
+  try {
+    const started = await start();
+    await page.goto(started.url, { waitUntil: "domcontentloaded" });
+    await expect(
+      page.getByRole("navigation", { name: "主导航" }),
+    ).toBeVisible({ timeout: 20_000 });
+
+    await openAppsDialog(page);
+    const list = page.getByRole("list", { name: "应用列表" });
+    const sharingCard = list.getByRole("button", { name: /打开界面：共享/ }).first();
+    await expect(sharingCard).toBeVisible({ timeout: 15_000 });
+    await expect(sharingCard).toContainText("邀请亲友共用同一个智能体");
+    const iconImg = sharingCard.locator("img");
+    await expect(iconImg).toBeVisible();
+    const iconSrc = await iconImg.getAttribute("src");
+    expect(iconSrc).toMatch(/^data:image\/png;base64,/);
+
+    // Direct-open without connection picker
+    await sharingCard.click();
+    await expect(page.locator("iframe.cognitive-application-frame")).toBeVisible({
+      timeout: 15_000,
+    });
+    await expect(
+      page.getByRole("dialog", { name: /选择连接|连接目标/ }),
+    ).toHaveCount(0);
+    const frame = sharingFrame(page);
+    await expect(frame.getByRole("heading", { name: "共享", exact: true })).toBeVisible({
+      timeout: 15_000,
+    });
+    await expect(
+      page.locator("header.topbar").getByRole("button", { name: "邀请成员", exact: true }),
+    ).toBeVisible({ timeout: 10_000 });
+
+    // Close the app view and return to 应用管理, then uninstall 「共享」
+    await page.locator("header.topbar").getByRole("button", { name: "更多界面操作", exact: true }).click();
+    await page.getByRole("menu").getByRole("menuitem", { name: "关闭界面" }).click();
+    await expect(list.getByRole("button", { name: /打开界面：共享/ })).toBeVisible({
+      timeout: 10_000,
+    });
+    const sharingTileWrap = list
+      .getByRole("listitem")
+      .filter({ has: page.getByRole("button", { name: /打开界面：共享/ }) })
+      .first();
+    await sharingTileWrap.hover();
+    await sharingTileWrap.locator(".application-tile-menu-trigger").click();
+    await page.getByRole("button", { name: "卸载应用", exact: true }).click();
+    const uninstallDialog = page.getByRole("dialog", { name: /卸载/ });
+    await expect(uninstallDialog).toBeVisible({ timeout: 10_000 });
+    await uninstallDialog.getByRole("button", { name: "确认卸载", exact: true }).click();
+    await expect(list.getByRole("button", { name: /打开界面：共享/ })).toHaveCount(0, {
+      timeout: 10_000,
+    });
+
+    // Reload page -> still absent
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await expect(
+      page.getByRole("navigation", { name: "主导航" }),
+    ).toBeVisible({ timeout: 20_000 });
+    await openAppsDialog(page);
+    await expect(
+      page.getByRole("list", { name: "应用列表" }).getByRole("button", { name: /打开界面：共享/ }),
+    ).toHaveCount(0);
+
+    // Restart server on same data directory -> must NOT resurrect
+    await stop();
+    const restarted = await start(started.port);
+    await page.goto(restarted.url, { waitUntil: "domcontentloaded" });
+    await expect(
+      page.getByRole("navigation", { name: "主导航" }),
+    ).toBeVisible({ timeout: 20_000 });
+    await openAppsDialog(page);
+    await expect(
+      page.getByRole("list", { name: "应用列表" }).getByRole("button", { name: /打开界面：共享/ }),
+    ).toHaveCount(0);
+  } finally {
+    await stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

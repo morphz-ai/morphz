@@ -90,7 +90,7 @@
     "dev:server": "tsx apps/service/src/main.ts",
     "dev:center": "tsx scripts/development-center.ts",
     "cli": "tsx apps/cli/src/main.ts",
-    "build": "npm run typecheck && vite build && tsc -p tsconfig.server.json && node scripts/prune-server-build.mjs",
+    "build": "npm run typecheck && vite build && tsc -p tsconfig.server.json && node scripts/prune-server-build.mjs && node scripts/pack-bundled-apps.mjs",
     "typecheck": "tsc --noEmit",
     "storage:schemas": "node scripts/generate-storage-schemas.mjs",
     "start": "node dist/service/apps/service/src/main.js",

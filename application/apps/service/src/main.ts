@@ -153,6 +153,7 @@ const domains = await openApplicationDomainsHost(
   identity,
   {
     cognitiveApps: cognitiveAppLaunchConfig(),
+    bundledCognitiveApps: "default",
     searchCredentialsKey: process.env.MORPHZ_APP_SEARCH_CREDENTIALS_KEY,
     recoverHostedRuntimeSessions: Boolean(rawCloudProxyToken),
     // A proxy credential authenticates requests, not the completeness of the

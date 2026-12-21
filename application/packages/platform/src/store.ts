@@ -1756,6 +1756,49 @@ export class PlatformStore {
     });
   }
 
+  /** Bounded primary-key point checks used by bundled cognitive-app provisioning
+   * to distinguish first-time setup from an app the Human already registered,
+   * disabled, or uninstalled. */
+  async cognitiveAppProvisioningState(
+    access: PlatformActor,
+    input: { appId: string; version: string },
+  ): Promise<{
+    registered: boolean;
+    hasGrantHistory: boolean;
+    installedVersionHash: string | null;
+  }> {
+    if (
+      typeof input.appId !== "string" ||
+      !/^[a-z][a-z0-9.-]{2,80}$/.test(input.appId) ||
+      input.appId.startsWith("morphz.") ||
+      typeof input.version !== "string" ||
+      !/^\d+\.\d+\.\d+$/.test(input.version) ||
+      input.version.length > 100
+    ) {
+      throw new PlatformStorageError("invalid", "应用标识或版本无效。");
+    }
+    const { actor } = await this.prepareCognitiveActor(access, true);
+    return this.transaction(async (q) => {
+      const reg = await q.all<{ present: number }>(
+        "SELECT 1 AS present FROM cognitive_app_registrations WHERE tenant_id=? AND principal_id=? AND app_id=? AND version=? LIMIT 1",
+        [actor.tenantId, actor.principalId, input.appId, input.version],
+      );
+      const grant = await q.all<{ present: number }>(
+        "SELECT 1 AS present FROM cognitive_app_grants WHERE tenant_id=? AND principal_id=? AND app_id=? AND version=? LIMIT 1",
+        [actor.tenantId, actor.principalId, input.appId, input.version],
+      );
+      const ver = await q.all<{ definition_hash: string }>(
+        "SELECT definition_hash FROM cognitive_app_versions WHERE tenant_id=? AND app_id=? AND version=? LIMIT 1",
+        [actor.tenantId, input.appId, input.version],
+      );
+      return {
+        registered: reg.length > 0,
+        hasGrantHistory: grant.length > 0,
+        installedVersionHash: ver[0]?.definition_hash ?? null,
+      };
+    });
+  }
+
   /** Human explicitly records an already-known immutable declaration. No UI
    * byte proof/read, author request, grant, connection or activation is made. */
   async registerCognitiveApp(

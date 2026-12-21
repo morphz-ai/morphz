@@ -257,7 +257,7 @@ export function ApplicationHost({
       presentationKey(app),
       presentationVersion(app),
       app.kind === "cognitive"
-        ? cognitiveAvailabilityReason(app)
+        ? [app.metadata.description, cognitiveAvailabilityReason(app)].join(" ")
         : applicationDescription(app.application),
     ].some((field) => field.toLocaleLowerCase().includes(term));
   const matches = term ? applications.filter(matchesEntry) : applications;
@@ -768,6 +768,7 @@ export function ApplicationHost({
                       <small>
                         {app.kind === "cognitive"
                           ? cognitiveAvailabilityReason(app) ||
+                            app.metadata.description ||
                             (app.gui === "available"
                               ? t("applications.common.openStandaloneInterface")
                               : t("applications.common.useForThisInput"))

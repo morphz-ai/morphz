@@ -713,6 +713,21 @@ async function main() {
       (name) => name.endsWith(".d.ts") || name.endsWith(".js.map"),
     );
 
+    const bundledAppsSrc = resolve(appRoot, "dist/bundled-apps");
+    const sharingBundleSrc = join(
+      bundledAppsSrc,
+      "io.morphz.sharing.morphzapp.json",
+    );
+    if (!existsSync(sharingBundleSrc)) {
+      throw new Error(
+        `Missing bundled cognitive app package ${sharingBundleSrc}; run npm run build first.`,
+      );
+    }
+    console.log("[dmg] Copying dist/bundled-apps...");
+    cpSync(bundledAppsSrc, join(appDir, "dist/bundled-apps"), {
+      recursive: true,
+    });
+
     console.log("[dmg] Building clean Vite web bundle into app/dist/web...");
     const webDest = join(appDir, "dist/web");
     const viteBin = resolve(appRoot, "node_modules/.bin/vite");
