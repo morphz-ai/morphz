@@ -275,11 +275,17 @@ test("renders documentation indexes and bilingual article routes", async () => {
 });
 
 test("uses the Dashboard electric-cyan palette across the public site", async () => {
-  const css = await readFile(new URL("../app/clean-theme.css", import.meta.url), "utf8");
+  const [css, homeCss] = await Promise.all([
+    readFile(new URL("../app/clean-theme.css", import.meta.url), "utf8"),
+    readFile(new URL("../app/os-home.css", import.meta.url), "utf8"),
+  ]);
   assert.match(css, /--theme-accent: light-dark\(#168997, #56d0de\);/);
   assert.match(css, /--theme-accent-strong: light-dark\(#08636e, #8adfe7\);/);
   assert.match(css, /--theme-accent-bright: light-dark\(#56d0de, #63d5df\);/);
   assert.doesNotMatch(css, /#315bea|#2448ca|#edf1ff/i);
+  assert.match(homeCss, /--dev-ground:\s*var\(--paper-deep\);/);
+  assert.match(homeCss, /--dev-action:\s*light-dark\(var\(--accent-strong\), var\(--accent\)\);/);
+  assert.doesNotMatch(homeCss, /#e8f3ef|#00675c|#75e1cb|#c8f1dd|#075745|#102f35|#8bdac5|#9aefd6/i);
 });
 
 test("follows the system color scheme and remembers an explicit theme", async () => {

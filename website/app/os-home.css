@@ -23,18 +23,13 @@
   --os-code-ink: #e5eff4;
   --os-code-muted: #8ea1ab;
   --os-code-line: rgba(213, 231, 234, .12);
-  --os-surface-white: light-dark(#fdfefb, #102225);
-  --os-surface-mist: light-dark(#f3f7f5, #0b191c);
+  --os-surface-white: var(--paper);
+  --os-surface-mist: var(--paper-deep);
   --max: 1184px;
   --dev-width: min(calc(100% - 80px), var(--max));
-  --dev-ground: light-dark(#e8f3ef, #0c1d20);
-  --dev-action: light-dark(#00675c, #75e1cb);
+  --dev-ground: var(--paper-deep);
+  --dev-action: light-dark(var(--accent-strong), var(--accent));
   --dev-display: "Morphz Noto Serif SC", "Songti SC", "STSong", "Noto Serif CJK SC", SimSun, Georgia, serif;
-  --ink: light-dark(#102f36, #e6f4f2);
-  --ink-soft: light-dark(#29484e, #c0d4d2);
-  --muted: light-dark(#536868, #a1b8b7);
-  --line: light-dark(#d6e4e0, #263d40);
-  --line-strong: light-dark(#b5cbc5, #395355);
   --os-accent-text: var(--dev-action);
 }
 
@@ -349,12 +344,13 @@
   border-radius: 5px;
   padding-inline: 25px;
   background: var(--ink);
-  color: var(--os-surface-white);
-  transition: background-color .16s;
+  color: light-dark(#ffffff, #071317);
+  transition: background-color .16s, color .16s;
 }
 
 .dev-primary:hover {
   background: var(--dev-action);
+  color: light-dark(#ffffff, #071317);
 }
 
 .dev-link {
@@ -374,9 +370,12 @@
   --offset: clamp(10px, 1vw, 16px);
   margin: 0;
   padding: 0 var(--inset);
-  background: var(--os-surface-white);
+  background: var(--paper-bright);
+  border: 1px solid var(--line);
   border-radius: 5px;
-  box-shadow: 0 3px 5px rgb(13 56 51 / .025), 0 22px 44px -21px rgb(9 45 41 / .2);
+  box-shadow:
+    0 3px 5px light-dark(rgba(13, 46, 56, .03), rgba(0, 0, 0, .28)),
+    0 22px 44px -21px light-dark(rgba(13, 46, 56, .16), rgba(0, 0, 0, .55));
 }
 
 .revision figcaption {
@@ -447,7 +446,7 @@
   left: var(--offset);
   border-radius: 50%;
   border: 1.5px solid currentColor;
-  background: var(--os-surface-white);
+  background: var(--paper-bright);
 }
 
 .revision__event::before {
@@ -464,8 +463,8 @@
 }
 
 .revision__current {
-  color: light-dark(#075745, #99f2cd);
-  background: light-dark(#c8f1dd, #14493c);
+  color: light-dark(var(--accent-strong), var(--accent-bright));
+  background: light-dark(rgba(22, 137, 151, .11), rgba(86, 208, 222, .14));
   border-radius: 3px;
 }
 
@@ -622,15 +621,16 @@
   display: flex;
   gap: 14px;
   align-items: center;
-  background: light-dark(#102f35, #081517);
-  color: #effbf9;
+  background: var(--os-code-bg);
+  border: 1px solid var(--os-code-line);
+  color: var(--os-code-ink);
   border-radius: 5px;
   padding: 12px 14px 12px 22px;
   font: 460 clamp(13px, 1.17vw, 15px)/1.6 var(--font-geist-mono);
 }
 
 .dev-command > span:first-child {
-  color: #8bdac5;
+  color: #56d0de;
   user-select: none;
 }
 
@@ -647,22 +647,22 @@
   position: static;
   margin-left: auto;
   min-height: 38px;
-  border: 1px solid #517076;
+  border: 1px solid rgba(213, 231, 234, .22);
   border-radius: 4px;
   background: transparent;
   flex-shrink: 0;
-  color: #effbf9;
+  color: var(--os-code-ink);
   font-size: 13px;
   gap: 9px;
 }
 
 .landing-os .dev-command .platform-command__copy:is(:hover, [data-state="copied"]) {
-  color: #9aefd6;
+  color: #56d0de;
   border-color: currentColor;
 }
 
 .landing-os .dev-command .platform-command__copy-icon::before {
-  background: light-dark(#102f35, #081517);
+  background: var(--os-code-bg);
 }
 
 .dev-install__instructions {
