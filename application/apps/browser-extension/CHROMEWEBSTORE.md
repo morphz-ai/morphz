@@ -35,12 +35,12 @@ HOW TO USE
 4. When you want Morphz to assist with a webpage, open the Morphz popup on that tab, approve access for that site, and hand off the tab.
 
 PRIVACY & PERMISSIONS
-Morphz only interacts with tabs and websites you explicitly approve. It does not sell personal data, run ads, inject tracking scripts, or include third-party analytics. No browsing history is collected in the background. See our privacy policy at https://morphz.ai/privacy for full details.
+Morphz only interacts with tabs and websites you explicitly approve. It does not sell personal data, run ads, inject tracking scripts, or include third-party analytics. No browsing history is collected in the background. See our privacy policy at https://morphz.ai/en/privacy for full details.
 
 SUPPORT
 Website: https://morphz.ai
 Install Guide: https://morphz.ai/app/browser-extension.html
-Support Email: [填写公开支持邮箱，例如 support@morphz.ai]
+Support Email: contact@newvar.ai
 
 Version 0.1.4 — Added /app/ cloud workspace connector support and store-ready multi-size icons.
 ```
@@ -88,7 +88,7 @@ Morphz 仅访问你明确授权的标签页与网站，不出售用户数据、�
 支持与反馈
 官网：https://morphz.ai
 安装说明：https://morphz.ai/app/browser-extension.html
-联系邮箱：[填写公开支持邮箱，例如 support@morphz.ai]
+联系邮箱：contact@newvar.ai
 
 版本 0.1.4 — 支持 /app/ 云端工作区连接路径，并补充商店合规多尺寸图标。
 ```
@@ -151,13 +151,13 @@ Morphz 仅访问你明确授权的标签页与网站，不出售用户数据、�
 
 ## 6. Privacy Policy & Distribution
 
-- **Privacy Policy URL** `[REQUIRED]`: `https://morphz.ai/privacy` *(需先将同目录 `PRIVACY_POLICY.md` 发布到官网 `/privacy` 路由，确保审稿人可直接访问)*
+- **Privacy Policy URL** `[REQUIRED]`: `https://morphz.ai/en/privacy`（英文主版）/ `https://morphz.ai/privacy`（中文版） *(对应同目录 `PRIVACY_POLICY.md`，已发布在 `morphz.ai` 官网)*
 - **Distribution Visibility**:
   - **内测阶段（推荐）**：选择 **`Unlisted`（不公开列出）** — 商店搜不到，只有拿着链接的人能一键安装，**无需开启开发者模式**。
   - **正式阶段**：审核稳定后切换为 **`Public`（公开）**。
 - **Regions**: `All regions`
 - **Publisher Name** `[REQUIRED]`: `Beijing Xinbian Yuan Technology Co., Ltd` *(或与开发者后台注册主体一致)*
-- **Contact Email** `[REQUIRED]`: `[填写公开联系邮箱]`
+- **Contact Email** `[REQUIRED]`: `contact@newvar.ai`
 - **Homepage URL**: `https://morphz.ai`
 - **Support URL**: `https://morphz.ai/app/browser-extension.html`
 

@@ -46,7 +46,7 @@ Morphz 浏览器扩展采用**逐站显式授权**原则。在你主动点击扩
 
 如有任何隐私相关问题，请通过以下方式联系：
 - 官网：https://morphz.ai
-- 邮箱：`[填写公开支持邮箱，例如 support@morphz.ai]`
+- 邮箱：`contact@newvar.ai`
 
 ---
 
@@ -91,4 +91,4 @@ If our data practices change materially, we will update the "Last Updated" date 
 
 For privacy questions or requests, please reach out to:
 - Website: https://morphz.ai
-- Email: `[Enter public support email, e.g. support@morphz.ai]`
+- Email: `contact@newvar.ai`
