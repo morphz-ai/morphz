@@ -621,6 +621,9 @@ class LocalEdgeRelayManager {
     }
     forwardedHeaders.host = `${upstream.hostname}:${upstream.port}`;
 
+    const isArtifactTransfer =
+      matched.pathname.endsWith("/artifact/upload") ||
+      matched.pathname.endsWith("/artifact/download");
     let settled = false;
     const upstreamReq = http.request(
       {
@@ -629,7 +632,7 @@ class LocalEdgeRelayManager {
         method: req.method,
         path: `${matched.pathname}${matched.search}`,
         headers: forwardedHeaders,
-        timeout: UPSTREAM_SOCKET_TIMEOUT_MS,
+        timeout: isArtifactTransfer ? 300_000 : UPSTREAM_SOCKET_TIMEOUT_MS,
       },
       (upstreamRes) => {
         if (res.writableEnded || res.destroyed) {

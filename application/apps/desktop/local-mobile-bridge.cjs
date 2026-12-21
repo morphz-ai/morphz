@@ -1035,6 +1035,14 @@ class LocalMobileBridgeManager {
     }
     forwardHeaders.host = upstreamUrl.host;
 
+    const isArtifactTransfer =
+      matched.pathname.endsWith("/artifact/upload") ||
+      matched.pathname.endsWith("/artifact/download");
+    if (isArtifactTransfer) {
+      req.setTimeout(0);
+      res.setTimeout(0);
+    }
+
     const proxyReq = http.request(
       {
         hostname: upstreamUrl.hostname,
@@ -1042,7 +1050,7 @@ class LocalMobileBridgeManager {
         path: `${matched.pathname}${matched.search}`,
         method: req.method,
         headers: forwardHeaders,
-        timeout: UPSTREAM_SOCKET_TIMEOUT_MS,
+        timeout: isArtifactTransfer ? 300_000 : UPSTREAM_SOCKET_TIMEOUT_MS,
       },
       (proxyRes) => {
         if (res.writableEnded || res.destroyed) {
