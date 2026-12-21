@@ -1,6 +1,6 @@
 {
   "name": "io-morphz-sharing-sdk-app",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "type": "module",
   "description": "Standalone third-party Morphz Cognitive App built purely with @morphz/cognitive-app-sdk.",

@@ -533,7 +533,16 @@ export function ApplicationHost({
               aria-label={t("applications.host.listAria")}
               aria-busy={busy}
             >
-              {matches.map((app) => {
+              {(() => {
+                const cognitiveVersionCounts = new Map<string, number>();
+                for (const entry of matches) {
+                  if (entry.kind !== "cognitive") continue;
+                  cognitiveVersionCounts.set(
+                    entry.metadata.appId,
+                    (cognitiveVersionCounts.get(entry.metadata.appId) ?? 0) + 1,
+                  );
+                }
+                return matches.map((app) => {
                 const key = presentationKey(app);
                 const title = presentationTitle(app);
                 const coreView = coreSurfaceForKey(key);
@@ -751,7 +760,8 @@ export function ApplicationHost({
                       </span>
                       <strong>
                         {title}
-                        {app.kind === "cognitive"
+                        {app.kind === "cognitive" &&
+                        (cognitiveVersionCounts.get(app.metadata.appId) ?? 0) > 1
                           ? ` ${presentationVersion(app)}`
                           : ""}
                         {coreView && (
@@ -842,7 +852,8 @@ export function ApplicationHost({
                     )}
                   </div>
                 );
-              })}
+                });
+              })()}
             </div>
             {term && !matches.length && !reinstallMatches.length && (
               <div className="workspace-search-empty">

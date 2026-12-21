@@ -1765,7 +1765,13 @@ export class PlatformStore {
   ): Promise<{
     registered: boolean;
     hasGrantHistory: boolean;
+    hasAnyGrantHistory: boolean;
     installedVersionHash: string | null;
+    otherRegisteredVersions: Array<{
+      version: string;
+      definitionHash: string;
+      grantState: "active" | "disabled" | null;
+    }>;
   }> {
     if (
       typeof input.appId !== "string" ||
@@ -1787,14 +1793,44 @@ export class PlatformStore {
         "SELECT 1 AS present FROM cognitive_app_grants WHERE tenant_id=? AND principal_id=? AND app_id=? AND version=? LIMIT 1",
         [actor.tenantId, actor.principalId, input.appId, input.version],
       );
+      const anyGrant = await q.all<{ present: number }>(
+        "SELECT 1 AS present FROM cognitive_app_grants WHERE tenant_id=? AND principal_id=? AND app_id=? LIMIT 1",
+        [actor.tenantId, actor.principalId, input.appId],
+      );
       const ver = await q.all<{ definition_hash: string }>(
         "SELECT definition_hash FROM cognitive_app_versions WHERE tenant_id=? AND app_id=? AND version=? LIMIT 1",
         [actor.tenantId, input.appId, input.version],
       );
+      const others = await q.all<{
+        version: string;
+        definition_hash: string;
+        grant_state: "active" | "disabled" | null;
+      }>(
+        `SELECT r.version, r.definition_hash, g.state AS grant_state
+         FROM cognitive_app_registrations r
+         LEFT JOIN cognitive_app_grants g
+           ON g.tenant_id = r.tenant_id
+          AND g.principal_id = r.principal_id
+          AND g.app_id = r.app_id
+          AND g.version = r.version
+         WHERE r.tenant_id = ?
+           AND r.principal_id = ?
+           AND r.app_id = ?
+           AND r.version <> ?
+         ORDER BY r.version ASC
+         LIMIT 20`,
+        [actor.tenantId, actor.principalId, input.appId, input.version],
+      );
       return {
         registered: reg.length > 0,
         hasGrantHistory: grant.length > 0,
+        hasAnyGrantHistory: anyGrant.length > 0,
         installedVersionHash: ver[0]?.definition_hash ?? null,
+        otherRegisteredVersions: others.map((row) => ({
+          version: row.version,
+          definitionHash: row.definition_hash,
+          grantState: row.grant_state,
+        })),
       };
     });
   }

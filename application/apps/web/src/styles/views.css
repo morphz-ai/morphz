@@ -16022,13 +16022,15 @@ button.needs-input::before,
 }
 .app
   :is(.application-icon, .application-dock-app-icon):has(
-    > .application-emblem
+    > :is(.application-emblem, img)
   ) {
   background: transparent;
   border-color: transparent;
   box-shadow: none;
 }
-.app .application-tile:hover .application-icon:has(> .application-emblem) {
+.app
+  .application-tile:hover
+  .application-icon:has(> :is(.application-emblem, img)) {
   border-color: transparent;
 }
 .app :is(.application-icon, .application-dock-app-icon) > .application-emblem {
@@ -16036,6 +16038,12 @@ button.needs-input::before,
   height: 100%;
   border-radius: 0;
   stroke-width: 0;
+}
+.app :is(.application-icon, .application-dock-app-icon) > img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  border-radius: inherit;
 }
 
 /* --- application-dock.css --- */
@@ -16267,11 +16275,16 @@ button.needs-input::before,
   background: var(--soft);
   color: var(--ink);
 }
-.application-dock-app-icon svg,
-.application-dock-app-icon img {
+.application-dock-app-icon svg {
   width: 34px;
   height: 34px;
   object-fit: contain;
+}
+.application-dock-app-icon img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  border-radius: inherit;
 }
 .application-dock-app-name {
   display: -webkit-box;

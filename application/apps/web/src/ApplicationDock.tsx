@@ -230,6 +230,14 @@ export function ApplicationDock({
   }, [mobileDrawer, mobileExpanded, menuOpen]);
   const runningSet = new Set(runningKeys ?? []);
   const entries = normalizeApplicationPresentation(applications);
+  const cognitiveVersionCounts = new Map<string, number>();
+  for (const entry of entries) {
+    if (entry.kind !== "cognitive") continue;
+    cognitiveVersionCounts.set(
+      entry.metadata.appId,
+      (cognitiveVersionCounts.get(entry.metadata.appId) ?? 0) + 1,
+    );
+  }
   const fixed = pinnedPresentationApplications(entries, pinned, {
     includeBrowser: hasDesktopBrowser,
     includeExperimental,
@@ -760,7 +768,8 @@ export function ApplicationDock({
                         </span>
                         <span className="application-dock-app-name">
                           {presentationTitle(app)}
-                          {app.kind === "cognitive"
+                          {app.kind === "cognitive" &&
+                          (cognitiveVersionCounts.get(app.metadata.appId) ?? 0) > 1
                             ? ` ${presentationVersion(app)}`
                             : ""}
                           {isExperimentalPresentationEntry(app) && (

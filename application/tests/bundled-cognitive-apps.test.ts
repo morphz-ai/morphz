@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { createAppServer } from "../apps/service/src/http.js";
 import { IdentityCenter } from "../apps/service/src/identity.js";
@@ -119,7 +120,7 @@ test("bundled io.morphz.sharing: 默认自动预置、幂等重启、卸载不�
       (v) => v.appId === "io.morphz.sharing",
     );
     assert.ok(sharing1, "io.morphz.sharing must be auto-provisioned");
-    assert.equal(sharing1.version, "1.0.0");
+    assert.equal(sharing1.version, "1.0.1");
     assert.equal(sharing1.format, "morphz-cognitive-app/v1.1");
     assert.equal(sharing1.runtimeMode, "sandbox-only");
     assert.equal(sharing1.trustTier, "air-gapped");
@@ -438,5 +439,202 @@ test("openApplicationDomainsHost 默认不启用 bundledCognitiveApps 时保持�
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("bundled io.morphz.sharing: 从旧版 1.0.0 平滑升级到 1.0.1、保留私有数据并尊重停用/卸载状态", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "morphz-bundled-upgrade-"));
+  try {
+    const bundle101 = JSON.parse(
+      readFileSync(
+        resolve(
+          process.cwd(),
+          "apps/sharing-sdk-app/dist/io.morphz.sharing.morphzapp.json",
+        ),
+        "utf8",
+      ),
+    ) as {
+      appId: string;
+      version: string;
+      manifest: Record<string, unknown> & {
+        version: string;
+        ui?: Record<string, unknown>;
+      };
+      assets: unknown[];
+    };
+    const makeOldBundle = () => ({
+      ...bundle101,
+      version: "1.0.0",
+      manifest: {
+        ...bundle101.manifest,
+        version: "1.0.0",
+        ...(bundle101.manifest.ui
+          ? { ui: { ...bundle101.manifest.ui, packageVersion: "1.0.0" } }
+          : {}),
+      },
+    });
+
+    // Case A: active 1.0.0 + private store data -> auto-upgrades to single active 1.0.1 keeping private store
+    let host = await startHost(dir, { bundledCognitiveApps: false });
+    let client = new HttpApplicationClient(host.origin);
+    let boot = (await client.call("platform.bootstrap")) as { csrfToken: string };
+    let opts = { identityGeneration: boot.csrfToken };
+    await client.call("cognitive-app-sdk.package.install", makeOldBundle(), opts);
+    await host.close();
+
+    const dbPath = join(dir, "platform.sqlite");
+    const dbWrite = new DatabaseSync(dbPath);
+    const seedRow = dbWrite
+      .prepare(
+        "SELECT tenant_id, principal_id FROM app_private_store WHERE app_id = ? LIMIT 1",
+      )
+      .get("io.morphz.sharing") as { tenant_id: string; principal_id: string };
+    assert.ok(seedRow);
+    dbWrite
+      .prepare(
+        "INSERT INTO app_private_store (tenant_id, app_id, principal_id, scope_key, store_key, value_json, revision, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      )
+      .run(
+        seedRow.tenant_id,
+        "io.morphz.sharing",
+        seedRow.principal_id,
+        "members",
+        "sample",
+        JSON.stringify({ kept: true }),
+        1,
+        new Date().toISOString(),
+      );
+    dbWrite.close();
+
+    host = await startHost(dir, { bundledCognitiveApps: "default" });
+    client = new HttpApplicationClient(host.origin);
+    boot = (await client.call("platform.bootstrap")) as { csrfToken: string };
+    opts = { identityGeneration: boot.csrfToken };
+    let catalog = parseCognitiveAppCatalog(
+      await client.call("cognitive-apps.list", { limit: 20 }, opts),
+    );
+    let sharingVersions = catalog.versions.filter(
+      (v) => v.appId === "io.morphz.sharing",
+    );
+    assert.equal(sharingVersions.length, 1);
+    assert.equal(sharingVersions[0]!.version, "1.0.1");
+    assert.equal(sharingVersions[0]!.grant?.state, "active");
+    await host.close();
+
+    const dbRead = new DatabaseSync(dbPath);
+    const keptRow = dbRead
+      .prepare(
+        "SELECT value_json FROM app_private_store WHERE tenant_id = ? AND app_id = ? AND principal_id = ? AND scope_key = ? AND store_key = ?",
+      )
+      .get(
+        seedRow.tenant_id,
+        "io.morphz.sharing",
+        seedRow.principal_id,
+        "members",
+        "sample",
+      ) as { value_json: string } | undefined;
+    dbRead.close();
+    assert.ok(keptRow);
+    assert.deepEqual(JSON.parse(keptRow.value_json), { kept: true });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("bundled io.morphz.sharing: 旧版已停用升级后保持停用、旧版已卸载升级后不复活", async () => {
+  const dirDisabled = mkdtempSync(join(tmpdir(), "morphz-bundled-up-dis-"));
+  const dirUninstalled = mkdtempSync(join(tmpdir(), "morphz-bundled-up-un-"));
+  const bundle101 = JSON.parse(
+    readFileSync(
+      resolve(
+        process.cwd(),
+        "apps/sharing-sdk-app/dist/io.morphz.sharing.morphzapp.json",
+      ),
+      "utf8",
+    ),
+  ) as {
+    appId: string;
+    version: string;
+    manifest: Record<string, unknown> & {
+      version: string;
+      ui?: Record<string, unknown>;
+    };
+    assets: unknown[];
+  };
+  const oldBundle = {
+    ...bundle101,
+    version: "1.0.0",
+    manifest: {
+      ...bundle101.manifest,
+      version: "1.0.0",
+      ...(bundle101.manifest.ui
+        ? { ui: { ...bundle101.manifest.ui, packageVersion: "1.0.0" } }
+        : {}),
+    },
+  };
+  try {
+    // Disabled 1.0.0 -> 1.0.1 stays disabled
+    let host = await startHost(dirDisabled, { bundledCognitiveApps: false });
+    let client = new HttpApplicationClient(host.origin);
+    let boot = (await client.call("platform.bootstrap")) as { csrfToken: string };
+    let opts = { identityGeneration: boot.csrfToken };
+    await client.call("cognitive-app-sdk.package.install", oldBundle, opts);
+    await client.call(
+      "cognitive-apps.grant",
+      { appId: "io.morphz.sharing", version: "1.0.0", expectedRevision: 1, state: "disabled" },
+      opts,
+    );
+    await host.close();
+
+    host = await startHost(dirDisabled, { bundledCognitiveApps: "default" });
+    client = new HttpApplicationClient(host.origin);
+    boot = (await client.call("platform.bootstrap")) as { csrfToken: string };
+    opts = { identityGeneration: boot.csrfToken };
+    let catalog = parseCognitiveAppCatalog(
+      await client.call("cognitive-apps.list", { limit: 20 }, opts),
+    );
+    let sharingVersions = catalog.versions.filter((v) => v.appId === "io.morphz.sharing");
+    assert.equal(sharingVersions.length, 1);
+    assert.equal(sharingVersions[0]!.version, "1.0.1");
+    assert.equal(sharingVersions[0]!.grant?.state, "disabled");
+    await host.close();
+
+    // Uninstalled 1.0.0 -> 1.0.1 does NOT resurrect
+    host = await startHost(dirUninstalled, { bundledCognitiveApps: false });
+    client = new HttpApplicationClient(host.origin);
+    boot = (await client.call("platform.bootstrap")) as { csrfToken: string };
+    opts = { identityGeneration: boot.csrfToken };
+    await client.call("cognitive-app-sdk.package.install", oldBundle, opts);
+    catalog = parseCognitiveAppCatalog(
+      await client.call("cognitive-apps.list", { limit: 20 }, opts),
+    );
+    const oldEntry = catalog.versions.find((v) => v.appId === "io.morphz.sharing")!;
+    await client.call(
+      "cognitive-apps.uninstall",
+      {
+        commandId: randomUUID(),
+        appId: oldEntry.appId,
+        version: oldEntry.version,
+        expectedDefinitionHash: oldEntry.definitionHash,
+      },
+      opts,
+    );
+    await host.close();
+
+    host = await startHost(dirUninstalled, { bundledCognitiveApps: "default" });
+    client = new HttpApplicationClient(host.origin);
+    boot = (await client.call("platform.bootstrap")) as { csrfToken: string };
+    opts = { identityGeneration: boot.csrfToken };
+    catalog = parseCognitiveAppCatalog(
+      await client.call("cognitive-apps.list", { limit: 20 }, opts),
+    );
+    assert.equal(
+      catalog.versions.some((v) => v.appId === "io.morphz.sharing"),
+      false,
+    );
+    await host.close();
+  } finally {
+    rmSync(dirDisabled, { recursive: true, force: true });
+    rmSync(dirUninstalled, { recursive: true, force: true });
   }
 });

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -96,6 +97,16 @@ export function loadBundledCognitiveAppPackages(
   return packages;
 }
 
+function compareSemver(a: string, b: string): number {
+  const pa = a.split(".").map((n) => Number.parseInt(n, 10) || 0);
+  const pb = b.split(".").map((n) => Number.parseInt(n, 10) || 0);
+  for (let i = 0; i < 3; i++) {
+    const diff = (pa[i] ?? 0) - (pb[i] ?? 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
+
 export function createBundledCognitiveAppProvisioner(options: {
   tenantId: string;
   platform: PlatformStore;
@@ -136,6 +147,20 @@ export function createBundledCognitiveAppProvisioner(options: {
           if (state.registered || state.hasGrantHistory) {
             continue;
           }
+          const olderVersions = state.otherRegisteredVersions.filter(
+            (item) => compareSemver(item.version, version) < 0,
+          );
+          if (
+            state.otherRegisteredVersions.length === 0 &&
+            state.hasAnyGrantHistory
+          ) {
+            // User previously uninstalled this bundled app; never resurrect it on upgrade.
+            continue;
+          }
+          if (olderVersions.length === 0 && state.otherRegisteredVersions.length > 0) {
+            // A newer version is already registered for this principal.
+            continue;
+          }
           if (state.installedVersionHash === null) {
             await installCognitiveAppPackage({
               platform,
@@ -159,6 +184,28 @@ export function createBundledCognitiveAppProvisioner(options: {
             console.warn(
               `[bundled-cognitive-apps] Skipping ${appId}@${version}: existing installed version hash differs from bundled package.`,
             );
+            continue;
+          }
+          if (olderVersions.length > 0) {
+            const allDisabled = olderVersions.every(
+              (item) => item.grantState === "disabled",
+            );
+            if (allDisabled) {
+              await cognitiveAppsService.grant(actor, {
+                appId,
+                version,
+                expectedRevision: 1,
+                state: "disabled",
+              });
+            }
+            for (const old of olderVersions) {
+              await cognitiveAppsService.uninstall(actor, {
+                commandId: randomUUID(),
+                appId,
+                version: old.version,
+                expectedDefinitionHash: old.definitionHash,
+              });
+            }
           }
         } catch (error) {
           hadTransientError = true;
