@@ -25,9 +25,8 @@
   --os-code-line: rgba(213, 231, 234, .12);
   --os-surface-white: var(--paper);
   --os-surface-mist: var(--paper-deep);
-  --max: 1184px;
-  --dev-width: min(calc(100% - 80px), var(--max));
-  --dev-ground: var(--paper-deep);
+  --dev-width: min(calc(100% - 48px), var(--max));
+  --dev-ground: var(--paper);
   --dev-action: light-dark(var(--accent-strong), var(--accent));
   --dev-display: "Morphz Noto Serif SC", "Songti SC", "STSong", "Noto Serif CJK SC", SimSun, Georgia, serif;
   --os-accent-text: var(--dev-action);
@@ -52,95 +51,6 @@
 }
 
 /* ==========================================================================
-   Sticky Seamless Header
-   ========================================================================== */
-.landing-os .site-header {
-  position: sticky;
-  top: 0;
-  z-index: 50;
-  background: var(--dev-ground);
-  border-bottom-color: transparent;
-  backdrop-filter: blur(14px);
-  box-shadow: none;
-  transition: background-color .14s ease, border-color .14s ease, box-shadow .14s ease;
-}
-
-.site-has-scrolled .landing-os .site-header {
-  background: light-dark(rgba(252, 254, 254, .96), rgba(12, 17, 21, .95));
-  border-bottom-color: var(--line);
-  backdrop-filter: blur(18px);
-  box-shadow: light-dark(0 8px 28px rgba(13, 46, 56, .06), 0 8px 28px rgba(0, 0, 0, .36));
-}
-
-.landing-os .site-header__inner {
-  width: var(--dev-width);
-  grid-template-columns: 1fr auto auto;
-  min-height: 76px;
-  border-bottom: 1px solid var(--line-strong);
-}
-
-.landing-os .brand__name { font-size: 21px; }
-
-.landing-os .site-nav {
-  gap: 4px;
-}
-
-.landing-os .site-nav a {
-  padding: 7px 13px;
-  border-radius: 999px;
-  color: var(--ink-soft);
-  font-size: 13.5px;
-  font-weight: 520;
-  transition: color .16s ease, background-color .16s ease;
-}
-
-.landing-os .site-nav a::after {
-  display: none;
-}
-
-.landing-os .site-nav a:hover {
-  color: var(--ink);
-  background: light-dark(rgba(16, 48, 58, .065), rgba(213, 231, 234, .09));
-}
-
-.landing-os .site-header__meta {
-  gap: 6px;
-  padding: 0 0 0 16px;
-  border: 0;
-  border-left: 1px solid var(--line-strong);
-  border-radius: 0;
-  background: transparent;
-}
-
-.landing-os .site-menu summary {
-  width: 38px;
-  height: 38px;
-  min-width: 38px;
-  border: 1px solid light-dark(rgba(16, 48, 58, .1), rgba(213, 231, 234, .14));
-  background: light-dark(rgba(255, 255, 255, .58), rgba(15, 24, 30, .55));
-}
-
-.landing-os .site-menu__icon {
-  width: 16px;
-  height: 11px;
-}
-
-.landing-os .site-menu[open] .site-menu__icon i:first-child {
-  transform: translateY(4.75px) rotate(45deg);
-}
-
-.landing-os .site-menu[open] .site-menu__icon i:last-child {
-  transform: translateY(-4.75px) rotate(-45deg);
-}
-
-.landing-os .site-menu__panel {
-  border-radius: 12px;
-  background: light-dark(#ffffff, #0e1419);
-  border-color: var(--line-strong);
-  box-shadow: light-dark(0 18px 44px rgba(13, 46, 56, .14), 0 22px 48px rgba(0, 0, 0, .62));
-}
-
-/* ==========================================================================
    Shared Typography, Unified Theme Bands & Syntax Tokens
    ========================================================================== */
 .ms-band {
@@ -158,7 +68,7 @@
 }
 
 .ms-band--workbench {
-  background: var(--dev-ground);
+  background: var(--os-surface-mist);
 }
 
 .ms-band--compact .ms-band__inner {
@@ -280,6 +190,7 @@
 .dev-intro {
   background: var(--dev-ground);
   color: var(--ink);
+  border-bottom: 1px solid var(--line);
 }
 
 .dev-intro__inner {
@@ -343,13 +254,13 @@
 .dev-primary {
   border-radius: 5px;
   padding-inline: 25px;
-  background: var(--ink);
+  background: light-dark(#10181d, var(--accent));
   color: light-dark(#ffffff, #071317);
   transition: background-color .16s, color .16s;
 }
 
 .dev-primary:hover {
-  background: var(--dev-action);
+  background: light-dark(var(--accent-strong), var(--accent-bright));
   color: light-dark(#ffffff, #071317);
 }
 
@@ -370,8 +281,8 @@
   --offset: clamp(10px, 1vw, 16px);
   margin: 0;
   padding: 0 var(--inset);
-  background: var(--paper-bright);
-  border: 1px solid var(--line);
+  background: var(--paper-deep);
+  border: 1px solid var(--line-strong);
   border-radius: 5px;
   box-shadow:
     0 3px 5px light-dark(rgba(13, 46, 56, .03), rgba(0, 0, 0, .28)),
@@ -446,7 +357,7 @@
   left: var(--offset);
   border-radius: 50%;
   border: 1.5px solid currentColor;
-  background: var(--paper-bright);
+  background: var(--paper-deep);
 }
 
 .revision__event::before {
@@ -1366,7 +1277,7 @@
   padding: 16px 18px;
   border: 1px solid var(--line);
   border-radius: var(--os-radius);
-  background: var(--os-surface-mist);
+  background: var(--paper-bright);
 }
 
 .ms-workbench-note strong {
@@ -1426,7 +1337,7 @@
 }
 
 .ms-mode-row[data-active="true"] {
-  background: var(--dev-ground);
+  background: var(--accent-soft);
 }
 
 .ms-mode-row code {
@@ -1994,9 +1905,12 @@
   .revision__summary { padding: 10px 0; }
 }
 
+@media (max-width: 820px) {
+  .landing-os { --dev-width: min(calc(100% - 32px), var(--max)); }
+}
+
 @media (max-width: 620px) {
-  .landing-os { --dev-width: calc(100% - 36px); }
-  .landing-os .site-header__inner { min-height: 62px; }
+  .landing-os { --dev-width: min(calc(100% - 32px), var(--max)); }
   .dev-intro__spread { padding: 32px 0 28px; gap: 28px; }
   .dev-actions { font-size: 15px; gap: 8px 20px; }
   .dev-actions a { min-height: 44px; }
@@ -2204,7 +2118,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .landing-os .site-header,
   .ms-mode-row {
     transition: none;
   }

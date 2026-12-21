@@ -282,9 +282,13 @@ test("uses the Dashboard electric-cyan palette across the public site", async ()
   assert.match(css, /--theme-accent: light-dark\(#168997, #56d0de\);/);
   assert.match(css, /--theme-accent-strong: light-dark\(#08636e, #8adfe7\);/);
   assert.match(css, /--theme-accent-bright: light-dark\(#56d0de, #63d5df\);/);
+  assert.match(css, /--max:\s*1240px;/);
+  assert.match(css, /min-height:\s*72px;/);
+  assert.match(css, /grid-template-columns:\s*1fr auto auto;/);
   assert.doesNotMatch(css, /#315bea|#2448ca|#edf1ff/i);
-  assert.match(homeCss, /--dev-ground:\s*var\(--paper-deep\);/);
+  assert.match(homeCss, /--dev-ground:\s*var\(--paper\);/);
   assert.match(homeCss, /--dev-action:\s*light-dark\(var\(--accent-strong\), var\(--accent\)\);/);
+  assert.doesNotMatch(homeCss, /\.landing-os\s+\.site-header\b/);
   assert.doesNotMatch(homeCss, /#e8f3ef|#00675c|#75e1cb|#c8f1dd|#075745|#102f35|#8bdac5|#9aefd6/i);
 });
 

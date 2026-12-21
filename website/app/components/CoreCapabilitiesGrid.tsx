@@ -286,7 +286,7 @@ export function CoreCapabilitiesGrid({ locale }: { locale: Locale }) {
   return (
     <div id="capabilities">
       {/* Screen 01: Context Transactions (matches morphz-context-memory-zh-v2.png) */}
-      <section className="ms-band ms-band--white" id="memory" aria-labelledby="ms-memory-title">
+      <section className="ms-band ms-band--mist" id="memory" aria-labelledby="ms-memory-title">
         <div className="ms-band__inner">
           <div className="ms-feature-split ms-feature-split--visual">
             <div className="ms-feature-split__copy">
@@ -330,7 +330,7 @@ export function CoreCapabilitiesGrid({ locale }: { locale: Locale }) {
       </section>
 
       {/* Screen 02: Concurrent Work Threads & Join (matches concurrent-threads-zh-v1.svg) */}
-      <section className="ms-band ms-band--mist" id="concurrency" aria-labelledby="ms-concurrency-title">
+      <section className="ms-band ms-band--white" id="concurrency" aria-labelledby="ms-concurrency-title">
         <div className="ms-band__inner">
           <header className="ms-arch-head">
             <div>
@@ -431,7 +431,7 @@ export function CoreCapabilitiesGrid({ locale }: { locale: Locale }) {
       </section>
 
       {/* Screen 03: Multi-Device Shared Agent + Separated Execution (matches decision-execution-zh-v2.png) */}
-      <section className="ms-band ms-band--white" id="execution" aria-labelledby="ms-exec-title">
+      <section className="ms-band ms-band--mist" id="execution" aria-labelledby="ms-exec-title">
         <div className="ms-band__inner">
           <div className="ms-feature-split ms-feature-split--flip">
             <div className="ms-stage-canvas ms-multidev-stage">
@@ -502,7 +502,7 @@ export function CoreCapabilitiesGrid({ locale }: { locale: Locale }) {
       </section>
 
       {/* Screen 04: Cognitive Applications & Yao (matches cognitive-applications-mechanism-zh-v3.png) */}
-      <section className="ms-band ms-band--mist" id="applications" aria-labelledby="ms-apps-title">
+      <section className="ms-band ms-band--white" id="applications" aria-labelledby="ms-apps-title">
         <div className="ms-band__inner">
           <div className="ms-feature-split ms-feature-split--visual">
             <div className="ms-feature-split__copy">
