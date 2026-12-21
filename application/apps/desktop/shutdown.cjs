@@ -6,35 +6,60 @@ function registerDesktopShutdown({
   flush,
   prepareGuard,
   reportFailure,
+  onHandle,
   exitEvents = process,
 }) {
   let closing = false;
   let prepared = false;
   let guard;
-  app.on("before-quit", (event) => {
-    if (!hasApplication() || prepared) return;
-    event.preventDefault();
-    if (closing) return;
+  let inflight;
+
+  const prepareForQuit = async () => {
+    if (!hasApplication() || prepared) return true;
+    if (inflight) return inflight;
     closing = true;
-    void (async () => {
+    inflight = (async () => {
       await close();
       await flush();
       guard = await prepareGuard();
       prepared = true;
-      // Never re-enter the cancelled native before-quit callback.
-      setImmediate(() => app.quit());
+      return true;
     })().catch((error) => {
       guard?.dispose();
       guard = undefined;
       closing = false;
       reportFailure(error);
+      return false;
+    }).finally(() => {
+      inflight = undefined;
+    });
+    return inflight;
+  };
+
+  app.on("before-quit", (event) => {
+    if (!hasApplication() || prepared) return;
+    event.preventDefault();
+    if (closing) return;
+    void prepareForQuit().then((ok) => {
+      if (ok) {
+        // Never re-enter the cancelled native before-quit callback.
+        setImmediate(() => app.quit());
+      }
     });
   });
+
   exitEvents.on("exit", () => {
     // Electron can tear down Node and emit process exit BEFORE app's quit
     // event. This terminal Node lifecycle cannot be vetoed by window close or
     // will-quit; an unprepared/failed Host never arms the native fallback.
     if (prepared) guard?.arm();
   });
+
+  const handle = {
+    prepareForQuit,
+    isPrepared: () => prepared,
+  };
+  onHandle?.(handle);
+  return handle;
 }
 module.exports = { registerDesktopShutdown };

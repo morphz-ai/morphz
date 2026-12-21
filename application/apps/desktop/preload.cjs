@@ -418,5 +418,24 @@ contextBridge.exposeInMainWorld(
     signalStartupReady: hasApplicationBridge
       ? () => ipcRenderer.send("desktop:startup-ready")
       : undefined,
+    updater: hasApplicationBridge
+      ? Object.freeze({
+          state: () => ipcRenderer.invoke("updater:state"),
+          check: () => ipcRenderer.invoke("updater:check"),
+          install: () => ipcRenderer.invoke("updater:install"),
+          onState: (callback) => {
+            const receive = (_event, state) => callback(state);
+            ipcRenderer.on("updater:changed", receive);
+            return () =>
+              ipcRenderer.removeListener("updater:changed", receive);
+          },
+          onMenuCheck: (callback) => {
+            const receive = () => callback();
+            ipcRenderer.on("updater:menu-check", receive);
+            return () =>
+              ipcRenderer.removeListener("updater:menu-check", receive);
+          },
+        })
+      : undefined,
   }),
 );

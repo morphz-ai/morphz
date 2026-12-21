@@ -99,6 +99,7 @@
     "desktop:install-runtime:mac": "node scripts/install-desktop-runtime-mac.mjs",
     "package:mac:dmg": "node scripts/package-mac-dmg.mjs",
     "package:mac:release": "node scripts/package-mac-dmg.mjs --notarize",
+    "publish:mac:release": "node scripts/publish-mac-release.mjs",
     "test": "node scripts/run-tests.mjs",
     "test:cognitive-input-old-reader": "node --import tsx --test scripts/cognitive-input-old-reader-smoke.ts",
     "test:e2e": "npm run build && playwright test",

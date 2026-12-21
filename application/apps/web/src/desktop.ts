@@ -294,6 +294,13 @@ declare global {
         ): Promise<void>;
       };
       signalStartupReady?: () => void;
+      updater?: {
+        state(): Promise<DesktopUpdateState>;
+        check(): Promise<DesktopUpdateState>;
+        install(): Promise<DesktopUpdateState>;
+        onState(callback: (state: DesktopUpdateState) => void): () => void;
+        onMenuCheck(callback: () => void): () => void;
+      };
       directories?: {
         pick?: () => Promise<PickedDirectoryBatch | null>;
         commitSelection?: (
@@ -669,6 +676,31 @@ export type DesktopCloudEdgeConfig = {
   workspaceDir: string;
   lockWorkspace: boolean;
   credentialPath: string | null;
+};
+
+export type DesktopUpdateStatus =
+  | "disabled"
+  | "idle"
+  | "checking"
+  | "downloading"
+  | "ready"
+  | "up_to_date"
+  | "error";
+
+export type DesktopUpdateState = {
+  supported: boolean;
+  enabled: boolean;
+  disabledReason: string | null;
+  currentVersion: string;
+  feedUrl: string | null;
+  status: DesktopUpdateStatus;
+  availableVersion: string | null;
+  releaseName: string | null;
+  releaseNotes: string | null;
+  releaseDate: string | null;
+  lastCheckedAt: string | null;
+  error: string | null;
+  installing: boolean;
 };
 
 export type DesktopCloudEdgeState = {

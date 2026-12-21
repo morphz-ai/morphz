@@ -23,6 +23,7 @@ const {
   clipboard,
   ClipboardItem,
   safeStorage,
+  autoUpdater,
 } = require("electron");
 const { basename, dirname, join, isAbsolute, resolve } = require("node:path");
 const { tmpdir } = require("node:os");
@@ -70,6 +71,7 @@ const {
 } = require("./local-html-preview.cjs");
 const { registerFileDownloads } = require("./file-downloads.cjs");
 const { registerDesktopShutdown } = require("./shutdown.cjs");
+const { DesktopAutoUpdater } = require("./auto-updater.cjs");
 const { prepareNativeQuitGuard } = require("./native-quit-guard.cjs");
 const { CloudSessionManager } = require("./cloud-session.cjs");
 const { CloudEdgeManager } = require("./cloud-edge-manager.cjs");
@@ -162,6 +164,8 @@ else {
   let localEdgeRelay;
   let localMobileBridge;
   let managedRuntime;
+  let desktopUpdater;
+  let desktopShutdown;
   let preferences;
   let scriptExports;
   let messageImages;
@@ -626,6 +630,36 @@ else {
                 process.platform,
               )
             : undefined,
+      });
+      const pushUpdaterState = (snapshot) => {
+        if (!window || window.isDestroyed()) return;
+        try {
+          if (!trustedMainURL(window.webContents.getURL(), uiURL)) return;
+          window.webContents.send("updater:changed", snapshot);
+        } catch {}
+      };
+      desktopUpdater = new DesktopAutoUpdater({
+        autoUpdater,
+        currentVersion: appPackageMeta?.version || app.getVersion(),
+        platform: process.platform,
+        arch: process.arch,
+        isPackaged: app.isPackaged,
+        developmentBundle,
+        env: process.env,
+        prepareForQuit: () => desktopShutdown?.prepareForQuit?.() ?? true,
+        onStateChange: (snapshot) => pushUpdaterState(snapshot),
+      });
+      ipcMain.handle("updater:state", (event) => {
+        requireMain(event);
+        return desktopUpdater.getState();
+      });
+      ipcMain.handle("updater:check", (event) => {
+        requireMain(event);
+        return desktopUpdater.checkForUpdates({ manual: true });
+      });
+      ipcMain.handle("updater:install", (event) => {
+        requireMain(event);
+        return desktopUpdater.installUpdate();
       });
 
       const onPowerResume = async () => {
@@ -2434,7 +2468,31 @@ else {
       };
       Menu.setApplicationMenu(
         Menu.buildFromTemplate([
-          ...(process.platform === "darwin" ? [{ role: "appMenu" }] : []),
+          ...(process.platform === "darwin"
+            ? [
+                {
+                  label: app.name,
+                  submenu: [
+                    { role: "about" },
+                    {
+                      label: "检查更新…",
+                      click: () => {
+                        void desktopUpdater?.checkForUpdates({ manual: true });
+                        notifyMenuLocalOpen("updater:menu-check");
+                      },
+                    },
+                    { type: "separator" },
+                    { role: "services" },
+                    { type: "separator" },
+                    { role: "hide" },
+                    { role: "hideOthers" },
+                    { role: "unhide" },
+                    { type: "separator" },
+                    { role: "quit" },
+                  ],
+                },
+              ]
+            : []),
           {
             label: "文件",
             submenu: [
@@ -2460,7 +2518,9 @@ else {
           { role: "windowMenu" },
         ]),
       );
-      return createWindow();
+      const startupWindow = createWindow();
+      desktopUpdater?.start();
+      return startupWindow;
     })
     .catch(async (error) => {
       await localEdgeRelay?.shutdown().catch(() => {});
@@ -2502,7 +2562,11 @@ else {
   registerDesktopShutdown({
     app,
     hasApplication: () => Boolean(application),
+    onHandle: (handle) => {
+      desktopShutdown = handle;
+    },
     close: async () => {
+      desktopUpdater?.dispose();
       await localEdgeRelay?.shutdown().catch(() => {});
       await localMobileBridge?.shutdown().catch(() => {});
       await cloudEdgeManager?.shutdown();

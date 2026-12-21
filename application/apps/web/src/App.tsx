@@ -35,6 +35,7 @@ import {
   PanelLeftClose,
   PanelLeftDashed,
   BookMarked,
+  Download,
   SquarePen,
 } from "lucide-react";
 import {
@@ -148,7 +149,7 @@ import {
   hostedWebsiteLogoutTarget,
   logoutHostedWebWorkspace,
 } from "./hosted-website-navigation.js";
-import type { DesktopCloudState } from "./desktop.js";
+import type { DesktopCloudState, DesktopUpdateState } from "./desktop.js";
 import { DesktopCloudMenu } from "./DesktopCloudMenu.js";
 const CloudLoginDialog = lazy(() =>
   import("./CloudLoginDialog.js").then((m) => ({
@@ -1659,7 +1660,34 @@ function WorkspaceApp({
     return () => mq.removeEventListener("change", sync);
   }, []);
   const [cloudLoginOpen, setCloudLoginOpen] = useState(false);
+  const [desktopUpdateState, setDesktopUpdateState] =
+    useState<DesktopUpdateState | null>(null);
   const [tourOpen, setTourOpen] = useState(false);
+  useEffect(() => {
+    const updater =
+      typeof window !== "undefined" ? window.morphzDesktop?.updater : undefined;
+    if (!updater) return;
+    let active = true;
+    void updater
+      .state()
+      .then((next) => {
+        if (active) setDesktopUpdateState(next);
+      })
+      .catch(() => {});
+    const offState = updater.onState((next) => {
+      if (active) setDesktopUpdateState(next);
+    });
+    const offMenuCheck = updater.onMenuCheck(() => {
+      if (!active) return;
+      setMobileNavOpen(false);
+      setSettingsSection("system");
+    });
+    return () => {
+      active = false;
+      offState();
+      offMenuCheck();
+    };
+  }, []);
   const autoTourTriggeredRef = useRef(false);
   useEffect(() => {
     const cloudBridge =
@@ -6531,6 +6559,33 @@ function WorkspaceApp({
           }}
           onHide={() => setShowDesktopCloudEntry(false)}
         />
+      )}
+      {desktopUpdateState?.status === "ready" && (
+        <Button
+          type="button"
+          size="sm"
+          className="h-7 gap-1 rounded-full px-2.5 text-xs"
+          aria-label={t("shell.updater.readyAria", {
+            version:
+              desktopUpdateState.availableVersion ||
+              desktopUpdateState.releaseName ||
+              "",
+          })}
+          onClick={() => {
+            setMobileNavOpen(false);
+            setSettingsSection("system");
+          }}
+        >
+          <Download size={12} aria-hidden="true" />
+          <span>
+            {t("shell.updater.readyBadge", {
+              version:
+                desktopUpdateState.availableVersion ||
+                desktopUpdateState.releaseName ||
+                "",
+            })}
+          </span>
+        </Button>
       )}
       <WebCloudAgentMenu
         enabled={Boolean(client.boot?.capabilities.cloudWorkspaceProjection)}

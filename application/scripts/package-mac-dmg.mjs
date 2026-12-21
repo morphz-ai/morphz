@@ -29,6 +29,13 @@ import {
   buildCodesignArgs,
   resolveMacReleaseSigningConfig,
 } from "./mac-codesign.mjs";
+import {
+  buildLatestDownloadManifest,
+  buildSquirrelMacFeed,
+  normalizeBaseUrl,
+  releasePrefixForArch,
+  sha256File,
+} from "./mac-release-manifest.mjs";
 
 const require = createRequire(import.meta.url);
 const appRoot = fileURLToPath(new URL("../", import.meta.url));
@@ -57,6 +64,17 @@ const CUSTOM_RUNTIME_BINARY =
   argValue("--runtime-binary=") ||
   process.env.MORPHZ_PACKAGE_RUNTIME_BINARY?.trim() ||
   "";
+const SKIP_ZIP = process.argv.includes("--skip-zip");
+const RELEASE_BASE_URL = normalizeBaseUrl(
+  argValue("--base-url=") ||
+    process.env.MORPHZ_RELEASE_BASE_URL ||
+    "https://dl.morphz.ai",
+);
+const RELEASE_NOTES_ARG = argValue("--notes=");
+const RELEASE_NOTES_FILE = argValue("--notes-file=");
+const RELEASE_NOTES = RELEASE_NOTES_FILE
+  ? readFileSync(resolve(appRoot, RELEASE_NOTES_FILE), "utf8").trim()
+  : RELEASE_NOTES_ARG;
 
 function resolveVersionTag() {
   const explicit = argValue("--version=");
@@ -78,6 +96,11 @@ const PACKAGE_VERSION = /^\d+\.\d+\.\d+/.test(VERSION)
   : `0.0.0-${VERSION.replace(/[^0-9A-Za-z.-]/g, "-")}`;
 const ARCH = process.arch === "arm64" ? "arm64" : process.arch;
 const OUTPUT_DMG = resolve(appRoot, `dist/Morphz-${VERSION}-${ARCH}.dmg`);
+const OUTPUT_ZIP = resolve(appRoot, `dist/Morphz-${VERSION}-${ARCH}.zip`);
+const OUTPUT_DMG_SHA = `${OUTPUT_DMG}.sha256`;
+const OUTPUT_ZIP_SHA = `${OUTPUT_ZIP}.sha256`;
+const OUTPUT_FEED_JSON = resolve(appRoot, `dist/RELEASES-mac-${ARCH}.json`);
+const OUTPUT_LATEST_JSON = resolve(appRoot, `dist/latest-mac-${ARCH}.json`);
 
 function unsignedCode(signature) {
   return (
@@ -576,6 +599,43 @@ function notarizeAndStapleDmg(dmgPath, notaryProfile) {
   );
 }
 
+function createBundleZip(bundlePath, zipPath) {
+  rmSync(zipPath, { force: true });
+  console.log(`[zip] Creating ${zipPath}...`);
+  execFileSync(
+    "/usr/bin/ditto",
+    ["-c", "-k", "--sequesterRsrc", "--keepParent", bundlePath, zipPath],
+    { stdio: "inherit" },
+  );
+}
+
+function notarizeAndStapleAppZip(bundlePath, zipPath, notaryProfile) {
+  createBundleZip(bundlePath, zipPath);
+  console.log(
+    `[zip] Submitting ${zipPath} to Apple notarization service (profile=${notaryProfile})...`,
+  );
+  execFileSync(
+    "/usr/bin/xcrun",
+    ["notarytool", "submit", zipPath, "--keychain-profile", notaryProfile, "--wait"],
+    { stdio: "inherit" },
+  );
+  console.log("[zip] Stapling notarization ticket to Morphz.app...");
+  execFileSync("/usr/bin/xcrun", ["stapler", "staple", bundlePath], {
+    stdio: "inherit",
+  });
+  execFileSync("/usr/bin/xcrun", ["stapler", "validate", bundlePath], {
+    stdio: "inherit",
+  });
+  console.log("[zip] Verifying Gatekeeper acceptance on Morphz.app via spctl...");
+  execFileSync(
+    "/usr/sbin/spctl",
+    ["-a", "-t", "exec", "-vv", bundlePath],
+    { stdio: "inherit" },
+  );
+  // Rebuild zip so the shipped Squirrel.Mac archive contains the stapled ticket.
+  createBundleZip(bundlePath, zipPath);
+}
+
 async function main() {
   if (process.platform !== "darwin") {
     throw new Error("macOS DMG packaging must run on darwin.");
@@ -930,12 +990,28 @@ async function main() {
     console.log("[dmg] Running isolated standalone launch smoke check...");
     await smokeLaunchBundle(identity.executable, stage);
 
+    mkdirSync(dirname(OUTPUT_DMG), { recursive: true });
+    let zipMeta = null;
+    if (!SKIP_ZIP) {
+      if (NOTARIZE) {
+        notarizeAndStapleAppZip(bundle, OUTPUT_ZIP, NOTARY_PROFILE);
+      } else {
+        createBundleZip(bundle, OUTPUT_ZIP);
+      }
+      zipMeta = await sha256File(OUTPUT_ZIP);
+      writeFileSync(
+        OUTPUT_ZIP_SHA,
+        `${zipMeta.sha256}  Morphz-${VERSION}-${ARCH}.zip\n`,
+        "utf8",
+      );
+      console.log(`[zip] Ready: ${OUTPUT_ZIP}`);
+    }
+
     symlinkSync("/Applications", join(dmgRoot, "Applications"));
     rmSync(join(stage, "morphz.iconset"), { recursive: true, force: true });
     rmSync(join(stage, "smoke-profile"), { recursive: true, force: true });
     rmSync(join(stage, "smoke-data"), { recursive: true, force: true });
 
-    mkdirSync(dirname(OUTPUT_DMG), { recursive: true });
     console.log(`[dmg] Creating ${OUTPUT_DMG}...`);
     execFileSync(
       "/usr/bin/hdiutil",
@@ -979,7 +1055,53 @@ async function main() {
           `  node scripts/package-mac-dmg.mjs --notarize-existing=${OUTPUT_DMG}`,
       );
     }
-    console.log(`[dmg] Ready: ${OUTPUT_DMG}`);
+    const dmgMeta = await sha256File(OUTPUT_DMG);
+    writeFileSync(
+      OUTPUT_DMG_SHA,
+      `${dmgMeta.sha256}  Morphz-${VERSION}-${ARCH}.dmg\n`,
+      "utf8",
+    );
+    const pubDate = new Date().toISOString();
+    if (zipMeta) {
+      const feed = buildSquirrelMacFeed({
+        version: VERSION,
+        arch: ARCH,
+        baseUrl: RELEASE_BASE_URL,
+        zipFilename: `Morphz-${VERSION}-${ARCH}.zip`,
+        zipSha256: zipMeta.sha256,
+        zipSize: zipMeta.size,
+        pubDate,
+        notes: RELEASE_NOTES,
+      });
+      writeFileSync(OUTPUT_FEED_JSON, `${JSON.stringify(feed, null, 2)}\n`, "utf8");
+    }
+    const latestManifest = buildLatestDownloadManifest({
+      version: VERSION,
+      arch: ARCH,
+      baseUrl: RELEASE_BASE_URL,
+      dmg: {
+        filename: `Morphz-${VERSION}-${ARCH}.dmg`,
+        sha256: dmgMeta.sha256,
+        size: dmgMeta.size,
+      },
+      zip: zipMeta
+        ? {
+            filename: `Morphz-${VERSION}-${ARCH}.zip`,
+            sha256: zipMeta.sha256,
+            size: zipMeta.size,
+          }
+        : null,
+      pubDate,
+      notes: RELEASE_NOTES,
+    });
+    writeFileSync(
+      OUTPUT_LATEST_JSON,
+      `${JSON.stringify(latestManifest, null, 2)}\n`,
+      "utf8",
+    );
+    console.log(
+      `[dmg] Ready: ${OUTPUT_DMG} (manifest prefix=${releasePrefixForArch(ARCH)})`,
+    );
   } finally {
     rmSync(stage, { recursive: true, force: true });
   }

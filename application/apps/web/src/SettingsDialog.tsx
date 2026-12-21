@@ -21,6 +21,7 @@ import { ExecutionNodesSettings } from "./features/settings/ExecutionNodesSettin
 import { PrincipalAuthoritySettings } from "./features/settings/PrincipalAuthoritySettings.js";
 import { StorageCleanupPanel } from "./features/settings/StorageCleanupPanel.js";
 import { MobilePairingSettings } from "./features/settings/MobilePairingSettings.js";
+import { DesktopUpdateSettings } from "./features/settings/DesktopUpdateSettings.js";
 import {
   SettingsGroup,
   SettingsInlineBanner,
@@ -1044,6 +1045,16 @@ export function SettingsDialog({
                 title={t("settings.dialog.nav.system")}
                 description={t("settings.dialog.system.desc")}
               />
+              {typeof window !== "undefined" && window.morphzDesktop?.updater && (
+                <SettingsGroup
+                  id="settings-card-updater"
+                  title={t("settings.dialog.system.updaterGroup")}
+                  scope="device"
+                  highlighted={highlightedAnchor === "settings-card-updater"}
+                >
+                  <DesktopUpdateSettings />
+                </SettingsGroup>
+              )}
               <SettingsGroup
                 id="settings-card-connection"
                 title={t("settings.dialog.system.connectionGroup")}
