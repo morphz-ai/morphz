@@ -1899,7 +1899,7 @@ export function Conversation({
                           type="button"
                           variant="ghost"
                           size="xs"
-                          className="message-delayed-reply-link"
+                          className="message-delayed-reply-link h-auto min-h-[22px] gap-1 px-1.5 py-0.5 text-[12px] font-normal [@media(pointer:coarse)]:min-h-0"
                           aria-label={t("conversation.nav.delayedReplyAria")}
                           onClick={() => revealMessage(delayed.latestMessageId)}
                         >

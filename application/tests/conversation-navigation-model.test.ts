@@ -3,6 +3,7 @@ import test from "node:test";
 import type { LiveMessage } from "../packages/core/src/live-conversation.js";
 import type { Workspace } from "../packages/core/src/model.js";
 import {
+  computeNavBarWidth,
   computeVisibleNavWindow,
   deriveConversationNavAnchors,
   findActiveAnchorIndex,
@@ -176,4 +177,61 @@ test("computeVisibleNavWindow and findActiveAnchorIndex keep long histories boun
   ];
   assert.equal(findActiveAnchorIndex(positions, 0, 500), 1);
   assert.equal(findActiveAnchorIndex(positions, 200, 500), 2);
+});
+
+test("computeNavBarWidth and deriveConversationNavAnchors scale barWidth monotonically with reply length", () => {
+  assert.equal(computeNavBarWidth(0), 6);
+  assert.equal(computeNavBarWidth(40), 6);
+  assert.equal(computeNavBarWidth(41), 8);
+  assert.equal(computeNavBarWidth(160), 8);
+  assert.equal(computeNavBarWidth(161), 10);
+  assert.equal(computeNavBarWidth(420), 10);
+  assert.equal(computeNavBarWidth(421), 13);
+
+  const inShort = makeInput("in_s", "好的", "2026-12-21T01:00:00.000Z");
+  const repShort = makeReply("rep_s", "in_s", "收到。", "2026-12-21T01:00:05.000Z");
+  const inMed = makeInput("in_m", "帮我说明一下改动", "2026-12-21T01:01:00.000Z");
+  const repMed = makeReply("rep_m", "in_m", "说明".repeat(50), "2026-12-21T01:01:10.000Z");
+  const inLong = makeInput("in_l", "写一份详细方案", "2026-12-21T01:02:00.000Z");
+  const repLong = makeReply("rep_l", "in_l", "方案细节与验证步骤。".repeat(60), "2026-12-21T01:02:20.000Z");
+  const repDelayedLong = makeReply(
+    "rep_d_long",
+    "in_s",
+    "补充的延迟长分析内容。".repeat(45),
+    "2026-12-21T01:03:00.000Z",
+  );
+
+  const { anchors } = deriveConversationNavAnchors({
+    timeline: [
+      { id: inShort.id, createdAt: inShort.createdAt, input: inShort, reply: null },
+      { id: repShort.id, createdAt: repShort.createdAt, input: null, reply: repShort },
+      { id: inMed.id, createdAt: inMed.createdAt, input: inMed, reply: null },
+      { id: repMed.id, createdAt: repMed.createdAt, input: null, reply: repMed },
+      { id: inLong.id, createdAt: inLong.createdAt, input: inLong, reply: null },
+      { id: repLong.id, createdAt: repLong.createdAt, input: null, reply: repLong },
+      { id: repDelayedLong.id, createdAt: repDelayedLong.createdAt, input: null, reply: repDelayedLong },
+    ],
+    groupMessagesByInputId: new Map<string, LiveMessage[]>([
+      ["in_s", [repShort, repDelayedLong]],
+      ["in_m", [repMed]],
+      ["in_l", [repLong]],
+    ]),
+    stateInputById: new Map([
+      [inShort.id, inShort],
+      [inMed.id, inMed],
+      [inLong.id, inLong],
+    ]),
+    seenReplies: {},
+    waitingInputIds: new Set(),
+    streamingInputIds: new Set(),
+    fallbackSourceLabel: "来源不可用",
+    fallbackUntitledLabel: "消息",
+    runningHintLabel: "正在处理…",
+  });
+
+  assert.equal(anchors[0]!.barWidth, 6);
+  assert.equal(anchors[1]!.barWidth, 8);
+  assert.equal(anchors[2]!.barWidth, 13);
+  assert.equal(anchors[3]!.kind, "delayed-reply");
+  assert.equal(anchors[3]!.barWidth, 13);
 });

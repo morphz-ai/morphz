@@ -18,7 +18,9 @@ import {
   type ConversationNavAnchor,
 } from "./conversation-navigation-model.js";
 
-const MAX_VISIBLE_TICKS = 22;
+const DEFAULT_MAX_VISIBLE_TICKS = 28;
+const MIN_VISIBLE_TICKS = 8;
+const TICK_PITCH_PX = 10;
 const HOVER_CLOSE_DELAY_MS = 150;
 const SCRUB_DRAG_THRESHOLD_PX = 6;
 
@@ -51,6 +53,7 @@ export function ConversationMessageNavigator({
 }) {
   useLocale();
   const [hostEl, setHostEl] = useState<HTMLElement | null>(null);
+  const [scrollerHeight, setScrollerHeight] = useState(0);
   const [currentIndex, setCurrentIndex] = useState(() =>
     Math.max(0, anchors.length - 1),
   );
@@ -102,6 +105,7 @@ export function ConversationMessageNavigator({
       const height = Math.max(0, Math.round(scrollRect.height));
       layer.style.setProperty("--conv-nav-top", `${top}px`);
       layer.style.setProperty("--conv-nav-height", `${height}px`);
+      setScrollerHeight((prev) => (prev === height ? prev : height));
     };
     syncGeometry();
     const observer = new ResizeObserver(syncGeometry);
@@ -168,15 +172,26 @@ export function ConversationMessageNavigator({
     setWindowAnchorIndex(null);
   }, [currentIndex, anchors.length]);
 
+  const maxVisibleTicks = useMemo(() => {
+    if (scrollerHeight <= 0) return DEFAULT_MAX_VISIBLE_TICKS;
+    return Math.max(
+      MIN_VISIBLE_TICKS,
+      Math.min(
+        DEFAULT_MAX_VISIBLE_TICKS,
+        Math.floor((scrollerHeight * 0.56) / TICK_PITCH_PX),
+      ),
+    );
+  }, [scrollerHeight]);
+
   const clampedCurrent = Math.max(0, Math.min(anchors.length - 1, currentIndex));
   const navWindow = useMemo(
     () =>
       computeVisibleNavWindow(
         anchors.length,
         windowAnchorIndex ?? clampedCurrent,
-        MAX_VISIBLE_TICKS,
+        maxVisibleTicks,
       ),
-    [anchors.length, windowAnchorIndex, clampedCurrent],
+    [anchors.length, windowAnchorIndex, clampedCurrent, maxVisibleTicks],
   );
   const visibleAnchors = useMemo(
     () => anchors.slice(navWindow.start, navWindow.end),
@@ -186,6 +201,10 @@ export function ConversationMessageNavigator({
   const hoveredAnchor = useMemo(
     () => (hoveredId ? anchors.find((a) => a.id === hoveredId) ?? null : null),
     [anchors, hoveredId],
+  );
+  const hoveredLocalIndex = useMemo(
+    () => (hoveredId ? visibleAnchors.findIndex((a) => a.id === hoveredId) : -1),
+    [visibleAnchors, hoveredId],
   );
 
   const clearCloseTimer = useCallback(() => {
@@ -303,7 +322,7 @@ export function ConversationMessageNavigator({
         onPointerEnter={clearCloseTimer}
         onPointerLeave={scheduleClose}
         onWheel={(event) => {
-          if (anchors.length <= MAX_VISIBLE_TICKS) return;
+          if (anchors.length <= maxVisibleTicks) return;
           const step = event.deltaY > 0 ? 3 : -3;
           const base = windowAnchorIndex ?? clampedCurrent;
           const next = Math.max(0, Math.min(anchors.length - 1, base + step));
@@ -376,7 +395,7 @@ export function ConversationMessageNavigator({
             type="button"
             variant="ghost"
             size="icon-xs"
-            className="conversation-nav-load-earlier"
+            className="conversation-nav-load-earlier h-4 w-5 min-h-0 rounded-full p-0 [@media(pointer:coarse)]:min-h-0"
             aria-label={t("conversation.nav.loadEarlier")}
             title={t("conversation.nav.loadEarlier")}
             disabled={loadingEarlier}
@@ -390,7 +409,7 @@ export function ConversationMessageNavigator({
         )}
 
         {navWindow.hasMoreAbove && (
-          <span className="conversation-nav-edge-hint" aria-hidden="true" />
+          <span className="conversation-nav-edge-hint" data-edge="top" aria-hidden="true" />
         )}
 
         <div className="conversation-nav-ticks" role="list">
@@ -404,6 +423,32 @@ export function ConversationMessageNavigator({
                 hoveredAnchor.inputId &&
                 anchor.inputId === hoveredAnchor.inputId,
             );
+            let barWidthPx: number;
+            let waveLevel: "1" | "2" | "3" | undefined;
+            if (hoveredLocalIndex >= 0) {
+              const dist = Math.abs(localIdx - hoveredLocalIndex);
+              if (dist === 0) {
+                barWidthPx = 28;
+              } else if (dist === 1) {
+                barWidthPx = Math.max(anchor.barWidth + 10, 20);
+                waveLevel = "1";
+              } else if (dist === 2) {
+                barWidthPx = Math.max(anchor.barWidth + 6, 15);
+                waveLevel = "2";
+              } else if (dist === 3) {
+                barWidthPx = Math.max(anchor.barWidth + 2, 11);
+                waveLevel = "3";
+              } else {
+                barWidthPx = anchor.barWidth;
+              }
+              if (isLinked) {
+                barWidthPx = Math.max(barWidthPx, 18);
+              }
+            } else {
+              barWidthPx = isCurrent
+                ? Math.max(anchor.barWidth + 6, 16)
+                : anchor.barWidth;
+            }
             const ariaLabel =
               anchor.kind === "delayed-reply"
                 ? t("conversation.nav.tickReplyAria", {
@@ -421,11 +466,15 @@ export function ConversationMessageNavigator({
                   type="button"
                   variant="ghost"
                   size="xs"
-                  className="conversation-nav-tick"
+                  className="conversation-nav-tick h-[10px] min-h-0 w-8 shrink-0 justify-end gap-0 rounded-full p-0 hover:bg-transparent hover:text-inherit active:scale-100 [@media(pointer:coarse)]:min-h-0"
+                  style={
+                    { "--conv-nav-bar-w": `${barWidthPx}px` } as React.CSSProperties
+                  }
                   data-nav-anchor-id={anchor.id}
                   data-kind={anchor.kind}
                   data-current={isCurrent || undefined}
                   data-hovered={isHovered || undefined}
+                  data-wave={waveLevel}
                   data-linked={isLinked || undefined}
                   data-unread={anchor.unread || undefined}
                   data-active={anchor.active || undefined}
@@ -451,12 +500,6 @@ export function ConversationMessageNavigator({
                     onReveal(anchor.messageId);
                   }}
                 >
-                  {anchor.kind === "delayed-reply" && (
-                    <span
-                      className="conversation-nav-reply-dot"
-                      aria-hidden="true"
-                    />
-                  )}
                   <span className="conversation-nav-bar" aria-hidden="true" />
                 </Button>
               </div>
@@ -465,7 +508,7 @@ export function ConversationMessageNavigator({
         </div>
 
         {navWindow.hasMoreBelow && (
-          <span className="conversation-nav-edge-hint" aria-hidden="true" />
+          <span className="conversation-nav-edge-hint" data-edge="bottom" aria-hidden="true" />
         )}
       </div>
 
@@ -504,8 +547,8 @@ export function ConversationMessageNavigator({
               <Button
                 type="button"
                 variant="link"
-                size="xs"
-                className="conversation-nav-jump-link"
+                size="default"
+                className="conversation-nav-jump-link h-auto min-h-0 gap-1 p-0 text-[12px] font-medium [@media(pointer:coarse)]:min-h-0"
                 onClick={(event) => {
                   event.stopPropagation();
                   const targetId = previewAnchor.linkedTargetMessageId!;
