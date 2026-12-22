@@ -513,6 +513,8 @@
     menuAnchorEl: null,
     quotaSavedMemberId: null,
     quotaSavedTimer: null,
+    permissionSavedMemberId: null,
+    permissionSavedTimer: null,
     submittingInvite: false,
     submittingConfirm: false,
   };
@@ -1048,10 +1050,13 @@
       canvas.appendChild(invSection);
     }
 
-    // 4. Usage Quota
+    // 4. Capability Permissions
+    canvas.appendChild(renderPermissionsSection(member));
+
+    // 5. Usage Quota
     canvas.appendChild(renderQuotaSection(member));
 
-    // 5. Privacy Boundary Note
+    // 6. Privacy Boundary Note
     const privacy = document.createElement("div");
     privacy.className = "privacy-note";
     privacy.appendChild(
@@ -1167,6 +1172,101 @@
 
     queueMicrotask(() => nameInput.focus());
     return form;
+  }
+
+  function renderPermissionsSection(member) {
+    const section = document.createElement("section");
+    section.className = "detail-section";
+    const title = document.createElement("h3");
+    title.className = "section-title";
+    title.textContent = "能力权限";
+    section.appendChild(title);
+
+    const panel = document.createElement("div");
+    panel.className = "quota-panel";
+
+    const row = document.createElement("div");
+    row.className = "permission-row";
+
+    const copy = document.createElement("div");
+    copy.className = "permission-copy";
+    const label = document.createElement("span");
+    label.id = "permWebSearchLabel";
+    label.className = "permission-title";
+    label.textContent = "公网搜索";
+    const hint = document.createElement("span");
+    hint.className = "permission-hint";
+    hint.textContent = "允许对话时搜索公开网页信息";
+    copy.appendChild(label);
+    copy.appendChild(hint);
+    row.appendChild(copy);
+
+    const allowed =
+      !member.permissions || member.permissions.allowWebSearch !== false;
+
+    const control = document.createElement("div");
+    control.className = "permission-control";
+
+    const savedText = document.createElement("span");
+    savedText.className = "save-feedback";
+    savedText.textContent = "已保存";
+    savedText.hidden = state.permissionSavedMemberId !== member.memberId;
+    control.appendChild(savedText);
+
+    if (member.status !== "revoked") {
+      const switchBtn = document.createElement("button");
+      switchBtn.type = "button";
+      switchBtn.id = "permWebSearchSwitch";
+      switchBtn.className = "studio-switch";
+      switchBtn.setAttribute("role", "switch");
+      switchBtn.setAttribute("aria-labelledby", "permWebSearchLabel");
+      switchBtn.setAttribute("aria-checked", allowed ? "true" : "false");
+      const thumb = document.createElement("span");
+      thumb.className = "studio-switch-thumb";
+      switchBtn.appendChild(thumb);
+
+      const toggleWebSearch = async () => {
+        if (switchBtn.disabled) return;
+        const nextAllowed = !allowed;
+        switchBtn.disabled = true;
+        switchBtn.setAttribute("aria-checked", nextAllowed ? "true" : "false");
+        try {
+          await capabilityCall("sharing:manage", "members.update", {
+            memberId: member.memberId,
+            permissions: { allowWebSearch: nextAllowed },
+            expectedRevision: member.revision,
+          });
+          state.permissionSavedMemberId = member.memberId;
+          if (state.permissionSavedTimer) {
+            clearTimeout(state.permissionSavedTimer);
+          }
+          state.permissionSavedTimer = setTimeout(() => {
+            state.permissionSavedMemberId = null;
+            savedText.hidden = true;
+          }, 2200);
+          await refreshAll();
+        } catch (err) {
+          switchBtn.setAttribute("aria-checked", allowed ? "true" : "false");
+          switchBtn.disabled = false;
+          showToast(err instanceof Error ? err.message : "保存权限失败", "error");
+        }
+      };
+
+      switchBtn.addEventListener("click", () => void toggleWebSearch());
+      label.style.cursor = "pointer";
+      label.addEventListener("click", () => switchBtn.click());
+      control.appendChild(switchBtn);
+    } else {
+      const statusPill = document.createElement("span");
+      statusPill.className = "status-pill";
+      statusPill.textContent = allowed ? "已开启" : "已关闭";
+      control.appendChild(statusPill);
+    }
+
+    row.appendChild(control);
+    panel.appendChild(row);
+    section.appendChild(panel);
+    return section;
   }
 
   function renderQuotaSection(member) {

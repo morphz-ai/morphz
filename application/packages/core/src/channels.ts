@@ -533,6 +533,14 @@ export const channelAttachReplySourceSchema = z.discriminatedUnion("kind", [
       sha256: outboundSha256Hex.optional(),
     })
     .strict(),
+  z
+    .object({
+      kind: z.literal("generated"),
+      encoding: z.enum(["utf8", "base64"]).default("utf8"),
+      content: z.string().min(1).max(900_000),
+      mime: z.string().trim().min(1).max(128).optional(),
+    })
+    .strict(),
 ]);
 
 export const channelAttachReplyRequestSchema = z
@@ -556,7 +564,24 @@ export const channelAttachReplyRequestSchema = z
       )
       .optional(),
   })
-  .strict();
+  .strict()
+  .superRefine((val, ctx) => {
+    if (val.source.kind === "generated") {
+      if (!val.filename) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["filename"],
+          message: "发送 generated 附件时必须提供带扩展名的 filename。",
+        });
+      } else if (!/\.([a-z0-9]{1,12})$/i.test(val.filename)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["filename"],
+          message: "generated 附件的 filename 必须包含有效文件扩展名（如 .md、.txt、.csv、.png）。",
+        });
+      }
+    }
+  });
 
 export type ChannelAttachReplySource = z.infer<
   typeof channelAttachReplySourceSchema

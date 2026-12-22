@@ -87,6 +87,7 @@ import {
   webSearchProviderSchema,
   type WebSearchProvider,
 } from "../../core/src/web-search-settings.js";
+import type { SharedMemberGrant } from "../../platform/src/store.js";
 import type { WebSearch } from "./web-search.js";
 
 const isoDateTimeInput = z.iso.datetime({ offset: true });
@@ -754,6 +755,8 @@ export type ToolScope = {
   platformSource?: "input" | "task-run";
   /** True when the invocation originates from an external collaborator principal. */
   collaborator?: boolean;
+  /** Present when the invocation originates from a shared agent member (`shmem_*`). */
+  sharedMember?: SharedMemberGrant;
   /** Lazy Host-verified check for whether the active foreground input can deliver WeChat attachments. */
   checkChannelOutbound?: () => Promise<boolean>;
   /** Host-verified parent project Context for the Reader-only path. */
@@ -1335,6 +1338,8 @@ export class AgentTools {
       envelope.invocation,
       read.ref.source === "host:morphz-objects",
     );
+    if (scope.sharedMember || scope.access.principalId.startsWith("shmem_"))
+      throw new DomainError("forbidden", "共享成员无权读取宿主资料原件。");
     return source.readResource(envelope.invocation, scope, read);
   }
   private callBookmarks(envelope: z.infer<typeof envelopeSchema>) {
@@ -1344,7 +1349,9 @@ export class AgentTools {
     if (!request) throw new DomainError("invalid", "需要 bookmarks 操作。");
     return domain.authority.withInvocation(
       envelope.invocation,
-      async (actor) => {
+      async (actor, _source, identity) => {
+        if (identity.sharedMember)
+          throw new DomainError("forbidden", "共享成员不能访问或修改浏览器收藏。");
         if (request.action === "list") {
           const page = await domain.service.page(actor, {
             query: request.query,
@@ -1417,58 +1424,77 @@ export class AgentTools {
     const isCollaborator = Boolean(
       scope.collaborator || scope.access.principalId.startsWith("collab_"),
     );
+    const isSharedMember = Boolean(
+      scope.sharedMember || scope.access.principalId.startsWith("shmem_"),
+    );
+    if (isSharedMember && args.action !== "operations") {
+      throw new DomainError(
+        "forbidden",
+        "共享成员无权访问工作区或宿主应用工具。",
+      );
+    }
     let channelOutboundChecked: Promise<boolean> | undefined;
     const channelOutboundAllowed = () => {
       if (!scope.checkChannelOutbound) return Promise.resolve(true);
       channelOutboundChecked ??= scope.checkChannelOutbound().catch(() => false);
       return channelOutboundChecked;
     };
-    const staticAvailable = (op: OperationSummary) =>
-      platformOperationIds.has(op.id) &&
-      permittedSource(scope, op) &&
-      (op.id !== "conversations.search" ||
-        (scope.platformSource !== "task-run" &&
-          !!this.options.platformAgent?.supportsConversationSearch)) &&
-      (![
-        "content.organize",
-        "content.archive",
-        "content.unarchive",
-        "content.pin",
-        "content.star",
-        "content.tags.update",
-        "content.storage-candidates",
-        "content.update-relation",
-        "content.unlink",
-      ].includes(op.id) ||
-        scope.platformSource !== "task-run") &&
-      (op.domain !== "files" || !!this.options.localFiles) &&
-      (op.id !== "input.read" ||
-        (!!this.options.platformInput &&
-          scope.platformSource !== "task-run")) &&
-      (op.id !== "connection.status" || !!this.options.connectionStatus) &&
-      (op.id !== "work-tasks.run-status" ||
-        !!this.options.platformAgent?.supportsRunStatus) &&
-      (op.domain !== "reader" ||
-        (!!this.options.platformAgent?.supportsReader &&
-          (op.id !== "reader.ocr" ||
-            this.options.platformAgent.supportsReaderOcr))) &&
-      (op.domain !== "routines" || (scope.platformSource==="input" && !isCollaborator && !!this.options.platformAgent?.supportsRoutines)) &&
-      (op.domain !== "bookmarks" || !!this.options.bookmarkDomain) &&
-      (op.domain !== "profile" ||
-        !!this.options.platformAgent?.supportsProfile) &&
-      (op.domain !== "cognitive" ||
-        !!this.options.platformAgent?.supportsCognitiveApps) &&
-      (op.domain !== "collaborators" ||
-        (!isCollaborator &&
-          !!this.options.platformAgent?.supportsCollaborators)) &&
-      (op.domain !== "channels" ||
-        (scope.platformSource === "input" &&
-          !isCollaborator &&
-          !!this.options.platformAgent?.supportsChannelOutboundAttachments)) &&
-      (op.id === "input.read" ||
-        op.id === "connection.status" ||
-        op.domain === "bookmarks" ||
-        !!this.options.platformAgent);
+    const staticAvailable = (op: OperationSummary) => {
+      if (isSharedMember) {
+        return (
+          op.id === "channels.attach-reply" &&
+          scope.platformSource === "input" &&
+          !!this.options.platformAgent?.supportsChannelOutboundAttachments
+        );
+      }
+      return (
+        platformOperationIds.has(op.id) &&
+        permittedSource(scope, op) &&
+        (op.id !== "conversations.search" ||
+          (scope.platformSource !== "task-run" &&
+            !!this.options.platformAgent?.supportsConversationSearch)) &&
+        (![
+          "content.organize",
+          "content.archive",
+          "content.unarchive",
+          "content.pin",
+          "content.star",
+          "content.tags.update",
+          "content.storage-candidates",
+          "content.update-relation",
+          "content.unlink",
+        ].includes(op.id) ||
+          scope.platformSource !== "task-run") &&
+        (op.domain !== "files" || !!this.options.localFiles) &&
+        (op.id !== "input.read" ||
+          (!!this.options.platformInput &&
+            scope.platformSource !== "task-run")) &&
+        (op.id !== "connection.status" || !!this.options.connectionStatus) &&
+        (op.id !== "work-tasks.run-status" ||
+          !!this.options.platformAgent?.supportsRunStatus) &&
+        (op.domain !== "reader" ||
+          (!!this.options.platformAgent?.supportsReader &&
+            (op.id !== "reader.ocr" ||
+              this.options.platformAgent.supportsReaderOcr))) &&
+        (op.domain !== "routines" || (scope.platformSource==="input" && !isCollaborator && !!this.options.platformAgent?.supportsRoutines)) &&
+        (op.domain !== "bookmarks" || !!this.options.bookmarkDomain) &&
+        (op.domain !== "profile" ||
+          !!this.options.platformAgent?.supportsProfile) &&
+        (op.domain !== "cognitive" ||
+          !!this.options.platformAgent?.supportsCognitiveApps) &&
+        (op.domain !== "collaborators" ||
+          (!isCollaborator &&
+            !!this.options.platformAgent?.supportsCollaborators)) &&
+        (op.domain !== "channels" ||
+          (scope.platformSource === "input" &&
+            !isCollaborator &&
+            !!this.options.platformAgent?.supportsChannelOutboundAttachments)) &&
+        (op.id === "input.read" ||
+          op.id === "connection.status" ||
+          op.domain === "bookmarks" ||
+          !!this.options.platformAgent)
+      );
+    };
     const requireStaticVisible = (id: string) => {
       const op = hostOperations.find(id);
       if (!op || !staticAvailable(op))
@@ -1484,7 +1510,11 @@ export class AgentTools {
       const request = args.operations;
       if (!request) throw new DomainError("invalid", "需要 operations 请求。");
       if (request.action === "schema") {
-        if (!this.options.platformAgent || scope.delegatedReaderContextId)
+        if (
+          isSharedMember ||
+          !this.options.platformAgent ||
+          scope.delegatedReaderContextId
+        )
           throw new DomainError("forbidden", "本次执行不可查询此工具。");
         return directInputSchema(request.field, request.variant);
       }

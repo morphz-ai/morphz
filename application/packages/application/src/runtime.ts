@@ -7979,7 +7979,35 @@ export class RuntimeBridge {
     projectId: string,
     delegatedOriginContextId?: string,
   ) {
-    if ((delegatedOriginContextId ?? route.context_id) !== this.contextId(projectId))
+    let expectedContextId = this.contextId(projectId);
+    if (this.teamIdentity && projectId.startsWith("shprj_")) {
+      if (!route.principal_id) {
+        throw new DomainError(
+          "forbidden",
+          "工具调用缺少有效的共享成员身份。",
+        );
+      }
+      const member =
+        (await this.sharedMemberResolver?.byRuntimePrincipal(
+          route.principal_id,
+        )) ?? null;
+      if (
+        !member ||
+        member.status !== "active" ||
+        member.dialogueProjectId !== projectId
+      ) {
+        throw new DomainError(
+          "forbidden",
+          "工具调用未绑定到有效的共享成员工作范围。",
+        );
+      }
+      const ownerProjectId =
+        await this.sharedMemberResolver?.ownerSharedContextProjectId(
+          member.ownerPrincipalId,
+        );
+      expectedContextId = this.contextId(ownerProjectId ?? projectId, false);
+    }
+    if ((delegatedOriginContextId ?? route.context_id) !== expectedContextId)
       throw new DomainError(
         "forbidden",
         "工具调用未绑定到此中心的已授权工作范围。",

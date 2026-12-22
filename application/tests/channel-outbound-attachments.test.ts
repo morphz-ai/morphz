@@ -35,6 +35,7 @@ import {
   resolveApprovedOutboundAttachmentSource,
   resolveWechatOutboundTarget,
   sha256Hex,
+  validateOutboundAttachmentBytes,
   type OutboundAttachmentTurnBinding,
   type VerifiedDispatchAttachments,
   type WechatAccountSnapshot,
@@ -2067,5 +2068,119 @@ test("8. MorphLink 媒体上传与发送阶段回执策略：区分预上传失�
   assert.equal(
     deliveryErrorExplanation("reply-context-unavailable:with-attachments"),
     "请先在微信发一条消息，恢复同步后再试",
+  );
+});
+
+test("generated 出站附件校验：utf8/base64、GIF/PNG 魔数、可执行扩展名拦截与体积上限", async () => {
+  const md = await resolveApprovedOutboundAttachmentSource(
+    { kind: "generated", encoding: "utf8", content: "# 周报\n\n一切顺利。" },
+    { explicitFilename: "report.md" },
+  );
+  assert.equal(md.sourceKind, "generated");
+  assert.equal(md.name, "report.md");
+  assert.equal(Buffer.from(md.bytes).toString("utf8"), "# 周报\n\n一切顺利。");
+
+  const validPng = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+    "base64",
+  );
+  const png = await resolveApprovedOutboundAttachmentSource(
+    { kind: "generated", encoding: "base64", content: validPng.toString("base64") },
+    { explicitFilename: "chart.png" },
+  );
+  assert.equal(png.sourceKind, "generated");
+  assert.equal(png.name, "chart.png");
+  assert.deepEqual(Buffer.from(png.bytes), validPng);
+
+  const validGif = Buffer.from("GIF89a\x01\x00\x01\x00\x00\x00\x00;", "binary");
+  const gif = await resolveApprovedOutboundAttachmentSource(
+    { kind: "generated", encoding: "base64", content: validGif.toString("base64") },
+    { explicitFilename: "anim.gif" },
+  );
+  const validatedGif = validateOutboundAttachmentBytes({
+    name: gif.name,
+    bytes: gif.bytes,
+    expectedSha256: gif.expectedSha256,
+  });
+  assert.equal(validatedGif.mime, "image/gif");
+
+  assert.throws(
+    () =>
+      validateOutboundAttachmentBytes({
+        name: "fake.gif",
+        bytes: Buffer.from("not-a-gif-at-all"),
+      }),
+    /GIF/,
+  );
+
+  // Missing filename or missing extension rejected.
+  await assert.rejects(
+    () =>
+      resolveApprovedOutboundAttachmentSource(
+        { kind: "generated", encoding: "utf8", content: "hi" },
+        {},
+      ),
+    (err: unknown) => err instanceof OutboundAttachmentError && err.code === "invalid",
+  );
+  await assert.rejects(
+    () =>
+      resolveApprovedOutboundAttachmentSource(
+        { kind: "generated", encoding: "utf8", content: "hi" },
+        { explicitFilename: "README" },
+      ),
+    (err: unknown) => err instanceof OutboundAttachmentError && err.code === "invalid",
+  );
+
+  // Dangerous executable/script extensions blocked.
+  for (const name of ["evil.sh", "run.exe", "drop.dmg", "payload.ps1"]) {
+    await assert.rejects(
+      () =>
+        resolveApprovedOutboundAttachmentSource(
+          { kind: "generated", encoding: "utf8", content: "echo hi" },
+          { explicitFilename: name },
+        ),
+      (err: unknown) => err instanceof OutboundAttachmentError && err.code === "invalid",
+    );
+  }
+
+  // Binary extensions rejected under utf8 encoding.
+  await assert.rejects(
+    () =>
+      resolveApprovedOutboundAttachmentSource(
+        { kind: "generated", encoding: "utf8", content: "%PDF-1.4" },
+        { explicitFilename: "doc.pdf" },
+      ),
+    (err: unknown) => err instanceof OutboundAttachmentError && err.code === "invalid",
+  );
+
+  // NUL byte rejected under utf8 encoding.
+  await assert.rejects(
+    () =>
+      resolveApprovedOutboundAttachmentSource(
+        { kind: "generated", encoding: "utf8", content: "abc\0def" },
+        { explicitFilename: "bad.txt" },
+      ),
+    (err: unknown) => err instanceof OutboundAttachmentError && err.code === "invalid",
+  );
+
+  // Invalid base64 rejected.
+  await assert.rejects(
+    () =>
+      resolveApprovedOutboundAttachmentSource(
+        { kind: "generated", encoding: "base64", content: "%%%not-base64%%%" },
+        { explicitFilename: "bad.png" },
+      ),
+    (err: unknown) => err instanceof OutboundAttachmentError && err.code === "invalid",
+  );
+
+  // Over 700 KB rejected.
+  const oversize = Buffer.alloc(700 * 1024 + 1, 0x41);
+  await assert.rejects(
+    () =>
+      resolveApprovedOutboundAttachmentSource(
+        { kind: "generated", encoding: "base64", content: oversize.toString("base64") },
+        { explicitFilename: "big.bin" },
+      ),
+    (err: unknown) => err instanceof OutboundAttachmentError && err.code === "invalid",
   );
 });

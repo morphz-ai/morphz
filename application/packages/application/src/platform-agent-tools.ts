@@ -280,9 +280,9 @@ export class PlatformAgentTools {
           (source.inputId ?? undefined) !== scope.inputId
         )
           throw new DomainError("forbidden", "项目来源与当前输入不一致。");
-        // A collaborator's signed input belongs to the owner's dialogue.
-        // Reading that input grants no access to the owner's project metadata.
-        if (identity.collaborator) return undefined;
+        // A collaborator's or shared member's signed input grants no access
+        // to the owner's project metadata.
+        if (identity.collaborator || identity.sharedMember) return undefined;
         const project = await this.domain.work.getProject(actor, {
           projectId: source.projectId,
         });
@@ -313,6 +313,9 @@ export class PlatformAgentTools {
   }
 
   readResource(route: HostInvocation, scope: ToolScope, read: NativeRead) {
+    if (scope.sharedMember || scope.access.principalId.startsWith("shmem_")) {
+      throw new DomainError("forbidden", "共享成员无权读取宿主资料原件。");
+    }
     return readResource(this.domain, route, scope, read);
   }
 
@@ -424,6 +427,12 @@ export class PlatformAgentTools {
           source.delegatedOriginContextId !== scope.delegatedReaderContextId
         )
           throw new DomainError("forbidden", "工具来源与当前输入不一致。");
+        if (
+          identity.sharedMember &&
+          args.action !== "channel-attach-reply"
+        ) {
+          throw new DomainError("forbidden", "共享成员无权执行该工作区操作。");
+        }
         await authorizeAction?.(args.action);
         return this.execute(
           actor,
@@ -732,6 +741,16 @@ export class PlatformAgentTools {
       };
       try {
         assertValidSendIntent(request.intent);
+        if (
+          identity.sharedMember &&
+          request.source.kind !== "generated" &&
+          request.source.kind !== "attachment"
+        ) {
+          throw new DomainError(
+            "forbidden",
+            "共享成员会话仅允许发送本次生成的附件或当前消息附件，不能外发工作区或资料库文件。",
+          );
+        }
         const input = z
           .object({
             input_id: z.literal(inputId!),
@@ -759,15 +778,18 @@ export class PlatformAgentTools {
           actantId: identity.humanActantId,
         };
 
+        const isSharedMember = Boolean(identity.sharedMember);
         const resolved = await resolveApprovedOutboundAttachmentSource(
           request.source,
           {
-            directories: input.directories,
+            explicitFilename: request.filename,
+            directories: isSharedMember ? undefined : input.directories,
             attachments: input.attachments,
-            readWorkspaceFile: this.domain.readWorkspaceFile
-              ? (path, sha256, writeRoot) =>
-                  this.domain.readWorkspaceFile!(route, path, sha256, writeRoot)
-              : undefined,
+            readWorkspaceFile:
+              !isSharedMember && this.domain.readWorkspaceFile
+                ? (path, sha256, writeRoot) =>
+                    this.domain.readWorkspaceFile!(route, path, sha256, writeRoot)
+                : undefined,
             readAcceptedAttachment: this.domain.readAcceptedAttachment
               ? (assetId) =>
                   this.domain.readAcceptedAttachment!(
@@ -780,7 +802,9 @@ export class PlatformAgentTools {
                     assetId,
                   )
               : undefined,
-            readDocument: async (artifactId, revision) => {
+            readDocument: isSharedMember
+              ? undefined
+              : async (artifactId, revision) => {
               let objectId = artifactId;
               let docProjectId: string | null = null;
               try {
@@ -835,8 +859,9 @@ export class PlatformAgentTools {
                 markdown: doc.content.markdown,
               };
             },
-            readReaderPdf: this.domain.reader
-              ? async (artifactId, revision) => {
+            readReaderPdf:
+              !isSharedMember && this.domain.reader
+                ? async (artifactId, revision) => {
                   const reader = this.domain.reader!;
                   const overview = await reader.bookOverview(
                     actor,

@@ -692,6 +692,37 @@ textarea:focus-visible,
   flex-wrap: wrap;
 }
 
+.permission-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.permission-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.permission-title {
+  font-size: 13px;
+  color: var(--s-ink);
+}
+
+.permission-hint {
+  font-size: 12px;
+  color: var(--s-muted);
+}
+
+.permission-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
 .quota-usage-text {
   font-size: 13px;
   color: var(--s-ink);

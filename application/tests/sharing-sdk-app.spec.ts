@@ -620,39 +620,74 @@ test("io.morphz.sharing 完整第三方 SDK 端到端链路：敏感能力确认
     )
     .toBe("rgb(27, 27, 31)");
 
-  // 8. Quota switch -> save -> Pause -> Resume -> Stop sharing via "⋯" menu & confirm dialog.
-  await frame.locator('.studio-switch[role="switch"]').click();
-  await expect(frame.locator("#quotaDailyInput")).toBeVisible();
-  await frame.getByRole("button", { name: "30 次/天" }).click();
-  await frame.getByRole("button", { name: "保存额度" }).click();
-  await expect(frame.locator("#detailCanvas")).toContainText("今日已对话 0 / 30 次", {
+  // 8. Web search permission toggle (default ON -> OFF -> reload persistence -> ON),
+  //    then Quota switch -> save -> Pause -> Resume -> Stop sharing via "⋯" menu & confirm dialog.
+  const webSearchSwitch = frame.locator("#permWebSearchSwitch");
+  await expect(webSearchSwitch).toBeVisible({ timeout: 10_000 });
+  await expect(webSearchSwitch).toHaveAttribute("aria-checked", "true");
+  await webSearchSwitch.click();
+  await expect(webSearchSwitch).toHaveAttribute("aria-checked", "false", {
     timeout: 10_000,
   });
 
-  await frame.locator("#detailCanvas").getByRole("button", { name: "暂停" }).click();
-  await expect(frame.locator("#memberList")).toContainText("已暂停", {
+  // Reload page and reopen the app to verify persistence across reloads.
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await expect(page.getByRole("navigation", { name: "主导航" })).toBeVisible({
+    timeout: 20_000,
+  });
+  await openAppsDialog(page);
+  await page.getByRole("list", { name: "应用列表" }).getByRole("button", { name: /打开界面：共享/ }).click();
+  await expect(sharingFrame(page).locator("#memberList")).toContainText("妈妈", {
+    timeout: 15_000,
+  });
+  const reopenedFrame = sharingFrame(page);
+  await expect(reopenedFrame.locator("#permWebSearchSwitch")).toHaveAttribute(
+    "aria-checked",
+    "false",
+    { timeout: 10_000 },
+  );
+  await reopenedFrame.locator("#permWebSearchSwitch").click();
+  await expect(reopenedFrame.locator("#permWebSearchSwitch")).toHaveAttribute(
+    "aria-checked",
+    "true",
+    { timeout: 10_000 },
+  );
+  await reopenedFrame.locator('.studio-switch[aria-labelledby="quotaSwitchLabel"]').click();
+  await expect(reopenedFrame.locator("#quotaDailyInput")).toBeVisible();
+  await reopenedFrame.getByRole("button", { name: "30 次/天" }).click();
+  await reopenedFrame.getByRole("button", { name: "保存额度" }).click();
+  await expect(reopenedFrame.locator("#detailCanvas")).toContainText("今日已对话 0 / 30 次", {
     timeout: 10_000,
   });
-  await frame.locator("#detailCanvas").getByRole("button", { name: "恢复" }).click();
-  await expect(frame.locator("#memberList")).toContainText("等待加入", {
+
+  await reopenedFrame.locator("#detailCanvas").getByRole("button", { name: "暂停" }).click();
+  await expect(reopenedFrame.locator("#memberList")).toContainText("已暂停", {
     timeout: 10_000,
   });
-  await frame.getByRole("button", { name: "更多成员操作" }).click();
-  await frame.getByRole("menuitem", { name: "停止共享" }).click();
-  await expect(frame.locator("#confirmDialog")).toBeVisible();
-  await frame.locator("#btnSubmitConfirm").click();
-  await expect(frame.locator("#memberList")).toContainText("已停止", {
+  await reopenedFrame.locator("#detailCanvas").getByRole("button", { name: "恢复" }).click();
+  await expect(reopenedFrame.locator("#memberList")).toContainText("等待加入", {
     timeout: 10_000,
   });
+  await reopenedFrame.getByRole("button", { name: "更多成员操作" }).click();
+  await reopenedFrame.getByRole("menuitem", { name: "停止共享" }).click();
+  await expect(reopenedFrame.locator("#confirmDialog")).toBeVisible();
+  await reopenedFrame.locator("#btnSubmitConfirm").click();
+  await expect(reopenedFrame.locator("#memberList")).toContainText("已停止", {
+    timeout: 10_000,
+  });
+  await expect(reopenedFrame.locator("#permWebSearchSwitch")).toHaveCount(0);
+  await expect(
+    reopenedFrame.locator("#detailCanvas").getByText("已开启", { exact: true }),
+  ).toBeVisible();
 
   // 8b. Permanently delete the already-stopped member from the visible hero action button.
-  const deleteMemberBtn = frame.locator("#detailCanvas").getByRole("button", { name: "删除成员" });
+  const deleteMemberBtn = reopenedFrame.locator("#detailCanvas").getByRole("button", { name: "删除成员" });
   await expect(deleteMemberBtn).toBeVisible({ timeout: 10_000 });
   await deleteMemberBtn.click();
-  await expect(frame.locator("#confirmDialog")).toBeVisible();
-  await expect(frame.locator("#confirmTitle")).toHaveText("删除成员");
-  await frame.locator("#btnSubmitConfirm").click();
-  await expect(frame.locator("#emptyStage")).toBeVisible({ timeout: 10_000 });
+  await expect(reopenedFrame.locator("#confirmDialog")).toBeVisible();
+  await expect(reopenedFrame.locator("#confirmTitle")).toHaveText("删除成员");
+  await reopenedFrame.locator("#btnSubmitConfirm").click();
+  await expect(reopenedFrame.locator("#emptyStage")).toBeVisible({ timeout: 10_000 });
 
   // 8. Assert zero transcript leakage in all sharing API payloads.
   for (const body of sharingApiResponses) {

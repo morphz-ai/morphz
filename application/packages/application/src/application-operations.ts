@@ -255,7 +255,7 @@ export function applicationOperations(shape: Record<string, z.ZodType>) {
   );
   add(
     "channels.attach-reply",
-    "为当前微信回复显式附带一个获准文件（workspace/directory/document/reader/attachment）；不解析回复文本中的路径自动外发。仅前台微信对话可用，单条最多 8 个、单文件 ≤20MB（图片 ≤6MB、文本 ≤8MB），总计 ≤40MB；排队后随本轮最终回复一并发送",
+    "为当前微信回复显式附带一个获准文件（workspace/directory/document/reader/attachment/generated；generated 可内联 utf8/base64 内容且必须提供带扩展名的 filename）；不解析回复文本中的路径自动外发。仅前台微信对话可用，单条最多 8 个、单文件 ≤20MB（图片 ≤6MB、文本 ≤8MB、内联 generated ≤700KB），总计 ≤40MB；排队后随本轮最终回复一并发送",
     "write",
     channelAttachReplyRequestSchema,
     (params) => ({ action: "channel-attach-reply", channelAttachReply: params }),

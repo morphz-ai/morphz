@@ -29,6 +29,7 @@ export type SharedInvitationStatus = z.infer<
 
 export const sharedMemberPermissionsSchema = z
   .object({
+    allowWebSearch: z.boolean().default(true),
     allowWorkspaceTools: z.boolean().default(false),
     allowDocuments: z.boolean().default(false),
     allowCognitionUi: z.boolean().default(false),
@@ -40,6 +41,7 @@ export type SharedMemberPermissions = z.infer<
 
 export const defaultSharedMemberPermissions: SharedMemberPermissions =
   Object.freeze({
+    allowWebSearch: true,
     allowWorkspaceTools: false,
     allowDocuments: false,
     allowCognitionUi: false,

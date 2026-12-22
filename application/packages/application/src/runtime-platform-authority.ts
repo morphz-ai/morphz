@@ -15,6 +15,7 @@ import {
   type PlatformActor,
   type PlatformAuthorityVerifier,
   type ReaderInput,
+  type SharedMemberGrant,
 } from "../../platform/src/store.js";
 
 export type RuntimePlatformIdentity = {
@@ -24,6 +25,7 @@ export type RuntimePlatformIdentity = {
   agentActantId: string;
   channelPrincipalId?: string;
   collaborator?: CollaboratorGrant;
+  sharedMember?: SharedMemberGrant;
 };
 
 const storedString = z.object({
@@ -120,7 +122,7 @@ function readerInput(
   >,
   identity: RuntimePlatformIdentity,
 ): ReaderInput | undefined {
-  if (source.delegatedOriginContextId || identity.collaborator) return;
+  if (source.delegatedOriginContextId || identity.collaborator || identity.sharedMember) return;
   const parsed = storedReaderInput.safeParse(
     source.inputEvent.payload.session_io,
   );
@@ -381,6 +383,7 @@ export class RuntimePlatformAuthority {
           initiatingHumanActantId: current.humanActantId,
           ...(issued.readerInput ? { readerInput: issued.readerInput } : {}),
           ...(current.collaborator ? { collaborator: current.collaborator } : {}),
+          ...(current.sharedMember ? { sharedMember: current.sharedMember } : {}),
           scopeProjectId:
             issued.source.kind === "input"
               ? issued.source.projectId

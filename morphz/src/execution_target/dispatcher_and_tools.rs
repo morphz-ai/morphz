@@ -961,6 +961,32 @@ pub(super) fn shell_command_programs(command: &str) -> Vec<String> {
     programs
 }
 
+pub(crate) fn is_shared_channel_attach_host_tool(tool_name: &str, arguments: &str) -> bool {
+    if tool_name != crate::host_tools::MORPHZ_HOST_TOOL {
+        return false;
+    }
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(arguments) else {
+        return false;
+    };
+    let Some(obj) = value.as_object() else {
+        return false;
+    };
+    if obj.get("action").and_then(serde_json::Value::as_str) != Some("operations") {
+        return false;
+    }
+    let Some(ops) = obj.get("operations").and_then(serde_json::Value::as_object) else {
+        return false;
+    };
+    match ops.get("action").and_then(serde_json::Value::as_str) {
+        Some("list") => true,
+        Some("describe" | "invoke") => {
+            ops.get("operationId").and_then(serde_json::Value::as_str)
+                == Some("channels.attach-reply")
+        }
+        _ => false,
+    }
+}
+
 pub(crate) fn is_shared_runtime_host_capability(
     target: &ExecutionTargetRecord,
     routing: ToolExecutionRouting,
@@ -977,6 +1003,11 @@ pub(crate) fn is_shared_runtime_host_capability(
         routing,
         ToolExecutionRouting::PublicWebRead | ToolExecutionRouting::SearchHost
     ) {
+        return true;
+    }
+    if routing == ToolExecutionRouting::RuntimeHost
+        && is_shared_channel_attach_host_tool(tool_name, arguments)
+    {
         return true;
     }
     tool_name == "read"
@@ -2451,8 +2482,71 @@ mod shared_principal_guard_tests {
             r#"{"path":"morphz://attachment/msg-1/att-1"}"#,
             true,
         ));
+        assert!(is_shared_runtime_host_capability(
+            &target,
+            ToolExecutionRouting::RuntimeHost,
+            "host_morphz",
+            r#"{"action":"operations","operations":{"action":"list","domain":"channels"}}"#,
+            false,
+        ));
+        assert!(is_shared_runtime_host_capability(
+            &target,
+            ToolExecutionRouting::RuntimeHost,
+            "host_morphz",
+            r#"{"action":"operations","operations":{"action":"describe","operationId":"channels.attach-reply"}}"#,
+            false,
+        ));
+        assert!(is_shared_runtime_host_capability(
+            &target,
+            ToolExecutionRouting::RuntimeHost,
+            "host_morphz",
+            r#"{"action":"operations","operations":{"action":"invoke","operationId":"channels.attach-reply","parameters":{}}}"#,
+            false,
+        ));
 
-        // Local file reads, ResourceHost, exec, and attachment URIs without store remain blocked.
+        // Local file reads, ResourceHost, exec, non-channel host_morphz actions, and attachment URIs without store remain blocked.
+        assert!(!is_shared_runtime_host_capability(
+            &target,
+            ToolExecutionRouting::RuntimeHost,
+            "host_morphz",
+            r#"{"action":"operations","operations":{"action":"invoke","operationId":"work-tasks.list","parameters":{}}}"#,
+            true,
+        ));
+        assert!(!is_shared_runtime_host_capability(
+            &target,
+            ToolExecutionRouting::RuntimeHost,
+            "host_morphz",
+            r#"{"action":"operations","operations":{"action":"schema","field":"script"}}"#,
+            true,
+        ));
+        assert!(!is_shared_runtime_host_capability(
+            &target,
+            ToolExecutionRouting::RuntimeHost,
+            "host_morphz",
+            r#"{"action":"work-task","workTask":{"action":"list"}}"#,
+            true,
+        ));
+        assert!(!is_shared_runtime_host_capability(
+            &target,
+            ToolExecutionRouting::RuntimeHost,
+            "host_morphz",
+            r#"{"action":"browser"}"#,
+            true,
+        ));
+        assert!(!is_shared_runtime_host_capability(
+            &target,
+            ToolExecutionRouting::RuntimeHost,
+            "host_other",
+            r#"{"action":"operations","operations":{"action":"list"}}"#,
+            true,
+        ));
+        assert!(!is_shared_runtime_host_capability(
+            &target,
+            ToolExecutionRouting::RuntimeHost,
+            "host_morphz",
+            r#"not-json"#,
+            true,
+        ));
         assert!(!is_shared_runtime_host_capability(
             &target,
             ToolExecutionRouting::ThreadTarget,

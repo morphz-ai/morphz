@@ -41,14 +41,21 @@ export type OutboundAttachmentSourceKind =
   | "directory"
   | "document"
   | "reader"
-  | "attachment";
+  | "attachment"
+  | "generated";
 
 export type OutboundAttachmentSourceSpec =
   | { kind: "workspace"; path: string; sha256?: string }
   | { kind: "directory"; grantId: string; path: string; sha256?: string }
   | { kind: "document"; artifactId: string; revision: number; sha256?: string }
   | { kind: "reader"; artifactId: string; revision: number; sha256?: string }
-  | { kind: "attachment"; assetId: string; sha256?: string };
+  | { kind: "attachment"; assetId: string; sha256?: string }
+  | {
+      kind: "generated";
+      encoding?: "utf8" | "base64";
+      content: string;
+      mime?: string;
+    };
 
 export type OutboundAttachmentTurnBinding = {
   tenantId: string;
@@ -171,18 +178,65 @@ const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
 const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
 const WINDOWS_RESERVED_NAME_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i;
 
+const MAX_INLINE_GENERATED_BYTES = 700 * 1024;
+const BLOCKED_GENERATED_EXTENSIONS = new Set([
+  ".exe",
+  ".bat",
+  ".cmd",
+  ".com",
+  ".msi",
+  ".scr",
+  ".dmg",
+  ".pkg",
+  ".app",
+  ".sh",
+  ".bash",
+  ".zsh",
+  ".command",
+  ".ps1",
+  ".vbs",
+  ".jar",
+  ".apk",
+  ".ipa",
+  ".dll",
+  ".so",
+  ".dylib",
+]);
+const BINARY_ONLY_GENERATED_EXTENSIONS = new Set([
+  ".pdf",
+  ".png",
+  ".jpg",
+  ".jpeg",
+  ".webp",
+  ".gif",
+  ".zip",
+  ".docx",
+  ".xlsx",
+  ".pptx",
+]);
+const STRICT_BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
+
 const MIME_BY_EXTENSION: Record<string, string> = {
   ".pdf": "application/pdf",
   ".png": "image/png",
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
   ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".svg": "image/svg+xml",
+  ".html": "text/html",
+  ".htm": "text/html",
   ".md": "text/markdown",
   ".markdown": "text/markdown",
   ".txt": "text/plain",
   ".csv": "text/csv",
   ".json": "application/json",
   ".xml": "application/xml",
+  ".yaml": "application/yaml",
+  ".yml": "application/yaml",
+  ".ts": "text/typescript",
+  ".js": "text/javascript",
+  ".py": "text/plain",
   ".docx":
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
   ".xlsx":
@@ -445,6 +499,14 @@ export function validateOutboundAttachmentBytes(options: {
         "WebP 图片文件头无效，拒绝发送损坏或伪装的图片。",
       );
     }
+  } else if (ext === ".gif") {
+    const header = sizeBytes >= 6 ? buf.subarray(0, 6).toString("ascii") : "";
+    if (header !== "GIF87a" && header !== "GIF89a") {
+      throw new OutboundAttachmentError(
+        "invalid",
+        "GIF 图片文件头无效，拒绝发送损坏或伪装的图片。",
+      );
+    }
   }
 
   const inferredMime =
@@ -550,7 +612,7 @@ export async function resolveWechatOutboundTarget(
   const ownerAccount = await deps.findActiveAccountByConversation(
     request.conversationId,
   );
-  if (ownerAccount) {
+  if (ownerAccount && ownerAccount.accountRole !== "shared_invitee") {
     if (ownerAccount.channel !== "wechat") {
       throw new OutboundAttachmentError(
         "forbidden",
@@ -752,6 +814,7 @@ export async function resolveWechatOutboundTarget(
 }
 
 export type ApprovedSourceResolverDeps = {
+  explicitFilename?: string;
   readWorkspaceFile?: (
     path: string,
     sha256?: string,
@@ -954,6 +1017,77 @@ export async function resolveApprovedOutboundAttachmentSource(
         bytes: accepted.bytes,
         expectedSha256: source.sha256,
         versionRef: `asset:${source.assetId.slice(0, 16)}`,
+      };
+    }
+    case "generated": {
+      if (!deps.explicitFilename) {
+        throw new OutboundAttachmentError(
+          "invalid",
+          "发送 generated 附件时必须提供带扩展名的 filename。",
+        );
+      }
+      const checkedFilename = validateExplicitFilename(deps.explicitFilename);
+      const ext = extname(checkedFilename).toLowerCase();
+      if (!ext || !/^\.[a-z0-9]{1,12}$/.test(ext)) {
+        throw new OutboundAttachmentError(
+          "invalid",
+          "generated 附件的 filename 必须包含有效文件扩展名（如 .md、.txt、.csv、.png）。",
+        );
+      }
+      if (BLOCKED_GENERATED_EXTENSIONS.has(ext)) {
+        throw new OutboundAttachmentError(
+          "invalid",
+          `出于安全考虑，不允许直接生成并发送可执行或脚本文件（${ext}）。`,
+        );
+      }
+      const encoding = source.encoding ?? "utf8";
+      let bytes: Buffer;
+      if (encoding === "utf8") {
+        if (BINARY_ONLY_GENERATED_EXTENSIONS.has(ext)) {
+          throw new OutboundAttachmentError(
+            "invalid",
+            `${ext} 为二进制格式，请使用 encoding: "base64" 提供内容。`,
+          );
+        }
+        bytes = Buffer.from(source.content, "utf8");
+        if (bytes.includes(0)) {
+          throw new OutboundAttachmentError(
+            "invalid",
+            "utf8 文本内容包含非法 NUL 字节，请检查编码或改用 base64。",
+          );
+        }
+      } else {
+        const cleaned = source.content.replace(/\s+/g, "");
+        if (
+          !cleaned ||
+          cleaned.length % 4 !== 0 ||
+          !STRICT_BASE64_RE.test(cleaned)
+        ) {
+          throw new OutboundAttachmentError(
+            "invalid",
+            "base64 内容格式无效。",
+          );
+        }
+        bytes = Buffer.from(cleaned, "base64");
+        if (bytes.byteLength === 0) {
+          throw new OutboundAttachmentError("invalid", "解码后的附件内容为空。");
+        }
+      }
+      if (bytes.byteLength > MAX_INLINE_GENERATED_BYTES) {
+        throw new OutboundAttachmentError(
+          "invalid",
+          "单次内联生成的附件大小不能超过 700 KB。",
+        );
+      }
+      const sha256 = sha256Hex(bytes);
+      return {
+        sourceKind: "generated",
+        sourceRef: `generated:${sha256.slice(0, 16)}`,
+        name: checkedFilename,
+        ...(source.mime ? { mime: source.mime } : {}),
+        bytes,
+        expectedSha256: sha256,
+        versionRef: `sha256:${sha256.slice(0, 16)}`,
       };
     }
   }

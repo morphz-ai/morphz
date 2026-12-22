@@ -427,6 +427,67 @@ export async function openApplicationDomainsHost(
             collaborator: collab,
           };
         }
+        if (
+          runtimePrincipalId.startsWith("morphz:shared:") ||
+          claimedHumanActantId.startsWith("shmem_")
+        ) {
+          const lookupId = claimedHumanActantId.startsWith("shmem_")
+            ? claimedHumanActantId
+            : runtimePrincipalId;
+          const member = await platform.findSharedMemberByPrincipalInternal(
+            tenantId,
+            lookupId,
+          );
+          if (
+            !member ||
+            member.status !== "active" ||
+            member.memberPrincipalId !== claimedHumanActantId ||
+            projectId !== member.dialogueProjectId
+          )
+            return null;
+          if (
+            (runtime.usesTrustedGateway ?? runtime.teamIdentity) &&
+            runtime.principalId(member.memberPrincipalId) !== runtimePrincipalId
+          )
+            return null;
+          const ownerAccess = identity
+            ? identity.resolveHumanPrincipal(member.ownerPrincipalId)
+            : member.ownerPrincipalId === localAccess.principalId
+              ? localAccess
+              : null;
+          if (!ownerAccess || !(await humanIsCurrent(ownerAccess))) return null;
+          const memberAccess: AccessContext = {
+            principalId: member.memberPrincipalId,
+            actantId: member.memberPrincipalId,
+          };
+          const allowed = await human.withSession(
+            memberAccess,
+            () => {},
+            (actor) =>
+              platform.allowsRuntimeProject(
+                actor,
+                projectId,
+                morphzAgentAccess.principalId,
+              ),
+          );
+          if (!allowed) return null;
+          return {
+            tenantId,
+            principalId: memberAccess.principalId,
+            humanActantId: memberAccess.actantId,
+            agentActantId: morphzAgentAccess.actantId,
+            channelPrincipalId: runtime.usesTrustedGateway
+              ? runtimePrincipalId
+              : memberAccess.principalId,
+            sharedMember: {
+              memberId: member.memberId,
+              ownerPrincipalId: member.ownerPrincipalId,
+              dialogueProjectId: member.dialogueProjectId,
+              dialogueConversationId: member.dialogueConversationId,
+              permissions: member.permissions,
+            },
+          };
+        }
         const humanIdentity = identity
           ? identity.resolveHumanActant(claimedHumanActantId)
           : claimedHumanActantId === localAccess.actantId
@@ -2194,6 +2255,9 @@ export async function openApplicationDomainsHost(
               platform: true,
               platformSource: source.kind,
               ...(identity.collaborator ? { collaborator: true } : {}),
+              ...(identity.sharedMember
+                ? { sharedMember: identity.sharedMember }
+                : {}),
               ...(source.inputId ? { inputId: source.inputId } : {}),
               ...(source.conversationId
                 ? { conversationId: source.conversationId }

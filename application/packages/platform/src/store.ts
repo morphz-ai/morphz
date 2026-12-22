@@ -17,14 +17,16 @@ import {
   updateSharedMemberTx,
   type SharedMemberInternalRecord,
 } from "./shared-agent-store.js";
-import type {
-  SharedAvailableChannel,
-  SharedInvitationChannel,
-  SharedInvitationView,
-  SharedMemberPermissions,
-  SharedMemberQuota,
-  SharedMemberStatus,
-  SharedMemberView,
+import {
+  defaultSharedMemberPermissions,
+  sharedMemberPermissionsSchema,
+  type SharedAvailableChannel,
+  type SharedInvitationChannel,
+  type SharedInvitationView,
+  type SharedMemberPermissions,
+  type SharedMemberQuota,
+  type SharedMemberStatus,
+  type SharedMemberView,
 } from "../../core/src/sharing.js";
 import { RoutineRepository, routineColumn, routineRetirementPage } from "./routine-store.js";
 import { routineAppId } from "../../core/src/routine.js";
@@ -328,6 +330,13 @@ type TeamCredentialBinding = {
   actantId: string;
   credentialHash: string;
 };
+export type SharedMemberGrant = {
+  memberId: string;
+  ownerPrincipalId: string;
+  dialogueProjectId: string;
+  dialogueConversationId: string;
+  permissions: SharedMemberPermissions;
+};
 export type CollaboratorGrant = {
   collaboratorId: string;
   tenantId: string;
@@ -432,6 +441,7 @@ export type PlatformAuthorityVerifier = {
     kind: "human" | "agent" | "collaborator";
     runtimeInputId: string | null;
     collaborator?: CollaboratorGrant;
+    sharedMember?: SharedMemberGrant;
     /** Only a verified, non-delegated Runtime input may carry this evidence. */
     readerInput?: ReaderInput;
     /** For Agent invocations, the persisted input's authenticated Human. */
@@ -535,6 +545,7 @@ type ResolvedActor = {
   kind: "human" | "agent" | "provider" | "collaborator";
   runtimeInputId: string | null;
   collaborator?: CollaboratorGrant;
+  sharedMember?: SharedMemberGrant;
   readerInput?: ReaderInput;
   initiatingHumanActantId?: string;
   scopeProjectId?: string;
@@ -6033,17 +6044,47 @@ export class PlatformStore {
     const actor = await this.authorize(access);
     if (actor.kind !== "agent" || !actor.initiatingHumanActantId)
       throw new PlatformStorageError("forbidden", "网页搜索缺少已验证的发起人。");
-    const owner = { tenantId: actor.tenantId, principalId: actor.principalId, provider };
-    const saved = await this.transaction(async (q) => {
+    const resolved = await this.transaction(async (q) => {
+      let settingsPrincipalId = actor.principalId;
+      if (actor.sharedMember) {
+        const rows = await q.all<{
+          status: string;
+          owner_principal_id: string;
+          permissions_json: string;
+        }>(
+          `SELECT status, owner_principal_id, permissions_json
+           FROM shared_members
+           WHERE tenant_id = ? AND member_id = ? AND member_principal_id = ?`,
+          [actor.tenantId, actor.sharedMember.memberId, actor.principalId],
+        );
+        const memberRow = rows[0];
+        if (!memberRow || memberRow.status !== "active") return null;
+        let perms = defaultSharedMemberPermissions;
+        try {
+          perms = sharedMemberPermissionsSchema.parse(
+            JSON.parse(memberRow.permissions_json),
+          );
+        } catch {
+          perms = defaultSharedMemberPermissions;
+        }
+        if (!perms.allowWebSearch) return null;
+        settingsPrincipalId = memberRow.owner_principal_id;
+      }
       await this.assertMember(q, actor, actor.scopeProjectId!, false);
-      return (await q.all<{ sealed_key: string }>(
-        "SELECT sealed_key FROM web_search_settings WHERE tenant_id=? AND principal_id=? AND provider=? AND enabled=1",
-        [owner.tenantId, owner.principalId, provider],
-      ))[0];
+      const saved = (
+        await q.all<{ sealed_key: string }>(
+          "SELECT sealed_key FROM web_search_settings WHERE tenant_id=? AND principal_id=? AND provider=? AND enabled=1",
+          [actor.tenantId, settingsPrincipalId, provider],
+        )
+      )[0];
+      return saved ? { settingsPrincipalId, sealedKey: saved.sealed_key } : null;
     }, "read");
-    if (!saved) return null;
+    if (!resolved) return null;
     await this.authorize(access);
-    return credentials.open(owner, saved.sealed_key);
+    return credentials.open(
+      { tenantId: actor.tenantId, principalId: resolved.settingsPrincipalId, provider },
+      resolved.sealedKey,
+    );
   }
 
   /** Bounded, indexed lookup of enabled web search providers without reading secrets. */
@@ -6054,12 +6095,38 @@ export class PlatformStore {
     if (actor.kind !== "agent" || !actor.initiatingHumanActantId)
       throw new PlatformStorageError("forbidden", "网页搜索缺少已验证的发起人。");
     const rows = await this.transaction(async (q) => {
+      let settingsPrincipalId = actor.principalId;
+      if (actor.sharedMember) {
+        const memberRows = await q.all<{
+          status: string;
+          owner_principal_id: string;
+          permissions_json: string;
+        }>(
+          `SELECT status, owner_principal_id, permissions_json
+           FROM shared_members
+           WHERE tenant_id = ? AND member_id = ? AND member_principal_id = ?`,
+          [actor.tenantId, actor.sharedMember.memberId, actor.principalId],
+        );
+        const memberRow = memberRows[0];
+        if (!memberRow || memberRow.status !== "active") return null;
+        let perms = defaultSharedMemberPermissions;
+        try {
+          perms = sharedMemberPermissionsSchema.parse(
+            JSON.parse(memberRow.permissions_json),
+          );
+        } catch {
+          perms = defaultSharedMemberPermissions;
+        }
+        if (!perms.allowWebSearch) return null;
+        settingsPrincipalId = memberRow.owner_principal_id;
+      }
       await this.assertMember(q, actor, actor.scopeProjectId!, false);
       return q.all<{ provider: WebSearchProvider }>(
         "SELECT provider FROM web_search_settings WHERE tenant_id=? AND principal_id=? AND provider IN (?,?,?) AND enabled=1 AND sealed_key IS NOT NULL LIMIT 3",
-        [actor.tenantId, actor.principalId, ...webSearchProviders],
+        [actor.tenantId, settingsPrincipalId, ...webSearchProviders],
       );
     }, "read");
+    if (!rows) return [];
     await this.authorize(access);
     const enabled = new Set(rows.map((row) => row.provider));
     return webSearchProviders.filter((provider) => enabled.has(provider));
@@ -24555,7 +24622,14 @@ export class PlatformStore {
   async findActiveChannelAccountByConversationInternal(
     tenantId: string,
     conversationId: string,
-  ): Promise<(ChannelAccountView & { ownerPrincipalId: string }) | null> {
+  ): Promise<
+    | (ChannelAccountView & {
+        ownerPrincipalId: string;
+        accountRole: "owner" | "shared_invitee";
+        boundMemberId: string | null;
+      })
+    | null
+  > {
     requireId(tenantId, "租户标识");
     requireId(conversationId, "对话标识");
     return this.transaction(async (q) => {
@@ -24563,6 +24637,8 @@ export class PlatformStore {
         await q.all<
           Parameters<PlatformStore["formatChannelAccountRow"]>[0] & {
             owner_principal_id: string;
+            account_role: "owner" | "shared_invitee";
+            bound_member_id: string | null;
           }
         >(
           "SELECT a.*, c.project_id FROM channel_accounts a JOIN conversations c ON c.tenant_id=a.tenant_id AND c.conversation_id=a.conversation_id WHERE a.tenant_id=? AND a.conversation_id=? AND a.deleted_at IS NULL LIMIT 1",
@@ -24573,6 +24649,8 @@ export class PlatformStore {
       return {
         ...this.formatChannelAccountRow(row),
         ownerPrincipalId: row.owner_principal_id,
+        accountRole: row.account_role ?? "owner",
+        boundMemberId: row.bound_member_id ?? null,
       };
     }, "read");
   }
