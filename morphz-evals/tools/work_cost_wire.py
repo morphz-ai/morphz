@@ -545,8 +545,101 @@ def check_session_scope(binary, private, *, gateway=False):
         turn(7, ["ok"])
 
 
+def check_recall_promotion(binary, annotations):
+    """Adopt the pending batch exactly once, without importing a Chat lineage."""
+    markers = ("FIRST_SOURCE_71435", "SECOND_SOURCE_62835")
+
+    def capture(handler, request, meta):
+        body = json.dumps(request["input"])
+        meta["sources"] = [body.count(marker) for marker in markers]
+        meta["source_order"] = [
+            marker for item in request["input"][2:4] for marker in markers
+            if marker in json.dumps(item)
+        ]
+        respond(handler, request, meta)
+
+    with (
+        TemporaryDirectory() as temp,
+        environment(binary, "gpt-6.3-astra", "registered", Path(temp), capture) as env,
+    ):
+        meter, ipc, conn, _, _ = env
+        recalls = []
+        for i, text in enumerate(markers):
+            meter.plan = ["ok"]
+            msg = ipc({"id": f"source-{i}", "text": text, "annotations": annotations})
+            run_turn(env, msg, timeout=40)
+            seq = conn.execute(
+                "SELECT rowid FROM events WHERE topic='chat/user_message' ORDER BY rowid DESC LIMIT 1"
+            ).fetchone()[0]
+            recalls.append(("recall", {"event_id": f"@e{seq}"}))
+
+        # Keep one earlier completed batch in the canonical view and return a
+        # second batch immediately before morph. Only the latter is pending.
+        meter.plan = [
+            recalls[0],
+            recalls,
+            ("morph", {"to": "work", "reason": "read tasks"}),
+            (
+                "host_morphz",
+                {
+                    "action": "operations",
+                    "operations": {
+                        "action": "invoke",
+                        "operationId": "work-tasks.list",
+                        "parameters": {},
+                    },
+                },
+            ),
+            "done",
+        ]
+        msg = ipc({"id": "promote", "text": "read tasks", "annotations": annotations})
+        events, replies, wire, state = run_turn(env, msg, timeout=40)
+        require(len(replies) == 1 and not meter.plan, "missing promotion delivery")
+        require(
+            [r["posture"] for r in wire] == ["chat"] * 3 + ["work"] * 2
+            and [x["ok"] for x in state["observed"] if x["op"] == "work-tasks.list"]
+            == [True],
+            "unexpected route or duplicate work",
+        )
+        promoted, resumed = wire[-2:]
+        require(
+            promoted["sources"] == resumed["sources"] == [3, 2]
+            and promoted["source_order"] == list(markers)
+            and promoted["schema"] == resumed["schema"]
+            and promoted["cache_key"] == resumed["cache_key"]
+            and resumed["matched"] >= 4,
+            "Work must retain the system, seed and both recalled sources",
+        )
+        views = [
+            p["context_shadow"]["view"] for k, p in events if k == "runtime/model_usage"
+        ]
+        require(
+            views[-2]["delta"]
+            and views[-2]["new_seed"]
+            and views[-2]["delta_reason"] == "work_escalation"
+            and views[-1]["delta"]
+            and not views[-1]["new_seed"]
+            and views[-1]["delta_reason"] == "reuse",
+            "promotion and continuation should share a single Work seed",
+        )
+        calls = [p for k, p in events if k == "chat/assistant_call"]
+        seed = calls[-2]["prompt_cache_transport_seed"]
+        outputs = conn.execute(
+            """SELECT id FROM events WHERE topic='chat/tool_output'
+               AND payload->>'tool_name'='recall' ORDER BY rowid"""
+        ).fetchall()
+        # Concurrent tools may finish in either order. The model must see the
+        # call order (checked above), not the order of database commits.
+        require(
+            len(outputs) == 3
+            and sorted(d["observation_id"] for d in seed["initial_deltas"])
+            == sorted(row[0] for row in outputs[1:]),
+            "Work seed must start with exactly the latest complete receipt batch",
+        )
+
+
 def check_maintenance(binary):
-    """A real receipt, not prose, is the boundary for a new Chat segment."""
+    """A retirement can settle Work only when a new user turn starts."""
     with (
         TemporaryDirectory() as temp,
         environment(
@@ -606,15 +699,29 @@ def check_maintenance(binary):
             send(f"follow-{i}", ["work"])
         send("append", ["work", "work"], tx(0, "(checkpoint example)"), maintenance=1)
         send("no-retire", ["work"])
+        recall = ("recall", {"event_id": f"@e{target()}"})
         reasons = send(
-            "retire", ["work", "chat"], tx(1, f"(retire @e{target()})"), maintenance=1
+            "retire",
+            ["work", "work", "work"],
+            recall,
+            tx(1, f"(retire @e{target()})"),
+            maintenance=1,
         )
+        require(reasons[-1] == "resumed_work", "settled in the middle of a turn")
         require(
-            reasons[-1] == "context_maintenance", "late or unexplained return to Chat"
+            send("plain", ["chat"]) == ["context_maintenance"],
+            "lost the retirement boundary when the turn finished",
         )
-        send("plain", ["chat"])
         send("resume", ["work", "work"], work, posture="work")
-        send("active", ["work", "work"], tx(2, f"(retire @e{target()})"), maintenance=1)
+        for i in range(3):
+            send(f"before-work-{i}", ["work"])
+        send(
+            "active",
+            ["work", "work", "work"],
+            tx(2, f"(retire @e{target()})"),
+            work,
+            maintenance=1,
+        )
         send("still-working", ["work"])
         send("explicit", ["work", "work"], work, posture="work")
         for i in range(3):
@@ -637,6 +744,8 @@ if __name__ == "__main__":
         check_session_scope(binary, private)
         check_session_scope(binary, private, gateway=True)
     check_maintenance(binary)
+    for annotations in ("on", "off"):
+        check_recall_promotion(binary, annotations)
     full, lean = [check(binary, v) for v in ("full", "discovery")]
     require(
         full["schema"] != lean["schema"] and full["native"] == lean["native"],

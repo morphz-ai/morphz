@@ -39,8 +39,14 @@ fn delta_work_settles_only_after_dialogue_and_new_destructive_maintenance() {
     state.note_work(Some(("project", 8)));
     mind.version = 9;
     mind.mutation_clocks.global_barrier_version = 9;
+    // Finishing the work root cannot undo a retirement followed by work.
+    assert_eq!(state.finish_dialogue(&policy, Some(("project", 7))), None);
+    assert_eq!(state.consecutive_pure_chat_turns, 0);
+    assert_eq!(state.delta_boundary, Some(("project".into(), 8)));
+    assert!(state.observe(11));
     assert_eq!(state.finish_dialogue(&policy, Some(("project", 8))), None);
     assert!(!state.maintenance_boundary(&policy, "project", &mind));
+    assert!(state.observe(12));
     assert_eq!(state.finish_dialogue(&policy, Some(("project", 8))), None);
     assert!(state.maintenance_boundary(&policy, "project", &mind));
     policy.pure_chat_turns_to_settle = 0;

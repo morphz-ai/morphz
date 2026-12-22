@@ -50,6 +50,7 @@ pub(in crate::orchestrator::orchestrator) struct ActivationRoute {
 #[derive(Debug, Clone)]
 pub(in crate::orchestrator::orchestrator) struct SessionPostureState {
     pub(super) accepted_sequence: u64,
+    pub(super) delta_work_sequence: Option<u64>,
     // The same scope may be rebound to another Context. Never use a clock
     // from the other Context, or a version from an older completed root.
     pub(super) delta_boundary: Option<(String, u64)>,
@@ -63,6 +64,7 @@ impl Default for SessionPostureState {
     fn default() -> Self {
         Self {
             accepted_sequence: 0,
+            delta_work_sequence: None,
             delta_boundary: None,
             posture: SessionPosture::Chat,
             last_work_activity_at: None,
@@ -89,6 +91,7 @@ impl SessionPostureState {
 
     pub(super) fn note_work(&mut self, delta: Option<(&str, u64)>) {
         self.posture = SessionPosture::Work;
+        self.delta_work_sequence = delta.map(|_| self.accepted_sequence);
         self.last_work_activity_at = Some(Utc::now());
         self.consecutive_pure_chat_turns = 0;
         self.delta_boundary = delta.map(|(id, version)| (id.to_owned(), version));
@@ -136,6 +139,7 @@ impl SessionPostureState {
 
     pub(super) fn settle(&mut self) -> u32 {
         self.posture = SessionPosture::Chat;
+        self.delta_work_sequence = None;
         self.delta_boundary = None;
         std::mem::take(&mut self.consecutive_pure_chat_turns)
     }
@@ -145,6 +149,11 @@ impl SessionPostureState {
         config: &crate::config::SessionPostureConfig,
         delta: Option<(&str, u64)>,
     ) -> Option<u32> {
+        // A terminal text reply after a work tool belongs to the same
+        // root. Do not count it as chat or rewind the last work boundary.
+        if delta.is_some() && self.delta_work_sequence == Some(self.accepted_sequence) {
+            return None;
+        }
         self.consecutive_pure_chat_turns = self.consecutive_pure_chat_turns.saturating_add(1);
         self.delta_boundary = delta.map(|(id, version)| (id.to_owned(), version));
         let threshold = config.pure_chat_turns_to_settle;

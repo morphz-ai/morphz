@@ -596,6 +596,8 @@ impl Orchestrator {
         let key = crate::memory::stable_thread_id(&activation.root_turn_id);
         let initial_id = format!("posture_start_{key}_{}", activation.generation);
         let upgrade_id = format!("posture_work_{key}_{}", activation.generation);
+        // Recover already committed decisions from older Runtimes. New roots
+        // can upgrade in place, but never downgrade before they finish.
         let settle_id = format!("posture_maintenance_{key}_{}", activation.generation);
         let mut boundary_ids = vec![
             initial_id.as_str(),
@@ -1549,17 +1551,21 @@ impl Orchestrator {
             crate::session_io::native::offer_tx_completion(&mut stable_work_tools)?;
             crate::session_io::native::offer_tx_completion(&mut stable_chat_tools)?;
         }
-        // A completed cleanup within an otherwise conversational root can
-        // invalidate the Work seed before the next user message. Settle at
-        // that receipt, never after already paying to seed Work again.
-        let cleanup_receipt = delta_requested && restored == Some(SessionPosture::Work)
-            && initial_posture.is_none()
-            && thread.kind == ThreadKind::DialogueTurn
-            && !boundary.contains_key(&upgrade_id)
-            && !boundary.contains_key(&settle_id)
-            && boundary.get(&initial_id).is_some_and(|e| e.payload["reason"] == "cached_work")
-            && trigger_event.as_ref().is_some_and(|e|
-                retired_by_trigger(e, context.state.version, &context.state.retired));
+        // A pure dialogue may retire observations and then need more calls.
+        // On successful completion compare the next root with the version at
+        // entry, so the cleanup is not lost when its receipt wakes this root.
+        // Real work resets the dialogue streak using the current version.
+        let dialogue_version = delta_requested.then(|| {
+            let start = boundary.get(&initial_id).filter(|event| {
+                restored == Some(SessionPosture::Work)
+                    && !boundary.contains_key(&upgrade_id)
+                    && event.payload["reason"] == "cached_work"
+                    && event.payload["context_id"] == context_id
+            });
+            start.and_then(|e| e.payload["context_snapshot_version"].as_u64())
+                .filter(|v| *v <= context.state.version)
+                .unwrap_or(context.state.version)
+        });
         if delta_requested && self.orchestrator_config.session_posture.enabled
             && restored.is_none() && initial_posture.is_none() && root_work_reason.is_none()
             && thread.executor_kind == "self" && thread.kind == ThreadKind::DialogueTurn
@@ -1588,16 +1594,14 @@ impl Orchestrator {
             restored,
             accepted_sequence,
             delta_requested,
-            cleanup_receipt,
         );
-        let settled_in_turn = cleanup_receipt && posture_reason == "context_maintenance";
-        if restored.is_none() || settled_in_turn
+        if restored.is_none()
             || (restored == Some(SessionPosture::Chat) && active_posture == SessionPosture::Work)
         {
             self.checkpoint_posture(
                 session_id,
                 &attempt_id,
-                if settled_in_turn { settle_id } else if restored.is_none() { initial_id } else { upgrade_id.clone() },
+                if restored.is_none() { initial_id } else { upgrade_id.clone() },
                 active_posture,
                 posture_reason,
             ).await?;
@@ -1812,7 +1816,7 @@ impl Orchestrator {
                     if let Some(change) = self.record_posture_turn_outcome(
                         &heat_key, accepted_sequence, active_posture,
                         thread.kind == ThreadKind::DialogueTurn, false, false,
-                        delta_requested.then_some((context_id.as_str(), context.state.version)),
+                        dialogue_version.map(|v| (context_id.as_str(), v)),
                     ) {
                         self.record_chat_settlement(session_id, &pending.model_attempt_id, change).await;
                     }
@@ -2298,6 +2302,12 @@ impl Orchestrator {
             && segmented_model_text(&messages[1]).is_some()
             && (split_state || (continuation.media.is_empty() && retained_images.is_empty()))
             && continuation.fits_delta_seed();
+        // Chat admission may replace this batch with a whole Chat lineage and
+        // fold format definitions. Only the original, verified tool results
+        // are absent from the canonical Work view on in-place promotion.
+        let mut promotion_batch = (transport_shape_is_safe && active_posture == SessionPosture::Chat)
+            .then(|| continuation.structured_deltas.clone());
+        let mut seed_request_index = 0;
         let mut delta_reason = if !delta_requested {
             DeltaReason::Disabled
         } else if initial_request_policy.model_alias != activation_model_alias {
@@ -3214,7 +3224,7 @@ impl Orchestrator {
                             work: active_posture == SessionPosture::Work,
                             after_commit: request_index == 0 && (context_tx_receipt == ContextTxReceipt::Committed
                                 || trigger_event.as_ref().is_some_and(context_tx_output_succeeded)),
-                            new_seed: prompt_cache_transport_seed_to_persist.is_some() && request_index == 0,
+                            new_seed: prompt_cache_transport_seed_to_persist.is_some() && request_index == seed_request_index,
                             delta_reason: Some(delta_reason),
                             initial_budget: (request_index == 0).then_some(initial_budget).flatten(),
                             initial_candidate_tokens: (request_index == 0).then_some(initial_candidate_tokens).flatten(),
@@ -4041,9 +4051,21 @@ impl Orchestrator {
                         )?
                     };
                     base_protocol_messages[0].content = stable_system_prompt.clone();
-                    let mut work_seed_msg = work_context_msg;
-                    if transport_shape_is_safe && base_protocol_messages.len() == 2
-                        && self.client.prefers_structured_delta_cache_transport(Some(&request_policy.model_alias)) {
+                    base_protocol_messages[1] = work_context_msg;
+                    // Replace only the exact canonical batch. A correction,
+                    // recovery suffix or different model must keep its Full
+                    // protocol, including native call/result pairs.
+                    if let Some(mut batch) = promotion_batch.take().filter(|_| {
+                        request_policy.model_alias == activation_model_alias
+                            && protocol_errors == 0
+                            && !bounded_critical_projection
+                            && !continuation_messages.iter().any(|message|
+                                message.name.as_deref() == Some(crate::llm::PROVIDER_CONTINUATION_MESSAGE_NAME))
+                            && self.client.prefers_structured_delta_cache_transport(Some(&request_policy.model_alias))
+                            && base_protocol_messages[2..].iter().eq(
+                                retained_images.iter().map(|(_, image)| image).chain(&continuation_messages)
+                            )
+                    }) {
                         let work_legacy_digest = prompt_cache_transport_contract_digest_with_custom(
                             &request_policy.model_alias,
                             &request_policy.reasoning_effort,
@@ -4091,33 +4113,45 @@ impl Orchestrator {
                             execution_target_access: &context.execution_target_access,
                             evaluation_model_policy: &context.evaluation_model_policy,
                         };
-                        let work_session_digest = session_delta_contract_digest(&work_inputs);
+                        let work_session_digest = bind_user_text_projection(
+                            session_delta_contract_digest(&work_inputs),
+                            &context.observations, &mut prompt_cache_context_observations,
+                        );
                         let work_session_dir_fp =
                             session_directory_structural_fingerprint(&context.sessions, session_id);
                         let work_obs_state_fp = context_section_fingerprint(
-                            &work_seed_msg,
+                            &base_protocol_messages[1],
                             context_message_prefix,
                             "observation-state",
                         )?;
-                        let (work_base, work_receipts) = delta_context_projection(&work_seed_msg)?;
+                        let (work_base, work_receipts) = delta_context_projection(&base_protocol_messages[1])?;
+                        if !batch.is_empty() {
+                            let mut known = extract_known_format_definition_refs(
+                                &work_base, context_message_prefix, &[],
+                            );
+                            strip_known_format_definitions_from_deltas(&mut batch, &mut known, false);
+                        }
                         let work_delta_msg = if split_state {
                             let scope = delta_provider_scope(&work_inputs, &work_session_digest);
-                            split_state_delta_message(&work_base, &[], work_receipts.as_ref(), &scope, None)?
+                            split_state_delta_message(&work_base, &batch, work_receipts.as_ref(), &scope, None)?
                         } else {
-                            structured_context_delta_message(&work_base, &[], work_receipts.as_ref())?
+                            structured_context_delta_message(&work_base, &batch, work_receipts.as_ref())?
                         };
+                        let encoded = continuation.delta_request(
+                            &base_protocol_messages[0], work_delta_msg, &batch, &retained_images,
+                        );
                         let can_adopt_work_seed = {
                             let work_baseline = self
                                 .count_encoding_tokens(
                                     &context,
-                                    &[base_protocol_messages[0].clone(), work_seed_msg.clone()],
+                                    &base_protocol_messages,
                                     &tools,
                                     &request_policy.model_alias,
                                 )
                                 .await;
                             self.measure_receipt_delta_candidate(
                                 &context,
-                                &[base_protocol_messages[0].clone(), work_delta_msg.clone()],
+                                &encoded,
                                 &tools,
                                 &request_policy.model_alias,
                                 work_baseline.as_ref(),
@@ -4134,7 +4168,7 @@ impl Orchestrator {
                                     .iter()
                                     .map(|observation| observation.id.clone())
                                     .collect(),
-                                Vec::new(),
+                                batch.clone(),
                             )
                             .with_session_metadata(PromptCacheSessionSeedMetadata {
                                 session_contract_digest: Some(work_session_digest),
@@ -4150,13 +4184,14 @@ impl Orchestrator {
                                     .max(),
                             });
                             prompt_cache_transport_seed_to_persist = Some(work_seed);
-                            let mut canonical = vec![base_protocol_messages[0].clone(), work_seed_msg];
-                            let encoded = vec![base_protocol_messages[0].clone(), work_delta_msg.clone()];
+                            seed_request_index = model_request_index;
+                            continuation.structured_deltas = batch;
+                            // Late binding and budget fallback must restore the
+                            // native batch and retain the morph exchange once.
                             full_fallback = Some(DeltaFallback::capture(
-                                &request_policy, &mut canonical, encoded, false, HashSet::new(),
+                                &request_policy, &mut base_protocol_messages, encoded, false, HashSet::new(),
                                 visible_routed_input_sequence_upper_bound, visible_routed_input_sequence_upper_bound,
                             ));
-                            work_seed_msg = work_delta_msg;
                             tracing::info!(
                                 context_id = %context_id,
                                 session_id,
@@ -4167,7 +4202,6 @@ impl Orchestrator {
                             );
                         }
                     }
-                    base_protocol_messages[1] = work_seed_msg;
                     protocol_messages = base_protocol_messages.clone();
                     if is_explicit {
                         if let Some(provider_continuation) = provider_continuation {
@@ -4744,7 +4778,7 @@ impl Orchestrator {
                 result.is_ok() && thread.kind == ThreadKind::DialogueTurn,
                 morphed_this_activation,
                 has_active_work_state,
-                delta_boundary,
+                dialogue_version.map(|v| (context_id.as_str(), v)),
             ) {
                 self.record_chat_settlement(session_id, &terminal_model_attempt_id, change).await;
             }
@@ -4989,7 +5023,6 @@ impl Orchestrator {
         restored: Option<SessionPosture>,
         accepted_sequence: u64,
         delta_requested: bool,
-        cleanup_receipt: bool,
     ) -> (SessionPosture, &'static str) {
         if !self.orchestrator_config.session_posture.enabled {
             return (SessionPosture::Work, "disabled");
@@ -5018,26 +5051,6 @@ impl Orchestrator {
             return (SessionPosture::Work, "related_work");
         }
         if restored == Some(SessionPosture::Work) {
-            if cleanup_receipt
-                && !context_has_active_work_state(context, &thread.id, false)
-                && self
-                    .session_postures
-                    .get_mut(session_id)
-                    .is_some_and(|mut state| {
-                        if !state.observe(accepted_sequence)
-                            || !state.can_settle(
-                                &self.orchestrator_config.session_posture,
-                                &context.context_id,
-                            )
-                        {
-                            return false;
-                        }
-                        state.settle();
-                        true
-                    })
-            {
-                return (SessionPosture::Chat, "context_maintenance");
-            }
             return (SessionPosture::Work, "resumed_work");
         }
         if persisted_assistant_call.is_some_and(|e| !event_calls_only_chat_cognitive(e)) {
@@ -5069,11 +5082,14 @@ impl Orchestrator {
                             return (SessionPosture::Work, "cached_work");
                         }
                         if delta_requested {
-                            if state.maintenance_boundary(
-                                policy,
-                                &context.context_id,
-                                &context.state,
-                            ) && !context_has_active_work_state(context, &thread.id, false)
+                            if thread.kind == ThreadKind::DialogueTurn
+                                && activation_trigger_kind == "chat/user_message"
+                                && state.maintenance_boundary(
+                                    policy,
+                                    &context.context_id,
+                                    &context.state,
+                                )
+                                && !context_has_active_work_state(context, &thread.id, false)
                             {
                                 state.settle();
                                 return (SessionPosture::Chat, "context_maintenance");
