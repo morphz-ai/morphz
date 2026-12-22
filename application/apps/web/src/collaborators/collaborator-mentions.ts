@@ -52,6 +52,8 @@ export function collaboratorDriverLabel(
       return "Gemini CLI";
     case "cursor-cli":
       return "Cursor CLI";
+    case "custom":
+      return t("collaborators.outbound.driver.custom");
     default:
       return driver ? String(driver) : t("collaborators.mentions.externalPartner");
   }
@@ -107,7 +109,9 @@ export function buildMentionCandidates(params: {
       subtitle: isCurrent ? t("collaborators.mentions.currentPartner") : driverText,
       aliases: uniqueAliases([
         collab.name,
-        collab.outboundDriver ? driverText : null,
+        collab.outboundDriver && collab.outboundDriver !== "custom"
+          ? driverText
+          : null,
       ]),
       callable,
     };

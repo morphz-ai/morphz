@@ -240,6 +240,7 @@ const browser = new BrowserBroker(store, platformBrowserPageAuthority(domains));
 await domains.content.platform.failOrphanedRunningInvocations();
 const collaboratorInvoker = new CollaboratorInvoker({
   platform: domains.content.platform,
+  externalAdaptersDataDir: dataDirectory(),
 });
 const bookmarkAgent = runtime ? domains.bindRuntime(runtime) : undefined;
 const hostTools = config

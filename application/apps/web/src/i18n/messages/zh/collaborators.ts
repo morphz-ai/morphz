@@ -210,6 +210,7 @@ export const collaboratorsZh = {
     "collaborators.taskStatus.awaitingReview": "待验收",
 
     "collaborators.outbound.driver.none": "未启用，仅支持对方连入",
+    "collaborators.outbound.driver.custom": "外部适配器（custom）",
     "collaborators.outbound.policy.inherit": "继承 Morphz 当前会话权限",
     "collaborators.outbound.policy.readonly": "仅限只读分析",
     "collaborators.outbound.policy.workspaceWrite": "允许修改工作区代码",

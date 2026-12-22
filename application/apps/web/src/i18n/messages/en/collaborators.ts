@@ -226,6 +226,7 @@ export const collaboratorsEn: Readonly<Record<keyof typeof collaboratorsZh, stri
     "collaborators.taskStatus.awaitingReview": "Awaiting review",
 
     "collaborators.outbound.driver.none": "Disabled (inbound only)",
+    "collaborators.outbound.driver.custom": "External adapter (custom)",
     "collaborators.outbound.policy.inherit":
       "Inherit current Morphz session permissions",
     "collaborators.outbound.policy.readonly": "Read-only analysis only",

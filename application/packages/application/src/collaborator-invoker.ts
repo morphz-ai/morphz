@@ -32,6 +32,7 @@ import type {
   PlatformStore,
 } from "../../platform/src/store.js";
 import { DomainError } from "../../core/src/model.js";
+import { ExternalCollaboratorAdapterRegistry } from "./external-collaborator-adapters.js";
 
 export type LocalCliDriverId =
   | "codex"
@@ -46,6 +47,7 @@ export type DriverAvailability = {
   binaryName: string | null;
   binaryPath: string | null;
   reason: string;
+  displayName?: string;
 };
 
 export type DriverLaunchRequest = {
@@ -56,6 +58,9 @@ export type DriverLaunchRequest = {
   resumeSessionId?: string | null;
   tempLogFile?: string;
   streamJson?: boolean;
+  collaboratorId?: string;
+  invocationId?: string;
+  conversationId?: string;
 };
 
 export type DriverLaunchSpec = {
@@ -72,11 +77,14 @@ export type DriverStreamState = {
   messageTexts: string[];
   rawStdoutLines: string[];
   stderrLines: string[];
+  isError?: boolean;
+  errorText?: string | null;
 };
 
-interface OutboundDriverAdapter {
-  readonly id: LocalCliDriverId;
+export interface OutboundDriverAdapter {
+  readonly id: CollaboratorOutboundDriver;
   readonly binaryName: string;
+  readonly displayName?: string;
   readonly lineMode: "jsonl" | "text";
   buildInvocation(req: DriverLaunchRequest): DriverLaunchSpec;
   parseStdoutLine(line: string, state: DriverStreamState): void;
@@ -995,6 +1003,7 @@ export class CollaboratorInvoker {
   private readonly supportsAgyStreamJsonProbe: (binaryPath: string) => boolean;
   private readonly agyStreamJsonCache = new Map<string, boolean>();
   private readonly tempDir: string;
+  private readonly externalAdapters: ExternalCollaboratorAdapterRegistry;
   private readonly activeRuns = new Map<string, ActiveInvocation>();
   private readonly bridgeHeartbeats = new Map<string, { at: number; iso: string }>();
   private readonly bridgeSessions = new Map<
@@ -1016,6 +1025,9 @@ export class CollaboratorInvoker {
       spawnImpl?: SpawnProcessFn;
       supportsAgyStreamJson?: (binaryPath: string) => boolean;
       tempDir?: string;
+      externalAdaptersFile?: string;
+      externalAdaptersDataDir?: string;
+      externalAdapterRegistry?: ExternalCollaboratorAdapterRegistry;
       onChanged?: () => void;
     },
   ) {
@@ -1029,6 +1041,13 @@ export class CollaboratorInvoker {
       options.supportsAgyStreamJson ??
       ((binaryPath) => detectAgyStreamJsonSupport(binaryPath, this.env));
     this.tempDir = options.tempDir ?? tmpdir();
+    this.externalAdapters =
+      options.externalAdapterRegistry ??
+      new ExternalCollaboratorAdapterRegistry({
+        explicitPath: options.externalAdaptersFile,
+        dataDir: options.externalAdaptersDataDir,
+        env: this.env,
+      });
   }
 
   private supportsAgyStreamJson(binaryPath: string): boolean {
@@ -1249,6 +1268,18 @@ export class CollaboratorInvoker {
         connected,
         mode: connected ? "ui-bridge" : hasCli ? "cli-only" : "unsupported",
         lastHeartbeatAt: hb?.iso ?? null,
+      };
+    }
+    if (driver === "custom") {
+      const resolved = this.externalAdapters.resolveForCollaborator(
+        collaboratorId ?? undefined,
+      );
+      return {
+        driver,
+        supported: resolved.ok,
+        connected: false,
+        mode: resolved.ok ? "cli-only" : "unsupported",
+        lastHeartbeatAt: null,
       };
     }
     if (isLocalCliDriver(driver)) {
@@ -1726,7 +1757,10 @@ export class CollaboratorInvoker {
     });
   }
 
-  driverAvailability(driver: CollaboratorOutboundDriver | null): DriverAvailability {
+  driverAvailability(
+    driver: CollaboratorOutboundDriver | null,
+    collaboratorId?: string | null,
+  ): DriverAvailability {
     if (!driver) {
       return {
         driver: "custom",
@@ -1734,6 +1768,28 @@ export class CollaboratorInvoker {
         binaryName: null,
         binaryPath: null,
         reason: "未配置主动调用驱动",
+      };
+    }
+    if (driver === "custom") {
+      const resolved = this.externalAdapters.resolveForCollaborator(
+        collaboratorId ?? undefined,
+      );
+      if (!resolved.ok) {
+        return {
+          driver,
+          available: false,
+          binaryName: null,
+          binaryPath: null,
+          reason: resolved.reason,
+        };
+      }
+      return {
+        driver,
+        available: true,
+        binaryName: resolved.adapterId,
+        binaryPath: resolved.command,
+        displayName: resolved.displayName,
+        reason: `已就绪 (${resolved.displayName})`,
       };
     }
     if (!isLocalCliDriver(driver)) {
@@ -1793,9 +1849,23 @@ export class CollaboratorInvoker {
         `${collaborator.name} 已在设置中关闭 Morphz 主动调用。`,
       );
     }
-    const adapter = resolveCollaboratorDriverAdapter(
-      collaborator.outbound_driver,
-    );
+    let adapter: OutboundDriverAdapter | null = null;
+    let resolvedExternalCommand: string | null = null;
+    if (collaborator.outbound_driver === "custom") {
+      const resolved = this.externalAdapters.resolveForCollaborator(
+        collaborator.collaborator_id,
+      );
+      if (!resolved.ok) {
+        throw new DomainError(
+          resolved.code === "missing_binding" ? "forbidden" : "invalid",
+          resolved.reason,
+        );
+      }
+      adapter = resolved.adapter;
+      resolvedExternalCommand = resolved.command;
+    } else {
+      adapter = resolveCollaboratorDriverAdapter(collaborator.outbound_driver);
+    }
     if (!adapter) {
       throw new DomainError(
         "invalid",
@@ -1810,7 +1880,9 @@ export class CollaboratorInvoker {
         collaborator.collaborator_id,
         adapter.id,
       );
-    const binaryPath = bridgeOnline ? null : this.resolveBinary(adapter.binaryName);
+    const binaryPath = bridgeOnline
+      ? null
+      : (resolvedExternalCommand ?? this.resolveBinary(adapter.binaryName));
     if (!bridgeOnline && !binaryPath) {
       throw new DomainError(
         "invalid",
@@ -1916,6 +1988,9 @@ export class CollaboratorInvoker {
       resumeSessionId: params.resumeSessionId ?? null,
       tempLogFile,
       streamJson: useAgyStreamJson,
+      collaboratorId: collaborator.collaborator_id,
+      invocationId,
+      conversationId: targetConversationId,
     });
 
     await this.options.platform.createCollaboratorInvocation(actor, {
@@ -2078,7 +2153,7 @@ export class CollaboratorInvoker {
 
         const status = activeRun.cancelled
           ? "cancelled"
-          : !spawnErr && exitCode === 0
+          : !spawnErr && !state.isError && exitCode === 0
             ? "completed"
             : "failed";
         const errorMessage =
@@ -2086,6 +2161,7 @@ export class CollaboratorInvoker {
             ? "调用已取消。"
             : status === "failed"
               ? spawnErr?.message ||
+                state.errorText ||
                 stderrTail ||
                 `进程退出码 ${exitCode ?? "unknown"}`
               : null;

@@ -3979,7 +3979,10 @@ export class PlatformAgentTools {
         return {
           ok: true,
           collaborators: rows.map((row) => {
-            const avail = invoker.driverAvailability(row.outbound_driver);
+            const avail = invoker.driverAvailability(
+              row.outbound_driver,
+              row.collaborator_id,
+            );
             return {
               id: row.collaborator_id,
               name: row.name,
@@ -3988,7 +3991,7 @@ export class PlatformAgentTools {
               status: row.status,
               outboundDriver: row.outbound_driver,
               outboundDriverLabel: row.outbound_driver
-                ? driverDisplayName(row.outbound_driver)
+                ? (avail.displayName ?? driverDisplayName(row.outbound_driver))
                 : null,
               outboundEnabled: row.outbound_enabled,
               outboundAvailable:

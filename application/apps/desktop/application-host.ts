@@ -211,6 +211,7 @@ export async function openEmbeddedApplication(
     await domains.content.platform.failOrphanedRunningInvocations();
     collaboratorInvoker = new CollaboratorInvoker({
       platform: domains.content.platform,
+      externalAdaptersDataDir: directory,
     });
     const browser = new BrowserBroker(
       store,

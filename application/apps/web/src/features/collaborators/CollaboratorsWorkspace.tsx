@@ -131,6 +131,7 @@ function getOutboundDriverOptions(): Array<{
     { value: "agy", label: "Antigravity" },
     { value: "gemini-cli", label: "Gemini CLI" },
     { value: "cursor-cli", label: "Cursor CLI" },
+    { value: "custom", label: t("collaborators.outbound.driver.custom") },
   ];
 }
 
