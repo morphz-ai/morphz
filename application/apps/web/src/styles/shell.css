@@ -573,14 +573,14 @@
   }
 
   .app[data-appearance="dark"] .sidebar-app-icon-wrap > img {
-    filter: grayscale(1) contrast(1.12) brightness(1.18);
-    opacity: 0.76;
+    filter: grayscale(1) contrast(1.25) brightness(0.95);
+    opacity: 0.84;
   }
 
   @media (prefers-color-scheme: dark) {
     .app[data-appearance="system"] .sidebar-app-icon-wrap > img {
-      filter: grayscale(1) contrast(1.12) brightness(1.18);
-      opacity: 0.76;
+      filter: grayscale(1) contrast(1.25) brightness(0.95);
+      opacity: 0.84;
     }
   }
 

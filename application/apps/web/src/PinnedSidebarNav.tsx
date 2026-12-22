@@ -117,6 +117,28 @@ function renderSidebarTemplateIcon(entry: ApplicationPresentationEntry) {
       />
     );
   }
+  if (
+    entry.kind === "cognitive" &&
+    entry.metadata.appId === "io.morphz.sharing"
+  ) {
+    return (
+      <svg
+        className="sidebar-template-glyph"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth={2}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+        focusable="false"
+      >
+        <rect x="2" y="5" width="20" height="14" rx="2.5" />
+        <circle cx="8.5" cy="12" r="2.2" />
+        <path d="M10.7 12h7.3M15.5 12v2.2M18 12v1.6" />
+      </svg>
+    );
+  }
   return (
     <ApplicationImage
       app={entry.kind === "cognitive" ? entry.metadata : entry.application}

@@ -16594,7 +16594,7 @@ button.needs-input::before,
   .app-drag-ghost:is([data-variant="sidebar-row"], [data-variant="sidebar-compact"])
   .app-drag-ghost-icon
   > img {
-  filter: grayscale(1) contrast(1.12) brightness(1.18);
+  filter: grayscale(1) contrast(1.25) brightness(0.95);
   opacity: 0.9;
 }
 @media (prefers-color-scheme: dark) {
@@ -16602,7 +16602,7 @@ button.needs-input::before,
     .app-drag-ghost:is([data-variant="sidebar-row"], [data-variant="sidebar-compact"])
     .app-drag-ghost-icon
     > img {
-    filter: grayscale(1) contrast(1.12) brightness(1.18);
+    filter: grayscale(1) contrast(1.25) brightness(0.95);
     opacity: 0.9;
   }
 }
