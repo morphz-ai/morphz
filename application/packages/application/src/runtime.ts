@@ -333,8 +333,10 @@ import {
 import {
   taskRunAdmissionSchema,
   taskRunRuntimeReceiptSchema,
+  collaboratorWakeupAdmissionSchema,
   type TaskRunAdmission,
   type TaskRunRuntimeReceipt,
+  type CollaboratorWakeupAdmission,
 } from "../../platform/src/task-run-admission.js";
 import {
   PlatformStorageError,
@@ -2919,9 +2921,10 @@ export class RuntimeBridge {
       }
     }
     type RootRoute = {
-      inputId: string;
+      inputId: string | null;
       source?: PlatformInputSource;
       evaluationOnly: boolean;
+      collaboratorWakeup?: boolean;
       textPath?: string[];
     };
     const baselineOutboundIds = new Set(
@@ -2935,6 +2938,16 @@ export class RuntimeBridge {
       crossSessionOutbounds.add(eventId);
       while (crossSessionOutbounds.size > 256) {
         crossSessionOutbounds.delete(crossSessionOutbounds.values().next().value!);
+      }
+    };
+    const unauthorizedWakeupRoots = new Set<string>();
+    const rememberUnauthorizedWakeupRoot = (rootId: string) => {
+      unauthorizedWakeupRoots.delete(rootId);
+      unauthorizedWakeupRoots.add(rootId);
+      while (unauthorizedWakeupRoots.size > 256) {
+        unauthorizedWakeupRoots.delete(
+          unauthorizedWakeupRoots.values().next().value!,
+        );
       }
     };
     const roots = new Map<string, Promise<RootRoute | null>>();
@@ -3092,6 +3105,21 @@ export class RuntimeBridge {
               ) {
                 return { raw, route: null as RootRoute | null, crossSession: true as const };
               }
+              if (
+                !scope.discussionId &&
+                this.isCollaboratorWakeupRoot(raw.rootId) &&
+                !unauthorizedWakeupRoots.has(raw.rootId)
+              ) {
+                return {
+                  raw,
+                  route: {
+                    inputId: null,
+                    evaluationOnly: false,
+                    collaboratorWakeup: true,
+                  } as RootRoute,
+                  crossSession: false as const,
+                };
+              }
               if (!raw.rootId) return null;
               const route = await rootRoute(raw.rootId);
               return route ? { raw, route, crossSession: false as const } : null;
@@ -3118,11 +3146,12 @@ export class RuntimeBridge {
             if (!route) return [];
             const source = route.source;
             if (
-              (route.evaluationOnly && raw.kind !== "evaluation") ||
-              (source
-                ? source.sharedDefault !== grant.personalDefault ||
-                  !this.platformSourceReadable(source, baseScope, access, grant)
-                : !scope.discussionId)
+              !route.collaboratorWakeup &&
+              ((route.evaluationOnly && raw.kind !== "evaluation") ||
+                (source
+                  ? source.sharedDefault !== grant.personalDefault ||
+                    !this.platformSourceReadable(source, baseScope, access, grant)
+                  : !scope.discussionId))
             )
               return [];
             const publicationKey = raw.publicationKey;
@@ -3265,6 +3294,20 @@ export class RuntimeBridge {
         ) {
           rememberCrossSessionOutbound(raw.id);
           return;
+        }
+        if (!scope.discussionId && this.usesTrustedGateway) {
+          const wakeupRootId =
+            payloadString(raw, "root_turn_id") ??
+            payloadString(raw, "source_turn_id");
+          if (this.isCollaboratorWakeupRoot(wakeupRootId)) {
+            const senderPrincipal = payloadString(raw, "principal_id");
+            if (
+              senderPrincipal &&
+              !this.runtimePrincipalMatches(access.principalId, senderPrincipal)
+            ) {
+              rememberUnauthorizedWakeupRoot(wakeupRootId);
+            }
+          }
         }
         if (!["chat/user_message", "chat/steering"].includes(raw.topic)) return;
         const event = { ...raw, sequence: raw.sequence ?? 0 };
@@ -4245,6 +4288,73 @@ export class RuntimeBridge {
     access: AccessContext,
   ) {
     return this.deliverTaskRun(rawAdmission, access);
+  }
+  async deliverCollaboratorWakeup(
+    rawWakeup: CollaboratorWakeupAdmission,
+    access: AccessContext,
+  ): Promise<void> {
+    const wakeup = collaboratorWakeupAdmissionSchema.parse(rawWakeup);
+    if (
+      access.principalId !== wakeup.principalId ||
+      access.actantId !== wakeup.humanActantId
+    )
+      throw new DomainError("forbidden", "协作者异步唤醒的发起身份不一致。");
+    const base = `/api/sessions/${encodeURIComponent(wakeup.sessionId)}`;
+    const session = sessionSchema.parse(
+      await this.request(
+        base,
+        "GET",
+        undefined,
+        { principalId: "morphz-service", actantId: "morphz-agent" },
+        undefined,
+      ),
+    );
+    if (
+      session.id !== wakeup.sessionId ||
+      session.context_id !== wakeup.contextId
+    )
+      throw new DomainError(
+        "conflict",
+        "协作者异步唤醒的 Runtime 会话与原上下文不一致。",
+      );
+    if (this.usesTrustedGateway)
+      await this.request(
+        `${base}/principal`,
+        "POST",
+        undefined,
+        access,
+        undefined,
+      );
+    const schedule = z
+      .object({
+        id: z.string(),
+        thread_id: z.string(),
+        source_turn_id: z.string(),
+        revision: z.number().int().positive(),
+        status: z.enum([
+          "queued",
+          "paused",
+          "dispatched",
+          "completed",
+          "cancelled",
+        ]),
+        not_before: z.string().nullable(),
+        interval_seconds: z.number().int().positive().nullable(),
+      })
+      .parse(
+        await this.request(
+          `${base}/schedules`,
+          "POST",
+          wakeup.request,
+          access,
+          undefined,
+        ),
+      );
+    if (
+      schedule.id !== wakeup.request.id ||
+      schedule.source_turn_id !== `client-schedule-${wakeup.request.id}`
+    )
+      throw new DomainError("conflict", "Runtime 返回了另一项协作者唤醒安排。");
   }
   /** Resolve the actual Runtime route; the Platform observation is never a
    * substitute for current Schedule / Thread control and generation. */
@@ -9706,6 +9816,29 @@ export class RuntimeBridge {
     return { inputId, root, source, body: source.body };
   }
 
+  private isCollaboratorWakeupRoot(
+    rootId: string | null | undefined,
+  ): rootId is string {
+    return Boolean(
+      rootId && /^client-schedule-collab_[a-f0-9]{40}$/.test(rootId),
+    );
+  }
+
+  private isAuthorizedCollaboratorWakeupEvent(
+    event: Pick<RuntimeEvent, "topic" | "payload">,
+    rootTurnId: string | null | undefined,
+    sessionId: string,
+    access: AccessContext,
+  ): boolean {
+    if (!this.isCollaboratorWakeupRoot(rootTurnId)) return false;
+    if (payloadString(event, "session_id") !== sessionId) return false;
+    if (internalModelOutput(event)) return false;
+    if (!this.usesTrustedGateway) return true;
+    const senderPrincipal = payloadString(event, "principal_id");
+    if (!senderPrincipal) return true;
+    return this.runtimePrincipalMatches(access.principalId, senderPrincipal);
+  }
+
   private isAuthorizedCrossSessionOutbound(
     event: Pick<RuntimeEvent, "topic" | "payload">,
     sessionId: string,
@@ -9772,6 +9905,64 @@ export class RuntimeBridge {
             kind: "reply",
             text,
             createdAt: item.visible_at,
+          },
+        };
+      }
+      if (
+        !scope.discussionId &&
+        item.display_kind !== "input" &&
+        this.isAuthorizedCollaboratorWakeupEvent(
+          item.event,
+          item.root_turn_id,
+          sessionId,
+          access,
+        )
+      ) {
+        const text =
+          payloadString(item.event, "text") ??
+          payloadString(item.event, "error") ??
+          payloadString(item.event, "message");
+        const recovery = providerRecoveryFromEvent(item.event);
+        if (!text && !recovery) return null;
+        const interrupted = item.event.topic === "runtime/dialogue_interrupted";
+        const publicOutput =
+          interrupted || item.event.topic === "runtime/model_public_output";
+        const threadId = payloadString(item.event, "thread_id");
+        const failure = runtimeMessageFailureFromEvent(item.event);
+        return {
+          kind: "message",
+          id: item.entry_id,
+          createdAt: item.visible_at,
+          value: {
+            id:
+              !item.final_event && item.attempt_id
+                ? "stream:" + item.attempt_id
+                : item.entry_id,
+            projectId: scope.projectId,
+            conversationId: scope.conversationId,
+            artifactId: null,
+            inputId: null,
+            rootId: item.root_turn_id,
+            ...(threadId ? { threadId } : {}),
+            ...(failure ? { failure } : {}),
+            ...(item.attempt_id ? { publicationKey: item.attempt_id } : {}),
+            ...(payloadString(item.event, "model_attempt_id")
+              ? { modelAttemptId: payloadString(item.event, "model_attempt_id")! }
+              : {}),
+            ...(recovery ? { providerRecovery: recovery } : {}),
+            ...(publicOutput
+              ? {
+                  ...(interrupted ? { interrupted: true } : {}),
+                  incomplete: item.event.payload.complete !== true,
+                  truncated: item.event.payload.truncated === true,
+                }
+              : {}),
+            ...(item.event.sequence === undefined
+              ? {}
+              : { sequence: item.event.sequence }),
+            text: text ?? "",
+            createdAt: item.visible_at,
+            kind: publicOutput ? "reply" : item.display_kind,
           },
         };
       }

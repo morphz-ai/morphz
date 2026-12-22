@@ -398,6 +398,8 @@ export function CollaboratorsWorkspace({
     useState<CollaboratorOutboundPermissionPolicy>("inherit");
   const [editOutboundAllowBackground, setEditOutboundAllowBackground] =
     useState(false);
+  const [editOutboundWakeupOnComplete, setEditOutboundWakeupOnComplete] =
+    useState(true);
   const [editOutboundDefaultCwd, setEditOutboundDefaultCwd] = useState("");
   const [advancedEditOpen, setAdvancedEditOpen] = useState(false);
   const [editError, setEditError] = useState("");
@@ -747,6 +749,7 @@ export function CollaboratorsWorkspace({
       item.outboundPermissionPolicy ?? "inherit",
     );
     setEditOutboundAllowBackground(item.outboundAllowBackground ?? false);
+    setEditOutboundWakeupOnComplete(item.outboundWakeupOnComplete ?? true);
     setEditOutboundDefaultCwd(item.outboundDefaultCwd ?? "");
     setAdvancedEditOpen(
       detectCollaboratorPreset({
@@ -825,6 +828,8 @@ export function CollaboratorsWorkspace({
         (selected.outboundPermissionPolicy ?? "inherit") ||
       editOutboundAllowBackground !==
         (selected.outboundAllowBackground ?? false) ||
+      editOutboundWakeupOnComplete !==
+        (selected.outboundWakeupOnComplete ?? true) ||
       (editOutboundDefaultCwd.trim() || null) !==
         (selected.outboundDefaultCwd ?? null)
     );
@@ -842,6 +847,7 @@ export function CollaboratorsWorkspace({
     editOutboundEnabled,
     editOutboundPermissionPolicy,
     editOutboundAllowBackground,
+    editOutboundWakeupOnComplete,
     editOutboundDefaultCwd,
   ]);
 
@@ -913,6 +919,8 @@ export function CollaboratorsWorkspace({
         (selected.outboundPermissionPolicy ?? "inherit") ||
       editOutboundAllowBackground !==
         (selected.outboundAllowBackground ?? false) ||
+      editOutboundWakeupOnComplete !==
+        (selected.outboundWakeupOnComplete ?? true) ||
       (editOutboundDefaultCwd.trim() || null) !==
         (selected.outboundDefaultCwd ?? null);
     if (nonBoundaryDirty) {
@@ -1313,6 +1321,7 @@ export function CollaboratorsWorkspace({
         outboundEnabled: editOutboundEnabled,
         outboundPermissionPolicy: editOutboundPermissionPolicy,
         outboundAllowBackground: editOutboundAllowBackground,
+        outboundWakeupOnComplete: editOutboundWakeupOnComplete,
         outboundDefaultCwd: editOutboundDefaultCwd.trim() || null,
       });
       setCollaborators((prev) =>
@@ -2727,6 +2736,22 @@ export function CollaboratorsWorkspace({
                       />
                       <span>
                         {t("collaborators.settings.outbound.allowBackground")}
+                      </span>
+                    </label>
+                    <label className="collab-check-item">
+                      <Checkbox
+                        checked={editOutboundWakeupOnComplete}
+                        disabled={
+                          selected.status === "revoked" ||
+                          !editOutboundDriver ||
+                          !editOutboundEnabled
+                        }
+                        onChange={(e) =>
+                          setEditOutboundWakeupOnComplete(e.target.checked)
+                        }
+                      />
+                      <span>
+                        {t("collaborators.settings.outbound.wakeupOnComplete")}
                       </span>
                     </label>
                   </div>

@@ -21,10 +21,12 @@ import type {
   CollaboratorBridgeStatus,
   CollaboratorExternalSession,
   CollaboratorInvocationPermissionMode,
+  CollaboratorInvocationStatus,
   CollaboratorInvocationView,
   CollaboratorOutboundDriver,
   CollaboratorOutboundPermissionPolicy,
 } from "../../core/src/collaborators.js";
+import type { CollaboratorInvocationOrigin } from "../../platform/src/task-run-admission.js";
 import type {
   CollaboratorInvocationRow,
   CollaboratorRow,
@@ -991,6 +993,7 @@ type ActiveInvocation = {
   child?: ChildProcess;
   cancelled: boolean;
   bridgeDispatched?: boolean;
+  syncWaiters: number;
   donePromise: Promise<CollaboratorInvocationView>;
   resolveBridge?: (view: CollaboratorInvocationView) => void;
   cancel: () => void | Promise<void>;
@@ -1446,13 +1449,46 @@ export class CollaboratorInvoker {
     const view = toInvocationView(updated);
     if (updated.status !== "running") {
       const activeRun = this.activeRuns.get(invocationId);
+      const hadSyncWaiter = Boolean(activeRun && activeRun.syncWaiters > 0);
       if (activeRun && activeRun.kind === "bridge") {
         this.activeRuns.delete(invocationId);
         activeRun.resolveBridge?.(view);
       }
+      if (updated.status === "completed" || updated.status === "failed") {
+        await this.maybeEnqueueWakeup(
+          updated.tenant_id,
+          invocationId,
+          updated.status,
+          hadSyncWaiter,
+        );
+      }
     }
     this.options.onChanged?.();
     return view;
+  }
+
+  private async maybeEnqueueWakeup(
+    tenantId: string,
+    invocationId: string,
+    status: CollaboratorInvocationStatus,
+    hadSyncWaiter: boolean,
+  ): Promise<void> {
+    if (
+      hadSyncWaiter ||
+      (status !== "completed" && status !== "failed") ||
+      typeof this.options.platform.enqueueCollaboratorInvocationWakeup !==
+        "function"
+    ) {
+      return;
+    }
+    try {
+      await this.options.platform.enqueueCollaboratorInvocationWakeup(
+        tenantId,
+        invocationId,
+      );
+    } catch {
+      // Best-effort wakeup enqueue must never fail invocation completion.
+    }
   }
 
   async getBridgeStatusForCollaborator(
@@ -1835,6 +1871,14 @@ export class CollaboratorInvoker {
       initiatedByInputId?: string | null;
       resumeSessionId?: string | null;
       waitSeconds?: number;
+      wakeupOrigin?: Omit<
+        CollaboratorInvocationOrigin,
+        | "tenantId"
+        | "invocationId"
+        | "collaboratorId"
+        | "initiatedByInputId"
+        | "notifyOnComplete"
+      >;
     },
   ): Promise<CollaboratorInvocationView> {
     if (!collaborator.outbound_driver) {
@@ -1912,6 +1956,21 @@ export class CollaboratorInvoker {
           resumedSessionId: params.resumeSessionId ?? null,
         },
       );
+      if (
+        params.wakeupOrigin &&
+        params.initiatedByInputId &&
+        typeof this.options.platform.recordCollaboratorInvocationOrigin ===
+          "function"
+      ) {
+        await this.options.platform.recordCollaboratorInvocationOrigin({
+          tenantId,
+          invocationId,
+          collaboratorId: collaborator.collaborator_id,
+          ...params.wakeupOrigin,
+          initiatedByInputId: params.initiatedByInputId,
+          notifyOnComplete: true,
+        });
+      }
       const updated =
         await this.options.platform.updateCollaboratorInvocationInternal(
           tenantId,
@@ -1930,6 +1989,7 @@ export class CollaboratorInvoker {
         kind: "bridge",
         cancelled: false,
         bridgeDispatched: false,
+        syncWaiters: params.waitSeconds === 0 ? 0 : 1,
         donePromise,
         resolveBridge,
         cancel: async () => {
@@ -1968,6 +2028,7 @@ export class CollaboratorInvoker {
         invocationId,
         activeBridgeRun,
         waitSeconds,
+        true,
       );
     }
 
@@ -2005,6 +2066,21 @@ export class CollaboratorInvoker {
       permissionMode: params.permissionMode,
       resumedSessionId: params.resumeSessionId ?? null,
     });
+    if (
+      params.wakeupOrigin &&
+      params.initiatedByInputId &&
+      typeof this.options.platform.recordCollaboratorInvocationOrigin ===
+        "function"
+    ) {
+      await this.options.platform.recordCollaboratorInvocationOrigin({
+        tenantId,
+        invocationId,
+        collaboratorId: collaborator.collaborator_id,
+        ...params.wakeupOrigin,
+        initiatedByInputId: params.initiatedByInputId,
+        notifyOnComplete: true,
+      });
+    }
     this.options.onChanged?.();
 
     const child = this.spawnProcess(binaryPath!, launch.args, {
@@ -2102,6 +2178,7 @@ export class CollaboratorInvoker {
       kind: "cli",
       child,
       cancelled: false,
+      syncWaiters: params.waitSeconds === 0 ? 0 : 1,
       donePromise: undefined as unknown as Promise<CollaboratorInvocationView>,
       cancel: () => {
         activeRun.cancelled = true;
@@ -2180,12 +2257,21 @@ export class CollaboratorInvoker {
           exitCode: exitCode ?? null,
           finishedAt: new Date().toISOString(),
         });
+        const hadSyncWaiter = activeRun.syncWaiters > 0;
         this.activeRuns.delete(invocationId);
         const finalRow =
           await this.options.platform.getCollaboratorInvocationInternal(
             tenantId,
             invocationId,
           );
+        if (status === "completed" || status === "failed") {
+          await this.maybeEnqueueWakeup(
+            tenantId,
+            invocationId,
+            status,
+            hadSyncWaiter,
+          );
+        }
         resolve(toInvocationView(finalRow));
       };
 
@@ -2214,6 +2300,7 @@ export class CollaboratorInvoker {
       invocationId,
       activeRun,
       waitSeconds,
+      true,
     );
   }
 
@@ -2222,7 +2309,11 @@ export class CollaboratorInvoker {
     invocationId: string,
     activeRun: ActiveInvocation,
     waitSeconds: number,
+    alreadyCounted = false,
   ): Promise<CollaboratorInvocationView> {
+    if (!alreadyCounted) {
+      activeRun.syncWaiters += 1;
+    }
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeoutMarker = Symbol("wait-timeout");
     try {
@@ -2243,6 +2334,7 @@ export class CollaboratorInvoker {
         );
       return toInvocationView(row);
     } finally {
+      activeRun.syncWaiters = Math.max(0, activeRun.syncWaiters - 1);
       if (timer) clearTimeout(timer);
     }
   }

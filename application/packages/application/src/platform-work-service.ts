@@ -798,6 +798,7 @@ function collaboratorView(row: CollaboratorRow): CollaboratorView {
     outboundEnabled: row.outbound_enabled,
     outboundPermissionPolicy: row.outbound_permission_policy,
     outboundAllowBackground: row.outbound_allow_background,
+    outboundWakeupOnComplete: row.outbound_wakeup_on_complete,
     outboundDefaultCwd: row.outbound_default_cwd,
     createdAt: row.created_at,
     updatedAt: row.updated_at,

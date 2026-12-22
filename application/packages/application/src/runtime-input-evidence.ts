@@ -267,11 +267,14 @@ async function taskRunEvidence(
     route.session_id,
     source.schedule_id,
   );
+  const expectedEventId = admission.request.id.startsWith("collab_")
+    ? `collab_wake_${admission.request.id.slice("collab_".length)}`
+    : `task_run_${admission.request.id.slice("task_".length)}`;
   if (
     admission.sessionId !== route.session_id ||
     admission.request.id !== source.schedule_id ||
     source.source_turn_id !== `client-schedule-${admission.request.id}` ||
-    admission.eventId !== `task_run_${admission.request.id.slice(5)}`
+    admission.eventId !== expectedEventId
   )
     invalid();
   return {

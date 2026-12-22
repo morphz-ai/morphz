@@ -346,6 +346,8 @@ export const collaboratorsEn: Readonly<Record<keyof typeof collaboratorsZh, stri
     "collaborators.settings.outbound.enable": "Allow Morphz to invoke proactively",
     "collaborators.settings.outbound.allowBackground":
       "Allow automatic invocation in background tasks",
+    "collaborators.settings.outbound.wakeupOnComplete":
+      "Auto-wake agent on async completion",
 
     "collaborators.settings.localTools": "Local tools",
     "collaborators.settings.localToolsHint":

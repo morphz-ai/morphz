@@ -241,10 +241,14 @@ import {
   preparedTaskRunSchema,
   prepareTaskAdmission,
   taskPreparationEventId,
+  collaboratorInvocationOriginSchema,
+  collaboratorWakeupAdmissionSchema,
   type TaskRunAdmission,
   type TaskRunRuntimeReceipt,
   type TaskRunPrerequisite,
   type PreparedTaskRun,
+  type CollaboratorInvocationOrigin,
+  type CollaboratorWakeupAdmission,
 } from "./task-run-admission.js";
 import { taskSourceEventSchema, taskSourceReceiptSchema, taskSourceRequest, type TaskSourceEvent, type TaskSourceDestination, type TaskSourceReceipt } from "./task-run-source.js";
 import {
@@ -376,6 +380,7 @@ export type CollaboratorRow = {
   outbound_enabled: boolean;
   outbound_permission_policy: CollaboratorOutboundPermissionPolicy;
   outbound_allow_background: boolean;
+  outbound_wakeup_on_complete: boolean;
   outbound_default_cwd: string | null;
   created_at: string;
   updated_at: string;
@@ -7453,6 +7458,52 @@ export class PlatformStore {
   ): Promise<TaskRunAdmission> {
     requireId(tenantId, "租户标识");
     requireId(sessionId, "Runtime 会话标识");
+    if (/^collab_[a-f0-9]{40}$/.test(scheduleId)) {
+      const eventId = `collab_wake_${scheduleId.slice("collab_".length)}`;
+      return this.transaction(async (q) => {
+        const wakeupRow = (
+          await q.all<{
+            aggregate_kind: string;
+            aggregate_id: string;
+            aggregate_revision: number | string;
+            event_kind: string;
+            payload: string;
+          }>(
+            "SELECT aggregate_kind,aggregate_id,aggregate_revision,event_kind,payload FROM outbox WHERE tenant_id=? AND event_id=? AND event_kind='collaborator.invocation_wakeup'",
+            [tenantId, eventId],
+          )
+        )[0];
+        if (!wakeupRow)
+          throw new PlatformStorageError("not_found", "事项执行请求不存在。");
+        const wakeup = collaboratorWakeupAdmissionSchema.parse(
+          JSON.parse(wakeupRow.payload),
+        );
+        if (
+          wakeupRow.aggregate_kind !== "collaborator_invocation" ||
+          wakeup.tenantId !== tenantId ||
+          wakeup.eventId !== eventId ||
+          wakeup.invocationId !== wakeupRow.aggregate_id ||
+          wakeup.sessionId !== sessionId ||
+          wakeup.request.id !== scheduleId
+        )
+          throw new PlatformStorageError("not_found", "事项执行请求不存在。");
+        return taskRunAdmissionSchema.parse({
+          eventId: wakeup.eventId,
+          tenantId: wakeup.tenantId,
+          taskId: wakeup.invocationId,
+          projectId: wakeup.projectId,
+          runNumber: 1,
+          taskRevision: 1,
+          principalId: wakeup.principalId,
+          humanActantId: wakeup.humanActantId,
+          sourceInputId: null,
+          sessionId: wakeup.sessionId,
+          request: wakeup.request,
+          sourceSignature: "[]",
+          watchSourceIds: [],
+        });
+      }, "read");
+    }
     if (!/^task_[a-f0-9]{40}$/.test(scheduleId))
       throw new PlatformStorageError("not_found", "事项执行请求不存在。");
     const eventId = `task_run_${scheduleId.slice(5)}`;
@@ -25302,6 +25353,22 @@ export class PlatformStore {
     }, "read");
   }
 
+  private parseOutboundConfigJson(raw?: string | null): Record<string, unknown> {
+    if (!raw) return {};
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>)
+        : {};
+    } catch {
+      return {};
+    }
+  }
+
+  private readWakeupOnComplete(raw?: string | null): boolean {
+    return this.parseOutboundConfigJson(raw).wakeupOnComplete !== false;
+  }
+
   private parseCollaboratorRow(raw: {
     collaborator_id: string;
     tenant_id: string;
@@ -25324,6 +25391,7 @@ export class PlatformStore {
     outbound_permission_policy?: string | null;
     outbound_allow_background?: number | bigint | boolean | null;
     outbound_default_cwd?: string | null;
+    outbound_config_json?: string | null;
     created_at: string;
     updated_at: string;
     revoked_at: string | null;
@@ -25371,6 +25439,9 @@ export class PlatformStore {
         : "inherit",
       outbound_allow_background: Boolean(
         Number(raw.outbound_allow_background ?? 0),
+      ),
+      outbound_wakeup_on_complete: this.readWakeupOnComplete(
+        raw.outbound_config_json,
       ),
       outbound_default_cwd: raw.outbound_default_cwd ?? null,
       created_at: raw.created_at,
@@ -25574,6 +25645,10 @@ export class PlatformStore {
     const outboundPermissionPolicy =
       input.outboundPermissionPolicy ?? "inherit";
     const outboundAllowBackground = input.outboundAllowBackground ?? false;
+    const outboundWakeupOnComplete = input.outboundWakeupOnComplete ?? true;
+    const outboundConfigJson = JSON.stringify({
+      wakeupOnComplete: outboundWakeupOnComplete,
+    });
     const outboundDefaultCwd = input.outboundDefaultCwd ?? null;
     return this.transaction(async (q) => {
       const projectIds =
@@ -25599,7 +25674,7 @@ export class PlatformStore {
         ],
       );
       await q.change(
-        "INSERT INTO collaborators(collaborator_id,tenant_id,owner_principal_id,principal_id,actant_id,conversation_id,name,kind,role,status,scopes_json,project_access,project_ids_json,unfiled_task_access,unfiled_doc_access,context_sharing,outbound_driver,outbound_enabled,outbound_permission_policy,outbound_allow_background,outbound_default_cwd,outbound_config_json,created_at,updated_at,revoked_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,?,?,NULL)",
+        "INSERT INTO collaborators(collaborator_id,tenant_id,owner_principal_id,principal_id,actant_id,conversation_id,name,kind,role,status,scopes_json,project_access,project_ids_json,unfiled_task_access,unfiled_doc_access,context_sharing,outbound_driver,outbound_enabled,outbound_permission_policy,outbound_allow_background,outbound_default_cwd,outbound_config_json,created_at,updated_at,revoked_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)",
         [
           collaboratorId,
           actor.tenantId,
@@ -25622,6 +25697,7 @@ export class PlatformStore {
           outboundPermissionPolicy,
           outboundAllowBackground ? 1 : 0,
           outboundDefaultCwd,
+          outboundConfigJson,
           now,
           now,
         ],
@@ -25664,6 +25740,7 @@ export class PlatformStore {
         outbound_enabled: outboundEnabled,
         outbound_permission_policy: outboundPermissionPolicy,
         outbound_allow_background: outboundAllowBackground,
+        outbound_wakeup_on_complete: outboundWakeupOnComplete,
         outbound_default_cwd: outboundDefaultCwd,
         created_at: now,
         updated_at: now,
@@ -25813,6 +25890,18 @@ export class PlatformStore {
         patch.outboundPermissionPolicy ?? current.outbound_permission_policy;
       const nextOutboundAllowBackground =
         patch.outboundAllowBackground ?? current.outbound_allow_background;
+      const existingOutboundConfig = this.parseOutboundConfigJson(
+        existing.outbound_config_json,
+      );
+      const nextOutboundWakeupOnComplete =
+        patch.outboundWakeupOnComplete ?? current.outbound_wakeup_on_complete;
+      const nextOutboundConfigJson =
+        patch.outboundWakeupOnComplete !== undefined
+          ? JSON.stringify({
+              ...existingOutboundConfig,
+              wakeupOnComplete: nextOutboundWakeupOnComplete,
+            })
+          : (existing.outbound_config_json ?? null);
       const nextOutboundDefaultCwd =
         patch.outboundDefaultCwd !== undefined
           ? patch.outboundDefaultCwd
@@ -25820,7 +25909,7 @@ export class PlatformStore {
       const nextRevokedAt =
         nextStatus === "revoked" ? (current.revoked_at ?? now) : null;
       await q.change(
-        "UPDATE collaborators SET name=?,role=?,status=?,scopes_json=?,project_access=?,project_ids_json=?,unfiled_task_access=?,unfiled_doc_access=?,context_sharing=?,outbound_driver=?,outbound_enabled=?,outbound_permission_policy=?,outbound_allow_background=?,outbound_default_cwd=?,updated_at=?,revoked_at=? WHERE tenant_id=? AND collaborator_id=?",
+        "UPDATE collaborators SET name=?,role=?,status=?,scopes_json=?,project_access=?,project_ids_json=?,unfiled_task_access=?,unfiled_doc_access=?,context_sharing=?,outbound_driver=?,outbound_enabled=?,outbound_permission_policy=?,outbound_allow_background=?,outbound_default_cwd=?,outbound_config_json=?,updated_at=?,revoked_at=? WHERE tenant_id=? AND collaborator_id=?",
         [
           nextName,
           nextRole,
@@ -25836,6 +25925,7 @@ export class PlatformStore {
           nextOutboundPermissionPolicy,
           nextOutboundAllowBackground ? 1 : 0,
           nextOutboundDefaultCwd,
+          nextOutboundConfigJson,
           now,
           nextRevokedAt,
           actor.tenantId,
@@ -25914,6 +26004,7 @@ export class PlatformStore {
         outbound_enabled: nextOutboundEnabled,
         outbound_permission_policy: nextOutboundPermissionPolicy,
         outbound_allow_background: nextOutboundAllowBackground,
+        outbound_wakeup_on_complete: nextOutboundWakeupOnComplete,
         outbound_default_cwd: nextOutboundDefaultCwd,
         updated_at: now,
         revoked_at: nextRevokedAt,
@@ -26517,6 +26608,240 @@ export class PlatformStore {
       );
       return rows.map((row) => this.parseCollaboratorInvocationRow(row));
     }, "read");
+  }
+
+  /** Record the originating Runtime session for a foreground collaborator invocation.
+   * Stored already marked delivered (`delivered_at = now`) so it never enters outbox_pending. */
+  async recordCollaboratorInvocationOrigin(
+    rawOrigin: CollaboratorInvocationOrigin,
+  ): Promise<void> {
+    const origin = collaboratorInvocationOriginSchema.parse(rawOrigin);
+    const now = new Date().toISOString();
+    const eventId = `collab_origin_${origin.invocationId}`;
+    await this.transaction(async (q) => {
+      await q.change(
+        "INSERT INTO outbox(tenant_id,event_id,aggregate_kind,aggregate_id,aggregate_revision,event_kind,payload,created_at,delivered_at) VALUES(?,?,'collaborator_invocation',?,1,'collaborator.invocation_origin',?,?,?) ON CONFLICT(tenant_id,event_id) DO NOTHING",
+        [
+          origin.tenantId,
+          eventId,
+          origin.invocationId,
+          JSON.stringify(origin),
+          now,
+          now,
+        ],
+      );
+    });
+  }
+
+  /** Check live collaborator status and wakeup toggle right before enqueue/delivery. */
+  async isCollaboratorWakeupEnabledInternal(
+    tenantId: string,
+    collaboratorId: string,
+  ): Promise<boolean> {
+    requireId(tenantId, "租户标识");
+    requireId(collaboratorId, "协作者标识");
+    return this.transaction(async (q) => {
+      const row = (
+        await q.all<{
+          status: string;
+          revoked_at: string | null;
+          outbound_config_json: string | null;
+        }>(
+          "SELECT status,revoked_at,outbound_config_json FROM collaborators WHERE tenant_id=? AND collaborator_id=? LIMIT 1",
+          [tenantId, collaboratorId],
+        )
+      )[0];
+      if (!row || row.status !== "active" || row.revoked_at !== null) {
+        return false;
+      }
+      return this.readWakeupOnComplete(row.outbound_config_json);
+    }, "read");
+  }
+
+  /** Idempotently enqueue a durable wakeup for one detached terminal collaborator invocation.
+   * Rechecks the live collaborator wakeup toggle at completion time. */
+  async enqueueCollaboratorInvocationWakeup(
+    tenantId: string,
+    invocationId: string,
+  ): Promise<CollaboratorWakeupAdmission | null> {
+    requireId(tenantId, "租户标识");
+    requireId(invocationId, "调用标识");
+    const now = new Date().toISOString();
+    return this.transaction(async (q) => {
+      const invRaw = (
+        await q.all<
+          Parameters<PlatformStore["parseCollaboratorInvocationRow"]>[0] & Row
+        >(
+          "SELECT * FROM collaborator_invocations WHERE tenant_id=? AND invocation_id=? LIMIT 1",
+          [tenantId, invocationId],
+        )
+      )[0];
+      if (!invRaw) return null;
+      const inv = this.parseCollaboratorInvocationRow(invRaw);
+      if (
+        (inv.status !== "completed" && inv.status !== "failed") ||
+        !inv.initiated_by_input_id
+      ) {
+        return null;
+      }
+
+      const originEventId = `collab_origin_${invocationId}`;
+      const originRow = (
+        await q.all<{ payload: string }>(
+          "SELECT payload FROM outbox WHERE tenant_id=? AND event_id=? AND event_kind='collaborator.invocation_origin' LIMIT 1",
+          [tenantId, originEventId],
+        )
+      )[0];
+      if (!originRow) return null;
+      const origin = collaboratorInvocationOriginSchema.parse(
+        JSON.parse(originRow.payload),
+      );
+      if (
+        !origin.notifyOnComplete ||
+        origin.tenantId !== tenantId ||
+        origin.invocationId !== invocationId ||
+        origin.collaboratorId !== inv.collaborator_id ||
+        origin.initiatedByInputId !== inv.initiated_by_input_id
+      ) {
+        return null;
+      }
+
+      const collabRow = (
+        await q.all<{
+          name: string;
+          status: string;
+          revoked_at: string | null;
+          outbound_config_json: string | null;
+        }>(
+          "SELECT name,status,revoked_at,outbound_config_json FROM collaborators WHERE tenant_id=? AND collaborator_id=? LIMIT 1",
+          [tenantId, inv.collaborator_id],
+        )
+      )[0];
+      if (
+        !collabRow ||
+        collabRow.status !== "active" ||
+        collabRow.revoked_at !== null ||
+        !this.readWakeupOnComplete(collabRow.outbound_config_json)
+      ) {
+        return null;
+      }
+
+      const wakeKey = fingerprint([
+        tenantId,
+        "collaborator-invocation-wakeup",
+        invocationId,
+      ]).slice(0, 40);
+      const eventId = `collab_wake_${wakeKey}`;
+      const scheduleId = `collab_${wakeKey}`;
+
+      const rawPrompt = inv.prompt.trim();
+      const promptSummary =
+        rawPrompt.length > 300 ? `${rawPrompt.slice(0, 300)}…` : rawPrompt;
+      const fullResult =
+        inv.status === "completed"
+          ? (inv.output_text?.trim() || "（无文本输出）")
+          : [
+              inv.error_message?.trim() || "执行失败",
+              inv.output_text?.trim() || "",
+            ]
+              .filter(Boolean)
+              .join("\n\n") || "执行失败";
+      const boundedResult =
+        fullResult.length > 4000
+          ? `${fullResult.slice(0, 4000)}\n\n…（输出已截断，共 ${fullResult.length} 字符；如需完整内容请调用 collaborators.invocations 读取）`
+          : fullResult;
+
+      const intent = [
+        `【协作者异步结果回传】协作者「${collabRow.name}」的异步调用（${invocationId}）已${inv.status === "completed" ? "完成" : "失败"}。`,
+        `原委托摘要：${promptSummary}`,
+        `回传结果：\n${boundedResult}`,
+        `请基于上述回传结果，在当前对话中简洁向主人汇报结论、关键改动或需决策事项；请勿在未经主人明确确认的情况下发起新的外部协作者调用或代替主人审批/完成事项。`,
+      ].join("\n\n");
+
+      const admission = collaboratorWakeupAdmissionSchema.parse({
+        eventId,
+        tenantId,
+        invocationId,
+        collaboratorId: inv.collaborator_id,
+        collaboratorName: collabRow.name,
+        projectId: origin.projectId,
+        conversationId: origin.conversationId,
+        sessionId: origin.sessionId,
+        contextId: origin.contextId,
+        principalId: origin.principalId,
+        humanActantId: origin.humanActantId,
+        initiatedByInputId: origin.initiatedByInputId,
+        status: inv.status,
+        request: {
+          id: scheduleId,
+          intent,
+          model_alias: null,
+          reasoning_effort: null,
+          not_before: now,
+          interval_seconds: null,
+          dependency_thread_ids: [],
+        },
+      });
+
+      const inserted = await q.change(
+        "INSERT INTO outbox(tenant_id,event_id,aggregate_kind,aggregate_id,aggregate_revision,event_kind,payload,created_at) VALUES(?,?,'collaborator_invocation',?,1,'collaborator.invocation_wakeup',?,?) ON CONFLICT(tenant_id,event_id) DO NOTHING",
+        [tenantId, eventId, invocationId, JSON.stringify(admission), now],
+      );
+      return inserted > 0 ? admission : null;
+    });
+  }
+
+  async pendingCollaboratorWakeups(
+    tenantId: string,
+    limit = 50,
+    afterEventId?: string,
+  ): Promise<CollaboratorWakeupAdmission[]> {
+    requireId(tenantId, "租户标识");
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)
+      throw new PlatformStorageError("invalid", "协作者唤醒队列分页大小无效。");
+    if (afterEventId !== undefined) requireId(afterEventId, "协作者唤醒队列游标");
+    return this.transaction(async (q) => {
+      const cursor = afterEventId
+        ? (
+            await q.all<{ created_at: string }>(
+              "SELECT created_at FROM outbox WHERE tenant_id=? AND event_id=? AND event_kind='collaborator.invocation_wakeup'",
+              [tenantId, afterEventId],
+            )
+          )[0]
+        : undefined;
+      if (afterEventId && !cursor)
+        throw new PlatformStorageError("invalid", "协作者唤醒队列游标不存在。");
+      const rows = await q.all<{ payload: string }>(
+        `SELECT payload FROM outbox WHERE tenant_id=? AND event_kind='collaborator.invocation_wakeup' AND delivered_at IS NULL${cursor ? " AND (created_at>? OR (created_at=? AND event_id>?))" : ""} ORDER BY created_at,event_id LIMIT ?`,
+        cursor
+          ? [
+              tenantId,
+              cursor.created_at,
+              cursor.created_at,
+              afterEventId!,
+              limit,
+            ]
+          : [tenantId, limit],
+      );
+      return rows.map((row) =>
+        collaboratorWakeupAdmissionSchema.parse(JSON.parse(row.payload)),
+      );
+    }, "read");
+  }
+
+  async confirmCollaboratorWakeup(
+    tenantId: string,
+    eventId: string,
+    now = new Date().toISOString(),
+  ): Promise<void> {
+    requireId(tenantId, "租户标识");
+    requireId(eventId, "协作者唤醒事件标识");
+    await this.transaction(async (q) => {
+      await q.change(
+        "UPDATE outbox SET delivered_at=? WHERE tenant_id=? AND event_id=? AND event_kind='collaborator.invocation_wakeup' AND delivered_at IS NULL",
+        [now, tenantId, eventId],
+      );
+    });
   }
 
   /** Host startup cleanup for invocations left in running state across restarts. */

@@ -39,6 +39,7 @@ function makeCollaborator(
     outboundEnabled: true,
     outboundPermissionPolicy: "workspace-write",
     outboundAllowBackground: false,
+    outboundWakeupOnComplete: true,
     outboundDefaultCwd: "/workspace/repo",
     createdAt: "2026-12-18T00:00:00.000Z",
     updatedAt: "2026-12-18T00:00:00.000Z",

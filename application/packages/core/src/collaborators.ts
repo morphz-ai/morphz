@@ -135,6 +135,7 @@ export const collaboratorCreateInputSchema = z
     outboundPermissionPolicy:
       collaboratorOutboundPermissionPolicySchema.optional(),
     outboundAllowBackground: z.boolean().optional(),
+    outboundWakeupOnComplete: z.boolean().optional(),
     outboundDefaultCwd: z.string().trim().min(1).max(1000).nullable().optional(),
     tokenName: z.string().trim().min(1).max(80).optional(),
     expiresInDays: z.number().int().min(1).max(3650).nullable().optional(),
@@ -160,6 +161,7 @@ export const collaboratorUpdateInputSchema = z
     outboundPermissionPolicy:
       collaboratorOutboundPermissionPolicySchema.optional(),
     outboundAllowBackground: z.boolean().optional(),
+    outboundWakeupOnComplete: z.boolean().optional(),
     outboundDefaultCwd: z.string().trim().min(1).max(1000).nullable().optional(),
   })
   .strict();
@@ -200,6 +202,7 @@ export const collaboratorViewSchema = z
     outboundPermissionPolicy:
       collaboratorOutboundPermissionPolicySchema.default("inherit"),
     outboundAllowBackground: z.boolean().default(false),
+    outboundWakeupOnComplete: z.boolean().default(true),
     outboundDefaultCwd: z.string().nullable().default(null),
     createdAt: z.string(),
     updatedAt: z.string(),
@@ -258,7 +261,8 @@ export const collaboratorToolSchema = z.discriminatedUnion("action", [
         .default("inherit"),
       taskId: z.string().trim().min(1).max(120).optional(),
       resumeSessionId: z.string().trim().min(1).max(200).optional(),
-      waitSeconds: z.number().int().min(1).max(150).default(120),
+      waitSeconds: z.number().int().min(0).max(150).default(120),
+      notifyOnComplete: z.boolean().optional(),
     })
     .strict(),
   z

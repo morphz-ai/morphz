@@ -4001,6 +4001,7 @@ export class PlatformAgentTools {
                 : avail.reason,
               outboundPermissionPolicy: row.outbound_permission_policy,
               outboundAllowBackground: row.outbound_allow_background,
+              outboundWakeupOnComplete: row.outbound_wakeup_on_complete,
               outboundDefaultCwd: row.outbound_default_cwd,
               conversationId: row.conversation_id,
             };
@@ -4214,6 +4215,12 @@ export class PlatformAgentTools {
         effectivePrompt = `[Morphz 关联事项 ID: ${task.taskId}（${task.title}），可通过 morphz MCP 工具查看详情或提交交付]\n\n${request.prompt}`;
       }
 
+      const shouldArmWakeup =
+        platformSource === "input" &&
+        Boolean(inputId) &&
+        request.notifyOnComplete !== false &&
+        collaborator.outbound_wakeup_on_complete;
+
       const result = await invoker.startInvocation(actor, collaborator, {
         prompt: effectivePrompt,
         storedPrompt: request.prompt,
@@ -4224,6 +4231,18 @@ export class PlatformAgentTools {
         initiatedByInputId: inputId ?? null,
         resumeSessionId: request.resumeSessionId ?? null,
         waitSeconds: request.waitSeconds,
+        ...(shouldArmWakeup
+          ? {
+              wakeupOrigin: {
+                projectId,
+                conversationId: scope.conversationId ?? projectId,
+                sessionId: route.session_id,
+                contextId: route.context_id,
+                principalId: identity.principalId,
+                humanActantId: identity.humanActantId,
+              },
+            }
+          : {}),
       });
 
       return {
@@ -4231,7 +4250,9 @@ export class PlatformAgentTools {
         invocation: result,
         ...(result.status === "running"
           ? {
-              note: "调用仍在后台运行中；可调用 collaborators.wait(invocationId) 继续等待完成，或通过 collaborators.cancel 取消。",
+              note: shouldArmWakeup
+                ? "调用仍在后台运行中；完成后将自动唤醒当前会话汇报结果（也可调用 collaborators.wait 继续等待或 collaborators.cancel 取消）。"
+                : "调用仍在后台运行中；可调用 collaborators.wait(invocationId) 继续等待完成，或通过 collaborators.cancel 取消。",
             }
           : {}),
       };

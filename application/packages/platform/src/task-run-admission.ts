@@ -97,6 +97,51 @@ export const preparedTaskRunSchema = z.strictObject({
 export type TaskRunPrerequisite = z.infer<typeof taskRunPrerequisiteSchema>;
 export type PreparedTaskRun = z.infer<typeof preparedTaskRunSchema>;
 
+export const collaboratorInvocationOriginSchema = z.strictObject({
+  tenantId: runtimeId,
+  invocationId: runtimeId,
+  collaboratorId: runtimeId,
+  projectId: runtimeId,
+  conversationId: runtimeId,
+  sessionId: runtimeId,
+  contextId: runtimeId,
+  principalId: runtimeId,
+  humanActantId: runtimeId,
+  initiatedByInputId: runtimeId,
+  notifyOnComplete: z.boolean(),
+});
+export type CollaboratorInvocationOrigin = z.infer<
+  typeof collaboratorInvocationOriginSchema
+>;
+
+export const collaboratorWakeupAdmissionSchema = z.strictObject({
+  eventId: runtimeId,
+  tenantId: runtimeId,
+  invocationId: runtimeId,
+  collaboratorId: runtimeId,
+  collaboratorName: z.string().trim().min(1).max(120),
+  projectId: runtimeId,
+  conversationId: runtimeId,
+  sessionId: runtimeId,
+  contextId: runtimeId,
+  principalId: runtimeId,
+  humanActantId: runtimeId,
+  initiatedByInputId: runtimeId,
+  status: z.enum(["completed", "failed"]),
+  request: z.strictObject({
+    id: runtimeId,
+    intent: z.string().trim().min(1).max(20_000),
+    model_alias: z.string().trim().min(1).max(200).nullable(),
+    reasoning_effort: z.string().trim().min(1).max(100).nullable(),
+    not_before: timestamp,
+    interval_seconds: z.null(),
+    dependency_thread_ids: z.array(runtimeId).max(0),
+  }),
+});
+export type CollaboratorWakeupAdmission = z.infer<
+  typeof collaboratorWakeupAdmissionSchema
+>;
+
 export function taskPreparationEventId(eventId: string) {
   return `task_prepare_${eventId.slice("task_run_".length)}`;
 }

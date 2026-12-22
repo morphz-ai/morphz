@@ -604,6 +604,7 @@ test("isCollaboratorAssignableToProject, buildTaskAssigneeOptions, and task UI s
     outboundEnabled: true,
     outboundPermissionPolicy: "inherit",
     outboundAllowBackground: false,
+    outboundWakeupOnComplete: true,
     outboundDefaultCwd: null,
     createdAt: now,
     updatedAt: now,

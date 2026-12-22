@@ -4,7 +4,7 @@ import {
   type SqlChangeSubscription,
 } from "../../storage/src/commit-notifications.js";
 import type { AccessContext } from "../../core/src/model.js";
-import type { PlatformStore, TaskSourceRun } from "../../platform/src/store.js";
+import { PlatformStorageError, type PlatformStore, type TaskSourceRun } from "../../platform/src/store.js";
 import type { TaskRunAdmission } from "../../platform/src/task-run-admission.js";
 import { TaskSourceRejectedError, type RuntimeBridge } from "./runtime.js";
 
@@ -12,7 +12,12 @@ type Delivery = Pick<
   RuntimeBridge,
   "deliverTaskRun" | "stopPlatformTaskRun" | "controlPlatformTaskRunSchedule"
 > &
-  Partial<Pick<RuntimeBridge, "deliverTaskFeedbackWakeup">>;
+  Partial<
+    Pick<
+      RuntimeBridge,
+      "deliverTaskFeedbackWakeup" | "deliverCollaboratorWakeup"
+    >
+  >;
 type SourceDelivery = Pick<
   RuntimeBridge,
   | "inspectTaskSourceDestination"
@@ -49,6 +54,7 @@ export class PlatformTaskRunDispatcher {
   private stopped = false;
   private afterEventId: string | undefined;
   private afterWakeupEventId: string | undefined;
+  private afterCollabWakeupEventId: string | undefined;
   private afterStopSequence: number | undefined;
   private afterControlSequence: number | undefined;
   private afterSourceSequence: number | undefined;
@@ -88,7 +94,10 @@ export class PlatformTaskRunDispatcher {
     private readonly tenantId: string,
     private readonly runtime: Delivery,
     private readonly authorize: (
-      admission: TaskRunAdmission,
+      admission: Pick<
+        TaskRunAdmission,
+        "eventId" | "principalId" | "humanActantId" | "projectId"
+      >,
     ) => Promise<AccessContext>,
     private readonly prepare: (
       admission: TaskRunAdmission,
@@ -192,6 +201,7 @@ export class PlatformTaskRunDispatcher {
     await this.drainScheduleControls();
     await this.drainSources();
     await this.drainFeedbackWakeups();
+    await this.drainCollaboratorWakeups();
     const admissions = await this.platform.pendingTaskRuns(
       this.tenantId,
       50,
@@ -268,6 +278,80 @@ export class PlatformTaskRunDispatcher {
     if (wakeups.length < 50) {
       this.afterWakeupEventId = undefined;
       this.pruneRetries("wakeup");
+    } else this.pending = true;
+  }
+
+  private async drainCollaboratorWakeups() {
+    if (
+      typeof this.platform.pendingCollaboratorWakeups !== "function" ||
+      typeof this.platform.confirmCollaboratorWakeup !== "function" ||
+      !this.runtime.deliverCollaboratorWakeup
+    ) {
+      return;
+    }
+    const wakeups = await this.platform.pendingCollaboratorWakeups(
+      this.tenantId,
+      50,
+      this.afterCollabWakeupEventId,
+    );
+    if (!wakeups.length) {
+      this.pruneRetries("collab-wakeup");
+      this.afterCollabWakeupEventId = undefined;
+      return;
+    }
+    for (const wakeup of wakeups) {
+      this.afterCollabWakeupEventId = wakeup.eventId;
+      const key = `collab-wakeup:${wakeup.eventId}`;
+      this.markRetryKey("collab-wakeup", key);
+      if (this.stopped) return;
+      if ((this.retry.get(key)?.at ?? 0) > this.now()) continue;
+      try {
+        if (
+          typeof this.platform.isCollaboratorWakeupEnabledInternal ===
+            "function" &&
+          !(await this.platform.isCollaboratorWakeupEnabledInternal(
+            this.tenantId,
+            wakeup.collaboratorId,
+          ))
+        ) {
+          await this.platform.confirmCollaboratorWakeup(
+            this.tenantId,
+            wakeup.eventId,
+          );
+          this.forgetRetry(key);
+          continue;
+        }
+        let access: AccessContext;
+        try {
+          access = await this.authorize(wakeup);
+        } catch (authError) {
+          if (
+            authError instanceof PlatformStorageError &&
+            (authError.code === "forbidden" || authError.code === "not_found")
+          ) {
+            await this.platform.confirmCollaboratorWakeup(
+              this.tenantId,
+              wakeup.eventId,
+            );
+            this.forgetRetry(key);
+            continue;
+          }
+          throw authError;
+        }
+        await this.runtime.deliverCollaboratorWakeup(wakeup, access);
+        await this.platform.confirmCollaboratorWakeup(
+          this.tenantId,
+          wakeup.eventId,
+        );
+        this.forgetRetry(key);
+      } catch (error) {
+        this.failed("collab-wakeup", key);
+        this.onError(error, key);
+      }
+    }
+    if (wakeups.length < 50) {
+      this.afterCollabWakeupEventId = undefined;
+      this.pruneRetries("collab-wakeup");
     } else this.pending = true;
   }
 

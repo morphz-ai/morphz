@@ -710,6 +710,7 @@ test("Native @ mention routing supports multiple custom collaborators without ge
     outboundEnabled: true,
     outboundPermissionPolicy: "inherit",
     outboundAllowBackground: false,
+    outboundWakeupOnComplete: true,
     outboundDefaultCwd: "/tmp/repo",
     createdAt: "2026-12-22T00:00:00.000Z",
     updatedAt: "2026-12-22T00:00:00.000Z",

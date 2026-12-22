@@ -324,6 +324,8 @@ export const collaboratorsZh = {
       "留空则默认使用 Morphz 当前会话授权目录",
     "collaborators.settings.outbound.enable": "允许 Morphz 主动调用",
     "collaborators.settings.outbound.allowBackground": "允许后台任务自动调用",
+    "collaborators.settings.outbound.wakeupOnComplete":
+      "异步完成后自动唤醒智能体",
 
     "collaborators.settings.localTools": "本机工具",
     "collaborators.settings.localToolsHint": "自动写入配置，不影响其他已有设置",
