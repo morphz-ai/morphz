@@ -163,6 +163,14 @@ test("Morphz built-in Agent (kind=agent) discovers collaborators, inherits/clamp
     const work = new PlatformWorkService(store, "single-host");
     let currentSandbox: SessionPermissionsSnapshot["sandboxMode"] =
       "workspace-write";
+    let currentWorkspace: SessionPermissionsSnapshot["workspace"] = {
+      targetId: "local",
+      targetName: "本机",
+      workspaceRoot,
+      ready: true,
+      reason: null,
+    };
+    let currentTargets: SessionPermissionsSnapshot["targets"] = [];
 
     const buildPlatformTools = (
       mode: "input" | "task-run" | "collab",
@@ -239,14 +247,8 @@ test("Morphz built-in Agent (kind=agent) discovers collaborators, inherits/clamp
           canUpdate: true,
           readOnlyReason: null,
           fingerprint: null,
-          workspace: {
-            targetId: "local",
-            targetName: "本机",
-            workspaceRoot,
-            ready: true,
-            reason: null,
-          },
-          targets: [],
+          workspace: currentWorkspace,
+          targets: currentTargets,
         }),
         content: {
           platform: store,
@@ -539,6 +541,95 @@ test("Morphz built-in Agent (kind=agent) discovers collaborators, inherits/clamp
       }),
       (err) => err instanceof DomainError && err.code === "forbidden",
     );
+
+    // 9. Offline/remote default target (e.g. iPhone) falls back to route target / online in_process_local host root
+    currentSandbox = "danger-full-access";
+    await store.updateCollaborator(
+      { credential: "owner" },
+      created.collaborator.collaborator_id,
+      { outboundPermissionPolicy: "inherit" },
+    );
+    currentWorkspace = {
+      targetId: "mobile-ios-1",
+      targetName: "iPhone",
+      workspaceRoot: "/workspace",
+      ready: false,
+      reason: "selected_target_offline",
+    };
+    currentTargets = [
+      {
+        id: "mobile-ios-1",
+        name: "iPhone",
+        kind: "edge_node",
+        status: "offline",
+        workspaceRoot: "/workspace",
+      },
+      {
+        id: "target-default",
+        name: "Default local execution environment",
+        kind: "in_process_local",
+        status: "online",
+        workspaceRoot,
+      },
+    ];
+    const offlineFallbackRes = (await ownerAgent.call(
+      { ...route, tool_call_id: "tc-offline-fallback-1", target_id: "target-default" },
+      scope,
+      {
+        action: "collaborators",
+        collaborators: {
+          action: "invoke",
+          collaboratorId: created.collaborator.collaborator_id,
+          prompt: "默认节点离线，但本轮在 target-default 执行",
+          permissionMode: "inherit",
+          waitSeconds: 5,
+        },
+      },
+    )) as {
+      ok: boolean;
+      invocation: { status: string; cwd: string };
+    };
+    assert.equal(offlineFallbackRes.ok, true);
+    assert.equal(offlineFallbackRes.invocation.status, "completed");
+    assert.equal(offlineFallbackRes.invocation.cwd, realpathSync(workspaceRoot));
+
+    // Even when mobile target is online with virtual "/workspace", skip non-local path and use in_process_local root
+    currentTargets = [
+      {
+        id: "mobile-ios-1",
+        name: "iPhone",
+        kind: "edge_node",
+        status: "online",
+        workspaceRoot: "/workspace",
+      },
+      {
+        id: "target-default",
+        name: "Default local execution environment",
+        kind: "in_process_local",
+        status: "online",
+        workspaceRoot,
+      },
+    ];
+    const virtualPathFallbackRes = (await ownerAgent.call(
+      { ...route, tool_call_id: "tc-offline-fallback-2", target_id: "mobile-ios-1" },
+      scope,
+      {
+        action: "collaborators",
+        collaborators: {
+          action: "invoke",
+          collaboratorId: created.collaborator.collaborator_id,
+          prompt: "移动端虚拟路径回退到本机宿主目录",
+          permissionMode: "inherit",
+          waitSeconds: 5,
+        },
+      },
+    )) as {
+      ok: boolean;
+      invocation: { status: string; cwd: string };
+    };
+    assert.equal(virtualPathFallbackRes.ok, true);
+    assert.equal(virtualPathFallbackRes.invocation.status, "completed");
+    assert.equal(virtualPathFallbackRes.invocation.cwd, realpathSync(workspaceRoot));
   } finally {
     await invoker.dispose();
     await objects.close();

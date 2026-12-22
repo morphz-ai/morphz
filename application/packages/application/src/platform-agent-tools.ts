@@ -4118,19 +4118,40 @@ export class PlatformAgentTools {
           scope.conversationId,
           accessContext,
         ) ?? [];
+      const isTargetOnline = (status?: string | null) =>
+        status === "online" || status === "ready";
+      const routeTargetRoot = session?.targets.find(
+        (target) =>
+          target.id === route.target_id &&
+          isTargetOnline(target.status) &&
+          Boolean(target.workspaceRoot),
+      )?.workspaceRoot;
+      const localHostRoot = session?.targets.find(
+        (target) =>
+          target.kind === "in_process_local" &&
+          isTargetOnline(target.status) &&
+          Boolean(target.workspaceRoot),
+      )?.workspaceRoot;
       const candidateRoots = [
+        ...(routeTargetRoot ? [routeTargetRoot] : []),
         ...(session?.workspace.ready && session.workspace.workspaceRoot
           ? [session.workspace.workspaceRoot]
           : []),
+        ...(localHostRoot ? [localHostRoot] : []),
         ...directoryGrants.map((g) => g.path),
       ];
       const allowedRoots: string[] = [];
       for (const root of candidateRoots) {
         try {
           const canonical = realpathSync(resolve(root));
-          if (!allowedRoots.includes(canonical)) allowedRoots.push(canonical);
+          if (
+            statSync(canonical).isDirectory() &&
+            !allowedRoots.includes(canonical)
+          ) {
+            allowedRoots.push(canonical);
+          }
         } catch {
-          // Ignore nonexistent roots.
+          // Ignore nonexistent or non-local virtual roots (e.g. mobile "/workspace").
         }
       }
 
