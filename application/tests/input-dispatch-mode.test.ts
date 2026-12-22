@@ -74,7 +74,12 @@ test("普通发送只按显式前序 ID 请求打断；定向补充仍走原线�
     status: "recorded",
     createdAt: new Date().toISOString(),
   };
-  assert.equal(workInputRequest(input).activation.dispatch_mode, "parallel");
+  assert.equal(workInputRequest(input).activation.dispatch_mode, undefined);
+  assert.equal("dispatch_mode" in workInputRequest(input).activation, false);
+  assert.equal(
+    "dispatch_mode" in workInputRequest({ ...input, dispatchMode: "interrupt" }).activation,
+    false,
+  );
   const clientMessageId = randomUUID();
   const ordinary = workInputRequest({
     ...input,
@@ -128,7 +133,7 @@ test("Host 保留跟进与并发意图，普通发送只在有前序 ID 时打�
       const original = structuredClone(delivery(host, input.commandId));
       assert.equal(
         original.request.activation.dispatch_mode,
-        mode === "follow_up" ? "follow_up" : "parallel",
+        mode === "follow_up" || mode === "parallel" ? mode : undefined,
       );
       assert.equal(original.request.client_message_id, input.commandId);
       assert.equal(original.cancelRequested, false);
@@ -439,7 +444,7 @@ test("现有HTTP及embedded消息通路持久同一mode；失效identity/schema�
       });
       assert.equal(
         delivery(host, httpInput.commandId).request.activation.dispatch_mode,
-        mode ?? "parallel",
+        mode,
       );
     }
     const before = host.store.runtimeState();

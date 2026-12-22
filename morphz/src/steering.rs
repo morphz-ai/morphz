@@ -264,6 +264,30 @@ pub fn route(
     Ok(())
 }
 
+fn is_explicitly_parallel_input(source: &crate::event::Event) -> bool {
+    if let Some(session_io) = source.payload.get("session_io") {
+        // `session_io.request` preserves immutable caller intent, whereas
+        // top-level `payload.dispatch_mode` and `session_io.binding.execution.dispatch_mode`
+        // record Runtime's effective scheduling mode (e.g. conditional interrupt
+        // downgraded to parallel or omitted default scheduling). Only an explicit
+        // caller `dispatch_mode: "parallel"` forbids natural steering.
+        return session_io
+            .pointer("/request/activation/dispatch_mode")
+            .and_then(|v| v.as_str())
+            == Some(crate::memory::MessageDispatchMode::Parallel.as_str());
+    }
+    // Legacy non-Session-IO inputs have no separate immutable request envelope.
+    // If conditional interruption or protected-output fallback downgraded the
+    // turn to parallel scheduling, preserve steering eligibility.
+    if crate::session_io::interruption::handle(source).is_some()
+        || source.payload.contains_key("concurrent_assistant_reply")
+    {
+        return false;
+    }
+    source.payload.get("dispatch_mode").and_then(|v| v.as_str())
+        == Some(crate::memory::MessageDispatchMode::Parallel.as_str())
+}
+
 /// Natural-language routing uses the same durable ingress as the UI. The
 /// model selects a destination but cannot manufacture a new human instruction.
 pub struct SteerTool {
@@ -348,9 +372,7 @@ impl crate::tool::Tool for SteerTool {
         // The persisted ingress choice is authority, not the model's reading
         // of the text or a caller-supplied tool argument. Keep the tool catalog
         // identical in every mode; reject only this invocation.
-        if source.payload.get("dispatch_mode").and_then(|v| v.as_str())
-            == Some(MessageDispatchMode::Parallel.as_str())
-        {
+        if is_explicitly_parallel_input(&source) {
             return Err("PARALLEL_INPUT_REQUIRES_INDEPENDENT_EXECUTION: the user explicitly sent this message in parallel. Handle and answer it in this Thread; do not forward it with steer or duplicate it at another destination. Referencing other work does not authorize transferring this request.".into());
         }
         let identity = format!("{}:{}", source.id, serde_json::to_string(&destination)?);
@@ -368,6 +390,9 @@ impl crate::tool::Tool for SteerTool {
             "requested_response_annotations",
             "response_annotations",
             "after_thread_id",
+            "interrupt_if_pending",
+            "interrupt_excerpt_candidate",
+            "concurrent_assistant_reply",
             "requested_harness_id",
             "requested_harness_version",
             "requested_harness_artifact_hash",
@@ -776,6 +801,324 @@ mod tests {
             crate::response_annotations::Protocol::On,
         )
         .await;
+    }
+
+    #[tokio::test]
+    async fn natural_steering_allows_downgraded_conditional_interrupt_and_strips_interruption_metadata()
+    {
+        use crate::session_io::{
+            Activation, ConditionalInterrupt, Delivery, Message, Registry, Request,
+        };
+        use crate::tool::{Tool, ToolCausalRoute, CURRENT_CAUSAL_ROUTE, CURRENT_PRINCIPAL_ID};
+        use std::sync::Arc;
+
+        let (_file, store, target, original) = fixture().await;
+        let store = Arc::new(store);
+        let request = Request {
+            io_version: "1".into(),
+            client_message_id: "downgraded-interrupt".into(),
+            message: Message::chat("Reminder for the running thread".into()),
+            lane: None,
+            client_metadata: None,
+            activation: Activation {
+                dispatch_mode: Some(MessageDispatchMode::Interrupt),
+                interrupt_if_pending: Some(ConditionalInterrupt {
+                    client_message_id: "already-running-predecessor".into(),
+                    visible_reply: None,
+                }),
+                ..Default::default()
+            },
+            delivery: Delivery::default(),
+        };
+        let mut accepted = Registry::default()
+            .bind(request.clone(), "principal-steer")
+            .unwrap();
+        accepted.binding.execution = json!({"dispatch_mode": "interrupt"});
+        let mut source = original.clone();
+        source.id = "downgraded-interrupt-root".into();
+        source.event_type = crate::event::TYPE_SESSION_MESSAGE.into();
+        source
+            .payload
+            .insert("client_message_id".into(), json!(request.client_message_id));
+        source
+            .payload
+            .insert("text".into(), json!("Reminder for the running thread"));
+        source
+            .payload
+            .insert("interrupt_if_pending".into(), json!("already-running-predecessor"));
+        source.payload.insert(
+            "interrupt_excerpt_candidate".into(),
+            json!({"text": "partial draft"}),
+        );
+        source.payload.insert(
+            "concurrent_assistant_reply".into(),
+            json!({"root_turn_id": "predecessor-root", "output_id": "out-1", "text": "partial"}),
+        );
+        source.payload.insert("session_io".into(), json!(accepted));
+        store
+            .claim_message(
+                "session-steer",
+                &request.client_message_id,
+                &source,
+                MessageDispatchMode::Interrupt,
+            )
+            .await
+            .unwrap();
+        let persisted = store
+            .query(QueryFilter {
+                event_id: Some(source.id.clone()),
+                ..Default::default()
+            })
+            .await
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert_eq!(persisted.payload["dispatch_mode"], "parallel");
+        assert_eq!(
+            persisted.payload["session_io"]["binding"]["execution"]["dispatch_mode"],
+            "parallel"
+        );
+        assert_eq!(
+            persisted.payload["session_io"]["request"]["activation"]["dispatch_mode"],
+            "interrupt"
+        );
+        let source_thread = store.get_thread_by_root(&source.id).await.unwrap().unwrap();
+        let tool = SteerTool {
+            context: Arc::new(
+                crate::orchestrator::context::ContextEngine::new(
+                    store.clone() as Arc<dyn EventStore>,
+                    crate::config::AppConfig::default().orchestrator,
+                )
+                .with_session_store(store.clone() as Arc<dyn SessionStore>),
+            ),
+            bus: Arc::new(crate::event::InMemoryEventBus::new()),
+        };
+        let args = json!({"input_destination": {
+            "kind": "thread",
+            "thread_id": target.id,
+            "generation": target.generation,
+        }})
+        .to_string();
+        let route = ToolCausalRoute {
+            thread_id: source_thread.id,
+            activation_id: "downgraded-routing-activation".into(),
+            model_attempt_id: None,
+            root_turn_id: source.id.clone(),
+            trigger_event_id: source.id.clone(),
+            trigger_sequence: 1,
+        };
+        let result: serde_json::Value = serde_json::from_str(
+            &CURRENT_PRINCIPAL_ID
+                .scope(
+                    Some("principal-steer".into()),
+                    CURRENT_CAUSAL_ROUTE.scope(Some(route), tool.execute(&args)),
+                )
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(result["status"], "queued");
+        let forwarded = store
+            .query(QueryFilter {
+                topic: Some("chat/steering".into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(forwarded.len(), 1);
+        let event = &forwarded[0];
+        assert!(!event.payload.contains_key("interrupt_if_pending"));
+        assert!(!event.payload.contains_key("interrupt_excerpt_candidate"));
+        assert!(!event.payload.contains_key("concurrent_assistant_reply"));
+        assert!(event.payload["session_io"]["request"]["activation"]["interrupt_if_pending"]
+            .is_null());
+        let after = store
+            .query(QueryFilter {
+                event_id: Some(source.id),
+                ..Default::default()
+            })
+            .await
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert_eq!(after, persisted);
+    }
+
+    #[tokio::test]
+    async fn natural_steering_allows_typed_input_with_omitted_dispatch_mode() {
+        use crate::session_io::{Activation, Delivery, Message, Registry, Request};
+        use crate::tool::{Tool, ToolCausalRoute, CURRENT_CAUSAL_ROUTE, CURRENT_PRINCIPAL_ID};
+        use std::sync::Arc;
+
+        let (_file, store, target, original) = fixture().await;
+        let store = Arc::new(store);
+        let request = Request {
+            io_version: "1".into(),
+            client_message_id: "omitted-dispatch-mode".into(),
+            message: Message::chat("Ordinary message without interrupt predecessor".into()),
+            lane: None,
+            client_metadata: None,
+            activation: Activation {
+                dispatch_mode: None,
+                ..Default::default()
+            },
+            delivery: Delivery::default(),
+        };
+        let mut accepted = Registry::default()
+            .bind(request.clone(), "principal-steer")
+            .unwrap();
+        accepted.binding.execution = json!({"dispatch_mode": "parallel"});
+        let mut source = original.clone();
+        source.id = "omitted-dispatch-mode-root".into();
+        source.event_type = crate::event::TYPE_SESSION_MESSAGE.into();
+        source
+            .payload
+            .insert("client_message_id".into(), json!(request.client_message_id));
+        source.payload.insert(
+            "text".into(),
+            json!("Ordinary message without interrupt predecessor"),
+        );
+        source.payload.insert("session_io".into(), json!(accepted));
+        store
+            .claim_message(
+                "session-steer",
+                &request.client_message_id,
+                &source,
+                MessageDispatchMode::Parallel,
+            )
+            .await
+            .unwrap();
+        let persisted = store
+            .query(QueryFilter {
+                event_id: Some(source.id.clone()),
+                ..Default::default()
+            })
+            .await
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert_eq!(persisted.payload["dispatch_mode"], "parallel");
+        assert!(persisted.payload["session_io"]["request"]["activation"]["dispatch_mode"].is_null());
+        let source_thread = store.get_thread_by_root(&source.id).await.unwrap().unwrap();
+        let tool = SteerTool {
+            context: Arc::new(
+                crate::orchestrator::context::ContextEngine::new(
+                    store.clone() as Arc<dyn EventStore>,
+                    crate::config::AppConfig::default().orchestrator,
+                )
+                .with_session_store(store.clone() as Arc<dyn SessionStore>),
+            ),
+            bus: Arc::new(crate::event::InMemoryEventBus::new()),
+        };
+        let args = json!({"input_destination": {
+            "kind": "thread",
+            "thread_id": target.id,
+            "generation": target.generation,
+        }})
+        .to_string();
+        let route = ToolCausalRoute {
+            thread_id: source_thread.id,
+            activation_id: "omitted-routing-activation".into(),
+            model_attempt_id: None,
+            root_turn_id: source.id.clone(),
+            trigger_event_id: source.id,
+            trigger_sequence: 1,
+        };
+        let result: serde_json::Value = serde_json::from_str(
+            &CURRENT_PRINCIPAL_ID
+                .scope(
+                    Some("principal-steer".into()),
+                    CURRENT_CAUSAL_ROUTE.scope(Some(route), tool.execute(&args)),
+                )
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(result["status"], "queued");
+        let forwarded = store
+            .query(QueryFilter {
+                topic: Some("chat/steering".into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(forwarded.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn natural_steering_allows_legacy_downgraded_parallel_with_interruption_marker() {
+        use crate::tool::{Tool, ToolCausalRoute, CURRENT_CAUSAL_ROUTE, CURRENT_PRINCIPAL_ID};
+        use std::sync::Arc;
+
+        let (_file, store, target, original) = fixture().await;
+        let store = Arc::new(store);
+        let mut source = original.clone();
+        source.id = "legacy-downgraded-parallel".into();
+        source
+            .payload
+            .insert("client_message_id".into(), json!(source.id));
+        source.payload.insert(
+            "concurrent_assistant_reply".into(),
+            json!({"root_turn_id": "predecessor-root", "output_id": "out-1", "text": "partial"}),
+        );
+        source
+            .payload
+            .insert("interrupt_if_pending".into(), json!("predecessor-msg"));
+        store
+            .claim_message(
+                "session-steer",
+                &source.id,
+                &source,
+                MessageDispatchMode::Parallel,
+            )
+            .await
+            .unwrap();
+        let source_thread = store.get_thread_by_root(&source.id).await.unwrap().unwrap();
+        let tool = SteerTool {
+            context: Arc::new(
+                crate::orchestrator::context::ContextEngine::new(
+                    store.clone() as Arc<dyn EventStore>,
+                    crate::config::AppConfig::default().orchestrator,
+                )
+                .with_session_store(store.clone() as Arc<dyn SessionStore>),
+            ),
+            bus: Arc::new(crate::event::InMemoryEventBus::new()),
+        };
+        let args = json!({"input_destination": {
+            "kind": "thread",
+            "thread_id": target.id,
+            "generation": target.generation,
+        }})
+        .to_string();
+        let route = ToolCausalRoute {
+            thread_id: source_thread.id,
+            activation_id: "legacy-downgraded-activation".into(),
+            model_attempt_id: None,
+            root_turn_id: source.id.clone(),
+            trigger_event_id: source.id,
+            trigger_sequence: 1,
+        };
+        let result: serde_json::Value = serde_json::from_str(
+            &CURRENT_PRINCIPAL_ID
+                .scope(
+                    Some("principal-steer".into()),
+                    CURRENT_CAUSAL_ROUTE.scope(Some(route), tool.execute(&args)),
+                )
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(result["status"], "queued");
+        let forwarded = store
+            .query(QueryFilter {
+                topic: Some("chat/steering".into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(forwarded.len(), 1);
+        assert!(!forwarded[0].payload.contains_key("concurrent_assistant_reply"));
+        assert!(!forwarded[0].payload.contains_key("interrupt_if_pending"));
     }
 
     fn directed(source: &Event, id: &str, destination: InputDestination) -> Event {

@@ -144,7 +144,9 @@ test("普通发送默认打断，Option/Alt 手势显式并发且不改变下一
       admitted.map((item) => item.requestedDispatchMode),
     ).toEqual(expected);
     const current = admitted.at(-1)!.request.activation;
-    expect(current.dispatch_mode).toBe(interruptPrevious ? "interrupt" : "parallel");
+    expect(current.dispatch_mode).toBe(
+      mode === "parallel" ? "parallel" : interruptPrevious ? "interrupt" : undefined,
+    );
     if (interruptPrevious) {
       expect(current).toHaveProperty("interrupt_if_pending", {
         client_message_id: admitted.at(-2)!.inputId,
@@ -192,7 +194,7 @@ test("发送偏好保留 Enter 换行；Alt Enter 并发和 Mod Enter 打断都�
   await expect.poll(() => messageHost.deliveries().length).toBe(2);
   const next = messageHost.deliveries()[1]!;
   expect(next.requestedDispatchMode).toBe("interrupt");
-  expect(next.request.activation.dispatch_mode).toBe("parallel");
+  expect(next.request.activation.dispatch_mode).toBeUndefined();
   expect(next.request.activation).not.toHaveProperty("interrupt_if_pending");
   await input.fill("TEST 连续 Mod Enter 只打断前一条普通输入");
   await input.press("ControlOrMeta+Enter");
@@ -312,7 +314,7 @@ test("评论框 Option Enter 通过原 Host 并发发送，前一条输入与投
   await expect.poll(() => messageHost.deliveries().length).toBe(3);
   const next = messageHost.deliveries()[2]!;
   expect(next.requestedDispatchMode).toBe("interrupt");
-  expect(next.request.activation.dispatch_mode).toBe("parallel");
+  expect(next.request.activation.dispatch_mode).toBeUndefined();
   expect(next.request.activation).not.toHaveProperty("interrupt_if_pending");
 });
 

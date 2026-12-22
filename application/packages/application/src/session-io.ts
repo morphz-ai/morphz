@@ -766,6 +766,16 @@ export function workInputRequest(
 ) {
   const roots = selectedRoots(input.directories ?? [], options?.taskRoots);
   const directed = isDirectedContinuation(input.continuation);
+  const dispatchMode: "parallel" | "follow_up" | "interrupt" | undefined =
+    directed ||
+    Boolean(input.commentDiscussion) ||
+    input.dispatchMode === "parallel"
+      ? "parallel"
+      : input.dispatchMode === "follow_up"
+        ? "follow_up"
+        : input.dispatchMode === "interrupt" && input.interruptIfPending
+          ? "interrupt"
+          : undefined;
   if (
     options?.initialPosture &&
     (directed || options.supportsInitialPosture === false)
@@ -835,14 +845,11 @@ export function workInputRequest(
     activation: {
       mode: "evaluate",
       // An ordinary input may only interrupt the sender's named predecessor.
-      // Directed supplements and explicit parallel sends cannot steal a turn.
-      dispatch_mode: isDirectedContinuation(input.continuation)
-        ? "parallel"
-        : input.dispatchMode === "follow_up"
-          ? "follow_up"
-          : input.dispatchMode === "interrupt" && input.interruptIfPending
-            ? "interrupt"
-            : "parallel",
+      // Directed supplements, comment lanes, and explicit parallel sends mark
+      // dispatch_mode as "parallel". Ordinary inputs without an interrupt target
+      // omit dispatch_mode so Runtime schedules them non-stealingly without
+      // classifying them as explicit parallel sends that forbid steering.
+      ...(dispatchMode ? { dispatch_mode: dispatchMode } : {}),
       ...(isDirectedContinuation(input.continuation)
         ? {
             input_destination: inputDestination(input.continuation!),
