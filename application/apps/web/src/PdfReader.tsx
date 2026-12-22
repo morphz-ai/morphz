@@ -10,6 +10,10 @@ import {
 import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { scopeCloudApiUrl } from "./cloud-workspace-agent.js";
 import {
+  hasPrimaryShortcutModifier,
+  isApplePlatform,
+} from "./keyboard-shortcuts.js";
+import {
   ChevronLeft,
   ChevronRight,
   Search,
@@ -369,7 +373,7 @@ export default function PdfReader({
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (
-        (event.metaKey || event.ctrlKey) &&
+        hasPrimaryShortcutModifier(event) &&
         event.key.toLowerCase() === "f" &&
         !event.altKey &&
         !event.shiftKey
@@ -496,7 +500,9 @@ export default function PdfReader({
       <Button
         unstyled
         aria-label={t("reader.pdf.findAria")}
-        title={t("reader.pdf.findTitle")}
+        title={t("reader.pdf.findTitle", {
+          shortcut: isApplePlatform() ? "⌘F" : "Ctrl+F",
+        })}
         aria-pressed={findOpen}
         onClick={() => {
           const next = !findOpen;

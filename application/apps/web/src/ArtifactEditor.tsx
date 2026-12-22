@@ -8,6 +8,7 @@ import { SafeMarkdown } from "./SafeMarkdown.js";
 import { ModelPicker } from "./ModelPicker.js";
 import { ComposerOptions } from "./ComposerOptions.js";
 import { scopeCloudApiUrl } from "./cloud-workspace-agent.js";
+import { hasPrimaryShortcutModifier } from "./keyboard-shortcuts.js";
 import {
   Archive,
   BookOpen,
@@ -648,7 +649,7 @@ export function ArtifactEditor({
         return;
       }
       if (
-        (event.metaKey || event.ctrlKey) &&
+        hasPrimaryShortcutModifier(event) &&
         event.key.toLowerCase() === "s" &&
         !event.altKey &&
         !event.isComposing

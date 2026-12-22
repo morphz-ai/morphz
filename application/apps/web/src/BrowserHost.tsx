@@ -20,6 +20,7 @@ import { registerNativeBrowserLayout } from "./native-browser-layout.js";
 import type { WorkspaceClient } from "./client.js";
 import { BrowserBookmarks } from "./BrowserBookmarks.js";
 import { useTextQuotes } from "./TextQuotes.js";
+import { hasPrimaryShortcutModifier } from "./keyboard-shortcuts.js";
 import { Button, Input } from "./components/ui/index.js";
 import { t, useLocale } from "./i18n/index.js";
 
@@ -326,7 +327,7 @@ export function BrowserHost({
         void control("takeover");
         return;
       }
-      const mod = event.metaKey || event.ctrlKey;
+      const mod = hasPrimaryShortcutModifier(event);
       if (!mod || event.altKey) return;
       const key = event.key.toLowerCase();
       if (key === "l" && !event.shiftKey) {

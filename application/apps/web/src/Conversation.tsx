@@ -27,6 +27,7 @@ import { presentRuntimeErrors } from "./runtime-error-presentation.js";
 import { EvaluationMessage } from "./EvaluationMessage.js";
 import { evaluationDisplayText } from "../../../packages/core/src/evaluation-result.js";
 import { copyText as copyMessage } from "./clipboard-text.js";
+import { hasPrimaryShortcutModifier } from "./keyboard-shortcuts.js";
 import { Tooltip } from "./ui/Tooltip.js";
 import {
   MessageShareDialog,
@@ -344,7 +345,7 @@ export function Conversation({
         return;
       if (document.querySelector("dialog[open]")) return;
       if (
-        (event.metaKey || event.ctrlKey) &&
+        hasPrimaryShortcutModifier(event) &&
         !event.altKey &&
         !event.shiftKey &&
         event.key.toLowerCase() === "f" &&

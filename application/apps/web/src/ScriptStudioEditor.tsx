@@ -13,6 +13,7 @@ import {
 import { ComposerOptions, type ComposerOption } from "./ComposerOptions.js";
 import type { ScriptLocation } from "../../../packages/core/src/script-delivery.js";
 import { quoteSource } from "./text-quote-dom.js";
+import { hasPrimaryShortcutModifier } from "./keyboard-shortcuts.js";
 import {
   scriptDraftSchema,
   scriptIssues,
@@ -856,7 +857,7 @@ function ScriptItemEditorView({
           role="tabpanel"
           onKeyDown={(e) => {
             if (
-              (e.metaKey || e.ctrlKey) &&
+              hasPrimaryShortcutModifier(e) &&
               e.key.toLowerCase() === "s" &&
               !e.altKey &&
               !e.nativeEvent.isComposing

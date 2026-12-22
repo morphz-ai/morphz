@@ -417,7 +417,7 @@ test("拖动期间导航或收起输入会取消手势，不把旧高度写进�
   await resizeTo(page, 200);
   const heights = (await preferences(page)).exchangeHeights;
   await startDrag(page, 150);
-  await page.keyboard.press("Control+j");
+  await page.keyboard.press("ControlOrMeta+j");
   await expect(handle(page)).toHaveCount(0);
   await page.mouse.up();
   await expect(page.locator(".exchange-resize-shield")).toHaveCount(0);

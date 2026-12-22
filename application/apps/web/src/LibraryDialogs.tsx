@@ -16,6 +16,7 @@ import { ObjectIcon } from "./ui/ObjectIcon.js";
 import { visibleProfileMenuTrigger } from "./profile-menu-focus.js";
 import { searchPreview } from "./document-presentation.js";
 import { projectDisplayLabel } from "./project-display-label.js";
+import { hasPrimaryShortcutModifier } from "./keyboard-shortcuts.js";
 import {
   Button,
   Checkbox,
@@ -262,7 +263,7 @@ export function SearchDocuments({
       onKeyDown={(e) => {
         if (e.nativeEvent.isComposing || e.keyCode === 229) return;
         if (
-          (e.metaKey || e.ctrlKey) &&
+          hasPrimaryShortcutModifier(e) &&
           !e.altKey &&
           !e.shiftKey &&
           e.key.toLowerCase() === "k"

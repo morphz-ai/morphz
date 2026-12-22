@@ -104,7 +104,7 @@ test("主动打开记录，离开自动收起；固定按空间保存且不影�
   await composerAction(page, "固定输入框");
   await page.getByLabel("收起 AI 输入框").click();
   await expect(input).toHaveCount(0);
-  await page.keyboard.press("Control+j");
+  await page.keyboard.press("ControlOrMeta+j");
   await expect(input).toBeFocused();
   await expect(page.getByLabel("取消固定输入框")).toHaveAttribute(
     "aria-pressed",
@@ -265,7 +265,7 @@ test("按钮和弹窗不误收起；键盘离开会收起，工作区动作一�
   await expect(
     page.getByRole("button", { name: "搜索资料", exact: true }),
   ).toBeFocused();
-  await page.keyboard.press("Control+j");
+  await page.keyboard.press("ControlOrMeta+j");
   await expect(input).toBeFocused();
   await page.getByRole("button", { name: "新建项目", exact: true }).click();
   await expect(

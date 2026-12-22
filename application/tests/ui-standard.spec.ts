@@ -23,7 +23,7 @@ test("搜索无关闭按钮，外部点击关闭且不误触背后的页面", as
   await input.fill("关闭搜索后继续编辑");
   const originalTitle = await page.title();
   await input.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(2, 5));
-  await input.press("Control+k");
+  await input.press("ControlOrMeta+k");
   const dialog = page.getByRole("dialog", { name: "搜索资料" });
   await expect(dialog.getByRole("button", { name: /关闭/ })).toHaveCount(0);
   await page.getByLabel("全文搜索").fill("暂时的搜索词");
@@ -60,7 +60,7 @@ test("搜索无关闭按钮，外部点击关闭且不误触背后的页面", as
       el.selectionEnd,
     ]),
   ).toEqual([2, 5]);
-  await input.press("Control+k");
+  await input.press("ControlOrMeta+k");
   await expect(page.getByLabel("全文搜索")).toBeFocused();
   const reopenedBounds = (await dialog.boundingBox())!;
   await dialog.click({
@@ -68,7 +68,7 @@ test("搜索无关闭按钮，外部点击关闭且不误触背后的页面", as
   });
   await expect(dialog).toHaveCount(0);
   await expect(input).toBeFocused();
-  await input.press("Control+k");
+  await input.press("ControlOrMeta+k");
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
   await expect(input).toBeFocused();
@@ -103,7 +103,7 @@ test("搜索是快速打开面板：焦点、键盘、选区恢复与小窗口�
       el.selectionEnd,
     ]),
   ).toEqual([2, 6]);
-  await input.press("Control+k");
+  await input.press("ControlOrMeta+k");
   const search = page.getByRole("dialog", { name: "搜索资料" });
   await expect(page.getByLabel("全文搜索")).toBeFocused();
   expect((await search.boundingBox())!.width).toBeLessThanOrEqual(642);
@@ -115,7 +115,7 @@ test("搜索是快速打开面板：焦点、键盘、选区恢复与小窗口�
       el.selectionEnd,
     ]),
   ).toEqual([2, 6]);
-  await input.press("Control+k");
+  await input.press("ControlOrMeta+k");
   await page.getByLabel("全文搜索").fill("快速打开验证");
   await expect(search.getByText("找到 1 项内容")).toBeVisible();
   await page.keyboard.press("Enter");
@@ -123,7 +123,7 @@ test("搜索是快速打开面板：焦点、键盘、选区恢复与小窗口�
   await expect(page.locator(".object-paper > h1")).toHaveText("快速打开验证");
   await expect(input).toHaveValue("保留这份输入草稿");
   await page.setViewportSize({ width: 760, height: 540 });
-  await page.keyboard.press("Control+k");
+  await page.keyboard.press("ControlOrMeta+k");
   await expect(page.getByLabel("全文搜索")).toBeFocused();
   const bounds = (await search.boundingBox())!;
   expect(bounds.y).toBeGreaterThan(30);

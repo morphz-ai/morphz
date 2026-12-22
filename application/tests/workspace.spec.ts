@@ -40,9 +40,9 @@ test("真实对象、刷新恢复、引用批注、关联、事项和全局输�
   ).toBeVisible();
   await expect(page).toHaveTitle("并发工作说明 — Morphz");
   await (await openInput(page)).fill("保留人和 Agent 的对等关系");
-  await page.getByLabel("AI 输入内容").press("Control+j");
+  await page.getByLabel("AI 输入内容").press("ControlOrMeta+j");
   await expect(page.getByLabel("AI 输入内容")).toBeHidden();
-  await page.keyboard.press("Control+j");
+  await page.keyboard.press("ControlOrMeta+j");
   await expect(page.getByLabel("AI 输入内容")).toHaveValue(
     "保留人和 Agent 的对等关系",
   );
@@ -324,10 +324,10 @@ test("对话位于输入框上方的主区域，切换不丢编辑，窄屏也�
     ).toBe(false);
     await page.screenshot({ path: `test-results/conversation-${width}.png` });
   }
-  await page.getByLabel("AI 输入内容").press("Control+j");
+  await page.getByLabel("AI 输入内容").press("ControlOrMeta+j");
   await expect(page.getByLabel("AI 输入内容")).toBeHidden();
   await expect(page.getByRole("region", { name: "当前对话" })).toBeHidden();
-  await page.keyboard.press("Control+j");
+  await page.keyboard.press("ControlOrMeta+j");
   await expect(page.getByLabel("AI 输入内容")).toBeVisible();
   await navigateWorkspace(page, "项目");
   await openExchangeReading(page);

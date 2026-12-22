@@ -89,7 +89,7 @@ test("主动收起记录后，鼠标与键盘聚焦、隐藏重开、刷新及�
   expect(Object.values(collapsedPreferences)).toContain("input");
   await composerAction(page, "收起 AI 输入框");
   await expect(input).toHaveCount(0);
-  await page.keyboard.press("Control+j");
+  await page.keyboard.press("ControlOrMeta+j");
   await expect(input).toBeFocused();
   await expectInputOnly(page);
   await expect(input).toHaveValue(workDraft);
@@ -160,7 +160,7 @@ test("专用对话画布仍常驻历史与输入，焦点与快捷键不增加�
   await page.keyboard.press("Escape");
   await expect(input).toBeVisible();
   await expect(reading).toBeVisible();
-  await page.keyboard.press("Control+j");
+  await page.keyboard.press("ControlOrMeta+j");
   await expect(input).toBeFocused();
   await expect(reading).toBeVisible();
   await expect(

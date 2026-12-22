@@ -96,7 +96,7 @@ test("切换工作页面和重新展开输入不重复挂载附件按钮", async
       await expect(
         page.getByRole("button", { name: "收起 AI 输入框", exact: true }),
       ).toHaveCount(0);
-      await page.keyboard.press("Control+j");
+      await page.keyboard.press("ControlOrMeta+j");
       await expect(page.getByLabel("AI 输入内容")).toBeFocused();
     } else {
       await page
@@ -260,7 +260,7 @@ test("browser has an address field before creating an object; attachment draft p
   const beforeInputs = (
     await source.navigationRuntime()
   ).runtime.deliveries.map((delivery) => delivery.inputId);
-  await page.keyboard.press("Meta+j");
+  await page.keyboard.press("ControlOrMeta+j");
   const input = page.getByRole("textbox", { name: "AI 输入内容" });
   if (!(await input.isVisible()))
     await page.locator(".composer-reopen").click();

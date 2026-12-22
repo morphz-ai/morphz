@@ -55,7 +55,7 @@ test("折叠按钮位于侧栏右缘，搜索始终按内容区居中", async ({
   await assertCentered();
   await page.keyboard.press("Escape");
   await page.setViewportSize({ width: 760, height: 540 });
-  await page.keyboard.press("Control+k");
+  await page.keyboard.press("ControlOrMeta+k");
   await assertCentered();
   await page.screenshot({
     path: "test-results/search-content-centered-760.png",
@@ -64,13 +64,13 @@ test("折叠按钮位于侧栏右缘，搜索始终按内容区居中", async ({
   await toggle.click();
   await expect(toggle).toBeFocused();
   await expect(page.locator(".sidebar")).toBeHidden();
-  await page.keyboard.press("Control+k");
+  await page.keyboard.press("ControlOrMeta+k");
   await assertCentered();
   await page.keyboard.press("Escape");
   await expect(toggle).toBeFocused();
   await toggle.press("Enter");
   await expect(page.locator(".sidebar")).toBeVisible();
-  await page.keyboard.press("Control+k");
+  await page.keyboard.press("ControlOrMeta+k");
   await page.setViewportSize({ width: 420, height: 740 });
   await assertCentered();
 });
@@ -389,9 +389,9 @@ test("单行应用标签、固定资料工具区与侧栏全局操作", async ({
   await tabs.getByRole("tab", { name: "内容", exact: true }).click();
   await page.locator(".composer-reopen").click();
   await page.getByLabel("AI 输入内容").fill("紧凑界面仍保留草稿");
-  await page.getByLabel("AI 输入内容").press("Control+j");
+  await page.getByLabel("AI 输入内容").press("ControlOrMeta+j");
   await expect(page.locator(".composer-reopen")).toBeFocused();
-  await page.keyboard.press("Control+j");
+  await page.keyboard.press("ControlOrMeta+j");
   await expect(page.getByLabel("AI 输入内容")).toHaveValue(
     "紧凑界面仍保留草稿",
   );

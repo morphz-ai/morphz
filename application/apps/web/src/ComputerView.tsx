@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useLayoutEffect } from "react";
 import { Button, Input } from "./components/ui/index.js";
 import { createPortal } from "react-dom";
+import { hasPrimaryShortcutModifier } from "./keyboard-shortcuts.js";
 import {
   ArrowUp,
   Fullscreen,
@@ -854,7 +855,7 @@ function ComputerTile({
             spellCheck={false}
             onKeyDown={(e) => {
               if (e.nativeEvent.isComposing || !available) return;
-              if (e.metaKey || e.ctrlKey) {
+              if (hasPrimaryShortcutModifier(e)) {
                 if (e.key.toLowerCase() === "s") {
                   e.preventDefault();
                   if (!browser) key("save");

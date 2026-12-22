@@ -46,6 +46,7 @@ import {
 import { actorName, useWorkspace, storageScope } from "./client.js";
 import { t, useLocale } from "./i18n/index.js";
 import { compareLocaleStrings } from "./i18n/format.js";
+import { hasPrimaryShortcutModifier } from "./keyboard-shortcuts.js";
 const CreateDialog = lazy(() =>
   import("./features/creation/CreateDialog.js").then((m) => ({
     default: m.CreateDialog,
@@ -3916,7 +3917,7 @@ function WorkspaceApp({
         return;
       }
       if (
-        (e.metaKey || e.ctrlKey) &&
+        hasPrimaryShortcutModifier(e) &&
         !e.altKey &&
         !e.shiftKey &&
         e.key.toLowerCase() === "k"
@@ -3926,7 +3927,7 @@ function WorkspaceApp({
         return;
       }
       if (
-        (e.metaKey || e.ctrlKey) &&
+        hasPrimaryShortcutModifier(e) &&
         !e.altKey &&
         !e.shiftKey &&
         e.key === ","
@@ -3936,7 +3937,7 @@ function WorkspaceApp({
         return;
       }
       if (
-        (e.metaKey || e.ctrlKey) &&
+        hasPrimaryShortcutModifier(e) &&
         !e.altKey &&
         !e.shiftKey &&
         e.key.toLowerCase() === "b"
@@ -3954,7 +3955,7 @@ function WorkspaceApp({
         return;
       }
       if (
-        (e.metaKey || e.ctrlKey) &&
+        hasPrimaryShortcutModifier(e) &&
         !e.altKey &&
         !e.shiftKey &&
         e.key.toLowerCase() === "j"

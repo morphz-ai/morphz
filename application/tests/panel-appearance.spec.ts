@@ -36,7 +36,7 @@ test("搜索与通知在四主题亮暗模式下保持清爽中性色、可读�
       await page.getByRole("button", { name: appearance, exact: true }).click();
       await page.getByRole("button", { name: color, exact: true }).click();
       await page.keyboard.press("Escape");
-      await page.keyboard.press("Control+k");
+      await page.keyboard.press("ControlOrMeta+k");
       const search = page.getByRole("dialog", { name: "搜索资料" });
       const field = page.getByLabel("全文搜索");
       await expect(field).toBeFocused();

@@ -52,7 +52,7 @@ test("对话常驻输入：失焦与 Escape 不隐藏，快捷键聚焦，其他
   await input.fill("对话常驻验收：仅本机草稿");
   await page.getByRole("heading", { name: "对话", exact: true }).click();
   await expect(input).toBeVisible();
-  await page.keyboard.press("Control+j");
+  await page.keyboard.press("ControlOrMeta+j");
   await expect(input).toBeFocused();
   await input.press("Escape");
   await expect(input).toBeVisible();

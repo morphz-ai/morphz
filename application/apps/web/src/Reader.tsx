@@ -15,6 +15,10 @@ import {
   type ReactNode,
 } from "react";
 import { copyText } from "./clipboard-text.js";
+import {
+  hasPrimaryShortcutModifier,
+  isApplePlatform,
+} from "./keyboard-shortcuts.js";
 import { WORKSPACE_TOAST_DURATION_MS } from "./WorkspaceNotice.js";
 import { createPortal } from "react-dom";
 import {
@@ -1826,7 +1830,7 @@ function ReadingBook({
     if (!active) return;
     const onKey = (event: KeyboardEvent) => {
       if (
-        (event.metaKey || event.ctrlKey) &&
+        hasPrimaryShortcutModifier(event) &&
         event.key.toLowerCase() === "f" &&
         !event.altKey &&
         !event.shiftKey
@@ -2279,7 +2283,9 @@ function ReadingBook({
           variant="ghost"
           size="icon-sm"
           className="icon-button"
-          title={t("reader.book.findInChapterTitle")}
+          title={t("reader.book.findInChapterTitle", {
+            shortcut: isApplePlatform() ? "⌘F" : "Ctrl+F",
+          })}
           aria-label={t("reader.book.findInChapterAria")}
           aria-pressed={findOpen}
           onClick={() => {

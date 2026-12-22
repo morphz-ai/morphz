@@ -9,6 +9,7 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
+import { hasPrimaryShortcutModifier } from "../../keyboard-shortcuts.js";
 import {
   AlertTriangle,
   Check,
@@ -488,7 +489,10 @@ export function LocalDocumentCanvas({
   useEffect(() => {
     if (!editing) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
+      if (
+        hasPrimaryShortcutModifier(event) &&
+        event.key.toLowerCase() === "s"
+      ) {
         event.preventDefault();
         void saveEdits(false);
       }
