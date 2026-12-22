@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="478" viewBox="0 0 1000 478" role="img" font-family="PingFang SC, Microsoft YaHei, Noto Sans CJK SC, sans-serif">
+<title>Context 投影：两条观察分别为两项认知修订提供依据</title>
+<rect x="0" y="0" width="1000" height="478" rx="0" fill="#ffffff" stroke="none" stroke-width="1.5"/><rect x="8" y="8" width="984" height="462" rx="20" fill="#f2f7f7" stroke="#d6e4e4" stroke-width="1.5"/>
+<text x="43" y="51" font-size="25" text-anchor="start" font-weight="650" fill="#172f41" >结构化上下文  Context</text>
+<text x="957" y="50" font-size="20" text-anchor="end" font-weight="450" fill="#526778" >接送安排 · 局部投影</text>
+<rect x="34" y="76" width="414" height="290" rx="13" fill="#ffffff" stroke="none" stroke-width="1.5"/>
+<rect x="551" y="76" width="415" height="290" rx="13" fill="#ffffff" stroke="none" stroke-width="1.5"/>
+<text x="241" y="116" font-size="24" text-anchor="middle" font-weight="620" fill="#315688" >观察   Observation</text>
+<text x="759" y="116" font-size="24" text-anchor="middle" font-weight="620" fill="#0d6d65" >认知帧   Mind Frames</text>
+<rect x="52" y="138" width="378" height="96" rx="10" fill="#eaf0f8" stroke="none" stroke-width="1.5"/>
+<text x="74" y="173" font-size="20" text-anchor="start" font-weight="570" fill="#315688" >①  孩子 · 上午</text>
+<text x="74" y="209" font-size="22" text-anchor="start" font-weight="500" fill="#172f41" >“排练改到四点半结束。”</text>
+<rect x="569" y="138" width="379" height="96" rx="10" fill="#e2f3ed" stroke="none" stroke-width="1.5"/>
+<text x="590" y="173" font-size="20" text-anchor="start" font-weight="600" fill="#0d6d65" >排练结束时间</text>
+<text x="590" y="209" font-size="22" text-anchor="start" font-weight="520" fill="#172f41" >原时间  →  16:30</text>
+<path d="M431 192L562 192" fill="none" stroke="#0d6d65" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.6" /><path fill="#0d6d65" d="M565 192 l-15 -7 v14 Z"/>
+<text x="499" y="177" font-size="18" text-anchor="middle" font-weight="580" fill="#0d6d65" >依据</text>
+<rect x="52" y="249" width="378" height="96" rx="10" fill="#eaf0f8" stroke="none" stroke-width="1.5"/>
+<text x="74" y="284" font-size="20" text-anchor="start" font-weight="570" fill="#315688" >②  外婆 · 下午</text>
+<text x="74" y="320" font-size="22" text-anchor="start" font-weight="500" fill="#172f41" >“四点半可以，我来接。”</text>
+<rect x="569" y="249" width="379" height="96" rx="10" fill="#e2f3ed" stroke="none" stroke-width="1.5"/>
+<text x="590" y="284" font-size="20" text-anchor="start" font-weight="600" fill="#0d6d65" >接送人对新时间的确认</text>
+<text x="590" y="320" font-size="22" text-anchor="start" font-weight="520" fill="#172f41" >待确认  →  外婆已确认</text>
+<path d="M431 303L562 303" fill="none" stroke="#0d6d65" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.6" /><path fill="#0d6d65" d="M565 303 l-15 -7 v14 Z"/>
+<text x="499" y="288" font-size="18" text-anchor="middle" font-weight="580" fill="#0d6d65" >依据</text>
+<rect x="34" y="384" width="932" height="63" rx="10" fill="#ffffff" stroke="none" stroke-width="1.5"/>
+<text x="58" y="424" font-size="21" text-anchor="start" font-weight="650" fill="#526778" >版本与事务</text>
+<text x="208" y="424" font-size="21" text-anchor="start" font-weight="480" fill="#172f41" >修订须经原子事务与基准版本校验</text>
+<text x="938" y="424" font-size="20" text-anchor="end" font-weight="450" fill="#526778" >原始观察留存底层账本</text>
+</svg>

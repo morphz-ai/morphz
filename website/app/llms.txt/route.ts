@@ -3,12 +3,15 @@ import { docsFor } from "@/lib/docs";
 import { absoluteUrl } from "@/lib/seo";
 import { paperPdf, SITE_LINKS } from "@/lib/site";
 import { standardsFor } from "@/lib/standards";
+import { whitepapersFor } from "@/lib/whitepaper";
 
 export function GET() {
   const enDocs = docsFor("en");
   const zhDocs = docsFor("zh");
   const enBlogs = blogsFor("en");
   const enStandards = standardsFor("en");
+  const enWhitepapers = whitepapersFor("en");
+  const zhWhitepapers = whitepapersFor("zh");
 
   const lines = [
     "# Morphz",
@@ -36,6 +39,8 @@ export function GET() {
     `- Homepage (Chinese): ${absoluteUrl("/")}`,
     `- Full LLM Reference: ${absoluteUrl("/llms-full.txt")}`,
     `- Download & Native Setup: ${absoluteUrl("/en/download")}`,
+    `- Technical Whitepaper (EN): ${absoluteUrl("/en/whitepaper")}`,
+    `- Technical Whitepaper (ZH): ${absoluteUrl("/whitepaper")}`,
     `- Research Paper Page: ${absoluteUrl("/en/paper")}`,
     `- Preprint PDF (English): ${absoluteUrl(paperPdf("en"))}`,
     `- Preprint PDF (Chinese): ${absoluteUrl(paperPdf("zh"))}`,
@@ -43,6 +48,10 @@ export function GET() {
     `- GitHub Repository: ${SITE_LINKS.source}`,
     `- GitHub Releases: ${SITE_LINKS.releases}`,
     `- Enterprise & Commercial Support (Newvar): ${SITE_LINKS.newvar}`,
+    "",
+    "## Technical Whitepaper (December 2026 Edition)",
+    ...enWhitepapers.map((wp) => `- [${wp.title}: ${wp.subtitle}](${absoluteUrl(`/en/whitepaper/${wp.slug}`)}) — PDF: ${absoluteUrl(wp.pdf)}`),
+    ...zhWhitepapers.map((wp) => `- [${wp.title}：${wp.subtitle}](${absoluteUrl(`/whitepaper/${wp.slug}`)}) — PDF: ${absoluteUrl(wp.pdf)}`),
     "",
     "## Documentation (English)",
     ...enDocs.map((doc) => `- [${doc.title}](${absoluteUrl(`/en/docs/${doc.slug}`)}): ${doc.description}`),

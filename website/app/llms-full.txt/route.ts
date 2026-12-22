@@ -3,11 +3,14 @@ import { docsFor } from "@/lib/docs";
 import { absoluteUrl } from "@/lib/seo";
 import { paperPdf, SITE_LINKS } from "@/lib/site";
 import { standardsFor } from "@/lib/standards";
+import { whitepapersFor } from "@/lib/whitepaper";
 
 export function GET() {
   const enDocs = docsFor("en");
   const enBlogs = blogsFor("en");
   const enStandards = standardsFor("en");
+  const enWhitepapers = whitepapersFor("en");
+  const zhWhitepapers = whitepapersFor("zh");
 
   const coreSlugs = new Set([
     "getting-started",
@@ -35,6 +38,11 @@ export function GET() {
     "2. L2 Cognition (`morphz/src/context_db.rs`, `morphz/src/orchestrator/`, `yao/src/`): Structured Context transactions, conflict rebase, graph/text recall, typed Yao evaluator & `.hns` packages.",
     "3. L3 Scheduler (`morphz/src/scheduler/`, `morphz/src/objective.rs`): Parallel causal Threads, Thread Groups, Objectives, durable dependencies, capability leases, crash recovery.",
     "4. L4 Execution (`morphz/src/edge_node.rs`, `morphz/src/sandbox.rs`, `morphz/src/provider/`): Fail-closed native sandboxes (macOS/Linux/Windows), SSH & outbound Edge nodes, Secret Store, OpenAI/Anthropic/Gemini model routing.",
+    "",
+    "## Technical Whitepaper (December 2026 Edition)",
+    `- Hub: ${absoluteUrl("/en/whitepaper")} (EN) | ${absoluteUrl("/whitepaper")} (ZH)`,
+    ...enWhitepapers.map((wp) => `- ${wp.title}: ${wp.subtitle} — ${absoluteUrl(`/en/whitepaper/${wp.slug}`)} | PDF: ${absoluteUrl(wp.pdf)}`),
+    ...zhWhitepapers.map((wp) => `- ${wp.title}：${wp.subtitle} — ${absoluteUrl(`/whitepaper/${wp.slug}`)} | PDF: ${absoluteUrl(wp.pdf)}`),
     "",
     "## STATE-Bench Evaluation Summary (ME-07)",
     "- Protocol: Same base model learns 100 historical trajectories in each of 3 domains, then solves 50 unseen held-out tasks per domain (150 total) in one attempt.",

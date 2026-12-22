@@ -21,3 +21,10 @@ export function paperPdf(locale: Locale): string {
   const suffix = locale === "zh" ? "zh" : "en";
   return `/paper/morphz_nondeterministic_cognitive_symbol_evaluation_preprint_${suffix}.pdf`;
 }
+
+export function whitepaperPdf(
+  slug: "technology-and-cognition",
+  locale: Locale,
+): string {
+  return `/whitepaper/morphz-${slug}-whitepaper-${locale}.pdf`;
+}

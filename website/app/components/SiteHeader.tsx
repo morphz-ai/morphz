@@ -12,6 +12,7 @@ const copy = {
     experience: "产品",
     essay: "文章",
     paper: "论文",
+    whitepaper: "白皮书",
     standards: "规范",
     docs: "文档",
     download: "下载",
@@ -29,6 +30,7 @@ const copy = {
     experience: "Product",
     essay: "Articles",
     paper: "Paper",
+    whitepaper: "Whitepaper",
     standards: "Standards",
     docs: "Docs",
     download: "Download",
@@ -44,7 +46,7 @@ const copy = {
   },
 } as const;
 
-export type HeaderSection = "product" | "blog" | "paper" | "standards" | "docs" | "download";
+export type HeaderSection = "product" | "blog" | "paper" | "whitepaper" | "standards" | "docs" | "download";
 
 export function SiteHeader({
   locale,
@@ -62,6 +64,7 @@ export function SiteHeader({
   const essay = sitePath(locale, "/blog");
   const experience = sitePath(locale, "/product");
   const paper = sitePath(locale, "/paper");
+  const whitepaper = sitePath(locale, "/whitepaper");
   const standards = sitePath(locale, "/standards");
   const docs = sitePath(locale, "/docs");
   const download = sitePath(locale, "/download");
@@ -70,6 +73,7 @@ export function SiteHeader({
     ...(onlineExperiencePublished() ? [["product", experience, t.experience] as const] : []),
     ["blog", essay, t.essay],
     ["paper", paper, t.paper],
+    ["whitepaper", whitepaper, t.whitepaper],
     ["standards", standards, t.standards],
     ["docs", docs, t.docs],
     ["download", download, t.download],

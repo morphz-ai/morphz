@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="562" viewBox="0 0 1000 562" role="img" font-family="PingFang SC, Microsoft YaHei, Noto Sans CJK SC, sans-serif">
+<title>实践、传承、训练分别改变个体判断、经验分布与模型参数</title>
+<rect x="0" y="0" width="1000" height="562" rx="0" fill="#ffffff" stroke="none" stroke-width="1.5"/><rect x="12" y="12" width="976" height="119" rx="13" fill="#e2f3ed" stroke="none" stroke-width="1.5"/>
+<text x="43" y="54" font-size="21" text-anchor="start" font-weight="650" fill="#0d6d65" >01</text>
+<text x="43" y="98" font-size="27" text-anchor="start" font-weight="660" fill="#0d6d65" >个体实践</text>
+<path d="M206 36v71" fill="none" stroke="#0d6d65" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" />
+<text x="239" y="58" font-size="20" text-anchor="start" font-weight="500" fill="#526778" >观察、行动与纠正</text>
+<text x="239" y="99" font-size="23" text-anchor="start" font-weight="580" fill="#172f41" >把一次改期写成有条件的判断</text>
+<text x="952" y="81" font-size="21" text-anchor="end" font-weight="600" fill="#0d6d65" >改变本地认知帧</text>
+<rect x="12" y="153" width="976" height="119" rx="13" fill="#eaf0f8" stroke="none" stroke-width="1.5"/>
+<text x="43" y="195" font-size="21" text-anchor="start" font-weight="650" fill="#315688" >02</text>
+<text x="43" y="239" font-size="27" text-anchor="start" font-weight="660" fill="#315688" >经验传承</text>
+<path d="M206 177v71" fill="none" stroke="#315688" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" />
+<text x="239" y="199" font-size="20" text-anchor="start" font-weight="500" fill="#526778" >选择性披露与本地核验</text>
+<text x="239" y="240" font-size="23" text-anchor="start" font-weight="580" fill="#172f41" >另一个智能体检验例外后采纳</text>
+<text x="952" y="222" font-size="21" text-anchor="end" font-weight="600" fill="#315688" >协议草案 · 待验证</text>
+<rect x="12" y="294" width="976" height="119" rx="13" fill="#fbeee3" stroke="none" stroke-width="1.5"/>
+<text x="43" y="336" font-size="21" text-anchor="start" font-weight="650" fill="#b95425" >03</text>
+<text x="43" y="380" font-size="27" text-anchor="start" font-weight="660" fill="#b95425" >模型训练</text>
+<path d="M206 318v71" fill="none" stroke="#b95425" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" />
+<text x="239" y="340" font-size="20" text-anchor="start" font-weight="500" fill="#526778" >获得许可的决策前视图与修订</text>
+<text x="239" y="381" font-size="23" text-anchor="start" font-weight="580" fill="#172f41" >学习如何形成、检验和修订判断</text>
+<text x="952" y="363" font-size="21" text-anchor="end" font-weight="600" fill="#b95425" >参数变化 · 待验证</text>
+<text x="38" y="464" font-size="21" text-anchor="start" font-weight="620" fill="#b95425" >训练目标示意</text>
+<rect x="12" y="485" width="220" height="64" rx="10" fill="#f2f7f7" stroke="none" stroke-width="1.5"/>
+<text x="122" y="524" font-size="22" text-anchor="middle" font-weight="550" fill="#172f41" >原约定与更改</text>
+<path d="M233 517L255 517" fill="none" stroke="#b95425" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.6" /><path fill="#b95425" d="M258 517 l-12 -7 v14 Z"/>
+<rect x="262" y="485" width="220" height="64" rx="10" fill="#f2f7f7" stroke="none" stroke-width="1.5"/>
+<text x="372" y="524" font-size="22" text-anchor="middle" font-weight="550" fill="#172f41" >识别适用条件</text>
+<path d="M483 517L505 517" fill="none" stroke="#b95425" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.6" /><path fill="#b95425" d="M508 517 l-12 -7 v14 Z"/>
+<rect x="512" y="485" width="220" height="64" rx="10" fill="#f2f7f7" stroke="none" stroke-width="1.5"/>
+<text x="622" y="524" font-size="22" text-anchor="middle" font-weight="550" fill="#172f41" >保留或修订</text>
+<path d="M733 517L755 517" fill="none" stroke="#b95425" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.6" /><path fill="#b95425" d="M758 517 l-12 -7 v14 Z"/>
+<rect x="762" y="485" width="220" height="64" rx="10" fill="#f2f7f7" stroke="none" stroke-width="1.5"/>
+<text x="872" y="524" font-size="22" text-anchor="middle" font-weight="550" fill="#172f41" >新任务检验</text>
+
+</svg>

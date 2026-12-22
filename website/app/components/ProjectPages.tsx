@@ -28,6 +28,7 @@ const paperCopy = {
     evidence: "分层实验涵盖 9 个主流基座模型的通用性验证、STATE-Bench 跨任务经验复用对照（Morphz 122/150 vs Mem0 96/150、Letta 93/150）及复杂终端任务的系统外部效度。全部实验协议、配置与失败样本随研究材料公开。",
     related: "阅读计算模型的技术介绍",
     evalReport: "查看 STATE-Bench 完整评测报告",
+    whitepapers: "阅读技术与认知范式白皮书（全文与 PDF）",
   },
   en: {
     eyebrow: "MORPHZ / PREPRINT / 2026",
@@ -49,6 +50,7 @@ const paperCopy = {
     evidence: "Layered experiments cover 9-model generality, STATE-Bench cross-task experience reuse (Morphz 122/150 vs Mem0 96/150 and Letta 93/150), and system-level external validity on complex terminal tasks. Protocols, configurations, and failure logs are published with the research materials.",
     related: "Read the technical introduction to the computational model",
     evalReport: "Read full STATE-Bench report",
+    whitepapers: "Read the Technology & Cognition Whitepaper",
   },
 } as const;
 
@@ -147,6 +149,7 @@ export function PaperPage({ locale }: { locale: Locale }) {
         <section className="project-page__closing">
           <div><span>{t.evidenceLabel}</span><p>{t.evidence}</p></div>
           <div className="project-page__closing-links">
+            <Link href={sitePath(locale, "/whitepaper")}>{t.whitepapers} <span aria-hidden="true">→</span></Link>
             <Link href={sitePath(locale, "/blog/from-chat-completion-to-structured-context-evaluation")}>{t.related} <span aria-hidden="true">→</span></Link>
             <a href={SITE_LINKS.me07Report} target="_blank" rel="noopener noreferrer">{t.evalReport} <span aria-hidden="true">↗</span></a>
           </div>

@@ -37,6 +37,7 @@ const content = {
       ["Apache-2.0 开放", "内核、开放规范草案与公开评测脚本全部开源"],
     ],
     evidenceLinks: [
+      ["技术白皮书", "结构化上下文、原生并发与模型认知训练（全文与 PDF）", "whitepaper"],
       ["双语论文", "非确定性认知符号求值预印本", "paper"],
       ["开放规范", "Morphz 开放标准工作区 · 4 个规范族，12 份草案", "standards"],
       ["技术文章", "7 篇架构与机制说明文章", "blog"],
@@ -105,6 +106,7 @@ const content = {
       ["Apache-2.0 Open", "Kernel, open draft specifications, and public eval suite"],
     ],
     evidenceLinks: [
+      ["WHITEPAPER", "Technology & Cognition — Structured Context & Runtime (Full text & PDF)", "whitepaper"],
       ["PREPRINT", "Bilingual research paper & experiments", "paper"],
       ["STANDARDS", "Morphz open specifications · 4 families, 12 drafts", "standards"],
       ["ARTICLES", "7 architecture & design articles", "blog"],
@@ -158,6 +160,7 @@ export function LandingPage({ locale }: { locale: Locale }) {
   const paper = sitePath(locale, "/paper");
 
   const evidenceHref = (kind: string) => {
+    if (kind === "whitepaper") return sitePath(locale, "/whitepaper");
     if (kind === "blog") return sitePath(locale, "/blog");
     if (kind === "paper") return paper;
     if (kind === "standards") return sitePath(locale, "/standards");

@@ -14,6 +14,7 @@ const copy = {
     ecosystem: "源码与商业支持",
     essay: "技术文章",
     paper: "研究论文",
+    whitepaper: "技术白皮书",
     standards: "开放规范",
     docs: "产品文档",
     download: "下载与运行",
@@ -30,6 +31,7 @@ const copy = {
     ecosystem: "Source & Commercial",
     essay: "Technical articles",
     paper: "Research paper",
+    whitepaper: "Technical whitepaper",
     standards: "Open standards",
     docs: "Documentation",
     download: "Download & run",
@@ -64,6 +66,7 @@ export function SiteFooter({ locale }: { locale: Locale }) {
           <span>{t.technical}</span>
           <div className="site-footer__links">
             <Link href={sitePath(locale, "/docs")}>{t.docs}</Link>
+            <Link href={sitePath(locale, "/whitepaper")}>{t.whitepaper}</Link>
             <Link href={sitePath(locale, "/paper")}>{t.paper}</Link>
             <Link href={sitePath(locale, "/standards")}>{t.standards}</Link>
             <Link href={sitePath(locale, "/blog")}>{t.essay}</Link>

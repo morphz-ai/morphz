@@ -3,6 +3,7 @@ import { onlineExperiencePublished } from "@/lib/public-experience";
 import { blogsFor } from "@/lib/blog";
 import { docsFor } from "@/lib/docs";
 import { standardsFor } from "@/lib/standards";
+import { whitepapersFor } from "@/lib/whitepaper";
 
 const origin = process.env.NEXT_PUBLIC_SITE_URL ?? "https://morphz.dev";
 
@@ -26,13 +27,15 @@ export default function sitemap(): MetadataRoute.Sitemap {
   const zhDocs = docsFor("zh");
   const zhBlogs = blogsFor("zh");
   const zhStandards = standardsFor("zh");
+  const zhWhitepapers = whitepapersFor("zh");
   const latestSiteDate = [
     ...zhBlogs.map((item) => item.published),
     ...zhDocs.map((item) => item.updated),
     ...zhStandards.map((item) => item.updated),
+    ...zhWhitepapers.map((item) => item.published),
   ].sort().at(-1) ?? "2026-10-26";
 
-  const bilingualPages = ["", ...(onlineExperiencePublished() ? ["/product"] : []), "/blog", "/paper", "/standards", "/docs", "/download"];
+  const bilingualPages = ["", ...(onlineExperiencePublished() ? ["/product"] : []), "/blog", "/paper", "/whitepaper", "/standards", "/docs", "/download"];
   const staticPages: MetadataRoute.Sitemap = bilingualPages.flatMap((path) => {
     const alternates = bilingualAlternates(path);
     return [
@@ -113,5 +116,25 @@ export default function sitemap(): MetadataRoute.Sitemap {
     ];
   });
 
-  return [...staticPages, ...docPages, ...blogPages, ...standardPages];
+  const whitepaperPages: MetadataRoute.Sitemap = zhWhitepapers.flatMap(({ slug, published }) => {
+    const alternates = bilingualAlternates(`/whitepaper/${slug}`);
+    return [
+      {
+        url: absolute(`/whitepaper/${slug}`),
+        lastModified: published,
+        changeFrequency: "monthly",
+        priority: 0.8,
+        alternates,
+      },
+      {
+        url: absolute(`/en/whitepaper/${slug}`),
+        lastModified: published,
+        changeFrequency: "monthly",
+        priority: 0.8,
+        alternates,
+      },
+    ];
+  });
+
+  return [...staticPages, ...whitepaperPages, ...docPages, ...blogPages, ...standardPages];
 }

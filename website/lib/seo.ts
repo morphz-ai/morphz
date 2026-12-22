@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import type { Locale } from "./docs";
 import homepageMedia from "./homepage-media.json";
 import { paperPdf, SITE_LINKS } from "./site";
+import { whitepaperHref, whitepapersFor, type WhitepaperRecord } from "./whitepaper";
 
 export const SITE_ORIGIN = process.env.NEXT_PUBLIC_SITE_URL ?? "https://morphz.dev";
 
@@ -194,6 +195,90 @@ export function paperJsonLd(locale: Locale) {
       breadcrumbJsonLd([
         { name: "Morphz", path: isZh ? "/" : "/en" },
         { name: isZh ? "研究论文" : "Research paper", path: isZh ? "/paper" : "/en/paper" },
+      ]),
+    ],
+  };
+}
+
+export function whitepaperHubJsonLd(locale: Locale) {
+  const isZh = locale === "zh";
+  const pageUrl = absoluteUrl(whitepaperHref(locale));
+  const volumes = whitepapersFor(locale);
+
+  return {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "CollectionPage",
+        name: isZh ? "Morphz 技术与认知范式白皮书（2026 年 12 月版）" : "Morphz Technology & Cognition Whitepaper (December 2026)",
+        description: isZh
+          ? "从系统架构视角解析自维护结构化上下文、选择性退役、多会话共享认知、原生多线程并发、Agent Cell 有状态架构与无后见泄漏的执行轨迹，提供在线全文阅读与正式 A4 PDF。"
+          : "A systems perspective on self-maintained Structured Context, Selective Retirement, multi-session shared cognition, native multi-threaded concurrency, Agent Cell, and leakage-free trajectories, available to read online or download as a print-ready PDF.",
+        inLanguage: isZh ? "zh-CN" : "en",
+        url: pageUrl,
+        publisher: { "@type": "Organization", name: "Newvar", url: SITE_LINKS.newvar },
+        hasPart: volumes.map((wp) => ({
+          "@type": "TechArticle",
+          headline: wp.title,
+          alternativeHeadline: wp.subtitle,
+          url: absoluteUrl(whitepaperHref(locale, wp.slug)),
+          inLanguage: isZh ? "zh-CN" : "en",
+          datePublished: wp.published,
+          encoding: {
+            "@type": "MediaObject",
+            contentUrl: absoluteUrl(wp.pdf),
+            encodingFormat: "application/pdf",
+          },
+        })),
+      },
+      breadcrumbJsonLd([
+        { name: "Morphz", path: isZh ? "/" : "/en" },
+        { name: isZh ? "技术白皮书" : "Technical Whitepaper", path: whitepaperHref(locale) },
+      ]),
+    ],
+  };
+}
+
+export function whitepaperArticleJsonLd(wp: WhitepaperRecord) {
+  const isZh = wp.locale === "zh";
+  const url = absoluteUrl(whitepaperHref(wp.locale, wp.slug));
+  const pdfUrl = absoluteUrl(wp.pdf);
+
+  return {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "TechArticle",
+        headline: wp.title,
+        alternativeHeadline: wp.subtitle,
+        description: wp.description,
+        inLanguage: isZh ? "zh-CN" : "en",
+        url,
+        mainEntityOfPage: url,
+        datePublished: wp.published,
+        image: absoluteUrl(DEFAULT_OG_IMAGE.url),
+        articleSection: wp.label,
+        author: {
+          "@type": "Organization",
+          name: "Newvar",
+          url: SITE_LINKS.newvar,
+        },
+        publisher: {
+          "@type": "Organization",
+          name: "Newvar",
+          url: SITE_LINKS.newvar,
+          logo: { "@type": "ImageObject", url: absoluteUrl("/brand/morphz-mark-cyan-512.png") },
+        },
+        encoding: {
+          "@type": "MediaObject",
+          contentUrl: pdfUrl,
+          encodingFormat: "application/pdf",
+        },
+      },
+      breadcrumbJsonLd([
+        { name: "Morphz", path: isZh ? "/" : "/en" },
+        { name: isZh ? "技术白皮书" : "Technical Whitepaper", path: whitepaperHref(wp.locale) },
+        { name: wp.title, path: whitepaperHref(wp.locale, wp.slug) },
       ]),
     ],
   };

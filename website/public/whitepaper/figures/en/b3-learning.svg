@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="562" viewBox="0 0 1000 562" role="img" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+<title>Practice, transfer, and training respectively update local frames, shared experience, and model weights</title>
+<rect x="0" y="0" width="1000" height="562" rx="0" fill="#ffffff" stroke="none"/>
+<rect x="12" y="12" width="976" height="119" rx="13" fill="#e2f3ed" stroke="none"/>
+<text x="40" y="54" font-size="18" text-anchor="start" font-weight="660" fill="#0d6d65">01</text>
+<text x="40" y="96" font-size="22" text-anchor="start" font-weight="670" fill="#0d6d65">Practice</text>
+<path d="M226 36v71" fill="none" stroke="#0d6d65" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/>
+<text x="256" y="58" font-size="16" text-anchor="start" font-weight="500" fill="#526778">Observations, actions &amp; corrections</text>
+<text x="256" y="97" font-size="19" text-anchor="start" font-weight="590" fill="#172f41">Turn a schedule change into a conditional rule</text>
+<text x="954" y="80" font-size="16.5" text-anchor="end" font-weight="620" fill="#0d6d65">Updates local Mind Frames</text>
+<rect x="12" y="153" width="976" height="119" rx="13" fill="#eaf0f8" stroke="none"/>
+<text x="40" y="195" font-size="18" text-anchor="start" font-weight="660" fill="#315688">02</text>
+<text x="40" y="237" font-size="22" text-anchor="start" font-weight="670" fill="#315688">Transfer</text>
+<path d="M226 177v71" fill="none" stroke="#315688" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/>
+<text x="256" y="199" font-size="16" text-anchor="start" font-weight="500" fill="#526778">Selective disclosure &amp; local verification</text>
+<text x="256" y="238" font-size="19" text-anchor="start" font-weight="590" fill="#172f41">Another agent tests exceptions before adoption</text>
+<text x="954" y="221" font-size="16.5" text-anchor="end" font-weight="620" fill="#315688">Draft protocol · Unverified</text>
+<rect x="12" y="294" width="976" height="119" rx="13" fill="#fbeee3" stroke="none"/>
+<text x="40" y="336" font-size="18" text-anchor="start" font-weight="660" fill="#b95425">03</text>
+<text x="40" y="378" font-size="22" text-anchor="start" font-weight="670" fill="#b95425">Training</text>
+<path d="M226 318v71" fill="none" stroke="#b95425" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/>
+<text x="256" y="340" font-size="16" text-anchor="start" font-weight="500" fill="#526778">Licensed pre-decision views &amp; revisions</text>
+<text x="256" y="379" font-size="19" text-anchor="start" font-weight="590" fill="#172f41">Learn how to form, test &amp; revise cognition</text>
+<text x="954" y="362" font-size="16.5" text-anchor="end" font-weight="620" fill="#b95425">Weight updates · Unverified</text>
+<text x="34" y="463" font-size="17" text-anchor="start" font-weight="640" fill="#b95425">Training Objective Illustration</text>
+<rect x="12" y="485" width="220" height="64" rx="10" fill="#f2f7f7" stroke="none"/>
+<text x="122" y="523" font-size="17" text-anchor="middle" font-weight="560" fill="#172f41">Prior terms &amp; change</text>
+<path d="M233 517L255 517" fill="none" stroke="#b95425" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.6"/><path fill="#b95425" d="M258 517 l-12 -7 v14 Z"/>
+<rect x="262" y="485" width="220" height="64" rx="10" fill="#f2f7f7" stroke="none"/>
+<text x="372" y="523" font-size="17" text-anchor="middle" font-weight="560" fill="#172f41">Identify scope</text>
+<path d="M483 517L505 517" fill="none" stroke="#b95425" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.6"/><path fill="#b95425" d="M508 517 l-12 -7 v14 Z"/>
+<rect x="512" y="485" width="220" height="64" rx="10" fill="#f2f7f7" stroke="none"/>
+<text x="622" y="523" font-size="17" text-anchor="middle" font-weight="560" fill="#172f41">Keep or revise</text>
+<path d="M733 517L755 517" fill="none" stroke="#b95425" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.6"/><path fill="#b95425" d="M758 517 l-12 -7 v14 Z"/>
+<rect x="762" y="485" width="220" height="64" rx="10" fill="#f2f7f7" stroke="none"/>
+<text x="872" y="523" font-size="17" text-anchor="middle" font-weight="560" fill="#172f41">Test on new tasks</text>
+</svg>

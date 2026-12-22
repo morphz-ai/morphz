@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="483" viewBox="0 0 1000 483" role="img" font-family="PingFang SC, Microsoft YaHei, Noto Sans CJK SC, sans-serif">
+<title>共同的正文、两个求值器与运行时的提交权</title>
+<rect x="0" y="0" width="1000" height="483" rx="0" fill="#ffffff" stroke="none" stroke-width="1.5"/><rect x="14" y="8" width="972" height="68" rx="10" fill="#172f41" stroke="none" stroke-width="1.5"/>
+<text x="500" y="51" font-size="25" text-anchor="middle" font-weight="600" fill="#ffffff" >相同的递归正文 e   ·   Yao</text>
+<path d="M250 78L250 112" fill="none" stroke="#315688" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.6" /><path fill="#315688" d="M250 115 l-7 -15 h14 Z"/>
+<rect x="20" y="119" width="460" height="174" rx="10" fill="#eaf0f8" stroke="none" stroke-width="1.5"/>
+<text x="250" y="161" font-size="26" text-anchor="middle" font-weight="660" fill="#315688" >CPU  ·  确定性求值</text>
+<text x="250" y="217" font-size="32" text-anchor="middle" font-weight="550" fill="#172f41" font-family="monospace">(eval e)</text>
+<text x="250" y="267" font-size="21" text-anchor="middle" font-weight="450" fill="#526778" >按既定规则推进计划</text>
+<path d="M250 294L250 333" fill="none" stroke="#315688" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.6" /><path fill="#315688" d="M250 336 l-7 -15 h14 Z"/>
+<path d="M750 78L750 112" fill="none" stroke="#0d6d65" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.6" /><path fill="#0d6d65" d="M750 115 l-7 -15 h14 Z"/>
+<rect x="520" y="119" width="460" height="174" rx="10" fill="#e2f3ed" stroke="none" stroke-width="1.5"/>
+<text x="750" y="161" font-size="26" text-anchor="middle" font-weight="660" fill="#0d6d65" >LLM  ·  非确定性求值</text>
+<text x="750" y="217" font-size="32" text-anchor="middle" font-weight="550" fill="#172f41" font-family="monospace">(infer e)</text>
+<text x="750" y="267" font-size="21" text-anchor="middle" font-weight="450" fill="#526778" >在可见上下文内解释开放语义</text>
+<path d="M750 294L750 333" fill="none" stroke="#0d6d65" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.6" /><path fill="#0d6d65" d="M750 336 l-7 -15 h14 Z"/>
+<rect x="14" y="342" width="972" height="126" rx="12" fill="#f2f7f7" stroke="#d6e4e4" stroke-width="1.5"/>
+<text x="500" y="384" font-size="24" text-anchor="middle" font-weight="650" fill="#172f41" >运行时校验   ·   类型、权限、版本与预算</text>
+<text x="500" y="434" font-size="22" text-anchor="middle" font-weight="450" fill="#526778" >普通值可供下一步使用；涉及状态变更或外部动作，须另经授权与提交。</text>
+</svg>
