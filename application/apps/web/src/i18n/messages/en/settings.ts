@@ -249,6 +249,10 @@ export const settingsEn: Readonly<Record<keyof typeof settingsZh, string>> = {
       "This version does not support connection checks yet. Update the app and try again.",
     "settings.connection.error.checkFailed":
       "Connection check failed. Try again later; your drafts remain saved locally.",
+    "settings.connection.error.browserOffline":
+      "Your device is offline. Reconnect once your network is back; drafts remain saved locally.",
+    "settings.connection.error.networkUnreachable":
+      "The network request could not reach the server. Check your network or proxy settings, or refresh the page; drafts remain saved locally.",
     "settings.connection.error.saveFailed": "Connection was not saved. Try again.",
     "settings.connection.state.notConfigured": "Not connected",
     "settings.connection.state.connected": "Connected",
@@ -287,6 +291,10 @@ export const settingsEn: Readonly<Record<keyof typeof settingsZh, string>> = {
     "settings.connection.fact.currentModel": "Current model",
     "settings.connection.offlineNotice":
       "App data is temporarily unavailable. Your drafts are safe. Please reconnect.",
+    "settings.connection.offlineBrowserNotice":
+      "This device appears to be offline. Check your Wi-Fi or network connection and try again; drafts remain saved locally.",
+    "settings.connection.offlineNetworkNotice":
+      "Unable to reach the service. This is usually caused by a local network drop or proxy issue. Check your network and refresh; drafts remain saved locally.",
     "settings.connection.cloudNotConnected":
       "Not connected to workspace yet. Click \"Check connection\" or try again later.",
     "settings.connection.cloudNoModelActionable":

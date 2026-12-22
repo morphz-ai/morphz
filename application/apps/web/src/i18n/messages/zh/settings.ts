@@ -226,6 +226,10 @@ export const settingsZh = {
       "当前版本尚不支持连接检查，请更新应用后重试。",
     "settings.connection.error.checkFailed":
       "未能完成连接检查，请稍后重试；草稿仍保留在本机。",
+    "settings.connection.error.browserOffline":
+      "当前设备处于离线状态，恢复网络后请重新连接；草稿仍保留在本机。",
+    "settings.connection.error.networkUnreachable":
+      "网络请求未到达服务，请检查本机网络、代理设置或刷新页面后重试；草稿仍保留在本机。",
     "settings.connection.error.saveFailed": "连接未保存，请重试。",
     "settings.connection.state.notConfigured": "尚未连接",
     "settings.connection.state.connected": "已连接",
@@ -264,6 +268,10 @@ export const settingsZh = {
     "settings.connection.fact.currentModel": "当前模型",
     "settings.connection.offlineNotice":
       "暂时无法读取应用数据，草稿已保留。请重新连接。",
+    "settings.connection.offlineBrowserNotice":
+      "当前设备似乎已断开网络，请检查 Wi-Fi 或网络连接后重试；草稿已保留在本机。",
+    "settings.connection.offlineNetworkNotice":
+      "暂时无法连接到服务，可能是本机网络波动或代理异常。请检查网络后刷新页面，草稿已保留在本机。",
     "settings.connection.cloudNotConnected":
       "尚未连接到工作空间，请点击“重新检查”或稍后重试。",
     "settings.connection.cloudNoModelActionable":

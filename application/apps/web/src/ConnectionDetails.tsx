@@ -19,6 +19,7 @@ import {
 import { t, useLocale } from "./i18n/index.js";
 import { intlLocale } from "./i18n/format.js";
 import { SettingsInlineBanner } from "./features/settings/SettingsPrimitives.js";
+import { classifyConnectionNetworkError } from "./connection-error-diagnosis.js";
 export function ConnectionDetails({
   client,
   onClose,
@@ -115,6 +116,22 @@ export function ConnectionSettings({
   const [endpoint, setEndpoint] = useState("");
   const [token, setToken] = useState("");
   const [error, setError] = useState("");
+  const [browserOnline, setBrowserOnline] = useState(() =>
+    typeof navigator === "undefined" ? true : navigator.onLine !== false,
+  );
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const syncOnline = () =>
+      setBrowserOnline(
+        typeof navigator === "undefined" ? true : navigator.onLine !== false,
+      );
+    window.addEventListener("online", syncOnline);
+    window.addEventListener("offline", syncOnline);
+    return () => {
+      window.removeEventListener("online", syncOnline);
+      window.removeEventListener("offline", syncOnline);
+    };
+  }, []);
   useEffect(() => {
     onBusy(busy && editing);
   }, [busy, editing, onBusy]);
@@ -157,11 +174,26 @@ export function ConnectionSettings({
     } catch (e) {
       if (!pending.signal.aborted) {
         setDetails(null);
-        setError(
-          e instanceof RequestError && e.status === 404
-            ? t("settings.connection.error.unsupported")
-            : t("settings.connection.error.checkFailed"),
-        );
+        if (e instanceof RequestError && e.status === 404) {
+          setError(t("settings.connection.error.unsupported"));
+        } else {
+          const diagnosis = classifyConnectionNetworkError({
+            error: e,
+            errorMessage: latest.current.error,
+            navigatorOnLine:
+              typeof navigator === "undefined"
+                ? browserOnline
+                : navigator.onLine !== false,
+            isHttpRequestError: e instanceof RequestError,
+          });
+          setError(
+            diagnosis === "browser-offline"
+              ? t("settings.connection.error.browserOffline")
+              : diagnosis === "network-unreachable"
+                ? t("settings.connection.error.networkUnreachable")
+                : t("settings.connection.error.checkFailed"),
+          );
+        }
       }
     } finally {
       if (request.current === pending) {
@@ -253,6 +285,19 @@ export function ConnectionSettings({
     "activity-history": t("settings.connection.readPath.activityHistory"),
     "activity-projection": t("settings.connection.readPath.activityProjection"),
   };
+  const offlineDiagnosis = !client.online
+    ? classifyConnectionNetworkError({
+        errorMessage: client.error,
+        navigatorOnLine: browserOnline,
+        isHttpRequestError: Boolean(client.errorCode),
+      })
+    : "other";
+  const offlineNoticeText =
+    offlineDiagnosis === "browser-offline"
+      ? t("settings.connection.offlineBrowserNotice")
+      : offlineDiagnosis === "network-unreachable"
+        ? t("settings.connection.offlineNetworkNotice")
+        : t("settings.connection.offlineNotice");
   const serviceBadgeVariant = !client.online
     ? "warning"
     : details?.state === "connected"
@@ -366,10 +411,10 @@ export function ConnectionSettings({
       {!client.online ? (
         embedded ? (
           <SettingsInlineBanner tone="warning">
-            {t("settings.connection.offlineNotice")}
+            {offlineNoticeText}
           </SettingsInlineBanner>
         ) : (
-          <p role="status">{t("settings.connection.offlineNotice")}</p>
+          <p role="status">{offlineNoticeText}</p>
         )
       ) : (
         details?.message &&
