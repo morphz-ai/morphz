@@ -77,6 +77,13 @@ def rejected(api, path, body):
     raise AssertionError("unexpected acceptance")
 
 
+def domain_receipts(state):
+    # Work projects the enabled search sources through Host IPC. Verify those
+    # reads too, but keep them separate from the model's business calls.
+    require(all(x["ok"] for x in state["observed"]), "failed Host request")
+    return [x["op"] for x in state["observed"] if x["op"] != "native-search-sources"]
+
+
 def check(binary, view, model="gpt-6.3-astra", *, registered=False):
     def check_view(handler, request, meta):
         if meta["posture"] == "work" and view == "discovery":
@@ -314,7 +321,7 @@ def check(binary, view, model="gpt-6.3-astra", *, registered=False):
             [("morph", {"to": "work", "reason": "query"}), lookup, execute],
         )
         require(
-            [x["op"] for x in state["observed"]] == ["lookup.list", "work-tasks.list"],
+            domain_receipts(state) == ["lookup.list", "work-tasks.list"],
             "domain receipts",
         )
         require(
@@ -353,8 +360,7 @@ def check(binary, view, model="gpt-6.3-astra", *, registered=False):
             requests,
         )
         require(
-            [x["op"] for x in state["observed"] if x["ok"]]
-            == ["lookup.schema"] * len(requests)
+            domain_receipts(state) == ["lookup.schema"] * len(requests)
             and state["total"] == 0,
             "unavailable signature or unexpected write",
         )
@@ -597,8 +603,7 @@ def check_recall_promotion(binary, annotations):
         require(len(replies) == 1 and not meter.plan, "missing promotion delivery")
         require(
             [r["posture"] for r in wire] == ["chat"] * 3 + ["work"] * 2
-            and [x["ok"] for x in state["observed"] if x["op"] == "work-tasks.list"]
-            == [True],
+            and domain_receipts(state) == ["work-tasks.list"],
             "unexpected route or duplicate work",
         )
         promoted, resumed = wire[-2:]

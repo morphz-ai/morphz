@@ -140,7 +140,7 @@ python3 -B morphz-evals/tools/work_cost_topology.py --bin target/release/morphz 
 | `Activation` | write_roots permission_mode target_id | 重新验证本次读写范围、权限和执行节点。不能从缓存取得授权。 |
 | `PermissionMode` | RequestApproval AutoReview FullAccess Custom | 检查审批与恢复后的可见权限和工具。每次实际执行仍需走权限判定。 |
 | `InitialPosture` | Chat Work | 上层首轮选择决定初始工具。 |
-| `SessionPosture` | Chat Work | 实际工具与提示变化允许换分支。检查维护回退、显式选择、重启后新请求。 |
+| `SessionPosture` | Chat Work | 同一根请求的维护回执不得降档。检查新请求退回、显式选择、重启恢复和带召回结果升级时的首笔 Work 基线。 |
 | `Protocol` | Off On | 消息标注协议属于返回契约。临时回执归当前线程代次。 |
 | `AnnotationKind` | Title Progress Result Intent ObservationResult | 核对工具调用和观察的真实来源。完成旧线程不能复用其交付权。 |
 | `TerminalDecision` | Deliver NoReply UserInput | 真实回复、静默、请求补充分别验收。无模型请求不能记成缓存命中。 |
@@ -217,5 +217,6 @@ python3 -B morphz-evals/tools/work_cost_topology.py --bin target/release/morphz 
 | `WorkTools` | read write edit apply_patch list_files search git_diff git_log git_status transfer | 操作结果、路径、资源引用与裁剪。原图与读取者绑定。 |
 | `WorkTools` | exec terminal eval dev_server run_program check_task_after kill_task task_status list_tasks | 后台任务归属、启动、完成、超时和续接。 |
 | `WorkTools` | inspect_target list_targets resolve_target browser_use computer_use | 执行节点、控制授权及多模态输出。心跳与权限变化须区分。 |
+| `WorkTools` | mobile_compute mobile_capture mobile_sensors mobile_system | 移动执行节点的沙盒、采集、传感器和系统操作。核对工具定义与节点授权，采集结果按可见性和媒体顺序进入上下文。 |
 | `WorkTools` | diagnostics harness_list harness_select host_morphz list_secrets list_skills | 工具参数、能力发现、宿主及配置边界。名称相同仍需对比实际定义。 |
 <!-- /cache-inventory -->
