@@ -1253,11 +1253,30 @@ export class ChannelRouter {
 
       let text: string = cached?.text ?? "";
       if (!text && !hadAttachments && delivery.runtimeEventSeq !== null) {
+        let retryAccess = access;
+        const internalAccount = await this.findAccountByIdInternal(
+          account.accountId,
+        );
+        if (internalAccount?.accountRole === "shared_invitee") {
+          const member = internalAccount.boundMemberId
+            ? await this.options.platform.getSharedMemberInternal(
+                this.options.tenantId,
+                internalAccount.boundMemberId,
+              )
+            : null;
+          if (!member || member.status !== "active") {
+            throw new DomainError("forbidden", "共享成员访问已暂停或已撤销。");
+          }
+          retryAccess = {
+            principalId: member.memberPrincipalId,
+            actantId: member.memberPrincipalId,
+          };
+        }
         const fetched = await this.options.runtime.readChannelEventForRetry(
           account.projectId,
           account.conversationId,
           delivery.runtimeEventSeq,
-          access,
+          retryAccess,
         );
         text = fetched?.text ?? "";
       }
@@ -1568,12 +1587,28 @@ export class ChannelRouter {
         if (!ownerAccess || !(await this.options.humanIsCurrent(ownerAccess))) {
           continue;
         }
+        let readerAccess: AccessContext = ownerAccess;
+        if (accounts.accountRole === "shared_invitee") {
+          const member = accounts.boundMemberId
+            ? await this.options.platform.getSharedMemberInternal(
+                this.options.tenantId,
+                accounts.boundMemberId,
+              )
+            : null;
+          if (!member || member.status !== "active") {
+            continue;
+          }
+          readerAccess = {
+            principalId: member.memberPrincipalId,
+            actantId: member.memberPrincipalId,
+          };
+        }
         try {
           const eventData = await this.options.runtime.readChannelEventForRetry(
             accounts.projectId,
             accounts.conversationId,
             item.runtimeEventSeq,
-            ownerAccess,
+            readerAccess,
           );
           if (!eventData) {
             await this.options.platform.updateChannelDeliveryStateInternal(
@@ -1654,8 +1689,21 @@ export class ChannelRouter {
   private async stillAllowed(
     account: ChannelAccountView,
     origin: ChannelDeliveryView["origin"],
+    sharedMemberId?: string,
   ) {
     const live = await this.findAccountByIdInternal(account.accountId);
+    if (sharedMemberId) {
+      if (!live || live.status === "paused" || !live.autoReply) return false;
+      const member = await this.options.platform.getSharedMemberInternal(
+        this.options.tenantId,
+        sharedMemberId,
+      );
+      if (!member || member.status !== "active") return false;
+      const access = this.options.resolveOwnerAccess(live.ownerPrincipalId);
+      return (
+        !!access && (await this.options.humanIsCurrent(access)) && !this.stopped
+      );
+    }
     if (
       !live ||
       live.ownerPeerId !== account.ownerPeerId ||
@@ -2644,7 +2692,7 @@ export class ChannelRouter {
         )
           continue;
         const stored = await this.options.human.withSession(
-          ownerAccess,
+          routeAccess,
           () => {},
           (actor) =>
             this.options.messageAttachments.upload(
@@ -2765,9 +2813,29 @@ export class ChannelRouter {
       inputId,
     );
 
-    await this.options.runtime.as(routeAccess, () =>
-      this.options.runtime.enqueuePlatformInput(inputRecord),
-    );
+    try {
+      await this.options.runtime.as(routeAccess, () =>
+        this.options.runtime.enqueuePlatformInput(inputRecord),
+      );
+    } catch (err) {
+      if (account.autoReply) {
+        await this.options.supervisor
+          .deliverOutbound({
+            delivery_id: `enqerr_${randomUUID().slice(0, 12)}`,
+            channel: account.channel,
+            external_account_id: account.externalAccountId,
+            peer_id: msg.peer_id,
+            chat_kind: "dm",
+            mode: "error_notice",
+            text: "抱歉，这条消息暂时未能提交处理，请稍后重试。",
+            ...(msg.reply_turn_id
+              ? { reply_to_message_id: msg.reply_turn_id }
+              : {}),
+          })
+          .catch(() => {});
+      }
+      throw err;
+    }
   }
 
   private async attachRuntimeOutboundListener(
@@ -2785,6 +2853,34 @@ export class ChannelRouter {
     },
   ): Promise<void> {
     if (this.stopped || account.status === "paused") return;
+    if (!target) {
+      const resolvedAccount =
+        account.accountRole !== undefined
+          ? account
+          : await this.findAccountByIdInternal(account.accountId);
+      if (resolvedAccount?.accountRole === "shared_invitee") {
+        if (!resolvedAccount.boundMemberId || !resolvedAccount.ownerPeerId) {
+          return;
+        }
+        const member = await this.options.platform.getSharedMemberInternal(
+          this.options.tenantId,
+          resolvedAccount.boundMemberId,
+        );
+        if (!member || member.status !== "active") {
+          return;
+        }
+        target = {
+          conversationId: member.dialogueConversationId,
+          projectId: member.dialogueProjectId,
+          targetPeerId: resolvedAccount.ownerPeerId,
+          listenerAccess: {
+            principalId: member.memberPrincipalId,
+            actantId: member.memberPrincipalId,
+          },
+          memberId: member.memberId,
+        };
+      }
+    }
     const convId = target?.conversationId ?? account.conversationId;
     const projId = target?.projectId ?? account.projectId;
     const listenerKey = `${account.accountId}:${convId}`;
@@ -3007,7 +3103,11 @@ export class ChannelRouter {
               output.origin,
               0,
               undefined,
-              { hasAttachments: claimedAttachments, conversationId: convId },
+              {
+                hasAttachments: claimedAttachments,
+                conversationId: convId,
+                ...(target?.memberId ? { sharedMemberId: target.memberId } : {}),
+              },
             );
           },
           onTurnAborted: async (aborted) => {
@@ -3506,14 +3606,25 @@ export class ChannelRouter {
     autoOrigin?: ChannelDeliveryView["origin"],
     attempt = 0,
     recovery?: ChannelDeliveryView,
-    attachmentOptions?: { hasAttachments?: boolean; conversationId?: string },
+    attachmentOptions?: {
+      hasAttachments?: boolean;
+      conversationId?: string;
+      sharedMemberId?: string;
+    },
   ): Promise<void> {
     if (this.stopped) return;
     const expectsAttachments = Boolean(
       attachmentOptions?.hasAttachments ||
         this.outboundAttachments.hasClaimedDelivery(deliveryId),
     );
-    if (autoOrigin && !(await this.stillAllowed(account, autoOrigin))) {
+    if (
+      autoOrigin &&
+      !(await this.stillAllowed(
+        account,
+        autoOrigin,
+        attachmentOptions?.sharedMemberId,
+      ))
+    ) {
       if (!this.stopped)
         await this.settleUnconfirmedDelivery(account, deliveryId, "disabled", attempt);
       return;

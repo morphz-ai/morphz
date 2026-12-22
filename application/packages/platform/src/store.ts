@@ -10311,6 +10311,8 @@ export class PlatformStore {
           "对话不可发送，请刷新后重试。",
         );
       const sharedDefault =
+        !actor.principalId.startsWith("shmem_") &&
+        !conversation.project_id.startsWith("shprj_") &&
         conversation.kind === "dialogue" &&
         conversation.owner_principal_id === actor.principalId &&
         request.conversationId === conversation.project_id;
@@ -10556,6 +10558,8 @@ export class PlatformStore {
         }
       }
       const personalDefault =
+        !actor.principalId.startsWith("shmem_") &&
+        !conversation.project_id.startsWith("shprj_") &&
         conversation.kind === "dialogue" &&
         conversation.owner_principal_id === actor.principalId &&
         conversation.project_id === request.conversationId;
@@ -14554,6 +14558,8 @@ export class PlatformStore {
         projectId: row.project_id,
         conversationId: row.conversation_id,
         sharedDefault:
+          !actor.principalId.startsWith("shmem_") &&
+          !row.project_id.startsWith("shprj_") &&
           row.kind === "dialogue" &&
           row.owner_principal_id === actor.principalId &&
           row.project_id === row.conversation_id,

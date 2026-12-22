@@ -361,6 +361,17 @@ export async function openApplicationDomainsHost(
       );
       return Boolean(grant && grant.actantId === access.actantId);
     }
+    if (access.principalId.startsWith("shmem_")) {
+      const member = await platform.findSharedMemberByPrincipalInternal(
+        tenantId,
+        access.principalId,
+      );
+      return Boolean(
+        member &&
+          member.status === "active" &&
+          member.memberPrincipalId === access.actantId,
+      );
+    }
     return identity
       ? identity.allowsShared(access)
       : access.principalId === localAccess.principalId &&
@@ -560,6 +571,15 @@ export async function openApplicationDomainsHost(
         );
         return collab
           ? { principalId: collab.principalId, kind: collab.kind }
+          : null;
+      }
+      if (actantId.startsWith("shmem_")) {
+        const member = await platform.findSharedMemberByPrincipalInternal(
+          tenantId,
+          actantId,
+        );
+        return member && member.status === "active"
+          ? { principalId: member.memberPrincipalId, kind: "human" }
           : null;
       }
       if (identity) return identity.resolveHumanActant(actantId);
