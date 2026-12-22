@@ -550,6 +550,7 @@ export type ApplicationOptions = {
       onClose: () => void,
       signal?: AbortSignal,
     ): () => void;
+    activeChannelCount?(): number;
   };
   platformTaskRuns?: {
     authority: HumanPlatformAuthority;

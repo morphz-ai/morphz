@@ -436,6 +436,41 @@ for (const backend of ["sqlite", "postgres"] as const) {
         assert.equal(inDup.inserted, false);
         assert.equal(inDup.deliveryId, in1.deliveryId);
 
+        // Whitespace-padded externalMessageId deduplicates against trimmed id; blank normalizes to null.
+        const inTrim1 = await store.recordInboundChannelDelivery("tenant-a", {
+          accountId: primary.accountId,
+          conversationId: primary.conversationId,
+          peerId: "ou_primary",
+          externalMessageId: "  om_trim_1  ",
+          now: "2026-11-01T00:01:06.000Z",
+        });
+        const inTrim2 = await store.recordInboundChannelDelivery("tenant-a", {
+          accountId: primary.accountId,
+          conversationId: primary.conversationId,
+          peerId: "ou_primary",
+          externalMessageId: "om_trim_1",
+          now: "2026-11-01T00:01:07.000Z",
+        });
+        const inBlank1 = await store.recordInboundChannelDelivery("tenant-a", {
+          accountId: primary.accountId,
+          conversationId: primary.conversationId,
+          peerId: "ou_primary",
+          externalMessageId: "   ",
+          now: "2026-11-01T00:01:08.000Z",
+        });
+        const inBlank2 = await store.recordInboundChannelDelivery("tenant-a", {
+          accountId: primary.accountId,
+          conversationId: primary.conversationId,
+          peerId: "ou_primary",
+          externalMessageId: "   ",
+          now: "2026-11-01T00:01:09.000Z",
+        });
+        assert.equal(inTrim1.inserted, true);
+        assert.equal(inTrim2.inserted, false);
+        assert.equal(inTrim2.deliveryId, inTrim1.deliveryId);
+        assert.equal(inBlank1.inserted, true);
+        assert.equal(inBlank2.inserted, true);
+
         // Outbound sequence dedup
         const out1 = await store.beginOutboundChannelDelivery("tenant-a", {
           accountId: primary.accountId,

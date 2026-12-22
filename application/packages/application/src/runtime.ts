@@ -3579,14 +3579,18 @@ export class RuntimeBridge {
         "chat/no_reply",
       ].includes(event.topic)
         ? "reply"
-        : [
-              "chat/runtime_error",
-              "session/io_state",
-              "runtime/response_protocol_fused",
-              "runtime/response_protocol_error",
-            ].includes(event.topic)
-          ? "error"
-          : null;
+        : event.topic === "session/io_state"
+          ? raw.payload.terminal_kind === undefined ||
+            raw.payload.terminal_kind === "failed" ||
+            raw.payload.terminal_kind === "cancelled"
+            ? "error"
+            : null
+          : [
+                "chat/runtime_error",
+                "runtime/response_protocol_fused",
+              ].includes(event.topic)
+            ? "error"
+            : null;
       const turnAborted =
         event.topic === "chat/cancelled" ||
         event.topic === "runtime/dialogue_interrupted";
@@ -3677,10 +3681,7 @@ export class RuntimeBridge {
           : strVal(
               raw.payload.text ??
                 raw.payload.error ??
-                raw.payload.message ??
-                (event.topic === "runtime/response_protocol_error"
-                  ? raw.payload.reason
-                  : undefined),
+                raw.payload.message,
             );
       // Error notices always require non-empty text. Empty reply / no_reply events
       // still reach onFinalOutput so ChannelRouter can deliver attachment-only turns
@@ -3888,22 +3889,23 @@ export class RuntimeBridge {
         "chat/outbound_message",
       ].includes(match.topic)
         ? "reply"
-        : [
-              "chat/runtime_error",
-              "session/io_state",
-              "runtime/response_protocol_fused",
-              "runtime/response_protocol_error",
-            ].includes(match.topic)
-          ? "error"
-          : null;
+        : match.topic === "session/io_state"
+          ? match.payload.terminal_kind === undefined ||
+            match.payload.terminal_kind === "failed" ||
+            match.payload.terminal_kind === "cancelled"
+            ? "error"
+            : null
+          : [
+                "chat/runtime_error",
+                "runtime/response_protocol_fused",
+              ].includes(match.topic)
+            ? "error"
+            : null;
       if (!kind) return null;
       const rawText =
         match.payload.text ??
         match.payload.error ??
-        match.payload.message ??
-        (match.topic === "runtime/response_protocol_error"
-          ? match.payload.reason
-          : undefined);
+        match.payload.message;
       if (typeof rawText !== "string" || !rawText) return null;
       return { kind, text: rawText };
     } catch (error) {

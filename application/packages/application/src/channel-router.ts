@@ -481,6 +481,10 @@ export class ChannelRouter {
   private readonly claimHintSentAt = new Map<string, number>();
   private readonly runtimeListeners = new Map<string, () => void>();
   private readonly attachingListeners = new Map<string, Promise<void>>();
+  private readonly accountListenerGeneration = new Map<string, number>();
+  private readonly activeAccountIds = new Set<string>();
+  private readonly inFlightDispatches = new Set<string>();
+  private stopGeneration = 0;
   private readonly inputReplyMeta = new Map<
     string,
     {
@@ -581,6 +585,12 @@ export class ChannelRouter {
     );
   }
 
+  /** Pure in-memory count of active channel accounts/listeners (zero DB I/O). */
+  activeChannelCount(): number {
+    if (this.stopped) return 0;
+    return Math.max(this.activeAccountIds.size, this.runtimeListeners.size);
+  }
+
   async start(): Promise<void> {
     if (this.stopped) return;
     await this.outboundAttachments.sweepOrphanedOnStart();
@@ -620,7 +630,9 @@ export class ChannelRouter {
 
   async stop(): Promise<void> {
     this.stopped = true;
+    this.stopGeneration += 1;
     this.stayRunning = false;
+    this.activeAccountIds.clear();
     if (this.sseReconnectTimer) {
       clearTimeout(this.sseReconnectTimer);
       this.sseReconnectTimer = null;
@@ -634,6 +646,7 @@ export class ChannelRouter {
     }
     this.runtimeListeners.clear();
     this.attachingListeners.clear();
+    this.accountListenerGeneration.clear();
     for (const batch of this.pendingApprovalBatches.values()) {
       if (batch.timer) clearTimeout(batch.timer);
     }
@@ -755,6 +768,7 @@ export class ChannelRouter {
     }
     if (!replayed && req.paused !== undefined) {
       if (req.paused) {
+        this.activeAccountIds.delete(updated.accountId);
         this.disposeRuntimeListener(updated.accountId);
         await this.outboundAttachments.cleanupAccount(updated.accountId);
         if (this.options.supervisor.isRunning()) {
@@ -770,6 +784,7 @@ export class ChannelRouter {
           this.stayRunning = false;
         }
       } else {
+        this.activeAccountIds.add(updated.accountId);
         this.stayRunning = true;
         await this.ensureGatewayAndEvents();
         await this.options.supervisor
@@ -808,6 +823,7 @@ export class ChannelRouter {
       .catch(() => {});
     this.pendingClaimCodes.delete(result.accountId);
     this.clearClaimHintsForAccount(result.accountId);
+    this.activeAccountIds.delete(result.accountId);
     this.disposeRuntimeListener(result.accountId);
     await this.outboundAttachments.cleanupAccount(result.accountId);
     if (this.options.supervisor.isRunning()) {
@@ -848,6 +864,9 @@ export class ChannelRouter {
         }),
     );
     this.pendingClaimCodes.delete(claimed.accountId);
+    if (claimed.status !== "paused") {
+      this.activeAccountIds.add(claimed.accountId);
+    }
     this.broadcastToOwner(access.principalId, {
       type: "owner_claimed",
       accountId: claimed.accountId,
@@ -1043,6 +1062,7 @@ export class ChannelRouter {
     }>,
   ): Promise<void> {
     for (const acc of accounts) {
+      this.activeAccountIds.delete(acc.accountId);
       this.disposeRuntimeListener(acc.accountId);
       await this.outboundAttachments.cleanupAccount(acc.accountId);
       await this.options.supervisor
@@ -1518,6 +1538,7 @@ export class ChannelRouter {
 
   private async startRunnableAccountsAndListeners(): Promise<void> {
     let cursor: string | undefined;
+    const seenActive = new Set<string>();
     while (!this.stopped) {
       const page = await this.options.platform.listRunnableChannelAccounts(
         this.options.tenantId,
@@ -1525,6 +1546,8 @@ export class ChannelRouter {
       );
       for (const account of page.accounts) {
         if (this.stopped) return;
+        seenActive.add(account.accountId);
+        this.activeAccountIds.add(account.accountId);
         try {
           await this.options.supervisor.startAccount(
             account.channel,
@@ -1542,6 +1565,20 @@ export class ChannelRouter {
       }
       if (!page.hasMore || !page.nextCursor) break;
       cursor = page.nextCursor;
+    }
+    if (!this.stopped) {
+      for (const id of this.activeAccountIds) {
+        if (!seenActive.has(id) && !this.runtimeListeners.has(id)) {
+          let hasKey = false;
+          for (const key of this.runtimeListeners.keys()) {
+            if (key.startsWith(`${id}:`)) {
+              hasKey = true;
+              break;
+            }
+          }
+          if (!hasKey) this.activeAccountIds.delete(id);
+        }
+      }
     }
   }
 
@@ -1799,6 +1836,7 @@ export class ChannelRouter {
           projectId: bound.account.projectId,
           ownerPeerId: peerId,
         };
+        this.activeAccountIds.add(bound.account.accountId);
         this.stayRunning = true;
         try {
           await this.options.supervisor.startAccount(
@@ -1941,6 +1979,7 @@ export class ChannelRouter {
         claimCode,
         claimExpiresAt,
       };
+      this.activeAccountIds.add(account.accountId);
       this.stayRunning = true;
 
       try {
@@ -2887,6 +2926,9 @@ export class ChannelRouter {
     if (this.runtimeListeners.has(listenerKey)) return;
     const inflight = this.attachingListeners.get(listenerKey);
     if (inflight) return inflight;
+    const stopGeneration = this.stopGeneration;
+    const accountGeneration =
+      this.accountListenerGeneration.get(account.accountId) ?? 0;
 
     const promise = (async () => {
       const ownerAccess = this.options.resolveOwnerAccess(
@@ -2895,6 +2937,12 @@ export class ChannelRouter {
       if (!ownerAccess || !(await this.options.humanIsCurrent(ownerAccess))) {
         return;
       }
+      const isStale = () =>
+        this.stopped ||
+        this.stopGeneration !== stopGeneration ||
+        (this.accountListenerGeneration.get(account.accountId) ?? 0) !==
+          accountGeneration;
+      if (isStale()) return;
       const listenerAccess = target?.listenerAccess ?? ownerAccess;
       const isSharedListener = Boolean(target?.memberId);
       const sessionId = this.options.runtime.channelSessionId(projId, convId);
@@ -2904,6 +2952,7 @@ export class ChannelRouter {
           account.accountId,
           sessionId,
         );
+      if (isStale()) return;
 
       const dispose = await this.options.runtime.observeChannelSession(
         {
@@ -3249,13 +3298,24 @@ export class ChannelRouter {
           ),
       );
 
-      if (this.stopped) {
+      if (
+        this.stopped ||
+        this.stopGeneration !== stopGeneration ||
+        (this.accountListenerGeneration.get(account.accountId) ?? 0) !==
+          accountGeneration
+      ) {
         dispose();
         return;
       }
+      const previous = this.runtimeListeners.get(listenerKey);
+      if (previous && previous !== dispose) {
+        previous();
+      }
       this.runtimeListeners.set(listenerKey, dispose);
     })().finally(() => {
-      this.attachingListeners.delete(listenerKey);
+      if (this.attachingListeners.get(listenerKey) === promise) {
+        this.attachingListeners.delete(listenerKey);
+      }
     });
 
     this.attachingListeners.set(listenerKey, promise);
@@ -3366,12 +3426,21 @@ export class ChannelRouter {
   }
 
   private disposeRuntimeListener(accountId: string) {
+    this.accountListenerGeneration.set(
+      accountId,
+      (this.accountListenerGeneration.get(accountId) ?? 0) + 1,
+    );
     const exact = this.runtimeListeners.get(accountId);
     if (exact) {
       this.runtimeListeners.delete(accountId);
       exact();
     }
     const prefix = `${accountId}:`;
+    for (const key of this.attachingListeners.keys()) {
+      if (key === accountId || key.startsWith(prefix)) {
+        this.attachingListeners.delete(key);
+      }
+    }
     for (const [key, batch] of this.pendingApprovalBatches) {
       if (key.startsWith(prefix)) {
         if (batch.timer) clearTimeout(batch.timer);
@@ -3613,6 +3682,10 @@ export class ChannelRouter {
     },
   ): Promise<void> {
     if (this.stopped) return;
+    const dispatchKey = `${deliveryId}:${attempt}`;
+    if (this.inFlightDispatches.has(dispatchKey)) return;
+    this.inFlightDispatches.add(dispatchKey);
+    try {
     const expectsAttachments = Boolean(
       attachmentOptions?.hasAttachments ||
         this.outboundAttachments.hasClaimedDelivery(deliveryId),
@@ -3834,6 +3907,9 @@ export class ChannelRouter {
           error instanceof Error ? error.message : "投递到消息网关失败。",
         );
       }
+    }
+    } finally {
+      this.inFlightDispatches.delete(dispatchKey);
     }
   }
 

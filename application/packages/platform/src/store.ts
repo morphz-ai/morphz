@@ -24796,16 +24796,17 @@ export class PlatformStore {
     requireIsoTimestamp(now, "时间戳");
     const deliveryId = `deliv_${randomUUID().replace(/-/g, "")}`;
 
+    const externalMessageId = request.externalMessageId?.trim() || null;
     return this.transaction(async (q) => {
-      if (request.externalMessageId) {
-        requireBoundedText(request.externalMessageId, "外部消息标识");
+      if (externalMessageId) {
+        requireBoundedText(externalMessageId, "外部消息标识");
         const inserted = await q.change(
           "INSERT INTO channel_deliveries(tenant_id,delivery_id,account_id,direction,external_message_id,origin,state,peer_id,reply_to_message_id,created_at,updated_at) VALUES(?,?,?,'inbound',?,'im','delivered',?,?,?,?) ON CONFLICT(tenant_id,account_id,direction,external_message_id) WHERE direction='inbound' AND external_message_id IS NOT NULL DO NOTHING",
           [
             tenantId,
             deliveryId,
             request.accountId,
-            request.externalMessageId,
+            externalMessageId,
             request.peerId,
             replyToMessageId,
             now,
@@ -24816,7 +24817,7 @@ export class PlatformStore {
           const existing = (
             await q.all<{ delivery_id: string }>(
               "SELECT delivery_id FROM channel_deliveries WHERE tenant_id=? AND account_id=? AND direction='inbound' AND external_message_id=?",
-              [tenantId, request.accountId, request.externalMessageId],
+              [tenantId, request.accountId, externalMessageId],
             )
           )[0];
           return {

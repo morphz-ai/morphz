@@ -1272,6 +1272,7 @@ export function createAppServer(
             application: "morphz",
             protocol: 1,
             runtimeConnected: options.runtime?.isConnected ?? false,
+            activeChannels: options.channels?.activeChannelCount?.() ?? 0,
           });
           return;
         }

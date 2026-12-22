@@ -1849,6 +1849,7 @@ export async function openApplicationDomainsHost(
           signal?.addEventListener("abort", close, { once: true });
           return () => signal?.removeEventListener("abort", close);
         },
+        activeChannelCount: () => activeAgent?.channels?.activeChannelCount() ?? 0,
       },
       taskRuns(runtime?: RuntimeBridge) {
         return {

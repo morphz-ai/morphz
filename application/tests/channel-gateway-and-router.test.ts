@@ -879,6 +879,28 @@ class MockMorphzRuntime {
     return seq;
   }
 
+  emitCustomSessionEvent(
+    sessionId: string,
+    topic: string,
+    payload: Record<string, unknown>,
+  ): number {
+    const sess = this.sessions.get(sessionId);
+    assert.ok(sess, `missing session ${sessionId}`);
+    const seq = ++sess.seq;
+    this.emitSessionEvent(sess, {
+      id: `evt_${randomUUID().slice(0, 12)}`,
+      timestamp: new Date().toISOString(),
+      topic,
+      type: topic,
+      sequence: seq,
+      payload: {
+        session_id: sessionId,
+        ...payload,
+      },
+    });
+    return seq;
+  }
+
   emitApprovalRequested(
     sessionId: string,
     rootTurnId: string,
@@ -3392,6 +3414,229 @@ test("service 宿主无 readOwnerApproval 时同步开关开启仍可为本人�
     await waitFor(() => runtimeMock.receivedMessages.length === 2);
     assert.equal(requestMode(1), "full_access");
   } finally {
+    await binding.channels.stop();
+    await binding.dispatcher.stop();
+    await runtime.stop();
+    await domains.close();
+    store.close();
+    await gateway.close();
+    await runtimeMock.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("WeChat ignores diagnostic response_protocol_error and non-terminal session/io_state, tracks activeChannels on /api/health, and fences concurrent dispatches and listener races", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "morphz-wx-dup-fix-"));
+  const gateway = new MockMorphlinkGateway();
+  await gateway.start();
+  const runtimeMock = new MockMorphzRuntime({ advertiseChannelV17: true });
+  await runtimeMock.start();
+  const store = new WorkspaceStore(join(dir, "workspace.sqlite"), {
+    mode: "transport",
+  });
+  const runtime = new RuntimeBridge(
+    store,
+    {
+      url: runtimeMock.url,
+      token: runtimeMock.gatewayToken,
+      operatorToken: runtimeMock.operatorToken,
+      namespace: runtimeMock.namespace,
+      identityMode: "trusted_gateway",
+    },
+    undefined,
+    false,
+  );
+  const domains = await openApplicationDomainsHost(dir, store, undefined, {
+    channels: {
+      externalEndpoint: {
+        transport: "tcp",
+        url: gateway.url,
+        token: gateway.token,
+      },
+    },
+  });
+  const binding = domains.bindRuntime(runtime);
+  const httpApp = createAppServer(store, {
+    port: 0,
+    webRoot: dir,
+    runtime,
+    channels: domains.channels,
+    platformWork: domains.work,
+    platformDocuments: domains.content,
+    platformScripts: domains.content,
+    platformReader: domains.reader,
+    workspaceChanges: domains.workspaceChanges,
+  });
+  const appPort = await listenHttp(httpApp);
+  const readHealth = async () =>
+    (await (await fetch(`http://127.0.0.1:${appPort}/api/health`)).json()) as {
+      activeChannels: number;
+    };
+
+  try {
+    runtime.start();
+    await waitFor(() => runtimeMock.capabilitiesRequests >= 1);
+    await binding.channels.start();
+    assert.equal((await readHealth()).activeChannels, 0);
+
+    const app = new Application(store, {
+      runtime,
+      channels: domains.channels,
+      platformWork: domains.work,
+      platformDocuments: domains.content,
+      platformScripts: domains.content,
+      platformReader: domains.reader,
+      workspaceChanges: domains.workspaceChanges,
+    });
+    const session = app.session(localAccess);
+    const loginSnap = await session.startChannelLogin({
+      channel: "wechat",
+      mode: "qr",
+    });
+    gateway.confirmLogin(loginSnap.loginId, {
+      external_account_id: "wx_dup_1",
+      display_name: "WeChat Dedup Fixture",
+      owner_peer_id: "wx_owner_dup",
+      credential_file: "wechat/wx_dup_1.json",
+    });
+    await waitFor(
+      async () => (await session.listChannelAccounts({})).accounts.length === 1,
+    );
+    const account = (await session.listChannelAccounts({})).accounts[0]!;
+    assert.equal((await readHealth()).activeChannels, 1);
+
+    // 1) Diagnostic response_protocol_error & non-terminal session/io_state must NOT send error notices.
+    gateway.pushEvent("inbound_message", {
+      type: "inbound_message",
+      channel: "wechat",
+      external_account_id: "wx_dup_1",
+      external_message_id: "wx_dup_in_1",
+      chat_kind: "dm",
+      peer_id: "wx_owner_dup",
+      peer_name: "本人",
+      channel_principal: "wx_owner_dup",
+      text: "hello diagnostic",
+      attachments: [],
+      can_stream: false,
+      reply_turn_id: "turn-dup-1",
+    });
+    await waitFor(() => runtimeMock.receivedMessages.length === 1);
+    const inbound = runtimeMock.receivedMessages[0]!;
+    const sessionId = inbound.sessionId;
+    const rootTurnId = inbound.eventId;
+
+    runtimeMock.emitCustomSessionEvent(
+      sessionId,
+      "runtime/response_protocol_error",
+      {
+        root_turn_id: rootTurnId,
+        reason: "transient parse retry",
+        error: "transient parse retry",
+      },
+    );
+    runtimeMock.emitCustomSessionEvent(sessionId, "session/io_state", {
+      root_turn_id: rootTurnId,
+      terminal_kind: "running",
+      message: "still working",
+    });
+    runtimeMock.emitFinalReply(sessionId, rootTurnId, "only-final-reply");
+
+    await waitFor(
+      () =>
+        gateway.outbounds.filter(
+          (o) => o.channel === "wechat" && o.text === "only-final-reply",
+        ).length === 1,
+    );
+    await new Promise((r) => setTimeout(r, 80));
+    const sent = gateway.outbounds.filter(
+      (o) => o.channel === "wechat" && o.mode !== "typing",
+    );
+    assert.equal(
+      sent.length,
+      1,
+      `expected exactly 1 outbound reply, got ${JSON.stringify(sent)}`,
+    );
+    assert.equal(sent[0]!.mode, "final_reply");
+    assert.equal(sent[0]!.text, "only-final-reply");
+
+    // 2) Synchronous dispatch fence prevents duplicate concurrent WeChat sends for same (deliveryId, attempt).
+    const beforeConcurrent = gateway.outbounds.length;
+    const router = binding.channels as unknown as {
+      dispatchOutboundToGateway: (...args: unknown[]) => Promise<void>;
+      disposeRuntimeListener: (accountId: string) => void;
+      attachRuntimeOutboundListener: (acc: ChannelAccountView) => Promise<void>;
+      runtimeListeners: Map<string, () => void>;
+    };
+    const deliveryId = `deliv_concurrent_${randomUUID().slice(0, 8)}`;
+    await Promise.all([
+      router.dispatchOutboundToGateway(
+        account,
+        deliveryId,
+        "wx_owner_dup",
+        "final_reply",
+        "fenced-once",
+        "turn-dup-1",
+        false,
+        undefined,
+        0,
+      ),
+      router.dispatchOutboundToGateway(
+        account,
+        deliveryId,
+        "wx_owner_dup",
+        "final_reply",
+        "fenced-once",
+        "turn-dup-1",
+        false,
+        undefined,
+        0,
+      ),
+    ]);
+    assert.equal(gateway.outbounds.length - beforeConcurrent, 1);
+
+    // 3) Listener generation guard disposes stale in-flight attach when account is disposed mid-attach.
+    router.disposeRuntimeListener(account.accountId);
+    const origObserve = runtime.observeChannelSession.bind(runtime);
+    let releaseObserve!: () => void;
+    let disposedCount = 0;
+    const observeStarted = new Promise<void>((resolve) => {
+      (runtime as unknown as { observeChannelSession: typeof runtime.observeChannelSession }).observeChannelSession =
+        async (...args) => {
+          resolve();
+          await new Promise<void>((r) => {
+            releaseObserve = r;
+          });
+          const realDispose = await origObserve(...args);
+          return () => {
+            disposedCount += 1;
+            realDispose();
+          };
+        };
+    });
+    const attachPromise = router.attachRuntimeOutboundListener({
+      ...account,
+      ownerPrincipalId: localAccess.principalId,
+    } as ChannelAccountView);
+    await observeStarted;
+    router.disposeRuntimeListener(account.accountId);
+    releaseObserve();
+    await attachPromise;
+    (runtime as unknown as { observeChannelSession: typeof runtime.observeChannelSession }).observeChannelSession =
+      origObserve;
+    assert.equal(disposedCount, 1);
+    assert.equal(router.runtimeListeners.size, 0);
+
+    // 4) Pausing updates in-memory activeChannels to 0.
+    await session.updateChannelAccount({
+      accountId: account.accountId,
+      commandId: randomUUID(),
+      expectedRevision: account.revision,
+      paused: true,
+    });
+    assert.equal((await readHealth()).activeChannels, 0);
+  } finally {
+    httpApp.closeAllConnections?.();
+    httpApp.close();
     await binding.channels.stop();
     await binding.dispatcher.stop();
     await runtime.stop();
