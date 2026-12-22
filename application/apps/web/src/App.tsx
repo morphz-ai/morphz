@@ -414,7 +414,21 @@ import {
   type ModelCatalog,
   type ReasoningEffort,
 } from "../../../packages/core/src/inference.js";
-import type { CognitiveAppViewUi } from "../../../packages/core/src/cognitive-app-view-api.js";
+import { ApplicationRequestError } from "../../../packages/core/src/application-api.js";
+import {
+  parseCognitiveAppViewRequest,
+  parseCognitiveAppViewResponse,
+  type CognitiveAppViewUi,
+} from "../../../packages/core/src/cognitive-app-view-api.js";
+import {
+  cognitiveEntryKeyForSlot,
+  readLocalRunningCognitiveViews,
+  recordLocalRunningCognitiveView,
+  removeLocalRunningCognitiveView,
+  sameCognitiveViewSlot,
+  type LocalRunningCognitiveView,
+  type LocalRunningCognitiveViewSlot,
+} from "./data/local-cognitive-app-views.js";
 import type { CognitiveBrowserRouterPorts } from "./host/cognitive-browser-router.js";
 import { createCognitiveDraftWriter } from "./host/cognitive-draft-writer.js";
 import {
@@ -1884,6 +1898,81 @@ function WorkspaceApp({
     isCurrent: () => origin.isActive() && !!host.currentProjection(),
     hintRevision: client.workspaceChangeRevision,
   });
+  const cognitiveStorageScope = `${client.boot!.centerId}:${client.boot!.principalId}`;
+  const [runningCognitiveStore, setRunningCognitiveStore] = useState<{
+    scope: string;
+    views: LocalRunningCognitiveView[];
+  }>(() => ({
+    scope: cognitiveStorageScope,
+    views: readLocalRunningCognitiveViews(cognitiveStorageScope),
+  }));
+  const runningCognitiveViews =
+    runningCognitiveStore.scope === cognitiveStorageScope
+      ? runningCognitiveStore.views
+      : readLocalRunningCognitiveViews(cognitiveStorageScope);
+  useEffect(() => {
+    setRunningCognitiveStore((prev) =>
+      prev.scope === cognitiveStorageScope
+        ? prev
+        : {
+            scope: cognitiveStorageScope,
+            views: readLocalRunningCognitiveViews(cognitiveStorageScope),
+          },
+    );
+  }, [cognitiveStorageScope]);
+  const recordRunningCognitiveView = useCallback(
+    (
+      slot: LocalRunningCognitiveViewSlot,
+      options?: { now?: string; enteredFromDeskLauncher?: boolean },
+    ) => {
+      const next = recordLocalRunningCognitiveView(
+        cognitiveStorageScope,
+        slot,
+        options,
+      );
+      setRunningCognitiveStore({ scope: cognitiveStorageScope, views: next });
+    },
+    [cognitiveStorageScope],
+  );
+  const removeRunningCognitiveView = useCallback(
+    (key: string) => {
+      const next = removeLocalRunningCognitiveView(cognitiveStorageScope, key);
+      setRunningCognitiveStore({ scope: cognitiveStorageScope, views: next });
+    },
+    [cognitiveStorageScope],
+  );
+  useEffect(() => {
+    if (cognitiveView.status === "ready" && cognitiveView.value) {
+      const slot: LocalRunningCognitiveViewSlot = {
+        projectId: cognitiveView.value.binding.projectId,
+        appId: cognitiveView.value.authority.appId,
+        version: cognitiveView.value.authority.version,
+        expectedDefinitionHash: cognitiveView.value.authority.definitionHash,
+      };
+      const key = cognitiveEntryKeyForSlot(slot);
+      const existing = runningCognitiveViews.find((view) => view.key === key);
+      if (!existing || !sameCognitiveViewSlot(existing.slot, slot)) {
+        recordRunningCognitiveView(slot);
+      }
+      return;
+    }
+    if (
+      prefs.cognitiveLocation?.kind === "view" &&
+      (cognitiveView.status === "closed" || cognitiveView.status === "absent")
+    ) {
+      const key = cognitiveEntryKeyForSlot(prefs.cognitiveLocation.slot);
+      if (runningCognitiveViews.some((view) => view.key === key)) {
+        removeRunningCognitiveView(key);
+      }
+    }
+  }, [
+    cognitiveView.status,
+    cognitiveView.value,
+    prefs.cognitiveLocation,
+    runningCognitiveViews,
+    recordRunningCognitiveView,
+    removeRunningCognitiveView,
+  ]);
   const cognitiveRequested = cognitive.requested || cognitiveView.requested;
   const cognitiveSurface = cognitive.value
     ? { kind: "original" as const, locator: cognitive.value.locator }
@@ -3451,6 +3540,10 @@ function WorkspaceApp({
         const isProjectSpace =
           !!targetSpace && spaceKind(targetSpace) === "project";
         flushSync(() => {
+          recordRunningCognitiveView(opened.location.slot, {
+            enteredFromDeskLauncher:
+              prefs.view === "desk" && !activeInstance && !cognitiveRequested,
+          });
           setCreating(null);
           setExecutions(null);
           setWebsiteIntent(null);
@@ -5628,9 +5721,13 @@ function WorkspaceApp({
       prefs.experimentalApps,
     ],
   );
+  const requestedCognitiveViewKey =
+    prefs.cognitiveLocation?.kind === "view"
+      ? cognitiveEntryKeyForSlot(prefs.cognitiveLocation.slot)
+      : null;
   const activeCognitiveKey = cognitiveView.value
     ? `cognitive:${cognitiveView.value.authority.appId}@${cognitiveView.value.authority.version}#${cognitiveView.value.authority.definitionHash}`
-    : null;
+    : requestedCognitiveViewKey;
   const openRunningInstances = useMemo(
     () =>
       state.applicationInstances.filter(
@@ -5642,12 +5739,43 @@ function WorkspaceApp({
       ),
     [state.applicationInstances, state.projects],
   );
+  const openRunningCognitiveKeys = useMemo(() => {
+    const activeProjectIds = new Set(
+      state.projects
+        .filter((p) => !p.deletedAt && !p.archivedAt)
+        .map((p) => p.id),
+    );
+    const keys: string[] = [];
+    for (const view of runningCognitiveViews) {
+      if (!activeProjectIds.has(view.slot.projectId)) continue;
+      const entry = sidebarCatalogEntries.find(
+        (candidate) =>
+          candidate.kind === "cognitive" && candidate.key === view.key,
+      );
+      if (!entry || entry.kind !== "cognitive") continue;
+      if (!isCognitivePinOpenable(entry) && view.key !== activeCognitiveKey) {
+        continue;
+      }
+      keys.push(view.key);
+    }
+    if (activeCognitiveKey && !keys.includes(activeCognitiveKey)) {
+      keys.push(activeCognitiveKey);
+    }
+    return keys;
+  }, [
+    runningCognitiveViews,
+    state.projects,
+    sidebarCatalogEntries,
+    activeCognitiveKey,
+  ]);
   const allRunningEntries = useMemo(
     () =>
-      runningApplicationEntries(sidebarCatalogEntries, openRunningInstances, [
-        activeCognitiveKey,
-      ]),
-    [sidebarCatalogEntries, openRunningInstances, activeCognitiveKey],
+      runningApplicationEntries(
+        sidebarCatalogEntries,
+        openRunningInstances,
+        openRunningCognitiveKeys,
+      ),
+    [sidebarCatalogEntries, openRunningInstances, openRunningCognitiveKeys],
   );
   const allRunningKeys = useMemo(
     () => allRunningEntries.map(presentationKey),
@@ -6199,6 +6327,34 @@ function WorkspaceApp({
     }
     void openCodeWithProject(targetProjectId);
   }
+  function activateRunningCognitiveView(
+    entry: CognitiveApplicationEntry,
+  ): boolean {
+    const existing = runningCognitiveViews.find((view) => view.key === entry.key);
+    if (!existing || !isCognitivePinOpenable(entry)) return false;
+    if (
+      prefs.cognitiveLocation?.kind === "view" &&
+      sameCognitiveViewSlot(prefs.cognitiveLocation.slot, existing.slot)
+    ) {
+      return true;
+    }
+    const targetSpace = state?.projects.find(
+      (p) => p.id === existing.slot.projectId && !p.deletedAt && !p.archivedAt,
+    );
+    if (!targetSpace) return false;
+    const isProjectSpace = spaceKind(targetSpace) === "project";
+    prefer({
+      view: isProjectSpace ? "projects" : "desk",
+      ...(isProjectSpace
+        ? { projectId: targetSpace.id, projectOpen: true }
+        : { projectOpen: false }),
+      artifactId: null,
+      artifactRevision: null,
+      scriptLocation: null,
+      cognitiveLocation: { kind: "view", slot: existing.slot },
+    });
+    return true;
+  }
   function openSidebarEntry(entry: ApplicationPresentationEntry) {
     if (entry.key === CODE_SIDEBAR_KEY) {
       activateCodeApplication();
@@ -6214,6 +6370,7 @@ function WorkspaceApp({
       return;
     }
     if (entry.kind === "cognitive") {
+      if (activateRunningCognitiveView(entry)) return;
       if (isCognitivePinOpenable(entry) && cognitiveChoiceScopeKey !== undefined) {
         requestCognitiveGui(entry, cognitiveChoiceScopeKey);
       } else {
@@ -6294,6 +6451,7 @@ function WorkspaceApp({
         version: entry.metadata.version,
         expectedDefinitionHash: entry.metadata.definitionHash,
       });
+      removeRunningCognitiveView(entry.key);
     } else {
       await closeRunningApplication(entry.key);
     }
@@ -6424,14 +6582,115 @@ function WorkspaceApp({
     () => new Set(),
   );
   async function closeRunningApplication(key: string) {
-    if (activeCognitiveKey === key) {
-      prefer({ cognitiveLocation: null });
-      return;
-    }
+    const existingCognitive = runningCognitiveViews.find((v) => v.key === key);
+    const isCognitiveKey =
+      key.startsWith("cognitive:") ||
+      Boolean(existingCognitive) ||
+      activeCognitiveKey === key;
     if (closingRunningRef.current.has(key)) return;
     closingRunningRef.current.add(key);
     setClosingRunningKeys(new Set(closingRunningRef.current));
     try {
+      if (isCognitiveKey) {
+        const wasForeground = activeCognitiveKey === key;
+        const slot: LocalRunningCognitiveViewSlot | null =
+          existingCognitive?.slot ??
+          (prefs.cognitiveLocation?.kind === "view" &&
+          cognitiveEntryKeyForSlot(prefs.cognitiveLocation.slot) === key
+            ? prefs.cognitiveLocation.slot
+            : cognitiveView.value &&
+                `cognitive:${cognitiveView.value.authority.appId}@${cognitiveView.value.authority.version}#${cognitiveView.value.authority.definitionHash}` ===
+                  key
+              ? {
+                  projectId: cognitiveView.value.binding.projectId,
+                  appId: cognitiveView.value.authority.appId,
+                  version: cognitiveView.value.authority.version,
+                  expectedDefinitionHash:
+                    cognitiveView.value.authority.definitionHash,
+                }
+              : null);
+        if (slot) {
+          const identityGeneration = cognitiveIdentityGeneration;
+          const locateAndClose = async (): Promise<boolean> => {
+            const located = parseCognitiveAppViewResponse(
+              "locate",
+              await applicationCall(
+                "cognitive-app-views.locate",
+                parseCognitiveAppViewRequest("locate", slot),
+                { identityGeneration },
+              ),
+            );
+            const view = located.view;
+            if (!view || view.status !== "open" || !view.binding) return true;
+            await applicationCall(
+              "cognitive-app-views.close",
+              parseCognitiveAppViewRequest("close", {
+                viewId: view.viewId,
+                expectedViewRevision: view.viewRevision,
+                expectedBindingRevision: view.binding.bindingRevision,
+                commandId: crypto.randomUUID(),
+              }),
+              { identityGeneration },
+            );
+            return true;
+          };
+          try {
+            try {
+              await locateAndClose();
+            } catch (error) {
+              if (
+                error instanceof ApplicationRequestError &&
+                error.code === "conflict"
+              ) {
+                await locateAndClose();
+              } else {
+                throw error;
+              }
+            }
+          } catch (error) {
+            const ignorable =
+              error instanceof ApplicationRequestError &&
+              (error.code === "not_found" ||
+                error.code === "forbidden" ||
+                error.code === "conflict");
+            if (!ignorable) {
+              setNotice(
+                error instanceof Error
+                  ? error.message
+                  : t("shell.notice.appCloseFailed"),
+              );
+              return;
+            }
+          }
+        }
+        removeRunningCognitiveView(key);
+        if (wasForeground) {
+          const deskId = personalSpace("desk")?.id;
+          const activeDeskAppId = deskId ? prefs.applications?.[deskId] : null;
+          const hasActiveDeskBuiltin = Boolean(
+            deskId &&
+              activeDeskAppId &&
+              openRunningInstances.some(
+                (inst) =>
+                  inst.id === activeDeskAppId && inst.workspaceId === deskId,
+              ),
+          );
+          if (
+            prefs.view === "desk" &&
+            !hasActiveDeskBuiltin &&
+            !existingCognitive?.enteredFromDeskLauncher
+          ) {
+            prefer({
+              cognitiveLocation: null,
+              view: "dialogue",
+              projectOpen: false,
+            });
+          } else {
+            prefer({ cognitiveLocation: null });
+          }
+        }
+        return;
+      }
       const matchedEntry = allRunningEntries.find((e) => e.key === key);
       const matches = openRunningInstances.filter((inst) => {
         if (`${inst.applicationId}@${inst.applicationVersion}` === key) return true;
@@ -6496,8 +6755,8 @@ function WorkspaceApp({
       ? `${activeInstance.applicationId}@${activeInstance.applicationVersion}`
       : undefined);
   const activeSidebarKey = useMemo(() => {
-    if (cognitiveView.value) {
-      return `cognitive:${cognitiveView.value.authority.appId}@${cognitiveView.value.authority.version}#${cognitiveView.value.authority.definitionHash}`;
+    if (activeCognitiveKey) {
+      return activeCognitiveKey;
     }
     if (applicationWorkspaceOpen && activeInstance) {
       const instanceKey = `${activeInstance.applicationId}@${activeInstance.applicationVersion}`;
@@ -6508,7 +6767,7 @@ function WorkspaceApp({
     if (prefs.view !== "desk") return coreKeyForView(prefs.view);
     return undefined;
   }, [
-    cognitiveView.value,
+    activeCognitiveKey,
     applicationWorkspaceOpen,
     activeInstance,
     visibleSidebarApps,
@@ -7713,7 +7972,13 @@ function WorkspaceApp({
                         active: !historyVisible && creating !== "document",
                       }}
                       onRetry={cognitiveView.reload}
-                      onClose={() => prefer({ cognitiveLocation: null })}
+                      onClose={() => {
+                        if (activeCognitiveKey) {
+                          void closeRunningApplication(activeCognitiveKey);
+                        } else {
+                          prefer({ cognitiveLocation: null });
+                        }
+                      }}
                       toolbarTarget={
                         standaloneCognitiveAppOpen
                           ? pageToolbarTarget

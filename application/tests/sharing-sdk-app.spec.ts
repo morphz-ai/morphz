@@ -782,12 +782,90 @@ test("bundledCognitiveApps=default 免导入直接展示「共享」图标与描
       page.locator("header.topbar").getByRole("button", { name: "邀请成员", exact: true }),
     ).toBeVisible({ timeout: 10_000 });
 
-    // Close the app view and return to 应用管理, then uninstall 「共享」
+    const nav = page.getByRole("navigation", { name: "主导航", exact: true });
+    const runningList = page.locator(".sidebar-running-list");
+    const sharingRunningItem = runningList.locator(
+      '[data-sidebar-running-key^="cognitive:io.morphz.sharing@"]',
+    );
+    const sharingRunningTrigger = sharingRunningItem.locator(
+      ".sidebar-running-trigger",
+    );
+    const readSharingViewStatuses = () => {
+      const checkDb = new DatabaseSync(join(dir, "platform.sqlite"));
+      try {
+        return checkDb
+          .prepare(
+            "SELECT status FROM app_view_instances WHERE app_id = ? ORDER BY updated_at DESC",
+          )
+          .all("io.morphz.sharing") as Array<{ status: string }>;
+      } finally {
+        checkDb.close();
+      }
+    };
+
+    // 1. Open -> visible in sidebar running list and highlighted as current page.
+    await expect(sharingRunningItem).toBeVisible({ timeout: 10_000 });
+    await expect(sharingRunningTrigger).toHaveAttribute("aria-current", "page");
+    expect(readSharingViewStatuses()[0]?.status).toBe("open");
+
+    // 2. Switch to 「对话」 and 「事项」 -> must remain in sidebar running list (not highlighted).
+    await nav.locator('[data-sidebar-key="morphz.dialogue@1.0.0"]').click();
+    await expect(sharingRunningItem).toBeVisible();
+    await expect(sharingRunningTrigger).not.toHaveAttribute("aria-current", "page");
+
+    await nav.locator('[data-sidebar-key="morphz.inbox@1.0.0"]').click();
+    await expect(sharingRunningItem).toBeVisible();
+    await expect(sharingRunningTrigger).not.toHaveAttribute("aria-current", "page");
+
+    // 3. Reload while on 「事项」 -> sidebar running entry still persists.
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await expect(nav).toBeVisible({ timeout: 20_000 });
+    await expect(sharingRunningItem).toBeVisible({ timeout: 10_000 });
+    await expect(sharingRunningTrigger).not.toHaveAttribute("aria-current", "page");
+
+    // 4. Click sidebar running entry -> restores 「共享智能体」 iframe directly without picker.
+    await sharingRunningTrigger.click();
+    await expect(page.locator("iframe.cognitive-application-frame")).toBeVisible({
+      timeout: 15_000,
+    });
+    await expect(
+      sharingFrame(page).getByRole("heading", { name: "共享智能体", exact: true }),
+    ).toBeVisible({ timeout: 15_000 });
+    await expect(sharingRunningTrigger).toHaveAttribute("aria-current", "page");
+
+    // 5. Switch to 「对话」, hover & close in sidebar -> item disappears, stays on 「对话」, DB status is 'closed'.
+    await nav.locator('[data-sidebar-key="morphz.dialogue@1.0.0"]').click();
+    await expect(sharingRunningItem).toBeVisible();
+    await expect(page.locator(".topbar .toolbar-title")).toContainText("对话");
+    await sharingRunningItem.hover();
+    await sharingRunningItem.locator(".sidebar-running-close").click();
+    await expect(sharingRunningItem).toHaveCount(0, { timeout: 10_000 });
+    await expect(page.locator(".topbar .toolbar-title")).toContainText("对话");
+    await expect
+      .poll(() => readSharingViewStatuses()[0]?.status, { timeout: 10_000 })
+      .toBe("closed");
+
+    // 6. Reopen from 「应用管理」, close via topbar menu -> returns to 「应用管理」, entry disappears, DB status is 'closed'.
+    await openAppsDialog(page);
+    await expect(sharingCard).toBeVisible({ timeout: 15_000 });
+    await sharingCard.click();
+    await expect(page.locator("iframe.cognitive-application-frame")).toBeVisible({
+      timeout: 15_000,
+    });
+    await expect(sharingRunningItem).toBeVisible({ timeout: 10_000 });
+    await expect
+      .poll(() => readSharingViewStatuses()[0]?.status, { timeout: 10_000 })
+      .toBe("open");
+
     await page.locator("header.topbar").getByRole("button", { name: "更多界面操作", exact: true }).click();
     await page.getByRole("menu").getByRole("menuitem", { name: "关闭界面" }).click();
     await expect(list.getByRole("button", { name: /打开界面：共享/ })).toBeVisible({
       timeout: 10_000,
     });
+    await expect(sharingRunningItem).toHaveCount(0, { timeout: 10_000 });
+    await expect
+      .poll(() => readSharingViewStatuses()[0]?.status, { timeout: 10_000 })
+      .toBe("closed");
     const sharingTileWrap = list
       .getByRole("listitem")
       .filter({ has: page.getByRole("button", { name: /打开界面：共享/ }) })
