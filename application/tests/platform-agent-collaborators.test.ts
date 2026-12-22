@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -161,8 +161,8 @@ test("Morphz built-in Agent (kind=agent) discovers collaborators, inherits/clamp
     });
 
     const work = new PlatformWorkService(store, "single-host");
-    const currentSandbox =
-      "workspace-write" as SessionPermissionsSnapshot["sandboxMode"];
+    let currentSandbox: SessionPermissionsSnapshot["sandboxMode"] =
+      "workspace-write";
 
     const buildPlatformTools = (
       mode: "input" | "task-run" | "collab",
@@ -451,6 +451,94 @@ test("Morphz built-in Agent (kind=agent) discovers collaborators, inherits/clamp
     assert.equal(bgAllowed.ok, true);
     assert.equal(bgAllowed.invocation.status, "completed");
     assert.equal(bgAllowed.invocation.permissionMode, "readonly");
+
+    // 8. Full-access session + inherit collaborator policy allows any existing absolute directory
+    currentSandbox = "danger-full-access";
+    const fullAccessRes = (await ownerAgent.call(
+      { ...route, tool_call_id: "tc-full-cwd-ok" },
+      scope,
+      {
+        action: "collaborators",
+        collaborators: {
+          action: "invoke",
+          collaboratorId: created.collaborator.collaborator_id,
+          prompt: "全权限访问外部目录",
+          workingDirectory: ungrantedDir,
+          permissionMode: "inherit",
+          waitSeconds: 5,
+        },
+      },
+    )) as {
+      ok: boolean;
+      invocation: { status: string; permissionMode: string; cwd: string };
+    };
+    assert.equal(fullAccessRes.ok, true);
+    assert.equal(fullAccessRes.invocation.status, "completed");
+    assert.equal(fullAccessRes.invocation.permissionMode, "full-access");
+    assert.equal(fullAccessRes.invocation.cwd, realpathSync(ungrantedDir));
+
+    // Requesting a downgraded permissionMode still succeeds when effective ceiling is full-access
+    const downgradedRes = (await ownerAgent.call(
+      { ...route, tool_call_id: "tc-full-cwd-ro" },
+      scope,
+      {
+        action: "collaborators",
+        collaborators: {
+          action: "invoke",
+          collaboratorId: created.collaborator.collaborator_id,
+          prompt: "全权限会话降权只读外部目录",
+          workingDirectory: ungrantedDir,
+          permissionMode: "readonly",
+          waitSeconds: 5,
+        },
+      },
+    )) as {
+      ok: boolean;
+      invocation: { status: string; permissionMode: string; cwd: string };
+    };
+    assert.equal(downgradedRes.ok, true);
+    assert.equal(downgradedRes.invocation.status, "completed");
+    assert.equal(downgradedRes.invocation.permissionMode, "readonly");
+    assert.equal(downgradedRes.invocation.cwd, realpathSync(ungrantedDir));
+
+    // Passing a regular file path instead of a directory is rejected as invalid
+    const plainFile = join(ungrantedDir, "not-a-dir.txt");
+    writeFileSync(plainFile, "hello");
+    await assert.rejects(
+      ownerAgent.call({ ...route, tool_call_id: "tc-full-cwd-file" }, scope, {
+        action: "collaborators",
+        collaborators: {
+          action: "invoke",
+          collaboratorId: created.collaborator.collaborator_id,
+          prompt: "误传文件路径",
+          workingDirectory: plainFile,
+          permissionMode: "inherit",
+          waitSeconds: 5,
+        },
+      }),
+      (err) => err instanceof DomainError && err.code === "invalid",
+    );
+
+    // Tightening collaborator outbound policy back to workspace-write blocks ungranted cwd even on full-access session
+    await store.updateCollaborator(
+      { credential: "owner" },
+      created.collaborator.collaborator_id,
+      { outboundPermissionPolicy: "workspace-write" },
+    );
+    await assert.rejects(
+      ownerAgent.call({ ...route, tool_call_id: "tc-full-capped-deny" }, scope, {
+        action: "collaborators",
+        collaborators: {
+          action: "invoke",
+          collaboratorId: created.collaborator.collaborator_id,
+          prompt: "协作者上限收紧后拒绝外部目录",
+          workingDirectory: ungrantedDir,
+          permissionMode: "inherit",
+          waitSeconds: 5,
+        },
+      }),
+      (err) => err instanceof DomainError && err.code === "forbidden",
+    );
   } finally {
     await invoker.dispose();
     await objects.close();

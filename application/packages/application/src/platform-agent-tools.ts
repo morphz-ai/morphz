@@ -78,7 +78,7 @@ import {
 import { liveScriptDraftSchema } from "../../script-studio/src/store.js";
 import { scriptCandidatePageSchema } from "../../core/src/script-editor.js";
 import { createHash } from "node:crypto";
-import { realpathSync } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
 import { isAbsolute, resolve, sep } from "node:path";
 import type {
   CollaboratorInvocationPermissionMode,
@@ -4140,6 +4140,7 @@ export class PlatformAgentTools {
             targetRealPath === root || targetRealPath.startsWith(root + sep),
         );
 
+      const allowAnyAbsoluteDir = effectiveCeilingRank >= rankOf("full-access");
       const validateWorkingDir = (rawDir: string, label: string): string => {
         if (!isAbsolute(rawDir))
           throw new DomainError("invalid", `${label}必须是绝对路径。`);
@@ -4149,7 +4150,15 @@ export class PlatformAgentTools {
         } catch {
           throw new DomainError("invalid", `${label}不存在或无法访问：${rawDir}`);
         }
-        if (!isInsideAllowed(canonical))
+        let isDirectory = false;
+        try {
+          isDirectory = statSync(canonical).isDirectory();
+        } catch {
+          throw new DomainError("invalid", `${label}不存在或无法访问：${rawDir}`);
+        }
+        if (!isDirectory)
+          throw new DomainError("invalid", `${label}不是有效目录：${rawDir}`);
+        if (!allowAnyAbsoluteDir && !isInsideAllowed(canonical))
           throw new DomainError(
             "forbidden",
             `${label}不在 Morphz 已授权的工作区或本地目录范围内：${rawDir}`,
