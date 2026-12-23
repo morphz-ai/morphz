@@ -405,11 +405,6 @@ impl ProtocolClient {
             tools,
             self.prompt_cache_wire_mode(model),
         );
-        if self.protocol_for_model(model) == ModelProtocol::OpenaiResponses
-            && self.prompt_cache_wire_mode(model) == PromptCacheWireMode::ImplicitContentBoundaries
-        {
-            self.first_retirement_boundary(messages, &mut request);
-        }
         if self.protocol_for_model(model) == ModelProtocol::AnthropicMessages {
             if let Some(thinking) = self
                 .model_profiles
@@ -465,7 +460,7 @@ impl ProtocolClient {
             return None;
         };
         let blocks = history["content"].as_array()?;
-        if system["role"] != "system"
+        if !matches!(system["role"].as_str(), Some("system" | "developer"))
             || mind["role"] != "user"
             || history["role"] != "user"
             || head["type"] != "input_text"
@@ -664,7 +659,25 @@ impl ProtocolClient {
         tools: &[ToolDefinition],
     ) -> Value {
         let native = self.native_request_for_model(model, messages, tools, None);
-        self.adapt_request(model, native, tools)
+        self.adapt_prompt_request(model, native, messages, tools)
+    }
+
+    fn adapt_prompt_request(
+        &self,
+        model: &str,
+        native: Value,
+        messages: &[Message],
+        tools: &[ToolDefinition],
+    ) -> Value {
+        // Compare the same representation that the wire audit records.
+        // Codex changes the system item's role to developer.
+        let mut request = self.adapt_request(model, native, tools);
+        if self.protocol_for_model(model) == ModelProtocol::OpenaiResponses
+            && self.prompt_cache_wire_mode(model) == PromptCacheWireMode::ImplicitContentBoundaries
+        {
+            self.first_retirement_boundary(messages, &mut request);
+        }
+        request
     }
 
     pub(in crate::provider) fn adapt_request(
@@ -1934,7 +1947,7 @@ impl Client for ProtocolClient {
         }
         // The adapter consumes a complete native request. Antigravity wraps
         // it in an envelope; later protocol-specific writes would miss it.
-        let request = self.adapt_request(&model, native, &tools);
+        let request = self.adapt_prompt_request(&model, native, &messages, &tools);
         let claude_aliases = self.claude_tool_aliases(&tools);
         match self
             .send_stream(
