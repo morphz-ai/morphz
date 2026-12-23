@@ -254,6 +254,12 @@ const optionalTests = [
     "MORPHZ_READER_IMPORT_RUNTIME_E2E",
   ],
   [
+    "directory-leases-runtime.test.ts",
+    "Desktop submits two Runtime roots, Reader uses the live Job, removing one root preserves the other",
+    "runtime",
+    "MORPHZ_READER_IMPORT_RUNTIME_E2E",
+  ],
+  [
     "agent-reader-import-runtime.test.ts",
     "actual Runtime: a blank Sub Agent can read project books through Reader",
     "runtime",

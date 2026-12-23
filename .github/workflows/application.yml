@@ -609,6 +609,7 @@ jobs:
           tests/host-tool-current-runtime.test.ts
           tests/infer-model-controls-runtime.test.ts
           tests/agent-reader-import-runtime.test.ts
+          tests/directory-leases-runtime.test.ts
           tests/agent-delegated-search-runtime.test.ts
           tests/channel-outbound-real-runtime.test.ts
       # Real Runtime, local synthetic provider, isolated databases; no user secrets.

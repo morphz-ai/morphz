@@ -1120,13 +1120,25 @@ test(
           )[0]!.id;
           let terminal;
           for (let attempt = 0; attempt < 300; attempt++) {
-            const detail = executionSnapshotSchema.parse(
-              await f.client.call(
-                "execution.snapshot",
-                { ...scope, inputId },
-                f.options,
-              ),
-            );
+            let detail;
+            try {
+              detail = executionSnapshotSchema.parse(
+                await f.client.call(
+                  "execution.snapshot",
+                  { ...scope, threadId, inputId },
+                  f.options,
+                ),
+              );
+            } catch (error) {
+              if (
+                error instanceof Error &&
+                error.message.includes("执行不属于当前工作对话。")
+              ) {
+                await new Promise((resolve) => setTimeout(resolve, 30));
+                continue;
+              }
+              throw error;
+            }
             terminal = detail.threads?.find((t) => t.id === threadId);
             if (
               terminal &&

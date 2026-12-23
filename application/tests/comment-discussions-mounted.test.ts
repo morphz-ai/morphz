@@ -619,6 +619,15 @@ test("real Desktop and Dashboard discussion components preserve main drafts, sco
                   bottom: r.bottom,
                 };
               });
+            await page.evaluate(() => {
+              window.dispatchEvent(new Event("resize"));
+            });
+            await page.evaluate(
+              () =>
+                new Promise<void>((r) =>
+                  requestAnimationFrame(() => requestAnimationFrame(() => r())),
+                ),
+            );
             await page.evaluate(
               ({ mark }) => {
                 const discussionPanel = document.querySelector<HTMLElement>(
@@ -628,7 +637,6 @@ test("real Desktop and Dashboard discussion components preserve main drafts, sco
                 discussionPanel.dataset.prevTop = discussionPanel.style.top;
                 discussionPanel.style.left = `${Math.max(0, mark.left - 4)}px`;
                 discussionPanel.style.top = `${Math.max(0, mark.top - 4)}px`;
-                window.dispatchEvent(new Event("resize"));
               },
               { mark: markA },
             );
@@ -660,6 +668,22 @@ test("real Desktop and Dashboard discussion components preserve main drafts, sco
                 discussionPanel.style.top = `${Math.max(0, source.top - 4)}px`;
               },
               { source: sourceARect },
+            );
+            assert.equal(
+              await page.evaluate(
+                ({ x, y }) =>
+                  Boolean(
+                    document
+                      .elementsFromPoint(x, y)[0]
+                      ?.closest(".comment-discussion"),
+                  ),
+                {
+                  x: (sourceARect.left + sourceARect.right) / 2,
+                  y: (sourceARect.top + sourceARect.bottom) / 2,
+                },
+              ),
+              true,
+              "foreground .comment-discussion must cover sourceARect before click-through check",
             );
             await page.mouse.click(
               (sourceARect.left + sourceARect.right) / 2,

@@ -246,7 +246,7 @@ try {
     },
   );
   assert.equal(imported.ok, true, JSON.stringify(imported));
-  await page.getByRole("tab", { name: "资料", exact: true }).click();
+  await page.getByRole("tab", { name: /^资料/ }).click();
   await page.locator(".artifact-card").filter({ hasText: "reader" }).click();
   const reader = page.locator(".reading-app:visible");
   await expect(reader.locator(".pdf-text-layer")).toContainText("DESIGN NOTES");

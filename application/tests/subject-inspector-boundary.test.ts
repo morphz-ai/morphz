@@ -127,6 +127,10 @@ type Parsed = {
   source: SourceFile;
   nodes: Node[];
   symbols: Map<Node, number | undefined>;
+  callExpressions: Node[];
+  variableDeclarations: Node[];
+  importDeclarations: Node[];
+  firstVarDeclBySymbol: Map<number, Node>;
 };
 function walk(node: Node, visit: (node: Node) => void) {
   visit(node);
@@ -176,12 +180,28 @@ function parse(contents: Record<string, string>) {
             node.name,
             project.checker.getShorthandAssignmentValueSymbol(node)?.id,
           );
+        const callExpressions = nodes.filter(isCallExpression);
+        const variableDeclarations = nodes.filter(isVariableDeclaration);
+        const importDeclarations = nodes.filter(isImportDeclaration);
+        const firstVarDeclBySymbol = new Map<number, Node>();
+        for (const decl of variableDeclarations) {
+          if (isIdentifier(decl.name)) {
+            const symbol = symbols.get(decl.name);
+            if (symbol !== undefined && !firstVarDeclBySymbol.has(symbol)) {
+              firstVarDeclBySymbol.set(symbol, decl);
+            }
+          }
+        }
         return [
           name,
           {
             source,
             nodes,
             symbols,
+            callExpressions,
+            variableDeclarations,
+            importDeclarations,
+            firstVarDeclBySymbol,
           },
         ];
       }),
@@ -262,7 +282,7 @@ function property(node: Node, name: string) {
 }
 function imported(parsed: Parsed, module: string, name: string) {
   const matches: Identifier[] = [];
-  for (const node of parsed.nodes.filter(isImportDeclaration)) {
+  for (const node of parsed.importDeclarations.filter(isImportDeclaration)) {
     if (
       !isStringLiteral(node.moduleSpecifier) ||
       node.moduleSpecifier.text !== module ||
@@ -282,7 +302,7 @@ function imported(parsed: Parsed, module: string, name: string) {
 }
 function calls(parsed: Parsed, module: string, name: string) {
   const symbol = imported(parsed, module, name);
-  return parsed.nodes
+  return parsed.callExpressions
     .filter(isCallExpression)
     .filter(
       (node) =>
@@ -293,13 +313,16 @@ function calls(parsed: Parsed, module: string, name: string) {
 function subjectLocalSymbol(parsed: Parsed, node: Node): number | undefined {
   for (let depth = 0; depth < 8 && isIdentifier(node); depth++) {
     const symbol = parsed.symbols.get(node);
-    const declaration = parsed.nodes
-      .filter(isVariableDeclaration)
-      .find(
-        (value) =>
-          isIdentifier(value.name) && parsed.symbols.get(value.name) === symbol,
-      );
-    if (!declaration?.initializer || !isIdentifier(declaration.initializer))
+    const declaration =
+      symbol !== undefined
+        ? parsed.firstVarDeclBySymbol.get(symbol)
+        : undefined;
+    if (
+      !declaration ||
+      !isVariableDeclaration(declaration) ||
+      !declaration.initializer ||
+      !isIdentifier(declaration.initializer)
+    )
       break;
     node = declaration.initializer;
   }

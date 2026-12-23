@@ -547,7 +547,7 @@ jobs:
         shell: pwsh
         run: |
           $env:MORPHZ_RUN_WINDOWS_SANDBOX_ATTACK_TEST = "1"
-          cargo test -p morphz sandbox::windows::tests -- --nocapture --test-threads=1
+          cargo test -p morphz --lib sandbox::windows::tests -- --nocapture --test-threads=1
       - name: Verify stable Session IO on Windows
         shell: bash
         run: |

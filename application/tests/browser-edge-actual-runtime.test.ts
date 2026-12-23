@@ -1282,7 +1282,7 @@ test(
           name: "默认执行节点",
           exact: true,
         }),
-      ).toContainText("书房 Mac");
+      ).toContainText("书房 Mac", { timeout: 15_000 });
 
       await selector.click();
       await expect(

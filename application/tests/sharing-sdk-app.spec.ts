@@ -14,7 +14,7 @@ import { openWorkspaceDesk } from "./interaction-helpers.js";
 import type { ChannelLiveEvent, ChannelLoginSnapshot } from "../packages/core/src/channels.js";
 
 const WEB_ROOT =
-  process.env.MORPHZ_SHARING_E2E_WEB_ROOT ?? "/tmp/morphz-sharing-web-dist";
+  process.env.MORPHZ_SHARING_E2E_WEB_ROOT ?? resolve("dist/web");
 const PACKAGE_PATH = resolve(
   process.cwd(),
   "apps/sharing-sdk-app/dist/io.morphz.sharing.morphzapp.json",

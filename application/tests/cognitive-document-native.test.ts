@@ -257,6 +257,7 @@ test(
     const owner = electron
       .windows()
       .find((page) => page.url() === "morphz://app/")!;
+    await owner.locator(".app").waitFor({ state: "visible", timeout: 20_000 });
     await openWorkspaceDesk(owner);
     await owner.getByRole("region", { name: "认知应用工作空间" }).waitFor();
     assert.equal(
