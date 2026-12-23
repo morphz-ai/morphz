@@ -309,7 +309,7 @@ try {
   });
   await page
     .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true })
+    .getByRole("button", { name: "应用管理", exact: true })
     .click();
   await launchStudio();
   await expect(page.getByText("这里还没有剧本", { exact: true })).toBeVisible();

@@ -90,7 +90,7 @@ try {
     ).toBeVisible();
     await openWorkspaceDesk(window);
     await window
-      .getByRole("heading", { name: "工作台", exact: true })
+      .getByRole("heading", { name: "应用管理", exact: true })
       .waitFor();
   } catch (error) {
     throw new Error(
@@ -99,7 +99,7 @@ try {
     );
   }
   await expect(window.locator(".wordmark")).toHaveText("Morphz");
-  await expect(window).toHaveTitle("工作台 — Morphz");
+  await expect(window).toHaveTitle("应用管理 — Morphz");
   const appSearch = window.getByRole("textbox", { name: "查找应用" });
   const tiles = window
     .getByRole("list", { name: "应用列表" })

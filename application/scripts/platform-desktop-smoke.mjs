@@ -127,7 +127,7 @@ try {
     ).toBeVisible();
     await openWorkspaceDesk(window);
     await expect(
-      window.getByRole("heading", { name: "工作台", exact: true }),
+      window.getByRole("heading", { name: "应用管理", exact: true }),
     ).toBeVisible();
   } catch (error) {
     const details = await window
