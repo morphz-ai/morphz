@@ -49,6 +49,8 @@ import {
   DialogHeader,
   DialogTitle,
   FieldError,
+  Input,
+  Select,
 } from "../../components/ui/index.js";
 import {
   formatSecretTime,
@@ -234,7 +236,10 @@ export function KeychainWorkspace({
   }, [selectedSecret, usageRecords]);
 
   const importableBackends = useMemo(
-    () => backends.filter((b) => b.available && b.supports_import),
+    () =>
+      backends.filter(
+        (b) => b.available !== false && b.supports_import,
+      ),
     [backends],
   );
 
@@ -257,9 +262,10 @@ export function KeychainWorkspace({
       {defaultBackendStatus && (
         <span
           className={`keychain-backend-badge${
-            defaultBackendStatus.available && defaultBackendStatus.writable
-              ? " is-ready"
-              : " is-warn"
+            defaultBackendStatus.available === false ||
+            defaultBackendStatus.writable === false
+              ? " is-warn"
+              : " is-ready"
           }`}
           title={defaultBackendStatus.detail}
         >
@@ -338,7 +344,7 @@ export function KeychainWorkspace({
         <aside className="keychain-sidebar" aria-label="密钥列表">
           <search className="keychain-search-box">
             <Search size={14} aria-hidden="true" />
-            <input
+            <Input
               type="search"
               value={query}
               onChange={(event) => setQuery(event.target.value)}
@@ -347,14 +353,17 @@ export function KeychainWorkspace({
               autoCorrect="off"
               autoCapitalize="none"
               spellCheck={false}
+              className="border-0 bg-transparent shadow-none focus-visible:ring-0 px-0 h-full"
             />
           </search>
 
           <div className="keychain-filter-strip" role="group" aria-label="按作用域筛选">
             {SCOPE_FILTERS.map((filter) => (
-              <button
+              <Button
                 key={filter.id}
                 type="button"
+                variant="ghost"
+                size="xs"
                 className={`keychain-filter-pill${
                   scopeFilter === filter.id ? " is-active" : ""
                 }`}
@@ -362,7 +371,7 @@ export function KeychainWorkspace({
                 onClick={() => setScopeFilter(filter.id)}
               >
                 {filter.label}
-              </button>
+              </Button>
             ))}
           </div>
 
@@ -387,9 +396,10 @@ export function KeychainWorkspace({
               filteredSecrets.map((secret) => {
                 const selected = selectedSecret?.name === secret.name;
                 return (
-                  <button
+                  <Button
                     key={secret.name}
                     type="button"
+                    variant="ghost"
                     className={`keychain-list-item${selected ? " is-selected" : ""}`}
                     aria-current={selected ? "true" : undefined}
                     onClick={() => {
@@ -410,7 +420,7 @@ export function KeychainWorkspace({
                     <time className="keychain-item-time">
                       {formatSecretTime(secret.updated_at)}
                     </time>
-                  </button>
+                  </Button>
                 );
               })
             )}
@@ -543,8 +553,10 @@ export function KeychainWorkspace({
 
               <section className="keychain-usage-section" aria-label="最近使用记录">
                 <div className="keychain-usage-header">
-                  <button
+                  <Button
                     type="button"
+                    variant="ghost"
+                    size="sm"
                     className="keychain-usage-toggle"
                     aria-expanded={usageOpen}
                     onClick={() => {
@@ -557,7 +569,7 @@ export function KeychainWorkspace({
                   >
                     <History size={14} aria-hidden="true" />
                     <span>最近使用记录</span>
-                  </button>
+                  </Button>
                   {usageOpen && (
                     <Button
                       variant="ghost"
@@ -797,7 +809,7 @@ function SecretEditorDialog({
           </DialogDescription>
           <div className="secret-field">
             <label htmlFor={aliasId}>环境变量别名</label>
-            <input
+            <Input
               id={aliasId}
               name="name"
               type="text"
@@ -820,7 +832,7 @@ function SecretEditorDialog({
           <div className="secret-field">
             <label htmlFor={valueId}>{isRotate ? "新的密钥值" : "密钥值"}</label>
             <div className="secret-password-row">
-              <input
+              <Input
                 id={valueId}
                 name="value"
                 type={revealed ? "text" : "password"}
@@ -860,7 +872,7 @@ function SecretEditorDialog({
 
           <fieldset className="secret-scope-fieldset">
             <legend>可用范围</legend>
-            <div className="secret-scope-pills">
+            <div className="secret-scope-pills" role="group" aria-label="可用范围">
               {(
                 [
                   ["runtime", "全局"],
@@ -869,21 +881,19 @@ function SecretEditorDialog({
                   ["execution_target", "节点"],
                 ] as const
               ).map(([kind, label]) => (
-                <label
+                <Button
                   key={kind}
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  aria-pressed={scopeKind === kind}
                   className={`secret-scope-pill${
                     scopeKind === kind ? " is-selected" : ""
                   }`}
+                  onClick={() => setScopeKind(kind)}
                 >
-                  <input
-                    type="radio"
-                    name="editor-scope-kind"
-                    value={kind}
-                    checked={scopeKind === kind}
-                    onChange={() => setScopeKind(kind)}
-                  />
-                  <span>{label}</span>
-                </label>
+                  {label}
+                </Button>
               ))}
             </div>
           </fieldset>
@@ -892,7 +902,7 @@ function SecretEditorDialog({
             <div className="secret-field">
               <label htmlFor={scopeIdField}>绑定对象 ID</label>
               {scopeOptions.length > 0 ? (
-                <select
+                <Select
                   id={scopeIdField}
                   value={scopeId}
                   onChange={(event) => setScopeId(event.target.value)}
@@ -905,9 +915,9 @@ function SecretEditorDialog({
                       {item.label} ({item.id})
                     </option>
                   ))}
-                </select>
+                </Select>
               ) : (
-                <input
+                <Input
                   id={scopeIdField}
                   type="text"
                   value={scopeId}
@@ -924,7 +934,7 @@ function SecretEditorDialog({
           {writable.length > 1 && (
             <div className="secret-field">
               <label htmlFor={backendIdField}>存储后端</label>
-              <select
+              <Select
                 id={backendIdField}
                 value={valueBackend}
                 onChange={(event) => setValueBackend(event.target.value)}
@@ -934,7 +944,7 @@ function SecretEditorDialog({
                     {secretBackendLabel(backend.id)}
                   </option>
                 ))}
-              </select>
+              </Select>
             </div>
           )}
 
@@ -1035,7 +1045,7 @@ function SecretImportDialog({
         {importableBackends.length > 1 && (
           <div className="secret-field">
             <label htmlFor={`${titleId}-backend`}>来源后端</label>
-            <select
+            <Select
               id={`${titleId}-backend`}
               value={backend}
               onChange={(event) => setBackend(event.target.value)}
@@ -1045,7 +1055,7 @@ function SecretImportDialog({
                   {secretBackendLabel(item.id)}
                 </option>
               ))}
-            </select>
+            </Select>
           </div>
         )}
         {error && <FieldError>{error}</FieldError>}

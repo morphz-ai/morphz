@@ -4,12 +4,17 @@ import {
   ArrowUpRight,
   Check,
   Copy,
+  Lock,
   Plus,
   RefreshCw,
   Pencil,
   SlidersHorizontal,
   Trash2,
 } from "lucide-react";
+import {
+  ModelProviderGlyph,
+  modelServiceSubtitle,
+} from "./features/settings/ModelProviderBrand.js";
 import { ApiConnectionEditor } from "./ApiConnectionEditor.js";
 import { CollectionSearch } from "./CollectionSearch.js";
 import { applicationCall } from "./application-transport.js";
@@ -141,7 +146,7 @@ export function ModelSettings({
   embedded?: boolean;
   isCloudWorkspace?: boolean;
 }) {
-  useLocale();
+  const locale = useLocale();
   const [snapshot, setSnapshot] = useState<ModelSettingsSnapshot | null>(null);
   const [view, setView] = useState<
     "main" | "add" | "models" | "connection" | "delete"
@@ -539,6 +544,23 @@ export function ModelSettings({
             : "outline";
     return <Badge variant={variant}>{label}</Badge>;
   };
+  const modeSwitcher =
+    snapshot && view === "add" && !login ? (
+      <SettingsSegmented
+        ariaLabel={t("settings.model.connectionModesAria")}
+        value={mode}
+        disabled={busy}
+        options={[
+          { value: "oauth", label: t("settings.model.kind.oauth") },
+          { value: "api", label: t("settings.model.kind.api") },
+        ]}
+        onChange={(next) => {
+          setMode(next);
+          if (next === "oauth") resetApi();
+          setError("");
+        }}
+      />
+    ) : null;
   return (
     <>
       {embedded ? (
@@ -548,6 +570,7 @@ export function ModelSettings({
             backLabel={backLabel}
             onBack={!login ? handleBack : undefined}
             disabled={exitLocked}
+            actions={view === "add" && !login ? modeSwitcher : undefined}
           />
         ) : (
           <SettingsPageHeader
@@ -1167,24 +1190,11 @@ export function ModelSettings({
           </section>
         )}
         {snapshot && view === "add" && !login && (
-          <>
-            <SettingsSegmented
-              ariaLabel={t("settings.model.connectionModesAria")}
-              value={mode}
-              disabled={busy}
-              options={[
-                { value: "oauth", label: t("settings.model.kind.oauth") },
-                { value: "api", label: t("settings.model.kind.api") },
-              ]}
-              onChange={(next) => {
-                setMode(next);
-                if (next === "oauth") resetApi();
-                setError("");
-              }}
-            />
+          <div className="model-add-panel">
+            {!embedded && modeSwitcher}
             {mode === "oauth" ? (
-              <>
-                <p className="muted">{t("settings.model.oauthHint")}</p>
+              <section className="model-add-oauth-section">
+                <p className="model-add-intro">{t("settings.model.oauthHint")}</p>
                 {snapshot.servicesUnavailable && (
                   <FieldError className="flex flex-wrap items-center gap-2">
                     {t("settings.model.servicesUnavailable")}
@@ -1211,7 +1221,7 @@ export function ModelSettings({
                     <Button
                       unstyled
                       key={s.id}
-                      className="secondary-action model-service-button"
+                      className="model-service-button"
                       aria-label={t("settings.model.serviceButtonAria", {
                         label: s.label,
                         experimental: s.experimental
@@ -1239,27 +1249,35 @@ export function ModelSettings({
                         })
                       }
                     >
-                      <span className="model-service-name">
-                        {s.label}
-                        {s.experimental && (
-                          <small className="muted">
-                            {t("settings.model.experimentalBadge")}
-                          </small>
-                        )}
+                      <ModelProviderGlyph id={s.id} label={s.label} />
+                      <span className="model-service-copy">
+                        <span className="model-service-name">
+                          <span className="model-service-title">{s.label}</span>
+                          {s.experimental && (
+                            <Badge variant="outline" className="model-service-exp">
+                              {t("settings.model.experimentalBadge")}
+                            </Badge>
+                          )}
+                        </span>
+                        <small className="model-service-sub">
+                          {modelServiceSubtitle(s.id, s.label, locale)}
+                        </small>
                       </span>
                       <span className="model-service-action">
-                        {connectingService === s.id
-                          ? t("settings.model.connecting")
-                          : t("settings.model.signInAndConnect")}
-                        <ArrowUpRight size={14} aria-hidden="true" />
+                        <span className="model-service-action-text">
+                          {connectingService === s.id
+                            ? t("settings.model.connecting")
+                            : t("settings.model.signInAndConnect")}
+                        </span>
+                        <ArrowUpRight size={13} aria-hidden="true" />
                       </span>
                     </Button>
                   ))}
                 </div>
-              </>
+              </section>
             ) : (
               <form
-                className="model-api-form"
+                className="model-api-form model-api-card"
                 onSubmit={(e) => {
                   e.preventDefault();
                   void run(async (signal) => {
@@ -1277,39 +1295,41 @@ export function ModelSettings({
                   });
                 }}
               >
-                <Field>
-                  {t("settings.model.api.name")}
-                  <Input
-                    value={api.label}
-                    required
-                    maxLength={100}
-                    disabled={busy}
-                    placeholder={t("settings.model.api.namePlaceholder")}
-                    onChange={(e) => setApi({ ...api, label: e.target.value })}
-                  />
-                </Field>
-                <Field>
-                  {t("settings.model.api.protocol")}
-                  <Select
-                    aria-label={t("settings.model.api.protocol")}
-                    value={api.protocol}
-                    disabled={busy}
-                    onChange={(e) => {
-                      setApi({
-                        ...api,
-                        protocol: e.target.value as typeof api.protocol,
-                      });
-                      setDiscovered([]);
-                    }}
-                  >
-                    <option value="openai-responses">OpenAI Responses</option>
-                    <option value="openai-chat">OpenAI Chat Completions</option>
-                    <option value="anthropic-messages">
-                      Anthropic Messages
-                    </option>
-                    <option value="gemini-content">Gemini</option>
-                  </Select>
-                </Field>
+                <div className="model-api-grid">
+                  <Field>
+                    {t("settings.model.api.name")}
+                    <Input
+                      value={api.label}
+                      required
+                      maxLength={100}
+                      disabled={busy}
+                      placeholder={t("settings.model.api.namePlaceholder")}
+                      onChange={(e) => setApi({ ...api, label: e.target.value })}
+                    />
+                  </Field>
+                  <Field>
+                    {t("settings.model.api.protocol")}
+                    <Select
+                      aria-label={t("settings.model.api.protocol")}
+                      value={api.protocol}
+                      disabled={busy}
+                      onChange={(e) => {
+                        setApi({
+                          ...api,
+                          protocol: e.target.value as typeof api.protocol,
+                        });
+                        setDiscovered([]);
+                      }}
+                    >
+                      <option value="openai-responses">OpenAI Responses</option>
+                      <option value="openai-chat">OpenAI Chat Completions</option>
+                      <option value="anthropic-messages">
+                        Anthropic Messages
+                      </option>
+                      <option value="gemini-content">Gemini</option>
+                    </Select>
+                  </Field>
+                </div>
                 <Field>
                   {t("settings.model.api.baseUrl")}
                   <Input
@@ -1330,7 +1350,7 @@ export function ModelSettings({
                     type="password"
                     value={api.apiKey}
                     required
-                    autoComplete="off"
+                    autoComplete="new-password"
                     spellCheck={false}
                     disabled={busy}
                     onChange={(e) => {
@@ -1404,10 +1424,11 @@ export function ModelSettings({
                     </div>
                   </div>
                 )}
-                <small className="muted">
-                  {t("settings.model.api.securityNote")}
+                <small className="model-api-security-note">
+                  <Lock size={12} aria-hidden="true" />
+                  <span>{t("settings.model.api.securityNote")}</span>
                 </small>
-                <div className="dialog-actions">
+                <div className="dialog-actions model-api-actions">
                   <Button
                     type="button"
                     variant="secondary"
@@ -1463,7 +1484,7 @@ export function ModelSettings({
                 </div>
               </form>
             )}
-          </>
+          </div>
         )}
         {view === "connection" &&
           account &&

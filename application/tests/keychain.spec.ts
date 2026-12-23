@@ -15,6 +15,7 @@ import {
   keychainFulfillSecretRequestInputSchema,
   keychainPutInputSchema,
 } from "../packages/core/src/keychain.js";
+import { writableBackends } from "../apps/web/src/features/keychain/keychain-helpers.js";
 import { RuntimeKeychainService } from "../packages/application/src/keychain-service.js";
 import { ChannelRouter } from "../packages/application/src/channel-router.js";
 import { approvalFingerprint } from "../packages/application/src/execution.js";
@@ -154,7 +155,17 @@ test("RuntimeKeychainService enforces owner auth, sanitizes errors, and uses exa
           JSON.stringify({
             collection: url.searchParams.get("collection") ?? "secrets",
             secrets: [],
-            backends: [],
+            backends: [
+              {
+                id: "macos_keychain",
+                storage_kind: "native_keyring",
+                supports_import: false,
+                available: null,
+                writable: null,
+                checked: false,
+                detail: "macOS Keychain (unchecked)",
+              },
+            ],
             import_candidates: [],
             recent_usage: [],
             default_value_backend: "macos_keychain",
@@ -224,6 +235,18 @@ test("RuntimeKeychainService enforces owner auth, sanitizes errors, and uses exa
     assert.equal(inspected.exists, true);
     assert.equal(inspected.secret?.name, "OPENAI_API_KEY");
     assert.match(requests.at(-1)!.url, /name=OPENAI_API_KEY/);
+
+    // Runtime reports available/writable as null before probing OS keychain prompts
+    const listPage = await service.read(
+      { collection: "secrets" },
+      new AbortController().signal,
+      () => {},
+    );
+    assert.equal(listPage.backends.length, 1);
+    assert.equal(listPage.backends[0]?.available, null);
+    assert.equal(listPage.backends[0]?.writable, null);
+    assert.equal(listPage.backends[0]?.checked, false);
+    assert.equal(writableBackends(listPage.backends).length, 1);
 
     // Put returns metadata only (no plaintext)
     const saved = await service.put(

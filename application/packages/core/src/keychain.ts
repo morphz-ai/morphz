@@ -35,8 +35,9 @@ export type ManagedSecret = z.infer<typeof managedSecretSchema>;
 export const secretBackendStatusSchema = z.object({
   id: z.string().min(1),
   storage_kind: z.string().min(1),
-  available: z.boolean(),
-  writable: z.boolean(),
+  available: z.boolean().nullable().optional(),
+  writable: z.boolean().nullable().optional(),
+  checked: z.boolean().optional(),
   supports_import: z.boolean(),
   detail: z.string(),
 });

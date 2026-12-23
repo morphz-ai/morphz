@@ -84,7 +84,9 @@ export function secretBackendLabel(backendId: string): string {
 export function writableBackends(
   backends: readonly SecretBackendStatus[],
 ): SecretBackendStatus[] {
-  return backends.filter((backend) => backend.available && backend.writable);
+  return backends.filter(
+    (backend) => backend.available !== false && backend.writable !== false,
+  );
 }
 
 export function formatSecretTime(iso: string): string {

@@ -13,7 +13,7 @@ import {
 } from "../../../../../packages/core/src/keychain.js";
 import { applicationCall } from "../../application-transport.js";
 import type { WorkspaceClient } from "../../client.js";
-import { Button, FieldError } from "../../components/ui/index.js";
+import { Button, FieldError, Input, Select } from "../../components/ui/index.js";
 import {
   secretBackendLabel,
   secretKindLabel,
@@ -335,18 +335,19 @@ export function SecretInputApprovalCard({
           {existingChecked && existing && (
             <fieldset className="secret-mode-fieldset">
               <legend className="visually-hidden">选择密钥提供方式</legend>
-              <label className="secret-mode-option">
-                <input
-                  type="radio"
-                  name={`mode-${approvalId}`}
-                  value="use_existing"
-                  checked={mode === "use_existing"}
-                  disabled={disabled || !existingCoversApproval}
-                  onChange={() => {
-                    setMode("use_existing");
-                    setError("");
-                  }}
-                />
+              <Button
+                type="button"
+                variant="ghost"
+                aria-pressed={mode === "use_existing"}
+                disabled={disabled || !existingCoversApproval}
+                className={`secret-mode-option${
+                  mode === "use_existing" ? " is-selected" : ""
+                }`}
+                onClick={() => {
+                  setMode("use_existing");
+                  setError("");
+                }}
+              >
                 <span>
                   使用已保存的密钥
                   <small>
@@ -357,21 +358,22 @@ export function SecretInputApprovalCard({
                       : ""}
                   </small>
                 </span>
-              </label>
-              <label className="secret-mode-option">
-                <input
-                  type="radio"
-                  name={`mode-${approvalId}`}
-                  value="provide"
-                  checked={mode === "provide"}
-                  disabled={disabled}
-                  onChange={() => {
-                    setMode("provide");
-                    setError("");
-                  }}
-                />
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                aria-pressed={mode === "provide"}
+                disabled={disabled}
+                className={`secret-mode-option${
+                  mode === "provide" ? " is-selected" : ""
+                }`}
+                onClick={() => {
+                  setMode("provide");
+                  setError("");
+                }}
+              >
                 <span>输入新值并覆盖保存</span>
-              </label>
+              </Button>
             </fieldset>
           )}
 
@@ -382,7 +384,7 @@ export function SecretInputApprovalCard({
                   {label || alias} 值
                 </label>
                 <div className="secret-password-row">
-                  <input
+                  <Input
                     ref={inputRef}
                     id={secretInputId}
                     name="secret-value"
@@ -429,24 +431,22 @@ export function SecretInputApprovalCard({
 
               <fieldset className="secret-scope-fieldset">
                 <legend>可用范围</legend>
-                <div className="secret-scope-pills">
+                <div className="secret-scope-pills" role="group" aria-label="可用范围">
                   {scopeOptions.map((option) => (
-                    <label
+                    <Button
                       key={option.value}
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      aria-pressed={scopeKind === option.value}
+                      disabled={disabled}
                       className={`secret-scope-pill${
                         scopeKind === option.value ? " is-selected" : ""
                       }`}
+                      onClick={() => setScopeKind(option.value)}
                     >
-                      <input
-                        type="radio"
-                        name={`scope-${approvalId}`}
-                        value={option.value}
-                        checked={scopeKind === option.value}
-                        disabled={disabled}
-                        onChange={() => setScopeKind(option.value)}
-                      />
-                      <span>{option.label}</span>
-                    </label>
+                      {option.label}
+                    </Button>
                   ))}
                 </div>
               </fieldset>
@@ -454,7 +454,7 @@ export function SecretInputApprovalCard({
               {writable.length > 1 && (
                 <div className="secret-field">
                   <label htmlFor={`${formId}-backend`}>存储后端</label>
-                  <select
+                  <Select
                     id={`${formId}-backend`}
                     value={selectedBackend || defaultBackend}
                     disabled={disabled}
@@ -465,7 +465,7 @@ export function SecretInputApprovalCard({
                         {secretBackendLabel(backend.id)}
                       </option>
                     ))}
-                  </select>
+                  </Select>
                 </div>
               )}
             </>
