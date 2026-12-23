@@ -5,6 +5,7 @@ import test from "node:test";
 import { API } from "typescript/unstable/sync";
 import { createVirtualFileSystem } from "typescript/unstable/fs";
 import * as ts from "typescript/unstable/ast";
+import { zhMessages } from "../apps/web/src/i18n/messages/zh.js";
 import {
   fixedScriptWorkspaceArrows as arrows,
   fixedScriptWorkspaceConsumers as consumers,
@@ -413,8 +414,54 @@ function value(attribute: ts.JsxAttribute) {
   assert.ok(expression, "complete-consumer-value");
   return expression;
 }
+function normalizeScriptWorkspaceI18n(text: string) {
+  return text
+    .replace('import { t } from "../../i18n/index.js";\n', "")
+    .replace(
+      't("script.workspace.locationSyncError", { message: e.message })',
+      "`定位同步失败：${e.message}；本机定位已保留。`",
+    )
+    .replace(
+      `t("script.workspace.exportSaved", {
+                    filename: receipt.filename ?? "",
+                    bytes: receipt.bytes ?? 0,
+                    warning:
+                      receipt.warning === "temporary-file-cleanup-failed"
+                        ? t("script.workspace.exportCleanupWarning")
+                        : "",
+                  })`,
+      '`Word 已保存：${receipt.filename}（${receipt.bytes} 字节）${receipt.warning === "temporary-file-cleanup-failed" ? "；临时文件清理失败，请检查保存目录中的 .morphz-script-*.tmp，无需重复导出。" : ""}`',
+    )
+    .replace(
+      `t("script.workspace.exportFailed", {
+            message: (e as Error).message,
+          })`,
+      "`文件生成或保存失败：${(e as Error).message}。导出版本记录保留，可重试。`",
+    )
+    .replace(
+      '`[aria-label="${t("script.library.searchLabel")}"]`',
+      "'[aria-label=\"查找剧本\"]'",
+    )
+    .replace(
+      '`.script-editor [aria-label="${t("script.editor.itemTitleAria")}"]`',
+      "'.script-editor [aria-label=\"文稿标题\"]'",
+    )
+    .replace(
+      /t\("(script\.[a-zA-Z0-9_.]+)"\)/g,
+      (match, key: keyof typeof zhMessages) =>
+        key in zhMessages ? JSON.stringify(zhMessages[key]) : match,
+    );
+}
 function validate(current: Sources) {
-  const parsed = parse({ ...current, Original: original }),
+  const parsed = parse({
+      ...current,
+      Owner: normalizeScriptWorkspaceI18n(current.Owner),
+      Renderer: current.Renderer.replace(
+        'aria-label={t("script.studio.currentScript")}',
+        'aria-label="当前剧本"',
+      ),
+      Original: original,
+    }),
     owner = parsed.Owner!,
     renderer = parsed.Renderer!,
     expected = parsed.Original!;
@@ -605,7 +652,11 @@ function validate(current: Sources) {
     );
   assert.equal(calls.length, 1, "actual-workspace-hook-consumer");
   const call = calls[0]!;
-  const declaration = view.body!.statements[0];
+  const declaration = view.body!.statements.find(
+    (s) =>
+      ts.isVariableStatement(s) &&
+      s.declarationList.declarations.some((d) => d.initializer === call),
+  );
   assert.ok(
     declaration &&
       ts.isVariableStatement(declaration) &&
@@ -1121,9 +1172,9 @@ test("captured inputs, readonly facts and actual DOM consumers reject wrappers o
       "borrowed-render-ports:client",
     ],
     [
-      "}: Props) {\n  const {",
-      "}: Props) {\n  client = {} as typeof client;\n  const {",
-      "original-workspace-registration-slot",
+      "}: Props) {\n  useLocale();",
+      "}: Props) {\n  client = {} as typeof client;\n  useLocale();",
+      "unreassigned-workspace-input|original-workspace-registration-slot",
     ],
     [
       "onQuery={queryChanged}",
@@ -1182,7 +1233,7 @@ test("captured inputs, readonly facts and actual DOM consumers reject wrappers o
       "renderer-row-composition",
     ],
     [
-      'aria-label="当前剧本"',
+      'aria-label={t("script.studio.currentScript")}',
       'aria-label="其他入口"',
       "current-script-overview-trigger",
     ],

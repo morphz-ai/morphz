@@ -30,6 +30,7 @@ import {
   type Node,
   type SourceFile,
 } from "typescript/unstable/ast";
+import { zhMessages } from "../apps/web/src/i18n/messages/zh.js";
 import { jobPresentationOriginal as fixed } from "./fixtures/job-presentation-08215636.js";
 
 // Finite Job presentation ownership, not a whole renderer/App migration hash.
@@ -129,14 +130,14 @@ const templates = parse({
       <span className="tool-detail-label">参数</span>
       <Button unstyled className="inline-pre-copy" onClick={() => handleCopy("args", tool.arguments ?? "")}>
         {copiedField === "args" ? (<Check size={12} aria-hidden="true" />) : (<Copy size={12} aria-hidden="true" />)}
-        <span>{copiedField === "args" ? "已复制" : "复制"}</span>
+        <span>{copiedField === "args" ? t("conversation.tool.copied") : t("conversation.tool.copy")}</span>
       </Button>
     </div>
     <div className="tool-detail-header">
       <span className="tool-detail-label">结果</span>
       {tool.result && (<Button unstyled className="inline-pre-copy" onClick={() => handleCopy("result", tool.result ?? "")}>
         {copiedField === "result" ? (<Check size={12} aria-hidden="true" />) : (<Copy size={12} aria-hidden="true" />)}
-        <span>{copiedField === "result" ? "已复制" : "复制"}</span>
+        <span>{copiedField === "result" ? t("conversation.tool.copied") : t("conversation.tool.copy")}</span>
       </Button>)}
     </div>
   </>;`,
@@ -206,8 +207,10 @@ function parse(contents: Record<string, string>) {
   }
 }
 function shape(node: Node): unknown {
-  if (node.kind === SyntaxKind.JsxText && !node.getText().trim())
-    return undefined;
+  if (node.kind === SyntaxKind.JsxText) {
+    const trimmed = node.getText().trim();
+    return trimmed ? [node.kind, node.flags, trimmed] : undefined;
+  }
   const children: unknown[] = [];
   node.forEachChild((child) => {
     const value = shape(child);
@@ -455,12 +458,13 @@ function pureDependencies(parsed: Parsed) {
       continue;
     assert.ok(
       isStringLiteral(node.moduleSpecifier) &&
-        pureLeaves.some(
-          (leaf) =>
-            isStringLiteral(node.moduleSpecifier) &&
-            node.moduleSpecifier.text ===
-              `../../../packages/core/src/${leaf}.js`,
-        ),
+        (node.moduleSpecifier.text === "./i18n/index.js" ||
+          pureLeaves.some(
+            (leaf) =>
+              isStringLiteral(node.moduleSpecifier) &&
+              node.moduleSpecifier.text ===
+                `../../../packages/core/src/${leaf}.js`,
+          )),
       "pure-owner-dependencies",
     );
     assert.ok(clause && !clause.name && entries, "pure-owner-dependencies");
@@ -484,8 +488,70 @@ function pureDependencies(parsed: Parsed) {
     );
   }
 }
+function normalizeOwnerI18n(ownerText: string) {
+  return ownerText
+    .replace(
+      'return text(result.error) || t("execution.presentation.result.failed");',
+      'return text(result.error) || "操作未成功，请查看返回详情。";',
+    )
+    .replace(
+      `return t("execution.presentation.result.productions", {
+        total:
+          typeof result.total === "number"
+            ? result.total
+            : result.productions.length,
+        more: result.hasMore
+          ? t("execution.presentation.result.productionsMore")
+          : "",
+      });`,
+      'return `找到 ${typeof result.total === "number" ? result.total : result.productions.length} 部剧本${result.hasMore ? "，当前结果未全部列出" : ""}。`;',
+    )
+    .replace(
+      'return t("execution.presentation.result.saved");',
+      'return "已保存，操作回执已确认。";',
+    )
+    .replace(
+      `return t("execution.presentation.result.items", {
+        count: result.items.length,
+      });`,
+      'return `返回 ${result.items.length} 项结果。`;',
+    )
+    .replace(
+      /const statusKeys: Record<string, MessageKey> = \{([\s\S]*?)\};\s*const status = statusKeys\[tool\.status\]\s*\?\s*t\(statusKeys\[tool\.status\]!\)\s*:\s*([^;]+);/,
+      (_, body: string, fallback: string) => {
+        const mapped = body.replace(
+          /"(execution\.presentation\.live\.[a-zA-Z]+)"/g,
+          (literal, key: keyof typeof zhMessages) =>
+            JSON.stringify(zhMessages[key] ?? literal),
+        );
+        return `const status = (\n    {${mapped}} as Record<string, string>\n  )[tool.status] ?? ${fallback};`;
+      },
+    )
+    .replace(
+      't("execution.presentation.live.toolFallback")',
+      '"工具调用"',
+    )
+    .replace(
+      't("execution.presentation.job.stopping")',
+      '"正在停止"',
+    );
+}
 function validate(contents: Sources) {
-  const parsed = parse(contents),
+  const parsed = parse({
+      ...contents,
+      Owner: normalizeOwnerI18n(contents.Owner),
+      Conversation: contents.Conversation.replaceAll(
+        '{t("conversation.tool.args")}',
+        "参数",
+      )
+        .replaceAll('{t("conversation.tool.result")}', "结果")
+        .replaceAll('t("conversation.tool.noTextOutput")', '"无文本输出"')
+        .replaceAll('{t("conversation.tool.truncated")}', "内容已截断"),
+      Card: contents.Card.replaceAll(
+        '{t("execution.job.resultSummary")}',
+        '"返回结果解读"',
+      ),
+    }),
     owner = parsed.get("Owner")!,
     core = parsed.get("Core")!;
   pureDependencies(owner);
@@ -834,34 +900,42 @@ test("actual pure owner and two direct renderer consumers retain their distinct 
   validate(sources));
 test("live generation, unknown/lost and approval vocabulary cannot become snapshot outcomes", () => {
   reject(
-    changed("Owner", 'pending: "参数已生成"', 'pending: "已完成"'),
-    "live-status-vocabulary",
-  );
-  reject(
-    changed("Owner", 'generating: "正在生成参数"', 'generating: "已完成"'),
-    "live-status-vocabulary",
-  );
-  reject(
     changed(
       "Owner",
-      'approval_required: "等待审批"',
-      'approval_required: "等待批准"',
+      'pending: "execution.presentation.live.pending"',
+      'pending: "execution.presentation.live.completed"',
     ),
     "live-status-vocabulary",
   );
   reject(
     changed(
       "Owner",
-      'cancelled: "已取消",',
-      'cancelled: "已取消", lost: "需核对结果",',
+      'generating: "execution.presentation.live.generating"',
+      'generating: "execution.presentation.live.completed"',
     ),
     "live-status-vocabulary",
   );
   reject(
     changed(
       "Owner",
-      ")[tool.status] ?? tool.status",
-      ')[tool.status] ?? "未知"',
+      'approval_required: "execution.presentation.live.waitingApproval"',
+      'approval_required: "execution.presentation.job.stopping"',
+    ),
+    "live-status-vocabulary",
+  );
+  reject(
+    changed(
+      "Owner",
+      'cancelled: "execution.presentation.live.cancelled",',
+      'cancelled: "execution.presentation.live.cancelled", lost: "需核对结果",',
+    ),
+    "live-status-vocabulary",
+  );
+  reject(
+    changed(
+      "Owner",
+      ": tool.status;",
+      ': "未知";',
     ),
     "live-status-fallback",
   );
@@ -892,7 +966,11 @@ test("snapshot stop requests cannot override a terminal result or lose active pr
     "snapshot-stop-priority",
   );
   reject(
-    changed("Owner", '? "正在停止"', '? "已取消"'),
+    changed(
+      "Owner",
+      '? t("execution.presentation.job.stopping")',
+      '? "已取消"',
+    ),
     "snapshot-stop-priority",
   );
 });
@@ -960,8 +1038,8 @@ test("live parsing keeps the original incomplete JSON catch and exact render fal
   reject(
     changed(
       "Owner",
-      'title: presentation?.title ?? tool.name ?? "工具调用"',
-      'title: presentation?.title || tool.name || "工具调用"',
+      'presentation?.title ??\n      tool.name ??\n      t("execution.presentation.live.toolFallback")',
+      'presentation?.title || tool.name || "工具调用"',
     ),
     "complete-live-presentation-algorithm",
   );
@@ -1079,8 +1157,8 @@ test("original visible status, identities and technical/prose bindings stay prec
   reject(
     changed(
       "Conversation",
-      '{tool.result || "无文本输出"}',
-      '{presentation.detail || "无文本输出"}',
+      '{tool.result || t("conversation.tool.noTextOutput")}',
+      '{presentation.detail || t("conversation.tool.noTextOutput")}',
     ),
     "live-raw-technical-details",
   );

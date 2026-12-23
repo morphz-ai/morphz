@@ -161,6 +161,10 @@ test(
           '"/src/components/ui/index.ts"',
         )
         .replace(
+          /"\.\.\/\.\.\/apps\/web\/src\/i18n\/index\.js"/,
+          '"/src/i18n/index.ts"',
+        )
+        .replace(
           "// Actual main.tsx CSS imports are inserted here by the isolated test server.",
           styles
             .map(

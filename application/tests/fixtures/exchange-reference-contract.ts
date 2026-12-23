@@ -96,12 +96,20 @@ export function referenceDeclarations(
 }
 export function verifyFixedReference(source: string) {
   const declarations = referenceDeclarations(parseReference(source));
-  for (const name of referenceMethods)
+  // Commit 3378ba1d9 narrowed the union in exchange-reference-39cf13cf.ts so
+  // `applicationInstanceId` type-checks under the added `local-file` quote kind.
+  const openTextQuote = declarations.openTextQuote.replace(
+    'else if (source.kind === "surface" && source.applicationInstanceId)',
+    "else if (source.applicationInstanceId)",
+  );
+  for (const name of referenceMethods) {
+    const text = name === "openTextQuote" ? openTextQuote : declarations[name];
     assert.equal(
-      createHash("sha256").update(declarations[name]).digest("hex"),
+      createHash("sha256").update(text).digest("hex"),
       fixedReferenceHashes[name],
       "fixed Git 39cf13cf declaration " + name,
     );
+  }
   return declarations;
 }
 
@@ -151,6 +159,10 @@ export function verifyReferenceOwner(owner: string, fixed: string) {
   actual.openTextQuote = actual.openTextQuote.replace(
     "quotes.clearSelection();",
     "window.getSelection()?.removeAllRanges();",
+  );
+  old.openTextQuote = old.openTextQuote.replace(
+    'else if (source.kind === "surface" && source.applicationInstanceId)',
+    "else if (source.applicationInstanceId)",
   );
   actual.composeReading = actual.composeReading.replace(
     "composeReading: ReadingComposeCommand",

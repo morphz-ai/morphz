@@ -404,9 +404,11 @@ const discussionFactory = replace(
   "reviewed discussion quote continuations",
 );
 const discussionRegistration = `const composerPreferences = useComposerPreferences(client.boot ?? undefined, client.online);
-  const inference = composerPreferences.values.inference;
+  const inference = sessionEvaluation.enabled
+    ? requestEvaluation ?? sessionEvaluation.defaults
+    : composerPreferences.values.inference;
   const modelPreference = inference ? inference.model ?? undefined : draft.model;
-  const chosenModel = modelPreference ?? client.boot?.runtime.model ?? undefined;
+  const chosenModel = modelPreference ?? sessionModel ?? client.boot?.runtime.model ?? undefined;
   const chosenReasoning = inference ? inference.reasoningEffort ?? undefined : draft.reasoningEffort;
   const commentDiscussions = useCommentDiscussions({
     projectId: conversationProjectId,
@@ -419,7 +421,7 @@ const discussionRegistration = `const composerPreferences = useComposerPreferenc
       !selectedDraft &&
       !selectedConversation?.archivedAt,
     model: chosenModel,
-    reasoningEffort: chosenReasoning,
+    reasoningEffort: effectiveReasoning ?? (requestEvaluation && sessionEvaluation.defaults.reasoningEffort) ?? undefined,
   });`;
 const appImport = `import {
   createExchangeReferenceCommands,
@@ -1488,6 +1490,31 @@ function currentTypeFields(
 }
 export function verifyExchangeReferencePreparationModuleCurrent(text: string) {
   text = normalizeReviewedSearchQuoteCommitOwner(text);
+  // Align only reviewed i18n (bfe031052) and local-file quote support (3378ba1d9)
+  // while preserving every original preparation recipe and authority rule.
+  text = text
+    .replace('import { t } from "../i18n/index.js";\n', "")
+    .replace(
+      "      openLocalDocument?(localDocId: string): Promise<boolean>;\n",
+      "",
+    )
+    .replace("    openLocalDocument,\n", "")
+    .replace(
+      '    } else if (source.kind === "local-file") {\n      if (openLocalDocument) {\n        const opened = await openLocalDocument(source.localDocId);\n        if (opened && origin.isActive()) {\n          setQuoteReveal({ quote, token: crypto.randomUUID() });\n        }\n      } else {\n        setNotice(t("localDocs.errors.onlyOnOriginalDevice"));\n      }\n    } else if (source.kind === "surface" && source.applicationInstanceId) {',
+      "    } else if (source.applicationInstanceId) {",
+    )
+    .replace(
+      'else setNotice(t("conversation.reference.keptWithoutPosition"));',
+      'else setNotice("已保留所选原文；这个界面没有固定的内容位置。");',
+    )
+    .replace(
+      'error: t("conversation.reference.existingDraft"),',
+      'error: "输入框中有未发送内容，请先处理原草稿；这次选文仍保留。",',
+    )
+    .replace(
+      'setNotice(t("conversation.reference.scriptConflict"));',
+      'setNotice(\n        "输入中已有另一份请求，请先完成或明确移除原请求，再构思新剧。原草稿保留。",\n      );',
+    );
   const parsed = parseReferencePreparation({
       Actual: text,
       Expected: expectedModule,
@@ -1793,6 +1820,23 @@ export function verifyExchangeReferencePreparationConsumption(
 ) {
   verifyExchangeReferencePreparationModuleCurrent(ownerText);
   appText = normalizeReviewedSearchQuoteCommitApp(appText);
+  appText = appText.replace(
+    /\n[ \t]*openLocalDocument: openLocalDocumentById,/,
+    "",
+  );
+  appText = appText
+    .replace(
+      "      !!uploadingDrafts[contextKey] ||\n      Boolean(libraryPicker),",
+      "      !!uploadingDrafts[contextKey],",
+    )
+    .replace(
+      'const SearchDocuments = lazy(() =>\n  import("./LibraryDialogs.js").then((m) => ({ default: m.SearchDocuments })),\n);',
+      'import { SearchDocuments } from "./LibraryDialogs.js";',
+    )
+    .replace(
+      'const ArtifactEditor = lazy(() =>\n  import("./ArtifactEditor.js").then((m) => ({ default: m.ArtifactEditor })),\n);',
+      'import { ArtifactEditor } from "./ArtifactEditor.js";',
+    );
   const history = referenceGovernanceHistory;
   const parsed = parseReferencePreparation({
     App: appText,

@@ -44,7 +44,7 @@ export const cognitiveProjectionClear = originalProjectionClear
   )
   .replace(
     "setContentCounts([]);",
-    "setContentCounts([]);\n    setCognitiveAppCatalog({ versions: [], connections: [] });",
+    "setContentCounts([]);\n    setCognitiveAppCatalog({ versions: [], connections: [] });\n    setCollaborators([]);",
   )
   .replace(
     "scriptOverviews.current.clear();",

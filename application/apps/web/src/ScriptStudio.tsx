@@ -26,6 +26,7 @@ import { localizedOwnershipTitle } from "./project-option-labels.js";
 import { ContentMetadata } from "./ContentMetadata.js";
 import type { WorkspaceClient } from "./client.js";
 import { StudioDialog } from "./features/script/StudioDialog.js";
+import { getScriptStatusLabels } from "./features/script/script-status-labels.js";
 import { ScriptItemEditor } from "./ScriptStudioEditor.js";
 import type { ScriptEditorProduction } from "./script-editor-reader.js";
 import type { ScriptDirectoryItem } from "../../../packages/core/src/script-editor.js";
@@ -70,15 +71,6 @@ function getScriptKindLabels(): Record<ScriptItem["kind"], string> {
     setting: t("script.kind.setting"),
     character: t("script.kind.character"),
     source: t("script.kind.source"),
-  };
-}
-
-function getScriptStatusLabels() {
-  return {
-    draft: t("script.status.draft"),
-    "in-review": t("script.status.inReview"),
-    approved: t("script.status.approved"),
-    locked: t("script.status.locked"),
   };
 }
 

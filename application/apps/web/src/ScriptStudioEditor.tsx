@@ -33,6 +33,7 @@ import type {
   ScriptEditorVersion,
 } from "./script-editor-reader.js";
 import { useScriptEditorRead } from "./useScriptEditorRead.js";
+import { getScriptStatusLabels } from "./features/script/script-status-labels.js";
 import { draftKey, scopedStorage, type WorkspaceClient } from "./client.js";
 import { useContentDirectory } from "./useContentDirectory.js";
 import { scriptFocusReturn } from "./script-studio-focus.js";
@@ -70,15 +71,6 @@ const SCRIPT_TIME_FORMAT: Intl.DateTimeFormatOptions = {
   second: "2-digit",
   hour12: false,
 };
-
-function getScriptStatusLabels() {
-  return {
-    draft: t("script.status.draft"),
-    "in-review": t("script.status.inReview"),
-    approved: t("script.status.approved"),
-    locked: t("script.status.locked"),
-  };
-}
 
 function getScriptEventLabels(): Record<
   ScriptItem["events"][number]["action"],

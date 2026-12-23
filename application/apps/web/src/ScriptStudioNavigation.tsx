@@ -23,6 +23,7 @@ import { scopedStorage } from "./client.js";
 import { ComposerOptions } from "./ComposerOptions.js";
 import { Button } from "./components/ui/index.js";
 import { t, useLocale } from "./i18n/index.js";
+import { getScriptStatusLabels } from "./features/script/script-status-labels.js";
 
 export function getScriptCreateLabels(): Record<ScriptItem["kind"], string> {
   return {
@@ -42,14 +43,6 @@ function getKindLabels(): Record<ScriptItem["kind"], string> {
     setting: t("script.kind.setting"),
     character: t("script.kind.character"),
     source: t("script.kind.source"),
-  };
-}
-function getStatusLabels() {
-  return {
-    draft: t("script.status.draft"),
-    "in-review": t("script.status.inReview"),
-    approved: t("script.status.approved"),
-    locked: t("script.status.locked"),
   };
 }
 const createKinds: ScriptItem["kind"][] = [
@@ -116,7 +109,7 @@ export function ScriptStudioNavigation({
   useLocale();
   const scriptCreateLabels = getScriptCreateLabels();
   const kindLabels = getKindLabels();
-  const statuses = getStatusLabels();
+  const statuses = getScriptStatusLabels();
   const directory = useMemo(() => scriptDirectory(items), [items]);
   const episodeTitles = useMemo(
     () =>

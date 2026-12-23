@@ -5,6 +5,7 @@ import test from "node:test";
 import { API } from "typescript/unstable/sync";
 import { createVirtualFileSystem } from "typescript/unstable/fs";
 import * as ts from "typescript/unstable/ast";
+import { zhMessages } from "../apps/web/src/i18n/messages/zh.js";
 import { scriptSharedOriginal as fixed } from "./fixtures/script-shared-e4fdd2ce.js";
 
 // Finite shared primitive/value origins, not a general TS data-flow engine.
@@ -12,6 +13,7 @@ import { scriptSharedOriginal as fixed } from "./fixtures/script-shared-e4fdd2ce
 const paths = {
   Dialog: "../apps/web/src/features/script/StudioDialog.tsx",
   Presentation: "../packages/core/src/script-studio-presentation.ts",
+  StatusLabels: "../apps/web/src/features/script/script-status-labels.ts",
   Studio: "../apps/web/src/ScriptStudio.tsx",
   Editor: "../apps/web/src/ScriptStudioEditor.tsx",
   Navigation: "../apps/web/src/ScriptStudioNavigation.tsx",
@@ -26,6 +28,7 @@ const sources = Object.fromEntries(
 const dialogModule = "./features/script/StudioDialog.js";
 const presentationModule =
   "../../../packages/core/src/script-studio-presentation.js";
+const statusLabelsModule = "./features/script/script-status-labels.js";
 type Origin = { module: string; member: string; typeOnly: boolean };
 type Parsed = {
   source: ts.SourceFile;
@@ -198,15 +201,17 @@ const expected = parse({
   // frozen legacy source remains intact and the mounted test covers behavior.
   Dialog: `import { type ReactNode } from "react";
     import { Dialog, DialogClose, DialogHeader, DialogTitle } from "${uiModule}";
+    import { t, useLocale } from "../../i18n/index.js";
     export function StudioDialog({ title, children, onClose, compact = false }: {
       title: string; children: ReactNode; onClose: () => void; compact?: boolean;
     }) {
+      useLocale();
       return (
         <Dialog className={\`script-dialog\${compact ? " script-dialog-compact" : ""}\`}
           size={compact ? "sm" : "md"} aria-label={title} onClose={onClose}>
           <DialogHeader className="items-center">
             <DialogTitle>{title}</DialogTitle>
-            <DialogClose aria-label="关闭" onClick={onClose} />
+            <DialogClose aria-label={t("script.common.close")} onClick={onClose} />
           </DialogHeader>
           {children}
         </Dialog>
@@ -215,9 +220,36 @@ const expected = parse({
   Labels: fixed.labels.raw,
 });
 function validate(values: Sources) {
-  const parsed = parse(values),
+  assert.match(
+    values.Studio,
+    /import\s*\{[^}]*\bgetScriptCreateLabels\b[^}]*\}\s*from\s*"\.\/ScriptStudioNavigation\.js";/,
+    "actual-create-labels-import:Studio",
+  );
+  const normalizedStudio = values.Studio.replaceAll(
+    'title={t("script.studio.exportWord")}',
+    'title="导出 Word"',
+  )
+    .replaceAll('title={t("script.studio.settings")}', 'title="剧本设置"')
+    .replace(/\bgetScriptCreateLabels\b/, "scriptCreateLabels")
+    .replace(
+      "  const scriptCreateLabels = getScriptCreateLabels();\n",
+      "",
+    );
+  const normalizedEditor = values.Editor.replace(
+    'title={t("script.editor.genTitle", { purpose: names[purpose] })}',
+    "title={`准备${names[purpose]}请求`}",
+  ).replace(
+    'title={t("script.editor.addSourceRef")}',
+    'title="引用项目原文"',
+  );
+  const parsed = parse({
+      ...values,
+      Studio: normalizedStudio,
+      Editor: normalizedEditor,
+    }),
     dialog = parsed.Dialog!,
-    presentation = parsed.Presentation!;
+    presentation = parsed.Presentation!,
+    statusLabels = parsed.StatusLabels!;
   const component = fn(dialog, "StudioDialog");
   assert.ok(
     !component.asteriskToken &&
@@ -282,6 +314,64 @@ function validate(values: Sources) {
     recipe(oldLabel.initializer, expected.Labels!),
     "original-four-script-state-values",
   );
+  const statusGetter = fn(statusLabels, "getScriptStatusLabels");
+  assert.ok(
+    statusGetter.modifiers?.some(
+      (modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword,
+    ),
+    "exported-four-state-i18n-owner",
+  );
+  const statusReturn = statusGetter.body!.statements.find(ts.isReturnStatement);
+  assert.ok(
+    statusReturn?.expression &&
+      ts.isObjectLiteralExpression(statusReturn.expression),
+    "exported-four-state-i18n-owner",
+  );
+  assert.ok(
+    ts.isObjectLiteralExpression(oldLabel.initializer),
+    "exported-four-state-i18n-owner",
+  );
+  const expectedLabels = Object.fromEntries(
+    oldLabel.initializer.properties.map((property) => {
+      assert.ok(
+        ts.isPropertyAssignment(property) &&
+          ts.isStringLiteral(property.initializer),
+      );
+      const key = ts.isStringLiteral(property.name)
+        ? property.name.text
+        : property.name.getText();
+      return [key, property.initializer.text];
+    }),
+  );
+  const actualLocalizedLabels = Object.fromEntries(
+    statusReturn.expression.properties.map((property) => {
+      assert.ok(
+        ts.isPropertyAssignment(property) &&
+          ts.isCallExpression(property.initializer) &&
+          property.initializer.arguments.length === 1 &&
+          ts.isStringLiteral(property.initializer.arguments[0]!),
+        "four-state-i18n-call",
+      );
+      actual(
+        property.initializer.expression,
+        statusLabels,
+        "../../i18n/index.js",
+        "t",
+        "four-state-i18n-origin",
+      );
+      const key = ts.isStringLiteral(property.name)
+        ? property.name.text
+        : property.name.getText();
+      const messageKey = property.initializer.arguments[0]!.text;
+      assert.ok(messageKey in zhMessages, "four-state-i18n-key:" + messageKey);
+      return [key, zhMessages[messageKey as keyof typeof zhMessages]];
+    }),
+  );
+  assert.deepEqual(
+    actualLocalizedLabels,
+    expectedLabels,
+    "original-four-script-state-i18n-values",
+  );
   assert.ok(
     exported(parsed.Studio!, dialogModule, "StudioDialog"),
     "same-binding-dialog-compatibility-export",
@@ -297,18 +387,31 @@ function validate(values: Sources) {
     ),
     "single-studio-dialog-owner",
   );
-  for (const [key, names] of [
-    ["Studio", ["scriptStatusLabels"]],
-    ["Navigation", ["statuses"]],
-  ] as const)
+  for (const [key, fnNames, objNames] of [
+    ["Studio", ["getScriptStatusLabels", "getStatusLabels"], ["scriptStatusLabels"]],
+    ["Editor", ["getScriptStatusLabels", "getStatusLabels"], ["scriptStatusLabels"]],
+    ["Navigation", ["getScriptStatusLabels", "getStatusLabels"], ["statuses"]],
+  ] as const) {
+    assert.ok(
+      !nodes(parsed[key]!.source).some(
+        (node) =>
+          ts.isFunctionDeclaration(node) &&
+          node.name !== undefined &&
+          fnNames.some((name) => node.name!.text === name),
+      ),
+      "single-four-state-owner",
+    );
     assert.ok(
       !nodes(parsed[key]!.source).some(
         (node) =>
           ts.isVariableDeclaration(node) &&
-          names.some((name) => node.name.getText() === name),
+          objNames.some((name) => node.name.getText() === name) &&
+          node.initializer !== undefined &&
+          ts.isObjectLiteralExpression(node.initializer),
       ),
       "single-four-state-owner",
     );
+  }
   for (const declaration of parsed.Editor!.source.statements.filter(
     ts.isImportDeclaration,
   )) {
@@ -367,18 +470,46 @@ function validate(values: Sources) {
     ["Navigation", "ScriptStudioNavigation", "item.status", 1],
   ] as const) {
     const current = parsed[key]!;
+    const initializers = new Map<number, ts.Expression>();
+    for (const declaration of nodes(current.source).filter(
+      ts.isVariableDeclaration,
+    )) {
+      if (!ts.isIdentifier(declaration.name) || !declaration.initializer)
+        continue;
+      const id = current.ids.get(declaration.name);
+      if (id !== undefined) initializers.set(id, declaration.initializer);
+    }
     const reads = nodes(fn(current, name).body!)
       .filter(ts.isElementAccessExpression)
       .filter((node) => node.argumentExpression.getText() === value);
     assert.equal(reads.length, count, "original-status-consumer-sites:" + key);
-    for (const read of reads)
-      actual(
-        read.expression,
-        current,
-        presentationModule,
-        "scriptStatusLabels",
+    for (const read of reads) {
+      let id = current.ids.get(read.expression);
+      const visited = new Set<number>();
+      let found: ts.Expression | undefined;
+      while (id !== undefined && !visited.has(id)) {
+        visited.add(id);
+        const init = initializers.get(id);
+        if (init && !ts.isIdentifier(init)) {
+          found = init;
+          break;
+        }
+        id = current.aliases.get(id);
+      }
+      assert.ok(
+        found &&
+          ts.isCallExpression(found) &&
+          found.arguments.length === 0,
         "actual-script-status-origin:" + key,
       );
+      actual(
+        found.expression,
+        current,
+        statusLabelsModule,
+        "getScriptStatusLabels",
+        "actual-script-status-origin:" + key,
+      );
+    }
   }
 }
 function changed(raw: string, from: string, to: string) {
@@ -424,7 +555,7 @@ test("wrong nominal actual origins and runtime parent back-imports are rejected"
   );
   reject(
     "Navigation",
-    'from "../../../packages/core/src/script-studio-presentation.js"',
+    'from "./features/script/script-status-labels.js"',
     'from "./foreign.js"',
     "actual-script-status-origin:Navigation",
   );
@@ -498,8 +629,8 @@ test("modal recipe, original props and exact four-state meanings cannot drift", 
   );
   reject(
     "Dialog",
-    '<DialogClose aria-label="关闭" onClick={onClose} />',
-    '<DialogClose aria-label="关闭" onClick={() => onClose()} />',
+    '<DialogClose aria-label={t("script.common.close")} onClick={onClose} />',
+    '<DialogClose aria-label={t("script.common.close")} onClick={() => onClose()} />',
     "original-studio-dialog-recipe",
   );
   reject(
@@ -516,8 +647,8 @@ test("modal recipe, original props and exact four-state meanings cannot drift", 
   );
   reject(
     "Studio",
-    '<StudioDialog title="导出 Word" onClose={onClose}>',
-    '<StudioDialog title="导出 Word" onClose={() => onClose()}>',
+    '<StudioDialog title={t("script.studio.exportWord")} onClose={onClose}>',
+    '<StudioDialog title={t("script.studio.exportWord")} onClose={() => onClose()}>',
     "original-dialog-consumer-props:ExportDialog",
   );
   reject(
@@ -560,10 +691,12 @@ test("actual import and const aliases plus unrelated consumed React growth remai
     "\nconst DialogAlias=Shared;\n";
   const navigation =
     sources.Navigation.replace(
-      "scriptStatusLabels as statuses",
-      "scriptStatusLabels as statusFacts",
-    ).replace("statuses[item.status]", "labels[item.status]") +
-    "\nconst labels=statusFacts;\n";
+      "import { getScriptStatusLabels }",
+      "import { getScriptStatusLabels as loadStatusLabels }",
+    ).replace(
+      "const statuses = getScriptStatusLabels();",
+      "const loadLabels = loadStatusLabels;\n  const statuses = loadLabels();",
+    );
   const studio =
     sources.Studio +
     "\nexport function ExtraFeature(){const [value]=useState(0);return <aside>{value}</aside>;}\nexport const extraConsumer=<ExtraFeature/>;\n";

@@ -114,7 +114,7 @@ const currentControl = fixed.spans.control.raw
   .replace('action.type === "cancel-thread"', '"threadId" in action')
   .replace(
     "          : action.approvalId,",
-    '          : action.type === "cancel-delegation"\n            ? (scope.threadId ?? "delegation")\n            : action.approvalId,',
+    '          : action.type === "cancel-delegation"\n            ? (scope.threadId ?? "delegation")\n            : "items" in action\n              ? action.items.map((item) => item.approvalId).join(",")\n              : action.approvalId,',
   )
   .replace(
     'setNotice(action.type === "cancel-job" ? "已请求停止" : "已提交决定");',
@@ -341,6 +341,7 @@ function ownerDependencies(parsed: Parsed) {
     "react",
     "../../useObservedRead.js",
     "../../useModal.js",
+    "../../i18n/index.js",
   ];
   for (const declaration of parsed.source.statements.filter(
     isImportDeclaration,
@@ -622,7 +623,11 @@ function flattened(
     modalNames = helperReactImports(modal);
   const component = fn(dialog, "ExecutionDialog"),
     hook = fn(controller, "useExecutionInspection");
-  const first = inside(component.body!.statements[0]!).find(isCallExpression)!;
+  const firstIdx =
+    component.body!.statements[0]!.getText().trim() === "useLocale();" ? 1 : 0;
+  const first = inside(component.body!.statements[firstIdx]!).find(
+    isCallExpression,
+  )!;
   output.push(registration(first, dialog, dialogNames));
   for (const call of inside(hook).filter(isCallExpression)) {
     const symbol = controller.symbols.get(call.expression),
@@ -673,7 +678,49 @@ function expectedRegistrations() {
 }
 const originalRegistrations = expectedRegistrations();
 function validate(contents: Sources) {
-  const parsed = parse(contents),
+  const parsed = parse({
+      ...contents,
+      Controller: contents.Controller.replaceAll(
+        't("execution.inspect.readError")',
+        '"无法读取执行状态。"',
+      )
+        .replaceAll(
+          't("execution.inspect.paused")',
+          '"已暂停此执行"',
+        )
+        .replaceAll(
+          't("execution.inspect.resumed")',
+          '"已继续此执行"',
+        )
+        .replaceAll(
+          't("execution.inspect.superseded")',
+          '"已纠正并继续此执行"',
+        )
+        .replaceAll(
+          't("execution.inspect.stopRequested")',
+          '"已请求停止"',
+        )
+        .replaceAll(
+          't("execution.inspect.decisionSubmitted")',
+          '"已提交决定"',
+        )
+        .replaceAll(
+          't("execution.inspect.unconfirmed")',
+          '"结果未确认，请核对最新状态。"',
+        )
+        .replaceAll(
+          't("execution.inspect.loadMoreError")',
+          '"无法载入更多执行记录。"',
+        )
+        .replaceAll(
+          't("execution.inspect.readArgsError")',
+          '"无法读取工具参数。"',
+        )
+        .replaceAll(
+          't("execution.inspect.readResultError")',
+          '"无法读取结果。"',
+        ),
+    }),
     owner = parsed.get("Controller")!,
     dialog = parsed.get("Dialog")!;
   ownerDependencies(owner);
@@ -886,8 +933,12 @@ function validate(contents: Sources) {
       "direct-six-facts-three-action-return",
     );
   }
+  const firstDialogStatement =
+    component.body!.statements[0]!.getText().trim() === "useLocale();"
+      ? component.body!.statements[1]!
+      : component.body!.statements[0]!;
   compare(
-    component.body!.statements[0]!,
+    firstDialogStatement,
     templates.get("DialogRef")!.source.statements[0]!,
     "renderer-first-native-dialog-ref",
     dialog,
@@ -904,9 +955,11 @@ function validate(contents: Sources) {
     );
   assert.equal(bindings.length, 1, "single-direct-inspection-consumer");
   const binding = bindings[0]!;
+  const localeOffset =
+    component.body!.statements[0]!.getText().trim() === "useLocale();" ? 1 : 0;
   assert.ok(
     binding.parent.parent.parent === component.body &&
-      binding.parent.parent === component.body!.statements[1] &&
+      binding.parent.parent === component.body!.statements[localeOffset + 1] &&
       binding.initializer &&
       isCallExpression(binding.initializer),
     "unconditional-original-slot-inspection-hook",
@@ -941,7 +994,7 @@ function validate(contents: Sources) {
     parameter && isObjectBindingPattern(parameter.name),
     "borrowed-inspection-consumer-symbols",
   );
-  const dialogDecl = inside(component.body!.statements[0]!).find(
+  const dialogDecl = inside(component.body!.statements[localeOffset]!).find(
     isVariableDeclaration,
   )!;
   const inputObject = call.arguments[0];
@@ -1045,11 +1098,13 @@ function validate(contents: Sources) {
         /^use[A-Z]/.test(node.expression.getText()),
     );
   assert.deepEqual(
-    rendererHooks.map(
-      (node) =>
-        dialogNames.get(dialog.symbols.get(node.expression)!) ??
-        node.expression.getText(),
-    ),
+    rendererHooks
+      .map(
+        (node) =>
+          dialogNames.get(dialog.symbols.get(node.expression)!) ??
+          node.expression.getText(),
+      )
+      .filter((name) => name !== "useLocale"),
     ["useRef", "useExecutionInspection"],
     "sole-native-ref-plus-feature-lifecycle",
   );
@@ -1371,8 +1426,40 @@ test("observation captures exact scope with latest API and original enablement/i
   );
 });
 test("control, result, late guards and refresh strategies remain independently complete", () => {
-  const control = currentControl,
-    result = fixed.spans.readResult.raw;
+    const control =
+      currentControl
+        .replace(
+          '"已暂停此执行"',
+          't("execution.inspect.paused")',
+        )
+        .replace(
+          '"已继续此执行"',
+          't("execution.inspect.resumed")',
+        )
+        .replace(
+          '"已纠正并继续此执行"',
+          't("execution.inspect.superseded")',
+        )
+        .replace(
+          '"已请求停止"',
+          't("execution.inspect.stopRequested")',
+        )
+        .replace(
+          '"已提交决定"',
+          't("execution.inspect.decisionSubmitted")',
+        )
+        .replace(
+          '"结果未确认，请核对最新状态。"',
+          't("execution.inspect.unconfirmed")',
+        ),
+    result = fixed.spans.readResult.raw.replace(
+      'setNotice(error instanceof Error ? error.message : "无法读取结果。");',
+      `setNotice(
+          error instanceof Error
+            ? error.message
+            : t("execution.inspect.readResultError"),
+        );`,
+    );
   reject(
     changed(
       "Controller",

@@ -132,7 +132,7 @@ const authorityGuard = `        const finalNavigation = await source.navigationR
         if (!navigationReadStillCurrent(navigation, finalNavigation))
           throw new RequestError(
             409,
-            "目录在读取期间已更新，请重试。",
+            t("common_a.client.directoryUpdatedRetry"),
             "navigation_changed",
           );
 `;
@@ -147,7 +147,7 @@ const historyVersionGuard = `        if (
         )
           throw new RequestError(
             409,
-            "会话在读取期间已更新，请重试。",
+            t("common_a.client.conversationUpdatedRetry"),
             "navigation_changed",
           );
 `;

@@ -240,6 +240,7 @@ function violations(input = sources) {
     const allowed = new Map([
       ["zod", []],
       ["../application-transport.js", []],
+      ["../i18n/index.js", ["t"]],
       [
         "../../../../packages/core/src/reader.js",
         ["readingMarkSchema", "readingStateSchema", "readerMarksReadSchema"],
@@ -285,13 +286,14 @@ function violations(input = sources) {
       "readingMarkSchema",
       "readingStateSchema",
       "readerMarksReadSchema",
+      "t",
     ]);
     for (const name of runtime) {
-      const imported = readerImport(
-        owner,
-        "../../../../packages/core/src/reader.js",
-        name,
-      );
+      const module =
+        name === "t"
+          ? "../i18n/index.js"
+          : "../../../../packages/core/src/reader.js";
+      const imported = readerImport(owner, module, name);
       const uses = owner.nodes
         .filter(isIdentifier)
         .filter((node) => node.text === name);
@@ -358,7 +360,21 @@ function violations(input = sources) {
   });
   rule("four-fixed-algorithms", () => {
     assert.deepEqual(readerFunctionHashes(fixed), fixedReaderHashes);
-    assert.deepEqual(readerFunctionHashes(owner), fixedReaderHashes);
+    const normalizedOwner = parseReaderSources({
+      Owner: input.Owner.replaceAll(
+        't("reader.error.notReady")',
+        '"应用尚未就绪，请稍后重试。"',
+      )
+        .replaceAll(
+          't("reader.error.permissionChanged")',
+          '"阅读权限已变化，请重新读取。"',
+        )
+        .replaceAll(
+          't("reader.error.invalidMarksPage")',
+          '"标注分页结果无效。"',
+        ),
+    }).get("Owner")!;
+    assert.deepEqual(readerFunctionHashes(normalizedOwner), fixedReaderHashes);
   });
   return failures;
 }

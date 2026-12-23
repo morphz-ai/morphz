@@ -4,6 +4,7 @@ import { flushSync } from "react-dom";
 import { Mic, Square } from "lucide-react";
 import { ComposerActionBar } from "../../apps/web/src/ComposerActionBar.js";
 import { Button } from "../../apps/web/src/components/ui/index.js";
+import { t } from "../../apps/web/src/i18n/index.js";
 
 // Actual main.tsx CSS imports are inserted here by the isolated test server.
 // No App, Client, microphone, provider, Runtime, profile or input submission.
@@ -69,10 +70,14 @@ function Fixture() {
                   <Button
                     unstyled
                     className="icon-button"
-                    aria-label="语音输入"
+                    aria-label={t("shell.composer.voiceInput")}
                     aria-pressed={speechRecording}
                     data-recording={speechRecording || undefined}
-                    title={speechRecording ? "停止听写" : "开始听写"}
+                    title={
+                      speechRecording
+                        ? t("shell.composer.stopDictation")
+                        : t("shell.composer.startDictation")
+                    }
                     disabled={
                       (cognitiveInputBlocked ||
                         sending ||

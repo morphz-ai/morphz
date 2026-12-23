@@ -36,6 +36,7 @@ const publicationIdentity =
 const namedRuntimeDependencies = new Map([
   [scriptIdentity, "scriptOutputKey"],
   [publicationIdentity, "reconcileConversationPublications"],
+  ["../i18n/index.js", "t"],
 ]);
 const forbiddenGlobals = new Set([
   "window",

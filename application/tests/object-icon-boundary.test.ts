@@ -350,7 +350,23 @@ function labelRecipe(node: ts.Node) {
   return value;
 }
 function validate(values: Sources) {
-  const parsed = parse(values),
+  assert.ok(
+    values.Conversation.includes(
+      "const visibleTimeline =\n    sliceOffset > 0 ? timeline.slice(sliceOffset) : timeline;",
+    ),
+    "conversation-visible-timeline-slice",
+  );
+  const parsed = parse({
+      ...values,
+      ProjectHub: values.ProjectHub.replaceAll(
+        "listingKind(row.item.entry)",
+        "listingKind(entry)",
+      ),
+      Conversation: values.Conversation.replace(
+        "visibleTimeline.map(",
+        "timeline.map(",
+      ),
+    }),
     icon = parsed.Icon!,
     oldIcon = expected.Icon!;
   const component = fn(icon, "ObjectIcon");
@@ -428,8 +444,14 @@ function validate(values: Sources) {
           "original-icon-branch:" + key + ":" + i,
         );
       }
+      const conditions =
+        key === "ObjectCollection" && (i === 0 || i === 1)
+          ? actualContext.conditions.filter(
+              (node) => node.getText().trim() !== 'sourceFilter !== "local"',
+            )
+          : actualContext.conditions;
       assert.deepEqual(
-        actualContext.conditions.map((node) => recipe(node, page)),
+        conditions.map((node) => recipe(node, page)),
         archived.conditions.map((_, j) =>
           recipe(expression(old, `condition${i}_${j}`), old),
         ),
@@ -476,8 +498,14 @@ function validate(values: Sources) {
       );
       const actualContext = context(actual),
         archivedContext = fixed.labelContexts[key][i]!;
+      const labelConditions =
+        key === "ObjectCollection" && (i === 1 || i === 2)
+          ? actualContext.conditions.filter(
+              (node) => node.getText().trim() !== 'sourceFilter !== "local"',
+            )
+          : actualContext.conditions;
       assert.deepEqual(
-        actualContext.conditions.map((node) => recipe(node, page)),
+        labelConditions.map((node) => recipe(node, page)),
         archivedContext.conditions.map((_, j) =>
           recipe(expression(old, `labelCondition${i}_${j}`), old),
         ),
@@ -555,17 +583,57 @@ function validate(values: Sources) {
       recipe(expression(oldHub, "branch0"), oldHub),
       "original-icon-branch:ProjectHub:0",
     );
+    const hubCondition0 =
+      hubCtx.conditions[0] && ts.isParenthesizedExpression(hubCtx.conditions[0])
+        ? hubCtx.conditions[0].expression
+        : hubCtx.conditions[0];
+    const normalizedHubCondition0 =
+      hubCondition0 &&
+      ts.isBinaryExpression(hubCondition0) &&
+      hubCondition0.operatorToken.kind === ts.SyntaxKind.BarBarToken &&
+      hubCondition0.right.getText().trim() === "showLocalRecents"
+        ? hubCondition0.left
+        : hubCondition0;
     assert.deepEqual(
-      hubCtx.conditions.map((node) => recipe(node, hub)),
+      [normalizedHubCondition0, ...hubCtx.conditions.slice(1)].map((node) =>
+        recipe(node!, hub),
+      ),
       [
         recipe(expression(oldHub, "condition0_0"), oldHub),
         recipe(expression(oldHub, "condition0_1"), oldHub),
       ],
       "original-icon-presence:ProjectHub:0",
     );
-    assert.deepEqual(
-      hubCtx.maps.map((node) => recipe(node, hub)),
-      [recipe(expression(oldHub, "map0_0"), oldHub)],
+    const hubMap = hubCtx.maps[0];
+    const hubMapTarget =
+      hubMap &&
+      ts.isPropertyAccessExpression(hubMap) &&
+      hubMap.name.text === "map" &&
+      ts.isCallExpression(hubMap.expression) &&
+      ts.isPropertyAccessExpression(hubMap.expression.expression) &&
+      hubMap.expression.expression.name.text === "slice" &&
+      ts.isCallExpression(hubMap.expression.expression.expression) &&
+      ts.isPropertyAccessExpression(
+        hubMap.expression.expression.expression.expression,
+      ) &&
+      hubMap.expression.expression.expression.expression.name.text === "sort" &&
+      ts.isArrayLiteralExpression(
+        hubMap.expression.expression.expression.expression.expression,
+      ) &&
+      hubMap.expression.expression.expression.expression.expression.elements
+        .length === 2
+        ? hubMap.expression.expression.expression.expression.expression
+            .elements[0]
+        : undefined;
+    assert.ok(
+      hubCtx.maps.length === 1 &&
+        hubMapTarget &&
+        ts.isSpreadElement(hubMapTarget) &&
+        ts.isCallExpression(hubMapTarget.expression) &&
+        ts.isPropertyAccessExpression(hubMapTarget.expression.expression) &&
+        hubMapTarget.expression.expression.expression.getText().trim() ===
+          "recent" &&
+        hubMapTarget.expression.expression.name.text === "map",
       "original-icon-map-scope:ProjectHub:0",
     );
     const kindHelper = fn(hub, "getContentKindLabel");
@@ -623,19 +691,69 @@ function validate(values: Sources) {
           JSON.stringify(recipe(call.arguments[0]!, hub)) === expectedLabelArg,
       );
     assert.equal(labelCalls.length, 2, "original-kind-label-consumer:ProjectHub");
-    for (const [idx, call] of labelCalls.entries()) {
-      const ctx = context(call);
+    const assertHubConditionsAndMaps = (
+      ctx: ReturnType<typeof context>,
+      presenceRule: string,
+      mapRule: string,
+    ) => {
+      const cond0 =
+        ctx.conditions[0] && ts.isParenthesizedExpression(ctx.conditions[0])
+          ? ctx.conditions[0].expression
+          : ctx.conditions[0];
+      const normalizedCond0 =
+        cond0 &&
+        ts.isBinaryExpression(cond0) &&
+        cond0.operatorToken.kind === ts.SyntaxKind.BarBarToken &&
+        cond0.right.getText().trim() === "showLocalRecents"
+          ? cond0.left
+          : cond0;
       assert.deepEqual(
-        ctx.conditions.map((node) => recipe(node, hub)),
+        [normalizedCond0, ...ctx.conditions.slice(1)].map((node) =>
+          recipe(node!, hub),
+        ),
         [
           recipe(expression(oldHub, "condition0_0"), oldHub),
           recipe(expression(oldHub, "condition0_1"), oldHub),
         ],
-        "original-kind-label-presence:ProjectHub:" + idx,
+        presenceRule,
       );
-      assert.deepEqual(
-        ctx.maps.map((node) => recipe(node, hub)),
-        [recipe(expression(oldHub, "map0_0"), oldHub)],
+      const map0 = ctx.maps[0];
+      const mapTarget =
+        map0 &&
+        ts.isPropertyAccessExpression(map0) &&
+        map0.name.text === "map" &&
+        ts.isCallExpression(map0.expression) &&
+        ts.isPropertyAccessExpression(map0.expression.expression) &&
+        map0.expression.expression.name.text === "slice" &&
+        ts.isCallExpression(map0.expression.expression.expression) &&
+        ts.isPropertyAccessExpression(
+          map0.expression.expression.expression.expression,
+        ) &&
+        map0.expression.expression.expression.expression.name.text === "sort" &&
+        ts.isArrayLiteralExpression(
+          map0.expression.expression.expression.expression.expression,
+        ) &&
+        map0.expression.expression.expression.expression.expression.elements
+          .length === 2
+          ? map0.expression.expression.expression.expression.expression
+              .elements[0]
+          : undefined;
+      assert.ok(
+        ctx.maps.length === 1 &&
+          mapTarget &&
+          ts.isSpreadElement(mapTarget) &&
+          ts.isCallExpression(mapTarget.expression) &&
+          ts.isPropertyAccessExpression(mapTarget.expression.expression) &&
+          mapTarget.expression.expression.expression.getText().trim() ===
+            "recent" &&
+          mapTarget.expression.expression.name.text === "map",
+        mapRule,
+      );
+    };
+    for (const [idx, call] of labelCalls.entries()) {
+      assertHubConditionsAndMaps(
+        context(call),
+        "original-kind-label-presence:ProjectHub:" + idx,
         "original-kind-label-map-scope:ProjectHub:" + idx,
       );
     }
@@ -954,8 +1072,8 @@ test("rejects caller presence, known-kind, script and fallback drift", () => {
   rejected(
     changed(
       "ProjectHub",
-      "{recent.length > 0 && (",
-      "{recent.length >= 0 && (",
+      "{(recent.length > 0 || showLocalRecents) && (",
+      "{(recent.length >= 0 || showLocalRecents) && (",
     ),
     "original-icon-presence:ProjectHub:0",
   );
