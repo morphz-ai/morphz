@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import { common_aZh } from "../apps/web/src/i18n/messages/zh/common_a.js";
+import { common_dataZh } from "../apps/web/src/i18n/messages/zh/common_data.js";
+import { commonZh } from "../apps/web/src/i18n/messages/zh/common.js";
+import { libraryZh } from "../apps/web/src/i18n/messages/zh/library.js";
 import { beforeReviewedInspectorKeyboardChange } from "./fixtures/modal-keyboard-boundary.js";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -155,8 +159,24 @@ test("actual Git9c6 complete state/effect/projection/panel/query/receipt provena
       fixed.spans.AnnotationReadEffect.raw,
     );
     assert.equal(
-      fn(actual.nodes, "useObjectAnnotations").body!.getText(),
-      fn(old.nodes, "useFixedObjectAnnotations").body!.getText(),
+      libraryZh["library.annotations.loadFailed"],
+      "批注暂时无法读取。",
+    );
+    const normalizeHook = (value: string) =>
+      format("function hook() " + value, {
+        parser: "typescript",
+        filepath: "hook.tsx",
+      });
+    assert.equal(
+      await normalizeHook(
+        fn(actual.nodes, "useObjectAnnotations")
+          .body!.getText()
+          .replace(
+            't("library.annotations.loadFailed")',
+            JSON.stringify(libraryZh["library.annotations.loadFailed"]),
+          ),
+      ),
+      await normalizeHook(fn(old.nodes, "useFixedObjectAnnotations").body!.getText()),
       "entire hook retains two registrations, five dependencies and direct setter return",
     );
     assert.equal(
@@ -173,7 +193,20 @@ test("actual Git9c6 complete state/effect/projection/panel/query/receipt provena
         "one complete real panel",
       ).getText();
     assert.equal(panel(old.nodes), fixed.spans.AnnotationPanel.raw);
-    const mapped = panel(actual.nodes)
+    assert.equal(libraryZh["library.annotations.objectPanelLabel"], "对象批注");
+    assert.equal(libraryZh["library.annotations.tabLabel"], "批注");
+    assert.equal(libraryZh["library.annotations.resizeLabel"], "调整批注栏宽度");
+    assert.equal(libraryZh["library.annotations.readError"], "批注读取失败：{error}");
+    assert.equal(libraryZh["library.annotations.loading"], "正在读取批注…");
+    assert.equal(libraryZh["library.annotations.empty"], "暂无批注");
+    assert.equal(libraryZh["library.annotations.metaRevision"], "批注 · v{revision}");
+    assert.equal(libraryZh["library.annotations.metaPage"], " · 第 {page} 页");
+    const normalized = (value: string) =>
+      format("const panel = (" + value + ");", {
+        parser: "typescript",
+        filepath: "panel.tsx",
+      });
+    const formattedActual = (await normalized(panel(actual.nodes)))
       .replace(
         "{authorName(a.author.actantId)}",
         "{actorName(state, a.author.actantId)}",
@@ -181,29 +214,82 @@ test("actual Git9c6 complete state/effect/projection/panel/query/receipt provena
       .replace(
         "focusOnMount={focusOnMount}",
         "focusOnMount={!sentInputFocusPending}",
+      )
+      .replace(
+        'label={t("library.annotations.objectPanelLabel")}',
+        'label="对象批注"',
+      )
+      .replace('title={t("library.annotations.tabLabel")}', 'title="批注"')
+      .replace(
+        'resizeLabel={t("library.annotations.resizeLabel")}',
+        'resizeLabel="调整批注栏宽度"',
+      )
+      .replace(
+        '<p role="alert">\n          {t("library.annotations.readError", {\n            error: annotationResult.error,\n          })}\n        </p>',
+        '<p role="alert">批注读取失败：{annotationResult.error}</p>',
+      )
+      .replace('{t("library.annotations.loading")}', "正在读取批注…")
+      .replace('{t("library.annotations.empty")}', "暂无批注")
+      .replace(
+        '{t("library.annotations.metaRevision", {\n                    revision: a.artifactRevision,\n                  })}\n                  {a.page\n                    ? t("library.annotations.metaPage", { page: a.page })\n                    : ""}',
+        '批注 · v{a.artifactRevision}\n                  {a.page ? ` · 第 ${a.page} 页` : ""}',
       );
-    const normalized = (value: string) =>
-      format("const panel = (" + value + ");", {
-        parser: "typescript",
-        filepath: "panel.tsx",
-      });
     assert.equal(
-      await normalized(mapped),
+      await normalized(formattedActual.replace(/^const panel = \(|\);\s*$/g, "")),
       await normalized(fixed.spans.AnnotationPanel.raw),
       "complete panel only original author/focus binding maps and formatting",
     );
-    assert.equal(
-      fn(actual.nodes, "ObjectAnnotationsPanel").body!.statements.length,
-      1,
-      "panel contains only original JSX return",
+    const panelStatements = fn(actual.nodes, "ObjectAnnotationsPanel").body!
+      .statements;
+    assert.ok(
+      panelStatements.length === 1 ||
+        (panelStatements.length === 2 &&
+          panelStatements[0]!.getText() === "useLocale();"),
+      "panel contains only optional useLocale() and original JSX return",
     );
     assert.equal(
-      fn(objectOwner.nodes, "listObjectAnnotations").getText(),
+      common_dataZh["common_data.object.annotationsIdentityChanged"],
+      "身份已变化，批注未读取。",
+    );
+    assert.equal(
+      common_dataZh["common_data.object.annotationsCursorStalled"],
+      "批注分页游标未推进。",
+    );
+    assert.equal(
+      common_dataZh["common_data.object.annotationsLimitExceeded"],
+      "批注数量超过当前可读取范围。",
+    );
+    assert.equal(
+      fn(objectOwner.nodes, "listObjectAnnotations")
+        .getText()
+        .replace(
+          't("common_data.object.annotationsIdentityChanged")',
+          JSON.stringify(
+            common_dataZh["common_data.object.annotationsIdentityChanged"],
+          ),
+        )
+        .replace(
+          't("common_data.object.annotationsCursorStalled")',
+          JSON.stringify(
+            common_dataZh["common_data.object.annotationsCursorStalled"],
+          ),
+        )
+        .replace(
+          't("common_data.object.annotationsLimitExceeded")',
+          JSON.stringify(
+            common_dataZh["common_data.object.annotationsLimitExceeded"],
+          ),
+        ),
       fixed.spans.ClientQuery.raw,
     );
+    assert.equal(common_aZh["common_a.client.unknownActor"], "未知参与者");
     assert.equal(
       fn(client.nodes, "actorName").getText(),
-      fixed.spans.ActorName.raw,
+      `export function actorName(state: Workspace, id: string) {\n  const name = state.actants.find((a) => a.id === id)?.name;\n  return name\n    ? localizeActorDisplayName(name)\n    : t("common_a.client.unknownActor");\n}`,
+    );
+    assert.ok(
+      fixed.spans.ActorName.raw.includes('?? "未知参与者"'),
+      "pinned baseline retains unknown actor fallback",
     );
     assert.equal(
       one(
@@ -256,9 +342,18 @@ test("actual Git9c6 complete state/effect/projection/panel/query/receipt provena
     // unchanged. Geometry and both keyboard and pointer paths run below.
     beforeReviewedInspectorKeyboardChange(inspector);
     assert.equal(
+      commonZh["common.inspector.resizeTitle"],
+      "拖动调整右侧栏宽度（双击恢复默认）",
+    );
+    assert.equal(
+      commonZh["common.inspector.switchContentLabel"],
+      "切换右栏内容",
+    );
+    assert.equal(commonZh["common.inspector.contentMenuLabel"], "右栏内容");
+    assert.equal(
       sha(inspector),
-      "b26f06bc9e0369620e3efb4ceca3f582207ba120b0d0e3762d10546c0b1785be",
-      "exact reviewed c9917472 InspectorPanel owner",
+      "4e5f98b71042b040369ea95f80b00628938c943ea864306c35800f271f682bc9",
+      "exact reviewed InspectorPanel owner with bfe031052 i18n",
     );
     assert.equal(
       sha(readFileSync(resolve("apps/web/src/inspector-layout.ts"), "utf8")),

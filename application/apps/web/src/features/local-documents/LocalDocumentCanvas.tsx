@@ -804,7 +804,8 @@ export function LocalDocumentCanvas({
             {t("localDocs.badge.truncated")}
           </Badge>
         )}
-        <button
+        <Button
+          unstyled
           type="button"
           className="hidden min-w-0 truncate text-xs text-ink-tertiary hover:text-ink-secondary md:inline"
           title={doc.lastKnownPath}
@@ -815,7 +816,7 @@ export function LocalDocumentCanvas({
           }}
         >
           {shortenLocalPath(doc.lastKnownPath)}
-        </button>
+        </Button>
       </div>
 
       <div className="flex shrink-0 items-center gap-0.5">
@@ -1564,7 +1565,8 @@ export function LocalDocumentCanvas({
               {tagDraft.map((tag) => (
                 <Badge key={tag} variant="outline" className="gap-1">
                   <span>{tag}</span>
-                  <button
+                  <Button
+                    unstyled
                     type="button"
                     aria-label={t("library.tags.removeTagAria", { tag })}
                     onClick={() =>
@@ -1572,7 +1574,7 @@ export function LocalDocumentCanvas({
                     }
                   >
                     <X className="h-3 w-3" aria-hidden="true" />
-                  </button>
+                  </Button>
                 </Badge>
               ))}
             </div>
@@ -1583,14 +1585,15 @@ export function LocalDocumentCanvas({
           {filteredTagSuggestions.length > 0 && (
             <div className="flex flex-wrap gap-1.5">
               {filteredTagSuggestions.map((s) => (
-                <button
+                <Button
+                  unstyled
                   key={s}
                   type="button"
                   className="rounded-full border border-border px-2 py-0.5 text-xs text-ink-secondary hover:bg-hover"
                   onClick={() => addDraftTag(s)}
                 >
                   + {s}
-                </button>
+                </Button>
               ))}
             </div>
           )}

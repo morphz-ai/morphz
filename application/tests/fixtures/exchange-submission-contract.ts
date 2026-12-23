@@ -11,6 +11,7 @@ import {
   isNamedImports,
   isObjectBindingPattern,
   isCallExpression,
+  isStringLiteral,
   isVariableDeclaration,
   isVariableStatement,
   isTryStatement,
@@ -21,6 +22,31 @@ import {
   type Identifier,
 } from "typescript/unstable/ast";
 import { fixedSubmissionHashes } from "./exchange-submission-9122ad28.js";
+import { conversationZh } from "../../apps/web/src/i18n/messages/zh/conversation.js";
+const submissionMessages = {
+  "conversation.submit.invalidOriginalRef": "原件引用无效，草稿已保留。",
+  "conversation.submit.supplementNoLocalFiles":
+    "定向补充不支持本地执行文件；草稿已保留。",
+  "conversation.submit.saveFailed": "保存失败，草稿已保留。",
+  "conversation.submit.checkSupplementFirst":
+    "请先核对当前补充的送达结果，再切换目标。",
+  "conversation.submit.supplementScopeUnconfirmed":
+    "此执行的补充范围尚未确认，请刷新活动后重试。草稿已保留。",
+  "conversation.submit.invalidOriginalScope": "原件工作范围无效，草稿已保留。",
+  "conversation.submit.changedOriginalScope": "原件工作范围已有变化，草稿已保留。",
+  "conversation.submit.appTargetMismatch":
+    "应用目标与原件工作范围不一致，草稿已保留。",
+  "conversation.submit.existingOtherRequest":
+    "原输入中已有其他来源或专用请求，草稿已保留。",
+  "conversation.submit.existingSpecialRequest": "原输入中已有专用请求，草稿已保留。",
+} as const;
+for (const [key, expected] of Object.entries(submissionMessages)) {
+  assert.equal(
+    conversationZh[key as keyof typeof submissionMessages],
+    expected,
+    "submission message matches original literal: " + key,
+  );
+}
 export const submissionOwnerText = readFileSync(
   new URL(
     "../../apps/web/src/host/exchange-submission-commands.ts",
@@ -76,6 +102,24 @@ export function parseSubmission(text: string) {
   }
 }
 export function submissionSyntax(node: Node): unknown {
+  if (
+    isCallExpression(node) &&
+    node.arguments.length === 1 &&
+    isIdentifier(node.expression) &&
+    node.expression.text === "t" &&
+    isStringLiteral(node.arguments[0]!) &&
+    Object.hasOwn(submissionMessages, node.arguments[0]!.text)
+  ) {
+    return [
+      SyntaxKind.StringLiteral,
+      0,
+      JSON.stringify(
+        submissionMessages[
+          node.arguments[0]!.text as keyof typeof submissionMessages
+        ],
+      ),
+    ];
+  }
   if (isPrefixUnaryExpression(node) || isPostfixUnaryExpression(node))
     return [node.kind, node.operator, submissionSyntax(node.operand)];
   const children: unknown[] = [];
@@ -166,7 +210,7 @@ const requestSettingsAppAdapter = browserFilesAppAdapter
           : executionComposer.currentBrowserTargetId),
       permissionMode:
         (canChooseRequestApproval &&
-          (requestSettings?.canUpdate || selectedDraft || requestSettings?.readOnlyReason === "not_started"))
+          !(requestSettings && !requestSettings.canUpdate && requestSettings.readOnlyReason !== "not_started"))
           ? composerPreferences.values.approval ??
             (requestSettings?.permissionMode === "custom" ? undefined : requestSettings?.permissionMode) ??
             (selectedDraft ? "request_approval" : undefined)
@@ -264,7 +308,10 @@ export function verifySubmissionCommands(
   );
   const runtime = [
     ...(profile === "request-settings"
-      ? [["./composer-interruption.js", "captureComposerInterruption"]]
+      ? [
+          ["./composer-interruption.js", "captureComposerInterruption"],
+          ["../i18n/index.js", "t"],
+        ]
       : []),
     ["../composer-drafts.js", "consumeComposerDraft"],
     ["../application-transport.js", "RequestError"],
@@ -340,7 +387,10 @@ export function verifySubmissionCommands(
           (node) =>
             node.text === name &&
             node.getStart() >= factory.getStart() &&
-            node.end <= factory.end,
+            node.end <= factory.end &&
+            (name !== "t" ||
+              (isCallExpression(node.parent) &&
+                node.parent.expression === node)),
         ))
         assert.equal(
           parsed.symbols.get(node),

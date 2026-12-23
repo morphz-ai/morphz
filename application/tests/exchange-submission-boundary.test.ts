@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { conversationZh } from "../apps/web/src/i18n/messages/zh/conversation.js";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import {
@@ -276,6 +277,24 @@ function calls(node: Node | undefined, expression: string) {
   ).filter(isCallExpression);
 }
 function syntax(node: Node): unknown {
+  if (
+    isCallExpression(node) &&
+    node.arguments.length === 1 &&
+    isIdentifier(node.expression) &&
+    node.expression.text === "t" &&
+    isStringLiteral(node.arguments[0]!) &&
+    node.arguments[0]!.text.startsWith("conversation.submit.") &&
+    Object.hasOwn(conversationZh, node.arguments[0]!.text)
+  ) {
+    return [
+      SyntaxKind.StringLiteral,
+      JSON.stringify(
+        conversationZh[
+          node.arguments[0]!.text as keyof typeof conversationZh
+        ],
+      ),
+    ];
+  }
   if (isBlock(node) && node.statements.length === 0) return [node.kind, []];
   const children: unknown[] = [];
   node.forEachChild((child) => {
@@ -399,6 +418,7 @@ function ownership(
     if (!valid) failures.add(rule);
   };
   const runtime = new Map([
+    ["../i18n/index.js", new Set(["t"])],
     ["../../../../packages/core/src/model.js", new Set(["discussionId"])],
     ["../../../../packages/core/src/execution-files.js", new Set(["taskDirectoryProofsFor"])],
     [
@@ -843,6 +863,7 @@ function ownership(
     "ports.onResolved",
     "ports.onRejected",
     "ports.onSettled",
+    "t",
   ]);
   const portsParameter = submit?.parameters[4]?.name;
   const portsSymbol =

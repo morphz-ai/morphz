@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { common_dataZh } from "../apps/web/src/i18n/messages/zh/common_data.js";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -111,6 +112,22 @@ function shape(n: ts.Node, p: Context): unknown {
     ts.isTypeAssertion(n)
   )
     return shape(n.expression, p);
+  if (
+    ts.isCallExpression(n) &&
+    n.arguments.length === 1 &&
+    ts.isIdentifier(n.expression) &&
+    origin(p, n.expression) === "../i18n/index.js:t" &&
+    ts.isStringLiteral(n.arguments[0]!)
+  ) {
+    const key = n.arguments[0]!.text;
+    if (Object.hasOwn(common_dataZh, key)) {
+      return [
+        ts.SyntaxKind.StringLiteral,
+        0,
+        common_dataZh[key as keyof typeof common_dataZh],
+      ];
+    }
+  }
   const children: unknown[] = [];
   n.forEachChild((child) => {
     if (

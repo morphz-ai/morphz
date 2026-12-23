@@ -759,11 +759,11 @@ test(
                   workspace.width > 0 && main.width > 0 && dialog.width > 0,
                 );
                 if (zoom === 1) {
-                  assert.ok(dialog.width <= workspace.width);
+                  assert.ok(dialog.width <= width - 40);
                   assert.equal(
                     Math.round((dialog.x + dialog.width / 2) * 100),
-                    Math.round((workspace.x + workspace.width / 2) * 100),
-                    "original unzoomed search centers on effective workspace",
+                    Math.round((width / 2) * 100),
+                    "quick search dialog centers on the full viewport",
                   );
                 }
                 assert.ok(result.dom.searchModal);

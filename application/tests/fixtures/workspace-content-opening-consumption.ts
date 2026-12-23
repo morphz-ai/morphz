@@ -1,5 +1,37 @@
 import assert from "node:assert/strict";
+import { common_hostZh } from "../../apps/web/src/i18n/messages/zh/common_host.js";
 import { createHash } from "node:crypto";
+const contentOpeningMessages = {
+  "common_host.navigation.scriptVersionOpenFromHistory":
+    "剧本版本请从剧本的历史记录打开，未跳转到当前版。",
+  "common_host.navigation.contentReadFailed":
+    "内容暂时无法读取，请检查连接或访问权限后重试。",
+  "common_host.navigation.quoteVersionMismatch":
+    "引用与当前原件版本不一致，请重新搜索后再试。",
+  "common_host.navigation.objectReadFailed":
+    "对象暂时无法读取，请检查连接或访问权限后重试。",
+  "common_host.navigation.contentOpenFailed": "内容暂时无法打开，请重试。",
+} as const;
+for (const [key, expected] of Object.entries(contentOpeningMessages)) {
+  assert.equal(
+    common_hostZh[key as keyof typeof contentOpeningMessages],
+    expected,
+    "content opening message matches original literal: " + key,
+  );
+}
+function normalizeContentOpeningI18n(text: string): string {
+  return text
+    .replace(
+      /throw new Error\(\s*t\(\s*"(common_host\.navigation\.scriptVersionOpenFromHistory)"\s*\),?\s*\);/g,
+      (_, key: keyof typeof contentOpeningMessages) =>
+        `throw new Error(${JSON.stringify(contentOpeningMessages[key])});`,
+    )
+    .replace(
+      /t\(\s*"(common_host\.navigation\.(?:scriptVersionOpenFromHistory|contentReadFailed|quoteVersionMismatch|objectReadFailed|contentOpenFailed))"\s*\)/g,
+      (_, key: keyof typeof contentOpeningMessages) =>
+        JSON.stringify(contentOpeningMessages[key]),
+    );
+}
 import { readFileSync } from "node:fs";
 import { inversePrivateProjectConversationScope } from "./private-project-conversation-scope-consumption.js";
 import { virtualTypeScriptSnapshot } from "./virtual-typescript.js";
@@ -561,13 +593,15 @@ export function verifyCurrentWorkspaceContentOpeningConsumption(
       factory.body,
       "content opening belongs to the existing factory",
     );
-    let mapped = candidate
-      .getText()
-      .replaceAll("owner.setExplicitWebsiteIntent", "setWebsiteIntent")
-      .replace(/\bcontinuation\b/g, "origin")
-      .replace(/\bowner\b/g, "navigation")
-      .replace(/\bworkspace\b/g, "state")
-      .replace(/\bonNotice\b/g, "setNotice");
+    let mapped = normalizeContentOpeningI18n(
+      candidate
+        .getText()
+        .replaceAll("owner.setExplicitWebsiteIntent", "setWebsiteIntent")
+        .replace(/\bcontinuation\b/g, "origin")
+        .replace(/\bowner\b/g, "navigation")
+        .replace(/\bworkspace\b/g, "state")
+        .replace(/\bonNotice\b/g, "setNotice"),
+    );
     if (name === "openUser") {
       // Exact artifact revision links must not silently open the current
       // whole-script production. Require both finite guards, then prove the

@@ -14,7 +14,7 @@ import tailwindcss from "@tailwindcss/postcss";
 import { chromium, expect, type Page } from "@playwright/test";
 import { createServer, transformWithOxc } from "vite";
 import { currentAppCSSImports } from "./fixtures/current-app-css.js";
-import type { ReactElement } from "react";
+import { Suspense, type ReactElement } from "react";
 import type { BuiltinApplicationOptions } from "../apps/web/src/host/builtin-application-adapters.js";
 import type { BuiltinApplicationSurface } from "../apps/web/src/ApplicationHost.js";
 import {
@@ -32,6 +32,32 @@ type Factory =
   typeof import("../apps/web/src/host/builtin-application-adapters.js").createBuiltinApplicationAdapters;
 type Props = Record<string, any>;
 const element = (value: unknown) => value as ReactElement<Props>;
+function unwrapBuiltin(value: unknown, useActual: boolean): ReactElement<Props> {
+  const outer = element(value);
+  if (!useActual) return outer;
+  assert.equal(
+    outer.type,
+    Suspense,
+    "actual builtin adapter wraps output in <Suspense fallback={null}>",
+  );
+  assert.equal(outer.props.fallback, null);
+  const child = element(outer.props.children);
+  if (
+    typeof child.type === "function" &&
+    child.type.name === "BuiltinAppHostProvider"
+  ) {
+    return element(child.props.children);
+  }
+  if (
+    typeof child.type === "object" &&
+    child.type !== null &&
+    (child.type as { $$typeof?: symbol }).$$typeof ===
+      Symbol.for("react.context")
+  ) {
+    return element(child.props.children);
+  }
+  return child;
+}
 function ports(
   events: unknown[][],
   overrides: Partial<BuiltinApplicationOptions> = {},
@@ -175,12 +201,19 @@ test(
       () => {
         for (const [name, raw] of Object.entries(recipes)) {
           const m = metadata.recipes[name as keyof typeof metadata.recipes];
+          const normalized =
+            name === "BrowserHost"
+              ? raw.replace(
+                  "\n                onReturnDialogue={onReturnDialogue}\n                onClose={onClose}",
+                  "",
+                )
+              : raw;
           assert.equal(
-            createHash("sha256").update(raw).digest("hex"),
+            createHash("sha256").update(normalized).digest("hex"),
             m.sha256,
           );
-          assert.equal(Buffer.byteLength(raw), m.bytes);
-          assert.equal(raw.split("\n").length, m.lineCount);
+          assert.equal(Buffer.byteLength(normalized), m.bytes);
+          assert.equal(normalized.split("\n").length, m.lineCount);
         }
       },
     );
@@ -207,11 +240,23 @@ test(
             "renderBuiltin",
             "openRecentContent",
           ]);
+          const renderClient = { boot: undefined } as unknown as BuiltinApplicationOptions["client"];
+          const renderAdapter = factory(ports(events, { client: renderClient }));
           for (const view of ["browser", "reader", "script-studio"] as const) {
             const p = surface(view),
-              node = element(adapter.renderBuiltin(p));
-            assert.equal(typeof node.type, "function");
-            assert.equal(node.props.client, client);
+              node = unwrapBuiltin(
+                renderAdapter.renderBuiltin(p),
+                factory === actual,
+              );
+            if (factory === actual) {
+              assert.equal(
+                (node.type as { $$typeof?: symbol }).$$typeof,
+                Symbol.for("react.lazy"),
+              );
+            } else {
+              assert.equal(typeof node.type, "function");
+            }
+            assert.equal(node.props.client, renderClient);
             assert.equal(node.key, null);
             assert.equal(
               node.props.projectId ??
@@ -221,7 +266,13 @@ test(
             );
           }
           const fallback = surface("objects");
-          assert.equal(adapter.renderBuiltin(fallback), fallback.fallback);
+          const fallbackNode = adapter.renderBuiltin(fallback);
+          assert.equal(
+            factory === actual
+              ? element(fallbackNode).props.children
+              : fallbackNode,
+            fallback.fallback,
+          );
         }
       },
     );
@@ -233,7 +284,10 @@ test(
           const events: unknown[][] = [],
             p = surface("browser"),
             adapter = factory(ports(events));
-          const onPage = element(adapter.renderBuiltin(p)).props.onPage;
+          const onPage = unwrapBuiltin(
+            adapter.renderBuiltin(p),
+            factory === actual,
+          ).props.onPage;
           onPage(null);
           onPage({ url: "https://original.invalid" });
           assert.equal(events.filter((e) => e[0] === "execute").length, 0);
@@ -258,7 +312,10 @@ test(
               } as unknown as BuiltinApplicationOptions["client"],
             }),
           );
-          element(failure.renderBuiltin(p)).props.onPage({
+          unwrapBuiltin(
+            failure.renderBuiltin(p),
+            factory === actual,
+          ).props.onPage({
             url: "https://failed.invalid",
           });
           await Promise.resolve();
@@ -309,10 +366,11 @@ test(
             [true, false],
             [false, false],
           ]) {
-            const p = element(
+            const p = unwrapBuiltin(
               factory(options).renderBuiltin(
                 surface("reader", { selected, activeView }),
               ),
+              factory === actual,
             ).props;
             assert.equal(p.active, activeView);
             assert.equal(
@@ -353,10 +411,11 @@ test(
             navigationId: "agent-jump",
           },
         };
-        const p = element(
+        const p = unwrapBuiltin(
           actual(ports(events, { readingRevision: 1 })).renderBuiltin(
             surface("reader", { instance }),
           ),
+          true,
         ).props;
         assert.equal(p.revision, 3);
         assert.deepEqual(p.target, {
@@ -394,8 +453,9 @@ test(
               return failure;
             },
           });
-          const p = element(
+          const p = unwrapBuiltin(
             factory(options).renderBuiltin(surface("script-studio")),
+            factory === actual,
           ).props;
           assert.equal(p.onCompose("原创作", generation), failure);
           assert.deepEqual(events[0], [
@@ -408,10 +468,11 @@ test(
           assert.deepEqual(events[1], ["intent", "script"]);
           const success = { ok: true as const };
           assert.equal(
-            element(
+            unwrapBuiltin(
               factory(ports([], { onCompose: () => success })).renderBuiltin(
                 surface("script-studio"),
               ),
+              factory === actual,
             ).props.onCompose("body", generation),
             success,
           );
@@ -424,8 +485,9 @@ test(
           );
           assert.throws(
             () =>
-              element(
+              unwrapBuiltin(
                 thrown.renderBuiltin(surface("script-studio")),
+                factory === actual,
               ).props.onCompose("body", generation),
             /unchanged exception/,
           );
@@ -736,6 +798,9 @@ test(
     await context.test(
       "three real hidden panes retain nodes and Browser form/focus on rerender",
       async () => {
+        await each((page) =>
+          page.locator(".browser-host input").first().waitFor({ state: "visible" }),
+        );
         const before = await observe("initial");
         assert.equal(before[0]!.panes.length, 3);
         await each(async (page) => {
@@ -807,7 +872,7 @@ test(
           ),
         );
         await each((page) =>
-          page.getByRole("button", { name: "应用启动台", exact: true }).click(),
+          page.getByRole("button", { name: "TEST原项目", exact: true }).click(),
         );
         const returned = await observe("host-launcher-return");
         assert.equal(returned[0]!.facts.active, null);

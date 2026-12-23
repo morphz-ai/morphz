@@ -1099,14 +1099,14 @@ export class Application {
     this.codeCheckpoints =
       options.codeCheckpoints ??
       new CodeCheckpointStore(
-        options.localFiles
+        options.localFiles?.storagePath
           ? join(dirname(options.localFiles.storagePath), "code-checkpoints.sqlite")
           : ":memory:",
       );
     this.localDocuments =
       options.localDocuments ??
       new LocalDocumentStore(
-        options.localFiles
+        options.localFiles?.storagePath
           ? join(dirname(options.localFiles.storagePath), "local-documents.sqlite")
           : ":memory:",
       );

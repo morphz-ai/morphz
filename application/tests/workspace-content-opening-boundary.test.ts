@@ -380,13 +380,13 @@ function registerCurrentWorkspaceCounterfactuals() {
         "openUser",
       ],
       [
-        'onNotice("对象暂时无法读取，请检查连接或访问权限后重试。");',
-        'notice("对象暂时无法读取，请检查连接或访问权限后重试。");',
+        'onNotice(t("common_host.navigation.objectReadFailed"));',
+        'notice(t("common_host.navigation.objectReadFailed"));',
         "openUser",
       ],
       [
-        'onNotice(\n        error instanceof Error ? error.message : "内容暂时无法打开，请重试。",',
-        'if (continuation.isActive()) onNotice(\n        error instanceof Error ? error.message : "内容暂时无法打开，请重试。",',
+        'onNotice(\n        error instanceof Error\n          ? error.message\n          : t("common_host.navigation.contentOpenFailed"),',
+        'if (continuation.isActive()) onNotice(\n        error instanceof Error\n          ? error.message\n          : t("common_host.navigation.contentOpenFailed"),',
         "openUser",
       ],
       [

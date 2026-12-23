@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { common_hostZh } from "../apps/web/src/i18n/messages/zh/common_host.js";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { API } from "typescript/unstable/sync";
@@ -299,6 +300,21 @@ function pattern(
 }
 function shape(parsed: Parsed, node: ts.Node): unknown {
   node = unwrap(node);
+  if (
+    ts.isCallExpression(node) &&
+    node.arguments.length === 1 &&
+    ts.isIdentifier(node.expression) &&
+    origin(parsed, node.expression) === "../i18n/index.js:t" &&
+    ts.isStringLiteral(node.arguments[0]!)
+  ) {
+    const k = node.arguments[0]!.text;
+    if (Object.hasOwn(common_hostZh, k)) {
+      return [
+        ts.SyntaxKind.StringLiteral,
+        common_hostZh[k as keyof typeof common_hostZh],
+      ];
+    }
+  }
   const children: unknown[] = [];
   node.forEachChild((child) => {
     if (
@@ -825,8 +841,8 @@ function mutation(entry: Counterfactual): Sources {
   if (entry.name.startsWith("3 "))
     result.App = changed(
       result.App,
-      "    showInput,\n  });\n  const builtinApplications",
-      "    showInput,\n  })(...args);\n  const builtinApplications",
+      "    showInput,\n  });\n  const projectTitles",
+      "    showInput,\n  })(...args);\n  const projectTitles",
     );
   if (entry.name.startsWith("4 "))
     result.App = changed(

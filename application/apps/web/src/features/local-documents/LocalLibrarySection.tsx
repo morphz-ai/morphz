@@ -332,7 +332,8 @@ export function LocalLibrarySection({
               }}
               title={record.lastKnownPath}
             >
-              <button
+              <Button
+                unstyled
                 type="button"
                 className="flex min-w-0 flex-1 items-center gap-2 text-left"
                 onClick={() => onOpen(record.localDocId)}
@@ -404,7 +405,7 @@ export function LocalLibrarySection({
                     )}
                   </div>
                 </div>
-              </button>
+              </Button>
 
               <div className="flex shrink-0 items-center gap-0.5 opacity-70 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
                 <Button

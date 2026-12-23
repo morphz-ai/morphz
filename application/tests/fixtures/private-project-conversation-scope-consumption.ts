@@ -1,4 +1,9 @@
 import assert from "node:assert/strict";
+import { common_hostZh } from "../../apps/web/src/i18n/messages/zh/common_host.js";
+assert.equal(
+  common_hostZh["common_host.conversation.messageSubmitting"],
+  "消息正在提交，请等待结果后整理草稿。",
+);
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { inverseHumanCreationFeature } from "./human-creation-consumption.js";
@@ -986,7 +991,20 @@ export function verifyCurrentPrivateProjectConversationScopeConsumption(
       "seven actions share one private scope owner",
     );
     scopeSame(
-      actual,
+      actual.name?.text === "discardConversationDraft"
+        ? parse({
+            Normalized: actual
+              .getText()
+              .replace(
+                't("common_host.conversation.messageSubmitting")',
+                JSON.stringify(
+                  common_hostZh["common_host.conversation.messageSubmitting"],
+                ),
+              ),
+          })
+            .get("Normalized")!
+            .nodes.find(isFunctionDeclaration)!
+        : actual,
       owner,
       recipe,
       expected,

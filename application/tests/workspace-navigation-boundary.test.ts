@@ -1,6 +1,19 @@
 import nodeTest from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { common_hostZh } from "../apps/web/src/i18n/messages/zh/common_host.js";
+assert.equal(
+  common_hostZh["common_host.persistence.settingsFailed"],
+  "设置暂时无法持久保存。",
+);
+assert.equal(
+  common_hostZh["common_host.persistence.positionFailed"],
+  "当前位置暂时无法持久保存。",
+);
+assert.equal(
+  common_hostZh["common_host.persistence.recentFailed"],
+  "最近打开记录暂时无法保存，内容不受影响。",
+);
 import { verifyRawCurrentWorkspaceContentOpeningConsumption } from "./fixtures/workspace-content-opening-consumption.js";
 import { verifyCurrentPrivateProjectConversationScopeConsumption } from "./fixtures/private-project-conversation-scope-consumption.js";
 import { historicalNavigationSource } from "./fixtures/application-navigation-governance-history.js";
@@ -370,6 +383,10 @@ const cognitivePreferenceField = parse({
   "field.ts":
     "type Field = { cognitiveLocation?: CognitiveNavigationLocation | null; };",
 }).get("field.ts")!.source;
+const localDocumentPreferenceField = parse({
+  "local-doc.ts":
+    'type LocalDoc = { localDocument?: { localDocId: string; path: string; entryKind: "file" | "directory"; title?: string; selectedChildPath?: string; } | null; };',
+}).get("local-doc.ts")!.source;
 const originalNavigationTypes = parse({
   "original.ts": historicalNavigationSource("owner"),
 }).get("original.ts")!.source;
@@ -470,10 +487,23 @@ function removeCognitivePreferenceField(
     if (isPropertySignature(node)) view.push(node);
   });
   if (viewFields.length && !same(viewFields[0], view[0])) return;
+  const localDocFields: Node[] = [];
+  walk(type, (node) => {
+    if (isPropertySignature(node) && node.name.getText() === "localDocument")
+      localDocFields.push(node);
+  });
+  if (localDocFields.length > 1) return;
+  const expectedLocalDoc: Node[] = [];
+  walk(localDocumentPreferenceField, (node) => {
+    if (isPropertySignature(node) && node.name.getText() === "localDocument")
+      expectedLocalDoc.push(node);
+  });
+  if (localDocFields.length && !same(localDocFields[0], expectedLocalDoc[0]))
+    return;
   let stripped = text;
   for (const range of [
     { start, end },
-    ...[...pinFields, ...viewFields].map((node) => ({
+    ...[...pinFields, ...viewFields, ...localDocFields].map((node) => ({
       start: node.getStart() - type.getStart(),
       end: node.end - type.getStart(),
     })),
@@ -488,21 +518,30 @@ function removeCognitivePreferenceField(
 }
 function removeCognitivePlaceLiteral(type: Node): Node | undefined {
   const literals: Node[] = [];
+  const localDocLiterals: Node[] = [];
   walk(type, (node) => {
     if (isStringLiteral(node) && node.text === "cognitiveLocation")
       literals.push(node);
+    if (isStringLiteral(node) && node.text === "localDocument")
+      localDocLiterals.push(node);
   });
-  if (literals.length !== 1) return;
-  const literal = literals[0]!,
-    text = type.getText(),
-    start = literal.getStart() - type.getStart(),
-    end = literal.end - type.getStart();
-  const pipe = text.lastIndexOf("|", start);
-  if (pipe < 0 || text.slice(pipe + 1, start).trim()) return;
+  if (literals.length !== 1 || localDocLiterals.length > 1) return;
+  const toStrip = [...literals, ...localDocLiterals];
+  const text = type.getText();
+  const ranges: Array<{ start: number; end: number }> = [];
+  for (const literal of toStrip) {
+    const start = literal.getStart() - type.getStart(),
+      end = literal.end - type.getStart();
+    const pipe = text.lastIndexOf("|", start);
+    if (pipe < 0 || text.slice(pipe + 1, start).trim()) return;
+    ranges.push({ start: pipe, end });
+  }
+  let stripped = text;
+  for (const range of ranges.sort((a, b) => b.start - a.start))
+    stripped = stripped.slice(0, range.start) + stripped.slice(range.end);
   return typeAlias(
     parse({
-      "stripped.ts":
-        "type Stripped = " + text.slice(0, pipe) + text.slice(end) + ";",
+      "stripped.ts": "type Stripped = " + stripped + ";",
     }).get("stripped.ts")!.source,
     "Stripped",
   )[0];
@@ -521,7 +560,24 @@ function ownership(
       ? changed(
           changed(
             changed(
-              hostContract,
+              changed(
+                changed(
+                  changed(
+                    hostContract,
+                    "setPersistenceNotice(persistenceMessages[failure]);",
+                    "setPersistenceFailure(failure);",
+                  ),
+                  "setPersistenceNotice(persistenceMessages.recent);",
+                  'setPersistenceFailure("recent");',
+                ),
+                ` return {prefs,persistenceNotice,dismissPersistenceNotice:()=>setPersistenceNotice(""),storage,recentContentVisits,
+ navigation:{...state,isCurrent:(generation:number)=>isCurrentHost()&&state.isCurrent(generation)},
+ isCurrentHost,captureCommit,activate,retire,currentProjection,writePreferences,recordContentVisit};`,
+                ` function recordLocalDocumentVisit(){setRecentContentVisits((previous)=>{const next=visitLocalDocument(previous,doc);try{writeLocal("recent-content",next);}catch{setPersistenceFailure("recent");}return next;});}
+ return {prefs,persistenceNotice:persistenceFailure?getPersistenceMessage(persistenceFailure):"",dismissPersistenceNotice:()=>setPersistenceFailure(""),storage,recentContentVisits,
+ navigation:{...state,isCurrent:(generation:number)=>isCurrentHost()&&state.isCurrent(generation)},
+ isCurrentHost,captureCommit,activate,retire,currentProjection,writePreferences,recordContentVisit,recordLocalDocumentVisit};`,
+              ),
               "<PrivateNavigationBoundary client={client} host={host}/>",
               "<PrivateNavigationBoundary client={client} host={host} initialCloudState={initialCloudState} splashHolding={splashHolding}/>",
             ),
@@ -533,7 +589,11 @@ function ownership(
         )
       : hostContract,
     "preferences.ts": current
-      ? changed(preferenceContract, 'view:"desk"', 'view:"dialogue"')
+      ? changed(
+          changed(preferenceContract, 'view:"desk"', 'view:"dialogue"'),
+          "const [persistenceNotice,setPersistenceNotice]=useState<PersistenceNotice>(\"\");",
+          "const [persistenceFailure,setPersistenceFailure]=useState<PersistenceNotice>(\"\");",
+        )
       : preferenceContract,
   });
   const ownerParsed = parsed.get("owner.ts")!;
@@ -562,6 +622,7 @@ function ownership(
       ]),
     ],
     ["../../../../packages/core/src/retrieval.js", new Set(["contentText"])],
+    ...(current ? ([["../i18n/index.js", new Set(["t"])]] as const) : []),
   ]);
   const moduleFunctions = (source: SourceFile, name: string) =>
     current
@@ -1257,6 +1318,7 @@ function ownership(
     "permitted",
     "writePreferences",
     "recordContentVisit",
+    ...(current ? ["recordLocalDocumentVisit"] : []),
   ]) {
     const expected = functions(contract.source, name),
       actual = hostFunctions(name);
@@ -1268,30 +1330,35 @@ function ownership(
   }
   const hostMain = hostFunctions("useWorkspaceNavigationHost");
   const hostStatements = hostMain[0]?.body?.statements ?? [];
-  const registrationShape = hostStatements.map((node) =>
-    isVariableStatement(node)
-      ? node.declarationList.declarations.length === 1
-        ? node.declarationList.declarations[0]!.name.getText().replace(
-            /\s+/g,
-            "",
-          )
-        : "multiple-declarations"
-      : isFunctionDeclaration(node)
-        ? `function:${node.name?.text}`
-        : isReturnStatement(node)
-          ? "return"
-          : "eager-statement",
+  const registrationShape = hostStatements.map((node, index) =>
+    current && index === 0 && node.getText() === "useLocale();"
+      ? "call:useLocale"
+      : isVariableStatement(node)
+        ? node.declarationList.declarations.length === 1
+          ? node.declarationList.declarations[0]!.name.getText().replace(
+              /\s+/g,
+              "",
+            )
+          : "multiple-declarations"
+        : isFunctionDeclaration(node)
+          ? `function:${node.name?.text}`
+          : isReturnStatement(node)
+            ? "return"
+            : "eager-statement",
   );
   check(
     hostMain.length === 1 &&
       JSON.stringify(registrationShape) ===
         JSON.stringify([
+          ...(current ? ["call:useLocale"] : []),
           "[scope]",
           "[storage]",
           "{readLocal,writeLocal}",
           "[recentContentVisits,setRecentContentVisits]",
           "[prefs,setPrefs]",
-          "[persistenceNotice,setPersistenceNotice]",
+          current
+            ? "[persistenceFailure,setPersistenceFailure]"
+            : "[persistenceNotice,setPersistenceNotice]",
           "state",
           "lifetime",
           "function:activate",
@@ -1302,6 +1369,7 @@ function ownership(
           "function:permitted",
           "function:writePreferences",
           "function:recordContentVisit",
+          ...(current ? ["function:recordLocalDocumentVisit"] : []),
           "return",
         ]),
     "host-construction-only-reviewed-registration-and-declarations",
@@ -1310,7 +1378,7 @@ function ownership(
     "scope",
     "storage",
     "readLocal",
-    "persistenceNotice",
+    current ? "persistenceFailure" : "persistenceNotice",
     "state",
     "lifetime",
   ]) {
@@ -2231,7 +2299,7 @@ nodeTest(
       },
       {
         owner: current.owner.replaceAll(
-          '        if (revision !== undefined)\n          throw new Error("剧本版本请从剧本的历史记录打开，未跳转到当前版。");\n',
+          '        if (revision !== undefined)\n          throw new Error(\n            t("common_host.navigation.scriptVersionOpenFromHistory"),\n          );\n',
           "",
         ),
         app: current.app,

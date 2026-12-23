@@ -332,7 +332,8 @@ export function LocalDirectoryView({
           const Icon = isDir && isExpanded ? FolderOpen : entryIcon(entry);
           return (
             <div key={entry.path}>
-              <button
+              <Button
+                unstyled
                 type="button"
                 role="treeitem"
                 aria-selected={isSelected}
@@ -393,7 +394,7 @@ export function LocalDirectoryView({
                     {entry.discussionCount}
                   </span>
                 ) : null}
-              </button>
+              </Button>
               {isDir && isExpanded && renderTree(entry.path, depth + 1)}
             </div>
           );

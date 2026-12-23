@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { virtualTypeScriptSnapshot } from "./fixtures/virtual-typescript.js";
 import * as ts from "typescript/unstable/ast";
+import { applicationsZh } from "../apps/web/src/i18n/messages/zh/applications.js";
 import { fixedBuiltinModuleSource } from "./fixtures/builtin-application-integration.js";
 
 // Finite current owner/actual consumers, not whole App/Host hashes, a historical
@@ -12,6 +13,7 @@ type Parsed = {
   nodes: ts.Node[];
   symbols: Map<ts.Node, number | undefined>;
   imports: Map<number, string>;
+  lazyModules: string[];
   aliases: Map<number, number>;
   labels: Map<number, string>;
 };
@@ -70,6 +72,7 @@ function parse(values: Record<string, string>) {
             ),
           );
         const imports = new Map<number, string>(),
+          lazyModules: string[] = [],
           aliases = new Map<number, number>();
         for (const declaration of source.statements.filter(
           ts.isImportDeclaration,
@@ -94,6 +97,65 @@ function parse(values: Record<string, string>) {
                 );
             }
         }
+        for (const statement of source.statements.filter(
+          ts.isVariableStatement,
+        )) {
+          if (!(statement.declarationList.flags & ts.NodeFlags.Const)) continue;
+          for (const declaration of statement.declarationList.declarations) {
+            if (
+              !ts.isIdentifier(declaration.name) ||
+              !declaration.initializer ||
+              !ts.isCallExpression(declaration.initializer)
+            )
+              continue;
+            const callee = declaration.initializer.expression;
+            const calleeKey = symbols.get(callee);
+            if (
+              calleeKey === undefined ||
+              imports.get(calleeKey) !== "react:lazy" ||
+              declaration.initializer.arguments.length !== 1
+            )
+              continue;
+            const loader = declaration.initializer.arguments[0]!;
+            if (!ts.isArrowFunction(loader) || !ts.isCallExpression(loader.body))
+              continue;
+            const thenCall = loader.body;
+            if (
+              !ts.isPropertyAccessExpression(thenCall.expression) ||
+              thenCall.expression.name.text !== "then" ||
+              !ts.isCallExpression(thenCall.expression.expression) ||
+              thenCall.expression.expression.expression.kind !==
+                ts.SyntaxKind.ImportKeyword ||
+              thenCall.expression.expression.arguments.length !== 1 ||
+              !ts.isStringLiteral(
+                thenCall.expression.expression.arguments[0]!,
+              ) ||
+              thenCall.arguments.length !== 1 ||
+              !ts.isArrowFunction(thenCall.arguments[0]!)
+            )
+              continue;
+            const spec = thenCall.expression.expression.arguments[0]!.text;
+            let body: ts.Node = thenCall.arguments[0]!.body;
+            while (ts.isParenthesizedExpression(body)) body = body.expression;
+            if (!ts.isObjectLiteralExpression(body)) continue;
+            const defProp = body.properties.find(
+              (prop) =>
+                ts.isPropertyAssignment(prop) &&
+                prop.name.getText() === "default",
+            );
+            if (
+              !defProp ||
+              !ts.isPropertyAssignment(defProp) ||
+              !ts.isPropertyAccessExpression(defProp.initializer)
+            )
+              continue;
+            const key = symbols.get(declaration.name);
+            if (key !== undefined) {
+              imports.set(key, spec + ":" + defProp.initializer.name.text);
+              lazyModules.push(spec);
+            }
+          }
+        }
         for (const declaration of nodes.filter(ts.isVariableDeclaration))
           if (
             ts.isIdentifier(declaration.name) &&
@@ -112,6 +174,7 @@ function parse(values: Record<string, string>) {
             nodes,
             symbols,
             imports,
+            lazyModules,
             aliases,
             labels: new Map(),
           } satisfies Parsed,
@@ -452,7 +515,9 @@ function verify(values: typeof sources) {
   // Builtins that consume the in-process SDK share one lazily created
   // context per application, center and principal. Keep the frozen original
   // recipes above and pin the provider scope independently of the owner.
-  expected = `import {BuiltinAppHostProvider,createBuiltinAppHostContext} from "./builtin-sdk-context.js";\n` +
+  expected =
+    `import {Suspense} from "react";\n` +
+    `import {BuiltinAppHostProvider,createBuiltinAppHostContext} from "./builtin-sdk-context.js";\n` +
     expected.replace("function renderBuiltin(", `
       const sdkContexts = new Map();
       function getBuiltinSdkContext(appId,version="1.0.0"){
@@ -470,6 +535,24 @@ function verify(values: typeof sources) {
   for (const [component,appId] of [["WritingWorkspace","writing"],["Reader","reader"],["ScriptStudio","script-studio"]]){
     const context=`getBuiltinSdkContext(instance.applicationId??"${appId}",instance.applicationVersion??"1.0.0")`;
     expected = expected.replace(new RegExp("(<"+component+"\\s[\\s\\S]*?)/>"),`<BuiltinAppHostProvider value={${context}}>\n$1 sdkContext={${context}} />\n</BuiltinAppHostProvider>`);
+  }
+  expected = expected.replace(
+    "return view==='terminal'?",
+    "const content = view==='terminal'?",
+  );
+  expected = expected.replace(
+    "    ) : (\n      fallback\n    );",
+    "    ) : (\n      fallback\n    );\n    return <Suspense fallback={null}>{content}</Suspense>;",
+  );
+  expected = expected.replace(
+    "      fallback;\n  }",
+    "      fallback;\n    return <Suspense fallback={null}>{content}</Suspense>;\n  }",
+  );
+  if (!expected.includes("<Suspense fallback={null}>{content}</Suspense>")) {
+    expected = expected.replace(
+      /\bfallback;\n(\s*\}\n\s*const openRecentContent)/,
+      "fallback;\n    return <Suspense fallback={null}>{content}</Suspense>;\n$1",
+    );
   }
   const parsed = parse({ ...values, Expected: expected }),
     owner = parsed.Owner!,
@@ -518,6 +601,13 @@ function verify(values: typeof sources) {
     );
   assert.deepEqual(
     valueImports.map((n) => n.moduleSpecifier.getText().slice(1, -1)),
+    [],
+    "builtin-runtime-import-phase",
+  );
+  assert.deepEqual(
+    owner.lazyModules.filter((spec) =>
+      /\/(ScriptStudio|BrowserHost|Reader)\.js/.test(spec),
+    ),
     ["../ScriptStudio.js", "../BrowserHost.js", "../Reader.js"],
     "builtin-runtime-import-phase",
   );
@@ -563,6 +653,11 @@ function verify(values: typeof sources) {
     ],
     "builtin-host-context",
   );
+  assert.equal(applicationsZh["applications.host.manageTitle"], "应用管理");
+  assert.equal(
+    applicationsZh["applications.host.returnLabelProject"],
+    "项目",
+  );
   for (const [field, expectedText] of [
     ["view", "app.ui.view"],
     ["workspaceId", "instance.workspaceId"],
@@ -570,7 +665,7 @@ function verify(values: typeof sources) {
     ["activeView", "foreground&&isCurrent"],
     ["onReturn", "()=>onActivate(null)"],
     ["onClose", "()=>voidclose(instance)"],
-    ["returnLabel", 'spaceKind(instanceSpace)==="desk"?"应用管理":"项目"'],
+    ["returnLabel", 'spaceKind(instanceSpace)==="desk"?t("applications.host.manageTitle"):t("applications.host.returnLabelProject")'],
     ["fallback", "isCurrent?children:null"],
     ["toolbarTarget", "foreground&&isCurrent?appToolbarTarget:null"],
   ] as const)
@@ -831,8 +926,8 @@ test("finite owner recipe/source counterfactuals reject their specified rules", 
     [
       "foreign Reader",
       "Owner",
-      'from "../Reader.js"',
-      'from "../foreign-reader.js"',
+      'import("../Reader.js")',
+      'import("../foreign-reader.js")',
       /builtin-complete-render-recipes/,
     ],
     [
@@ -1009,8 +1104,8 @@ test("actual import/local aliases, static types and genuinely consumed independe
   const owner =
     changed(
       sources.Owner,
-      "import { Reader, type ReadingCompose }",
-      "import { Reader as ActualReader, type ReadingCompose }",
+      "const Reader = lazy(() =>\n  import(\"../Reader.js\").then((m) => ({ default: m.Reader })),\n);",
+      "const ActualReader = lazy(() =>\n  import(\"../Reader.js\").then((m) => ({ default: m.Reader })),\n);",
     ).replace("<Reader\n", "<ReaderAlias\n") +
     "\nconst ReaderAlias = ActualReader;\nexport const unrelated = (value: number) => value + 1;\n";
   verify({ ...sources, Owner: owner });

@@ -1,4 +1,17 @@
 import assert from "node:assert/strict";
+import { common_hostZh } from "../apps/web/src/i18n/messages/zh/common_host.js";
+import { conversationZh } from "../apps/web/src/i18n/messages/zh/conversation.js";
+import { shellZh } from "../apps/web/src/i18n/messages/zh/shell.js";
+assert.equal(shellZh["shell.startup.opening"], "正在打开 Morphz…");
+assert.equal(shellZh["shell.composer.voiceInput"], "语音输入");
+assert.equal(
+  conversationZh["conversation.receipts.saveFailed"],
+  "已读状态暂时无法保存，重开后可能再次提示。",
+);
+assert.equal(
+  conversationZh["conversation.inputTools.transcriptTooLong"],
+  "这段文字超过单条消息长度，请先保存为文档，再围绕文档输入；文字不会被截断。",
+);
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import nodeTest from "node:test";
@@ -445,6 +458,76 @@ function imported(
       )
         matches.push(item.name);
   }
+  if (!typeOnly) {
+    const lazyBindings = new Set<number>();
+    for (const node of parsed.source.statements) {
+      if (
+        !isImportDeclaration(node) ||
+        !isStringLiteral(node.moduleSpecifier) ||
+        node.moduleSpecifier.text !== "react" ||
+        node.importClause?.phaseModifier === SyntaxKind.TypeKeyword ||
+        !node.importClause?.namedBindings ||
+        !isNamedImports(node.importClause.namedBindings)
+      )
+        continue;
+      for (const item of node.importClause.namedBindings.elements) {
+        if (!item.isTypeOnly && (item.propertyName ?? item.name).text === "lazy") {
+          const sym = parsed.symbols.get(item.name);
+          if (sym !== undefined) lazyBindings.add(sym);
+        }
+      }
+    }
+    if (lazyBindings.size > 0) {
+      for (const node of parsed.source.statements) {
+        if (node.kind !== SyntaxKind.VariableStatement) continue;
+        const declList = (node as Node & { declarationList: { flags: number; declarations: readonly Node[] } }).declarationList;
+        if (!(declList.flags & NodeFlags.Const)) continue;
+        for (const decl of declList.declarations) {
+          if (
+            !isVariableDeclaration(decl) ||
+            !isIdentifier(decl.name) ||
+            !decl.initializer ||
+            !isCallExpression(decl.initializer) ||
+            !isIdentifier(decl.initializer.expression) ||
+            !lazyBindings.has(parsed.symbols.get(decl.initializer.expression)!) ||
+            decl.initializer.arguments.length !== 1
+          )
+            continue;
+          const loader = decl.initializer.arguments[0]!;
+          if (!isArrowFunction(loader) || !isCallExpression(loader.body)) continue;
+          const thenCall = loader.body;
+          if (
+            !isPropertyAccessExpression(thenCall.expression) ||
+            thenCall.expression.name.text !== "then" ||
+            !isCallExpression(thenCall.expression.expression) ||
+            thenCall.expression.expression.expression.kind !== SyntaxKind.ImportKeyword ||
+            thenCall.expression.expression.arguments.length !== 1 ||
+            !isStringLiteral(thenCall.expression.expression.arguments[0]!) ||
+            thenCall.expression.expression.arguments[0]!.text !== path ||
+            thenCall.arguments.length !== 1 ||
+            !isArrowFunction(thenCall.arguments[0]!)
+          )
+            continue;
+          let body: Node = thenCall.arguments[0]!.body;
+          while (body.kind === SyntaxKind.ParenthesizedExpression) {
+            body = (body as Node & { expression: Node }).expression;
+          }
+          if (!isObjectLiteralExpression(body)) continue;
+          const defProp = body.properties.find(
+            (prop) => isPropertyAssignment(prop) && prop.name.getText() === "default",
+          );
+          if (
+            defProp &&
+            isPropertyAssignment(defProp) &&
+            isPropertyAccessExpression(defProp.initializer) &&
+            defProp.initializer.name.text === name
+          ) {
+            matches.push(decl.name);
+          }
+        }
+      }
+    }
+  }
   assert.equal(matches.length, 1, `one actual ${name} import`);
   const binding = parsed.symbols.get(matches[0]!);
   assert.ok(binding !== undefined, `${name} import binding resolves`);
@@ -868,6 +951,31 @@ const commitArguments = {receipts, version: receiptVersion,
   persist: (seen) => writeLocal("conversation-read-receipts", seen), onNotice: setNotice};
 `;
 function scalarSyntax(node: Node): unknown {
+  if (
+    node.kind === SyntaxKind.TemplateExpression &&
+    node.getText() === '`button[aria-label="${t("shell.composer.voiceInput")}"]`'
+  ) {
+    return [SyntaxKind.StringLiteral, '\'button[aria-label="语音输入"]\''];
+  }
+  if (
+    isCallExpression(node) &&
+    node.arguments.length === 1 &&
+    isIdentifier(node.expression) &&
+    node.expression.text === "t" &&
+    isStringLiteral(node.arguments[0]!)
+  ) {
+    const key = node.arguments[0]!.text;
+    const message = Object.hasOwn(common_hostZh, key)
+      ? common_hostZh[key as keyof typeof common_hostZh]
+      : key === "shell.startup.opening"
+        ? shellZh["shell.startup.opening"]
+        : key === "conversation.receipts.saveFailed"
+          ? conversationZh["conversation.receipts.saveFailed"]
+          : undefined;
+    if (message !== undefined) {
+      return [SyntaxKind.StringLiteral, JSON.stringify(message)];
+    }
+  }
   const children: unknown[] = [];
   node.forEachChild((child) => {
     children.push(scalarSyntax(child));
@@ -1379,7 +1487,12 @@ function exchangeReadContract(
       assert.ok(body);
       const originalRead = current
         ? parse({
-            Original: historicalNavigationSource("exchangeReadOwner"),
+            Original:
+              'import { t } from "../i18n/index.js";\n' +
+              historicalNavigationSource("exchangeReadOwner").replace(
+                '"已读状态暂时无法保存，重开后可能再次提示。"',
+                't("conversation.receipts.saveFailed")',
+              ),
           }).get("Original")!
         : adapter;
       if (current)
@@ -1850,7 +1963,8 @@ function exchangeInputToolContract(
           (attribute) =>
             isJsxAttribute(attribute) &&
             attribute.name.getText() === "aria-label" &&
-            attribute.initializer?.getText() === '"语音输入"',
+            attribute.initializer?.getText() ===
+              (current ? '{t("shell.composer.voiceInput")}' : '"语音输入"'),
         ),
     );
     assert.equal(microphone.length, 1);
@@ -2100,7 +2214,12 @@ function verifyInputRecipes(owner: Parsed) {
   // of the same recipe), and early close are the original 21 finite recipes.
   // Independent exports/imports are outside this closed originating-input API.
   const fixed = parse({
-    Fixed: historicalNavigationSource("exchangeInputToolOwner"),
+    Fixed:
+      'import { t } from "../i18n/index.js";\n' +
+      historicalNavigationSource("exchangeInputToolOwner").replace(
+        '"这段文字超过单条消息长度，请先保存为文档，再围绕文档输入；文字不会被截断。"',
+        't("conversation.inputTools.transcriptTooLong")',
+      ),
   }).get("Fixed")!;
   for (const name of [
     "useExchangeDictationState",
@@ -2233,8 +2352,11 @@ function currentNavigationApp(archived: string) {
   let expected =
     'import { APPEARANCE_HINT_KEY, readAppearanceHint, resolveSplashTheme, StartupSplashOverlay, StartupSplashPresence, useStartupSplashActive, writeDesktopCloudModeHint } from "./StartupButterflyStage.js";\n' +
     'import { resolveBrowserChromeColor, resolveBrowserChromeScheme, syncBrowserChromeTheme } from "./browser-chrome-theme.js";\n' +
-    'import { FirstLaunchWelcomeOverlay } from "./OnboardingExperience.js";\n' +
+    'import { Suspense, lazy } from "react";\n' +
+    'import { t, useLocale } from "./i18n/index.js";\n' +
+    'const FirstLaunchWelcomeOverlay = lazy(() => import("./OnboardingExperience.js").then((m) => ({ default: m.FirstLaunchWelcomeOverlay })));\n' +
     changed(archived, "export function App() {\n  const client = useWorkspace();", `export function App() {
+      useLocale();
       const client = useWorkspace();
       const cloudBridge = typeof window !== "undefined" ? window.morphzDesktop?.cloud : undefined;
       const [desktopCloudState, setDesktopCloudState] = useState<DesktopCloudState | null>(null);
@@ -2489,24 +2611,26 @@ function currentNavigationApp(archived: string) {
       /Electron\\//.test(navigator.userAgent) &&
       /Mac|iPhone|iPad/.test(navigator.platform);
     return (
-      <FirstLaunchWelcomeOverlay
-        open
-        instantReveal
-        cloudState={desktopCloudState}
-        isMacDesktop={isMacDesktop}
-        enable3D={typeof window !== "undefined" && Boolean(window.morphzDesktop)}
-        onVisualReady={() => {
-          window.morphzDesktop?.signalStartupReady?.();
-        }}
-        onChooseLocal={async () => {
-          if (cloudBridge?.completeWelcome) {
-            const updated = await cloudBridge.completeWelcome("local");
-            setDesktopCloudState(updated);
-          }
-          setFreshWelcomePending(false);
-          void client.refresh();
-        }}
-      />
+      <Suspense fallback={null}>
+        <FirstLaunchWelcomeOverlay
+          open
+          instantReveal
+          cloudState={desktopCloudState}
+          isMacDesktop={isMacDesktop}
+          enable3D={typeof window !== "undefined" && Boolean(window.morphzDesktop)}
+          onVisualReady={() => {
+            window.morphzDesktop?.signalStartupReady?.();
+          }}
+          onChooseLocal={async () => {
+            if (cloudBridge?.completeWelcome) {
+              const updated = await cloudBridge.completeWelcome("local");
+              setDesktopCloudState(updated);
+            }
+            setFreshWelcomePending(false);
+            void client.refresh();
+          }}
+        />
+      </Suspense>
     );
   }
   if (client.authenticationRequired) {
@@ -2535,7 +2659,7 @@ function currentNavigationApp(archived: string) {
         <StartupSplashPresence
           immediate
           enable3D
-          statusText="正在打开 Morphz…"
+          statusText={t("shell.startup.opening")}
         />
       )}
       <StartupSplashOverlay ready={splashReady} theme={splashTheme} />
@@ -2590,7 +2714,27 @@ function currentNavigationHost(app: Parsed, stable: Parsed) {
     const evolvedHost = changed(
       changed(
         changed(
-          historicalNavigationSource("stableNavigationHost"),
+          changed(
+            changed(
+              changed(
+                changed(
+                  'import { getQueryLocale, setLocale, t, useLocale } from "../i18n/index.js";\n' +
+                    historicalNavigationSource("stableNavigationHost"),
+                  "  const [scope] = useState<NavigationIdentity>(() => ({ ...identity }));",
+                  "  useLocale();\n  const [scope] = useState<NavigationIdentity>(() => ({ ...identity }));",
+                ).replace(
+                  "  const [prefs, setPrefs] = useState<Preferences>(() => {\n    const p = readLocal<Partial<Preferences>>(\"preferences\", {});\n    return {\n      ...defaultPrefs,\n      ...p,\n      ...interfacePreferences(p),",
+                  "  const [prefs, setPrefs] = useState<Preferences>(() => {\n    const p = readLocal<Partial<Preferences>>(\"preferences\", {});\n    const queryLocale = getQueryLocale();\n    const resolvedPrefs = interfacePreferences({\n      ...p,\n      ...(queryLocale ? { locale: queryLocale } : {}),\n    });\n    setLocale(resolvedPrefs.locale, { persist: Boolean(queryLocale) });\n    return {\n      ...defaultPrefs,\n      ...p,\n      ...resolvedPrefs,",
+                ),
+                "  const [persistenceNotice, setPersistenceNotice] =\n    useState<PersistenceNotice>(\"\");",
+                "  const [persistenceFailure, setPersistenceFailure] =\n    useState<PersistenceNotice>(\"\");",
+              ),
+              "        setPersistenceNotice(persistenceMessages[failure]);",
+              "        setPersistenceFailure(failure);",
+            ),
+            "        setPersistenceNotice(persistenceMessages.recent);",
+            "        setPersistenceFailure(\"recent\");",
+          ),
           "      subjectOpen: p.subjectOpen === true,",
           "      subjectOpen:\n        p.subjectOpen === true || (p.subjectOpen === undefined && p.collaboration === true),",
         ),
@@ -2614,6 +2758,15 @@ function currentNavigationHost(app: Parsed, stable: Parsed) {
       ),
       "      collaboration: p.subjectOpen === true ? false : p.collaboration === true,",
       "      collaboration: false,",
+    ).replace(
+      "    persistenceNotice,\n    dismissPersistenceNotice: () => setPersistenceNotice(\"\"),",
+      "    persistenceNotice: persistenceFailure\n      ? getPersistenceMessage(persistenceFailure)\n      : \"\",\n    dismissPersistenceNotice: () => setPersistenceFailure(\"\"),",
+    ).replace(
+      "    recordContentVisit,\n  };",
+      "    recordContentVisit,\n    recordLocalDocumentVisit,\n  };",
+    ).replace(
+      '  localFile?: { projectId: string; reference: LocalFileView["reference"] };',
+      '  localFile?: { projectId: string; reference: LocalFileView["reference"] };\n  localDocument?: {\n    localDocId: string;\n    path: string;\n    entryKind: "file" | "directory";\n    title?: string;\n    selectedChildPath?: string;\n  } | null;',
     );
     const original = parse({
       Original: evolvedHost,
@@ -2851,6 +3004,14 @@ function hostStableSurfaces(host: Parsed, app: Parsed) {
       const expected = old.attributes.properties
         .filter(isJsxAttribute)
         .find((node) => node.name.getText() === name)!;
+      if (name === "aria-label") {
+        assert.equal(
+          actual.initializer?.getText(),
+          "{localizedApplicationTitle(app)}",
+          "stable application pane aria-label",
+        );
+        continue;
+      }
       assert.deepEqual(
         scalarSyntax(actual),
         scalarSyntax(expected),
@@ -4485,7 +4646,7 @@ nodeTest("the presentation-only startup sibling cannot own or outlive navigation
     changed(rawSources.app, 'from "./StartupButterflyStage.js"', 'from "./untrusted-splash.js"'),
     changed(rawSources.app, 'from "./browser-chrome-theme.js"', 'from "./untrusted-chrome.js"'),
     changed(rawSources.app, "Boolean(client.boot) && !splashReady", "Boolean(nextIdentity) && !splashReady"),
-    changed(rawSources.app, 'statusText="正在打开 Morphz…"', 'statusText="正在打开 Morphz…" client={client}'),
+    changed(rawSources.app, 'statusText={t("shell.startup.opening")}', 'statusText={t("shell.startup.opening")} client={client}'),
     changed(rawSources.app, "(!client.initialHistoryPending || historyWaitCapped)", "(!client.initialHistoryPending || nextIdentity)"),
     changed(rawSources.app, "setHistoryWaitCapped(true), 2200", "setHistoryWaitCapped(true), 22000"),
     changed(rawSources.app, "splashHolding={!splashReady || appSplashActive}", "splashHolding={Boolean(nextIdentity)}"),
@@ -4782,6 +4943,22 @@ nodeTest(
       number,
       Array<{ from: string; to: string }>
     > = {
+      7: [
+        {
+          from: '?.querySelector<HTMLButtonElement>(\n          `button[aria-label="${t("shell.composer.voiceInput")}"]`,\n        )\n        ?.focus()',
+          to: '?.querySelector<HTMLButtonElement>(\n          `button[aria-label="${t("shell.composer.voiceInput")}"]`,\n        )\n        ?.focus({ preventScroll: true })',
+        },
+      ],
+      12: [
+        {
+          from: 'const closeSpeech = createExchangeInputToolCloseCommand({\n    dictation: inputDictation,\n    media: inputMedia,\n    currentContext,\n    keepExchangeOpen,\n    focusMicrophone: () =>\n      exchange.current\n        ?.querySelector<HTMLButtonElement>(\n          `button[aria-label="${t("shell.composer.voiceInput")}"]`,\n        )\n        ?.focus(),\n  });',
+          to: "",
+        },
+        {
+          from: "  const inputTools =",
+          to: 'const closeSpeech = createExchangeInputToolCloseCommand({\n    dictation: inputDictation,\n    media: inputMedia,\n    currentContext,\n    keepExchangeOpen,\n    focusMicrophone: () =>\n      exchange.current\n        ?.querySelector<HTMLButtonElement>(\n          `button[aria-label="${t("shell.composer.voiceInput")}"]`,\n        )\n        ?.focus(),\n  });\n  const inputTools =',
+        },
+      ],
       23: [
         {
           from: `      <NavigationOriginLifetime origin={origin} />

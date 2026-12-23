@@ -104,9 +104,10 @@ async function loginCookie(origin: string, token: string): Promise<string> {
 
 test("bundled io.morphz.sharing: 默认自动预置、幂等重启、卸载不复活、停用不重开、重新导入可恢复", async () => {
   const dir = mkdtempSync(join(tmpdir(), "morphz-bundled-sharing-"));
+  let host: Awaited<ReturnType<typeof startHost>> | undefined;
   try {
     // 1. First boot with bundledCognitiveApps: "default"
-    let host = await startHost(dir, { bundledCognitiveApps: "default" });
+    host = await startHost(dir, { bundledCognitiveApps: "default" });
     const client1 = new HttpApplicationClient(host.origin);
     const boot1 = (await client1.call("platform.bootstrap")) as {
       csrfToken: string;
@@ -120,7 +121,7 @@ test("bundled io.morphz.sharing: 默认自动预置、幂等重启、卸载不�
       (v) => v.appId === "io.morphz.sharing",
     );
     assert.ok(sharing1, "io.morphz.sharing must be auto-provisioned");
-    assert.equal(sharing1.version, "1.0.4");
+    assert.equal(sharing1.version, "1.0.7");
     assert.equal(sharing1.format, "morphz-cognitive-app/v1.1");
     assert.equal(sharing1.runtimeMode, "sandbox-only");
     assert.equal(sharing1.trustTier, "air-gapped");
@@ -283,7 +284,9 @@ test("bundled io.morphz.sharing: 默认自动预置、幂等重启、卸载不�
     assert.ok(sharing5);
     assert.equal(sharing5.grant?.state, "active");
     await host.close();
+    host = undefined;
   } finally {
+    await host?.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -442,14 +445,15 @@ test("openApplicationDomainsHost 默认不启用 bundledCognitiveApps 时保持�
   }
 });
 
-test("bundled io.morphz.sharing: 从旧版 1.0.0 平滑升级到 1.0.4、保留私有数据并尊重停用/卸载状态", async () => {
+test("bundled io.morphz.sharing: 从旧版 1.0.0 平滑升级到 1.0.7、保留私有数据并尊重停用/卸载状态", async () => {
   const dir = mkdtempSync(join(tmpdir(), "morphz-bundled-upgrade-"));
+  let host: Awaited<ReturnType<typeof startHost>> | undefined;
   try {
     const bundle101 = JSON.parse(
       readFileSync(
         resolve(
           process.cwd(),
-          "apps/sharing-sdk-app/dist/io.morphz.sharing.morphzapp.json",
+          "dist/bundled-apps/io.morphz.sharing.morphzapp.json",
         ),
         "utf8",
       ),
@@ -474,8 +478,8 @@ test("bundled io.morphz.sharing: 从旧版 1.0.0 平滑升级到 1.0.4、保留�
       },
     });
 
-    // Case A: active 1.0.0 + private store data -> auto-upgrades to single active 1.0.4 keeping private store
-    let host = await startHost(dir, { bundledCognitiveApps: false });
+    // Case A: active 1.0.0 + private store data -> auto-upgrades to single active 1.0.7 keeping private store
+    host = await startHost(dir, { bundledCognitiveApps: false });
     let client = new HttpApplicationClient(host.origin);
     let boot = (await client.call("platform.bootstrap")) as { csrfToken: string };
     let opts = { identityGeneration: boot.csrfToken };
@@ -517,9 +521,10 @@ test("bundled io.morphz.sharing: 从旧版 1.0.0 平滑升级到 1.0.4、保留�
       (v) => v.appId === "io.morphz.sharing",
     );
     assert.equal(sharingVersions.length, 1);
-    assert.equal(sharingVersions[0]!.version, "1.0.4");
+    assert.equal(sharingVersions[0]!.version, "1.0.7");
     assert.equal(sharingVersions[0]!.grant?.state, "active");
     await host.close();
+    host = undefined;
 
     const dbRead = new DatabaseSync(dbPath);
     const keptRow = dbRead
@@ -537,6 +542,7 @@ test("bundled io.morphz.sharing: 从旧版 1.0.0 平滑升级到 1.0.4、保留�
     assert.ok(keptRow);
     assert.deepEqual(JSON.parse(keptRow.value_json), { kept: true });
   } finally {
+    await host?.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -548,7 +554,7 @@ test("bundled io.morphz.sharing: 旧版已停用升级后保持停用、旧版�
     readFileSync(
       resolve(
         process.cwd(),
-        "apps/sharing-sdk-app/dist/io.morphz.sharing.morphzapp.json",
+        "dist/bundled-apps/io.morphz.sharing.morphzapp.json",
       ),
       "utf8",
     ),
@@ -572,9 +578,10 @@ test("bundled io.morphz.sharing: 旧版已停用升级后保持停用、旧版�
         : {}),
     },
   };
+  let host: Awaited<ReturnType<typeof startHost>> | undefined;
   try {
-    // Disabled 1.0.0 -> 1.0.4 stays disabled
-    let host = await startHost(dirDisabled, { bundledCognitiveApps: false });
+    // Disabled 1.0.0 -> 1.0.7 stays disabled
+    host = await startHost(dirDisabled, { bundledCognitiveApps: false });
     let client = new HttpApplicationClient(host.origin);
     let boot = (await client.call("platform.bootstrap")) as { csrfToken: string };
     let opts = { identityGeneration: boot.csrfToken };
@@ -595,11 +602,12 @@ test("bundled io.morphz.sharing: 旧版已停用升级后保持停用、旧版�
     );
     let sharingVersions = catalog.versions.filter((v) => v.appId === "io.morphz.sharing");
     assert.equal(sharingVersions.length, 1);
-    assert.equal(sharingVersions[0]!.version, "1.0.4");
+    assert.equal(sharingVersions[0]!.version, "1.0.7");
     assert.equal(sharingVersions[0]!.grant?.state, "disabled");
     await host.close();
+    host = undefined;
 
-    // Uninstalled 1.0.0 -> 1.0.4 does NOT resurrect
+    // Uninstalled 1.0.0 -> 1.0.7 does NOT resurrect
     host = await startHost(dirUninstalled, { bundledCognitiveApps: false });
     client = new HttpApplicationClient(host.origin);
     boot = (await client.call("platform.bootstrap")) as { csrfToken: string };
@@ -633,7 +641,9 @@ test("bundled io.morphz.sharing: 旧版已停用升级后保持停用、旧版�
       false,
     );
     await host.close();
+    host = undefined;
   } finally {
+    await host?.close();
     rmSync(dirDisabled, { recursive: true, force: true });
     rmSync(dirUninstalled, { recursive: true, force: true });
   }
