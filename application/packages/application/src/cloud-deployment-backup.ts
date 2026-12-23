@@ -26,6 +26,7 @@ import {
 } from "./application-domains-host.js";
 import { profileAvatarArtifactId } from "./profile-avatar-service.js";
 import { initializeObjectsPostgresDependencies } from "../../objects/src/postgres-dependencies.js";
+import { initializeReaderPostgresDependencies } from "../../reader/src/postgres-dependencies.js";
 import { postgresQuery } from "../../storage/src/sql.js";
 
 const schemaPattern = /^[a-z][a-z0-9_]{0,62}$/;
@@ -735,31 +736,42 @@ export async function restoreCloudApplicationStorage(options: {
     if (ownsClient) s3.destroy();
   }
   // pg_dump --schema deliberately excludes database-wide extensions. Prepare
-  // the same Objects dependency as normal initialization, after all overwrite
-  // and archive checks but before restoring any relations/indexes.
-  const dependencyPool = new Pool({
-    connectionString: options.location.applications.connectionStrings.objects,
-    max: 1,
-  });
-  try {
-    const client = await dependencyPool.connect();
-    let rollbackFailed = false;
+  // the same Objects and Reader dependencies as normal initialization, after
+  // all overwrite and archive checks but before restoring any relations/indexes.
+  for (const [connectionString, initialize] of [
+    [
+      options.location.applications.connectionStrings.objects,
+      initializeObjectsPostgresDependencies,
+    ],
+    [
+      options.location.applications.connectionStrings.reader,
+      initializeReaderPostgresDependencies,
+    ],
+  ] as const) {
+    const dependencyPool = new Pool({
+      connectionString,
+      max: 1,
+    });
     try {
-      await client.query("BEGIN");
-      await initializeObjectsPostgresDependencies(postgresQuery(client));
-      await client.query("COMMIT");
-    } catch (error) {
+      const client = await dependencyPool.connect();
+      let rollbackFailed = false;
       try {
-        await client.query("ROLLBACK");
-      } catch {
-        rollbackFailed = true;
+        await client.query("BEGIN");
+        await initialize(postgresQuery(client));
+        await client.query("COMMIT");
+      } catch (error) {
+        try {
+          await client.query("ROLLBACK");
+        } catch {
+          rollbackFailed = true;
+        }
+        throw error;
+      } finally {
+        client.release(rollbackFailed);
       }
-      throw error;
     } finally {
-      client.release(rollbackFailed);
+      await dependencyPool.end();
     }
-  } finally {
-    await dependencyPool.end();
   }
   for (const entry of manifest.relations) {
     const target = relation(options.location, entry.name);

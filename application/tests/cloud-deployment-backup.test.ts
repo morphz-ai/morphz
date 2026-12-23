@@ -518,6 +518,9 @@ test(
       const restoredTarget = new Pool({
         connectionString: targetObjectsConnection,
       });
+      const restoredReaderTarget = new Pool({
+        connectionString: target.applications.connectionStrings.reader,
+      });
       try {
         const extension = await restoredTarget.query(
           `SELECT n.nspname FROM pg_catalog.pg_extension e
@@ -531,7 +534,22 @@ test(
           [schemas.objects],
         );
         assert.deepEqual(indexes.rows, [{ indexname: "object_search_trigram" }]);
+        const readerExtension = await restoredReaderTarget.query(
+          `SELECT n.nspname FROM pg_catalog.pg_extension e
+           JOIN pg_catalog.pg_namespace n ON n.oid=e.extnamespace
+           WHERE e.extname='pg_trgm'`,
+        );
+        assert.deepEqual(readerExtension.rows, [{ nspname: "public" }]);
+        const readerIndexes = await restoredReaderTarget.query(
+          `SELECT indexname FROM pg_catalog.pg_indexes
+           WHERE schemaname=$1 AND indexname='reader_search_trigram'`,
+          [schemas.reader],
+        );
+        assert.deepEqual(readerIndexes.rows, [
+          { indexname: "reader_search_trigram" },
+        ]);
       } finally {
+        await restoredReaderTarget.end();
         await restoredTarget.end();
       }
       workspaceB = new WorkspaceStore(join(directoryB, "workspace.sqlite"), {

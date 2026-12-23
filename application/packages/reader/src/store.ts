@@ -32,6 +32,7 @@ import {
 } from "../../storage/src/sql.js";
 import { sqliteChangeSource, postgresChangeSource, type SqlChangeSource } from "../../storage/src/commit-notifications.js";
 import { readerSchemaSql } from "./schema.js";
+import { initializeReaderPostgresDependencies } from "./postgres-dependencies.js";
 
 type Backend =
   | { kind: "sqlite"; database: DatabaseSync }
@@ -680,19 +681,7 @@ export class ReaderStore {
         END;
       `);
     } else {
-      await q.all(
-        "SELECT pg_advisory_xact_lock(hashtextextended('morphz:reader:pg_trgm', 0)) AS locked",
-      );
-      await q.exec("CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public;");
-      const installed = await q.all<{ namespace: string }>(
-        `SELECT n.nspname AS namespace FROM pg_catalog.pg_extension e
-         JOIN pg_catalog.pg_namespace n ON n.oid=e.extnamespace
-         WHERE e.extname='pg_trgm'`,
-      );
-      if (installed.length !== 1 || installed[0]!.namespace !== "public")
-        throw new Error(
-          "Reader 的 pg_trgm 扩展必须位于 public；拒绝自动迁移已有共享扩展。",
-        );
+      await initializeReaderPostgresDependencies(q);
       await q.exec(`
         CREATE INDEX reader_search_trigram ON reader_search_chunks
           USING gin (search_fold public.gin_trgm_ops);
