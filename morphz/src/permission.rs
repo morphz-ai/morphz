@@ -646,6 +646,8 @@ pub struct ApprovalContext {
     pub trigger_sequence: u64,
 }
 
+type PrincipalPolicyMap = HashMap<(String, String), (Option<PermissionMode>, Option<SandboxMode>)>;
+
 pub struct PermissionBroker {
     profile: Arc<PermissionProfile>,
     automatic_approval: Arc<dyn ApprovalProvider>,
@@ -659,8 +661,7 @@ pub struct PermissionBroker {
     /// Durable Principal-first policy keyed by `(agent_id, principal_id)`.
     /// When present, it acts as the effective ceiling; Session and per-request
     /// settings may only narrow downward.
-    principal_policies:
-        std::sync::RwLock<HashMap<(String, String), (Option<PermissionMode>, Option<SandboxMode>)>>,
+    principal_policies: std::sync::RwLock<PrincipalPolicyMap>,
     /// Mapping from `session_id` to owning `agent_id` for Principal policy lookup.
     session_agents: std::sync::RwLock<HashMap<String, String>>,
     /// Sole active bound Principal per Session. Removed immediately when a
@@ -867,7 +868,8 @@ impl PermissionBroker {
             };
             if sandbox_rank(sandbox) < sandbox_rank(ceiling.sandbox_mode) {
                 if ceiling.mode == PermissionMode::FullAccess {
-                    return self.profile_with_overrides(Some(PermissionMode::RequestApproval), None);
+                    return self
+                        .profile_with_overrides(Some(PermissionMode::RequestApproval), None);
                 }
                 let mut narrowed = ceiling.as_ref().clone();
                 narrowed.sandbox_mode = sandbox;
@@ -2298,12 +2300,16 @@ mod tests {
 
         // 1. Inherited owner session gets FullAccess
         assert_eq!(
-            broker.profile_for_session("sess-owner-desk").effective_mode(),
+            broker
+                .profile_for_session("sess-owner-desk")
+                .effective_mode(),
             PermissionMode::FullAccess
         );
         // 2. Narrowed owner session stays RequestApproval (downward narrowing)
         assert_eq!(
-            broker.profile_for_session("sess-owner-narrow").effective_mode(),
+            broker
+                .profile_for_session("sess-owner-narrow")
+                .effective_mode(),
             PermissionMode::RequestApproval
         );
         // 3. Collaborator and shared member NEVER inherit Owner's FullAccess
@@ -2332,14 +2338,21 @@ mod tests {
         broker.set_principal_policy(agent, owner, Some(PermissionMode::RequestApproval), None);
         broker.set_session_permission_mode("sess-owner-desk", Some(PermissionMode::FullAccess));
         assert_eq!(
-            broker.profile_for_session("sess-owner-desk").effective_mode(),
+            broker
+                .profile_for_session("sess-owner-desk")
+                .effective_mode(),
             PermissionMode::RequestApproval
         );
         let stale_req_mode = CURRENT_REQUEST_PERMISSION_MODE
             .scope(
-                ("sess-owner-desk".to_string(), Some(PermissionMode::FullAccess)),
+                (
+                    "sess-owner-desk".to_string(),
+                    Some(PermissionMode::FullAccess),
+                ),
                 async {
-                    broker.profile_for_session("sess-owner-desk").effective_mode()
+                    broker
+                        .profile_for_session("sess-owner-desk")
+                        .effective_mode()
                 },
             )
             .await;

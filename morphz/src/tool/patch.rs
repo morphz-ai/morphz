@@ -1,5 +1,7 @@
 use super::*;
-use crate::tool::core::{mark_physical_side_effect, Tool, ToolExecutionClass, ToolExecutionRouting};
+use crate::tool::core::{
+    mark_physical_side_effect, Tool, ToolExecutionClass, ToolExecutionRouting,
+};
 use std::collections::HashSet;
 
 const MAX_PATCH_OPERATIONS: usize = 64;
@@ -14,6 +16,8 @@ pub struct ApplyPatchTool {
     pub(in crate::tool) permissions: Arc<PermissionBroker>,
     pub(in crate::tool) bus: Option<Arc<crate::event::InMemoryEventBus>>,
 }
+
+type ResolvedPatchTargets = (HashMap<String, PathBuf>, Option<ApprovalRequirement>);
 
 impl ApplyPatchTool {
     pub fn new(config: Arc<PermissionConfig>) -> Self {
@@ -43,8 +47,7 @@ impl ApplyPatchTool {
     fn plan_permissions(
         &self,
         args: &ApplyPatchArgs,
-    ) -> Result<(HashMap<String, PathBuf>, Option<ApprovalRequirement>), Box<dyn std::error::Error + Send + Sync>>
-    {
+    ) -> Result<ResolvedPatchTargets, Box<dyn std::error::Error + Send + Sync>> {
         if args.operations.is_empty() || args.operations.len() > MAX_PATCH_OPERATIONS {
             return Err(format!(
                 "apply_patch.operations requires between 1 and {MAX_PATCH_OPERATIONS} items"
@@ -245,7 +248,9 @@ fn apply_hunks_to_text(
     let mut replacements = Vec::new();
     for (index, hunk) in hunks.iter().enumerate() {
         if hunk.old_text.is_empty() {
-            return Err(format!("hunks[{index}].old_text for '{path}' must not be empty"));
+            return Err(format!(
+                "hunks[{index}].old_text for '{path}' must not be empty"
+            ));
         }
         let matches = source
             .match_indices(&hunk.old_text)
@@ -309,7 +314,9 @@ fn apply_hunks_to_text(
     }
     updated.push_str(&source[cursor..]);
     if updated == source {
-        return Err(format!("patch hunks for '{path}' produced no content change"));
+        return Err(format!(
+            "patch hunks for '{path}' produced no content change"
+        ));
     }
     Ok((updated, replacement_diff(path, &diff_hunks), added, removed))
 }
@@ -397,7 +404,12 @@ impl Tool for ApplyPatchTool {
         let (resolved_paths, requirement) = self.plan_permissions(&args)?;
         if let Some(req) = requirement {
             self.permissions
-                .authorize_delta(req.action, req.requested, req.justification, approval_context())
+                .authorize_delta(
+                    req.action,
+                    req.requested,
+                    req.justification,
+                    approval_context(),
+                )
                 .await?;
         }
 
@@ -417,11 +429,17 @@ impl Tool for ApplyPatchTool {
                         return Err(format!("duplicate target path '{path}' in apply_patch").into());
                     }
                     if content.len() > MAX_PATCH_FILE_BYTES {
-                        return Err(format!("created file '{path}' exceeds {MAX_PATCH_FILE_BYTES} bytes").into());
+                        return Err(format!(
+                            "created file '{path}' exceeds {MAX_PATCH_FILE_BYTES} bytes"
+                        )
+                        .into());
                     }
                     total_payload_bytes = total_payload_bytes.saturating_add(content.len());
                     if total_payload_bytes > MAX_PATCH_TOTAL_BYTES {
-                        return Err(format!("total apply_patch payload exceeds {MAX_PATCH_TOTAL_BYTES} bytes").into());
+                        return Err(format!(
+                            "total apply_patch payload exceeds {MAX_PATCH_TOTAL_BYTES} bytes"
+                        )
+                        .into());
                     }
                     if std::fs::symlink_metadata(&abs).is_ok() {
                         return Err(format!("cannot create '{path}': target already exists").into());
@@ -465,11 +483,17 @@ impl Tool for ApplyPatchTool {
                     let (after_content, diff, lines_added, lines_removed) =
                         apply_hunks_to_text(path, &snapshot.content, hunks)?;
                     if after_content.len() > MAX_PATCH_FILE_BYTES {
-                        return Err(format!("updated file '{path}' exceeds {MAX_PATCH_FILE_BYTES} bytes").into());
+                        return Err(format!(
+                            "updated file '{path}' exceeds {MAX_PATCH_FILE_BYTES} bytes"
+                        )
+                        .into());
                     }
                     total_payload_bytes = total_payload_bytes.saturating_add(after_content.len());
                     if total_payload_bytes > MAX_PATCH_TOTAL_BYTES {
-                        return Err(format!("total apply_patch payload exceeds {MAX_PATCH_TOTAL_BYTES} bytes").into());
+                        return Err(format!(
+                            "total apply_patch payload exceeds {MAX_PATCH_TOTAL_BYTES} bytes"
+                        )
+                        .into());
                     }
                     let after_sha256 = sha256_hex(after_content.as_bytes());
                     prepared.push(PreparedWriteAction::Update {
@@ -538,7 +562,10 @@ impl Tool for ApplyPatchTool {
                         .cloned()
                         .ok_or_else(|| format!("unresolved path '{to}'"))?;
                     if abs_from == abs_to {
-                        return Err(format!("rename source and destination are identical: '{from}'").into());
+                        return Err(format!(
+                            "rename source and destination are identical: '{from}'"
+                        )
+                        .into());
                     }
                     if !touched_abs.insert(abs_from.clone()) {
                         return Err(format!("duplicate path '{from}' in apply_patch").into());
@@ -547,7 +574,10 @@ impl Tool for ApplyPatchTool {
                         return Err(format!("duplicate path '{to}' in apply_patch").into());
                     }
                     if std::fs::symlink_metadata(&abs_to).is_ok() {
-                        return Err(format!("cannot rename '{from}' to '{to}': destination already exists").into());
+                        return Err(format!(
+                            "cannot rename '{from}' to '{to}': destination already exists"
+                        )
+                        .into());
                     }
                     let snapshot = read_text_snapshot(&abs_from)?;
                     if let Some(expected) = expected_sha256.as_deref() {
@@ -578,11 +608,17 @@ impl Tool for ApplyPatchTool {
                         ),
                     };
                     if after_content.len() > MAX_PATCH_FILE_BYTES {
-                        return Err(format!("renamed file '{to}' exceeds {MAX_PATCH_FILE_BYTES} bytes").into());
+                        return Err(format!(
+                            "renamed file '{to}' exceeds {MAX_PATCH_FILE_BYTES} bytes"
+                        )
+                        .into());
                     }
                     total_payload_bytes = total_payload_bytes.saturating_add(after_content.len());
                     if total_payload_bytes > MAX_PATCH_TOTAL_BYTES {
-                        return Err(format!("total apply_patch payload exceeds {MAX_PATCH_TOTAL_BYTES} bytes").into());
+                        return Err(format!(
+                            "total apply_patch payload exceeds {MAX_PATCH_TOTAL_BYTES} bytes"
+                        )
+                        .into());
                     }
                     let after_sha256 = sha256_hex(after_content.as_bytes());
                     prepared.push(PreparedWriteAction::Rename {
@@ -664,7 +700,10 @@ impl Tool for ApplyPatchTool {
                     } => {
                         if let Some(parent) = abs_to.parent() {
                             std::fs::create_dir_all(parent).map_err(|error| {
-                                format!("failed to create directory '{}': {error}", parent.display())
+                                format!(
+                                    "failed to create directory '{}': {error}",
+                                    parent.display()
+                                )
                             })?;
                         }
                         if before_content == after_content {
@@ -940,9 +979,11 @@ mod tests {
     use tempfile::TempDir;
 
     fn test_broker(root: &Path) -> Arc<PermissionBroker> {
-        let mut config = PermissionConfig::default();
-        config.mode = PermissionMode::RequestApproval;
-        config.workspace_root = root.to_string_lossy().into_owned();
+        let config = PermissionConfig {
+            mode: PermissionMode::RequestApproval,
+            workspace_root: root.to_string_lossy().into_owned(),
+            ..Default::default()
+        };
         broker_from_config(Arc::new(config))
     }
 
@@ -966,11 +1007,15 @@ mod tests {
         })
         .to_string();
 
-        let preview: serde_json::Value = serde_json::from_str(&tool.execute(&args).await.unwrap()).unwrap();
+        let preview: serde_json::Value =
+            serde_json::from_str(&tool.execute(&args).await.unwrap()).unwrap();
         assert_eq!(preview["dry_run"], true);
         assert_eq!(preview["files_changed"], 4);
         assert!(!dir.path().join("sub/new.txt").exists());
-        assert_eq!(std::fs::read_to_string(dir.path().join("a.txt")).unwrap(), "hello\nworld\n");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+            "hello\nworld\n"
+        );
 
         let real_args = serde_json::json!({
             "operations": [
@@ -981,13 +1026,23 @@ mod tests {
             ]
         })
         .to_string();
-        let applied: serde_json::Value = serde_json::from_str(&tool.execute(&real_args).await.unwrap()).unwrap();
+        let applied: serde_json::Value =
+            serde_json::from_str(&tool.execute(&real_args).await.unwrap()).unwrap();
         assert_eq!(applied["dry_run"], false);
         assert_eq!(applied["files_changed"], 4);
-        assert_eq!(std::fs::read_to_string(dir.path().join("sub/new.txt")).unwrap(), "created\n");
-        assert_eq!(std::fs::read_to_string(dir.path().join("a.txt")).unwrap(), "hello\nmorphz\n");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("sub/new.txt")).unwrap(),
+            "created\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+            "hello\nmorphz\n"
+        );
         assert!(!dir.path().join("old.txt").exists());
-        assert_eq!(std::fs::read_to_string(dir.path().join("moved.txt")).unwrap(), "alpha\ngamma\n");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("moved.txt")).unwrap(),
+            "alpha\ngamma\n"
+        );
         assert!(!dir.path().join("obsolete.txt").exists());
     }
 
@@ -1012,8 +1067,14 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("conflict"), "unexpected error: {err}");
-        assert_eq!(std::fs::read_to_string(dir.path().join("first.txt")).unwrap(), "one\n");
-        assert_eq!(std::fs::read_to_string(dir.path().join("second.txt")).unwrap(), "two\n");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("first.txt")).unwrap(),
+            "one\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("second.txt")).unwrap(),
+            "two\n"
+        );
     }
 
     #[test]
@@ -1039,7 +1100,10 @@ mod tests {
             )
             .unwrap_err()
             .to_string();
-        assert!(protected_err.contains("protected_paths"), "unexpected: {protected_err}");
+        assert!(
+            protected_err.contains("protected_paths"),
+            "unexpected: {protected_err}"
+        );
 
         let req = tool
             .approval_requirement(

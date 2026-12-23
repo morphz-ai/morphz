@@ -72,12 +72,15 @@ impl AtspiSession {
     pub(super) fn connect() -> Self {
         let session_bus = Connection::session().ok();
         let screensaver = session_bus.as_ref().and_then(|conn| {
-            SCREENSAVER_SERVICES.iter().copied().find(|&(dest, path, iface)| {
-                conn.call_method(Some(dest), path, Some(iface), "GetActive", &())
-                    .ok()
-                    .and_then(|r| r.body().deserialize::<bool>().ok())
-                    .is_some()
-            })
+            SCREENSAVER_SERVICES
+                .iter()
+                .copied()
+                .find(|&(dest, path, iface)| {
+                    conn.call_method(Some(dest), path, Some(iface), "GetActive", &())
+                        .ok()
+                        .and_then(|r| r.body().deserialize::<bool>().ok())
+                        .is_some()
+                })
         });
         let a11y_bus = session_bus.as_ref().and_then(|conn| {
             let reply = conn
@@ -381,7 +384,9 @@ impl AtspiSession {
     }
 
     fn is_password(&self, acc: &AccRef) -> bool {
-        self.get_role_name(acc).trim().eq_ignore_ascii_case("password text")
+        self.get_role_name(acc)
+            .trim()
+            .eq_ignore_ascii_case("password text")
     }
 
     fn find_app(&self, pid: u32) -> Option<AccRef> {
@@ -597,7 +602,11 @@ impl AtspiSession {
         pt.0 >= r[0] && pt.0 < r[0] + r[2] && pt.1 >= r[1] && pt.1 < r[1] + r[3]
     }
 
-    fn find_deepest_at_point(&self, root: &AccRef, pt: (i32, i32)) -> Result<Option<AccRef>, &'static str> {
+    fn find_deepest_at_point(
+        &self,
+        root: &AccRef,
+        pt: (i32, i32),
+    ) -> Result<Option<AccRef>, &'static str> {
         let mut stack: Vec<(AccRef, usize)> = vec![(root.clone(), 0)];
         let mut best: Option<(usize, AccRef)> = None;
         let mut steps = 0usize;
@@ -727,7 +736,13 @@ impl AtspiSession {
             && Self::has_state(&states, ATSPI_STATE_EDITABLE)
     }
 
-    pub(super) fn element_action(&self, pid: u32, title: &str, bounds: [i32; 4], request: &Value) -> Value {
+    pub(super) fn element_action(
+        &self,
+        pid: u32,
+        title: &str,
+        bounds: [i32; 4],
+        request: &Value,
+    ) -> Value {
         let action = request["action"].as_str().unwrap_or_default();
         let path = request["element"].as_str().unwrap_or_default();
         let Some(root) = self.find_window(pid, title, bounds) else {
@@ -736,7 +751,8 @@ impl AtspiSession {
         let Some(el) = self.resolve_path(&root, path) else {
             return json!({"error": "element_changed"});
         };
-        if self.is_password(&el) || self.describe_element(&el, path) != request["expected_element"] {
+        if self.is_password(&el) || self.describe_element(&el, path) != request["expected_element"]
+        {
             return json!({"error": "element_changed"});
         }
         let states = self.get_state_set(&el);
@@ -801,7 +817,8 @@ impl AtspiSession {
                     return json!({"error": "text_range_unavailable"});
                 };
                 // Return strictly bounded slice with exact char-based continuation cursor.
-                let page = utf16_page(&slice, 0, limit).unwrap_or_else(|e| json!({"error": e.to_string()}));
+                let page = utf16_page(&slice, 0, limit)
+                    .unwrap_or_else(|e| json!({"error": e.to_string()}));
                 if page.get("error").is_some() {
                     return page;
                 }
@@ -841,7 +858,9 @@ impl AtspiSession {
                 let Some(current_slice) = self.get_text_slice(&el, start, probe_end) else {
                     return json!({"error": "text_range_unavailable"});
                 };
-                let Ok((s_char, e_char)) = utf16_range_to_char_range(&current_slice, 0, old_u16_len) else {
+                let Ok((s_char, e_char)) =
+                    utf16_range_to_char_range(&current_slice, 0, old_u16_len)
+                else {
                     return json!({"error": "text_changed_observe_again"});
                 };
                 let matched: String = current_slice
@@ -866,7 +885,10 @@ impl AtspiSession {
                 if !enabled {
                     return json!({"error": "element_disabled"});
                 }
-                let Some(pos) = request["position"].as_f64().filter(|p| (0.0..=1.0).contains(p)) else {
+                let Some(pos) = request["position"]
+                    .as_f64()
+                    .filter(|p| (0.0..=1.0).contains(p))
+                else {
                     return json!({"error": "invalid_scroll_position"});
                 };
                 let Some((_, min, max)) = self.get_value_range(&el) else {
@@ -883,7 +905,12 @@ impl AtspiSession {
         }
     }
 
-    pub(super) fn detect_shown_menu(&self, pid: u32, title: &str, bounds: [i32; 4]) -> Option<Value> {
+    pub(super) fn detect_shown_menu(
+        &self,
+        pid: u32,
+        title: &str,
+        bounds: [i32; 4],
+    ) -> Option<Value> {
         let root = self.find_window(pid, title, bounds)?;
         let focused = self.find_focused_in_window(&root)?;
         let role = atspi_role_to_canonical(&self.get_role_name(&focused));
@@ -967,7 +994,13 @@ impl AtspiSession {
         None
     }
 
-    pub(super) fn menu_action(&self, pid: u32, title: &str, bounds: [i32; 4], request: &Value) -> Value {
+    pub(super) fn menu_action(
+        &self,
+        pid: u32,
+        title: &str,
+        bounds: [i32; 4],
+        request: &Value,
+    ) -> Value {
         let action = request["action"].as_str().unwrap_or_default();
         let target = if action == "menu_item" {
             let idx = request["index"].as_u64().unwrap_or(0) as usize;

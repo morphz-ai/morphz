@@ -4751,7 +4751,10 @@ async fn check_principal_policy_upgrade(guarded: bool) {
         .await
         .unwrap_err()
         .to_string();
-    assert!(custom_err.contains("Custom"), "unexpected err: {custom_err}");
+    assert!(
+        custom_err.contains("Custom"),
+        "unexpected err: {custom_err}"
+    );
 
     // 2. First insert -> revision 1
     let inserted = match store
@@ -4832,7 +4835,10 @@ async fn check_principal_policy_upgrade(guarded: bool) {
         .map(|r| r.get::<String, _>("detail"))
         .collect::<Vec<_>>()
         .join(" | ");
-    assert!(pk_plan.contains("SEARCH"), "expected indexed PK search, got: {pk_plan}");
+    assert!(
+        pk_plan.contains("SEARCH"),
+        "expected indexed PK search, got: {pk_plan}"
+    );
 
     let principal_plan = sqlx::query("EXPLAIN QUERY PLAN SELECT * FROM principal_policies WHERE principal_id = ? ORDER BY agent_id ASC, principal_id ASC LIMIT 50")
         .bind(owner)
@@ -4931,12 +4937,16 @@ async fn check_principal_policy_upgrade(guarded: bool) {
     store.pool.close().await;
     let file = path.to_str().unwrap();
     let rebuilt = if guarded {
-        let old = crate::session_io::fence::install_sqlite(&path).await.unwrap();
+        let old = crate::session_io::fence::install_sqlite(&path)
+            .await
+            .unwrap();
         let first = SqliteStore::new_for_runtime(file, &Default::default(), true)
             .await
             .unwrap();
         first.pool.close().await;
-        let current = crate::session_io::fence::sqlite_status(&path).await.unwrap();
+        let current = crate::session_io::fence::sqlite_status(&path)
+            .await
+            .unwrap();
         assert_eq!(current.protected_tables, old.protected_tables + 1);
         assert_eq!(current.min_writer_version, old.min_writer_version);
         assert!(SqliteStore::new(file).await.is_err());

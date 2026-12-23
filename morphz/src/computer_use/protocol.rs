@@ -116,7 +116,12 @@ impl ControlLedger {
     }
 
     #[allow(dead_code)]
-    pub(super) fn toggle_local(&mut self, key: &str, expected_revision: &str, now: Instant) -> bool {
+    pub(super) fn toggle_local(
+        &mut self,
+        key: &str,
+        expected_revision: &str,
+        now: Instant,
+    ) -> bool {
         self.expire(now);
         let next_rev = self.next_revision();
         let Some(entry) = self.windows.get_mut(key) else {
@@ -135,7 +140,12 @@ impl ControlLedger {
         true
     }
 
-    pub(super) fn before_capture(&mut self, key: &str, epoch: Option<&str>, now: Instant) -> Option<String> {
+    pub(super) fn before_capture(
+        &mut self,
+        key: &str,
+        epoch: Option<&str>,
+        now: Instant,
+    ) -> Option<String> {
         self.expire(now);
         let Some(entry) = self.windows.get(key) else {
             return Some(String::new());
@@ -276,8 +286,8 @@ pub(super) fn utf16_page(text: &str, offset: usize, limit: usize) -> Result<Valu
     if count == 0 && offset < total {
         return Err("invalid_text_range".into());
     }
-    let slice = String::from_utf16(&units[offset..offset + count])
-        .map_err(|_| "invalid_text_range")?;
+    let slice =
+        String::from_utf16(&units[offset..offset + count]).map_err(|_| "invalid_text_range")?;
     let next = offset + count;
     let has_more = next < total;
     let mut page = json!({
@@ -403,8 +413,12 @@ pub(super) fn screen_to_sendinput_abs(
     if rel_x < 0.0 || rel_y < 0.0 || rel_x >= vw as f64 || rel_y >= vh as f64 {
         return None;
     }
-    let nx = ((rel_x * 65535.0) / (vw - 1) as f64).round().clamp(0.0, 65535.0) as i32;
-    let ny = ((rel_y * 65535.0) / (vh - 1) as f64).round().clamp(0.0, 65535.0) as i32;
+    let nx = ((rel_x * 65535.0) / (vw - 1) as f64)
+        .round()
+        .clamp(0.0, 65535.0) as i32;
+    let ny = ((rel_y * 65535.0) / (vh - 1) as f64)
+        .round()
+        .clamp(0.0, 65535.0) as i32;
     Some((nx, ny))
 }
 
@@ -577,8 +591,7 @@ pub(super) fn is_blocked_linux_shell_app(app_id: &str) -> bool {
     let stem = basename.strip_suffix(".desktop").unwrap_or(basename);
     matches!(
         stem,
-        "sh"
-            | "bash"
+        "sh" | "bash"
             | "zsh"
             | "fish"
             | "dash"
@@ -717,7 +730,18 @@ pub(super) fn parse_desktop_entry_exec(contents: &str) -> Option<(String, Vec<St
         if idx > 0 {
             if matches!(
                 tok.as_str(),
-                "%f" | "%F" | "%u" | "%U" | "%i" | "%c" | "%k" | "%d" | "%D" | "%n" | "%N" | "%v" | "%m"
+                "%f" | "%F"
+                    | "%u"
+                    | "%U"
+                    | "%i"
+                    | "%c"
+                    | "%k"
+                    | "%d"
+                    | "%D"
+                    | "%n"
+                    | "%N"
+                    | "%v"
+                    | "%m"
             ) {
                 continue;
             }
@@ -990,7 +1014,10 @@ mod tests {
     fn window_key_roundtrip_matches_shared_format() {
         let key = format_window_key(0x1234, 4242, 133_500, 998_877);
         assert!(super::super::window_key(&key));
-        assert_eq!(parse_window_key(&key), Some((0x1234, 4242, 133_500, 998_877)));
+        assert_eq!(
+            parse_window_key(&key),
+            Some((0x1234, 4242, 133_500, 998_877))
+        );
         assert_eq!(parse_window_key("0-1-1-1"), None);
         assert_eq!(parse_window_key("12-0-1-1"), None);
         assert_eq!(parse_window_key("12-34-56"), None);
@@ -1120,7 +1147,9 @@ mod tests {
             assert!(is_blocked_windows_shell_app(bad), "should block {bad}");
         }
         assert!(!is_blocked_windows_shell_app("notepad.exe"));
-        assert!(!is_blocked_windows_shell_app("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"));
+        assert!(!is_blocked_windows_shell_app(
+            "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"
+        ));
 
         let pt = window_point_to_screen([-200, 30, 800, 400], 0.5, 0.25).unwrap();
         assert_eq!(pt, (200, 130));
@@ -1143,8 +1172,14 @@ mod tests {
         assert_eq!(windows_vk_for_modifier("shift"), Some(VK_SHIFT));
         assert_eq!(windows_vk_for_modifier("bad"), None);
 
-        assert_eq!(windows_semantic_shortcut("save"), Some((vec![VK_CONTROL], b'S' as u16)));
-        assert_eq!(windows_semantic_shortcut("redo"), Some((vec![VK_CONTROL], b'Y' as u16)));
+        assert_eq!(
+            windows_semantic_shortcut("save"),
+            Some((vec![VK_CONTROL], b'S' as u16))
+        );
+        assert_eq!(
+            windows_semantic_shortcut("redo"),
+            Some((vec![VK_CONTROL], b'Y' as u16))
+        );
         assert_eq!(windows_vk_for_key("z"), Some(b'Z' as u16));
         assert_eq!(windows_vk_for_key("f12"), Some(VK_F1 + 11));
         assert_eq!(windows_vk_for_key("f13"), None);
@@ -1260,7 +1295,10 @@ Exec=/bin/bash -c "echo bad"
             parse_wm_class_bytes(b"Navigator\0firefox\0").as_deref(),
             Some("firefox")
         );
-        assert_eq!(parse_wm_class_bytes(b"onlyinstance\0").as_deref(), Some("onlyinstance"));
+        assert_eq!(
+            parse_wm_class_bytes(b"onlyinstance\0").as_deref(),
+            Some("onlyinstance")
+        );
         assert_eq!(parse_wm_class_bytes(b"\0\0"), None);
     }
 }

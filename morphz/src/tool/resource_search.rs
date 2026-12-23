@@ -186,6 +186,7 @@ impl Sources {
                             Ok(None) => None,
                             Err(error) => {
                                 tracing::debug!(
+                                    event_code = "tool.resource_search.group_discovery_failed",
                                     group,
                                     error = %error,
                                     "failed to query enabled search sources; failing closed"
@@ -211,6 +212,7 @@ impl Sources {
                     }
                     Err(error) => {
                         tracing::debug!(
+                            event_code = "tool.resource_search.source_discovery_failed",
                             source = %namespace,
                             error = %error,
                             "failed to query enabled search source; failing closed"
@@ -638,7 +640,10 @@ mod tests {
             reply: Err("transport down"),
         })])
         .unwrap();
-        assert!(failing.enabled_namespaces(Some(&test_route())).await.is_empty());
+        assert!(failing
+            .enabled_namespaces(Some(&test_route()))
+            .await
+            .is_empty());
         assert_eq!(failing_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 

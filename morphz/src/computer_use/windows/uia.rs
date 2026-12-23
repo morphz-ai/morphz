@@ -7,7 +7,9 @@ use super::win32;
 use serde_json::{json, Value};
 use windows::core::BSTR;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
-use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
+};
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, CUIAutomation8, IUIAutomation, IUIAutomationElement,
     IUIAutomationExpandCollapsePattern, IUIAutomationInvokePattern, IUIAutomationRangeValuePattern,
@@ -16,14 +18,14 @@ use windows::Win32::UI::Accessibility::{
     ScrollAmount_LargeDecrement, ScrollAmount_LargeIncrement, ScrollAmount_NoAmount,
     ScrollAmount_SmallDecrement, ScrollAmount_SmallIncrement, ToggleState_On,
     UIA_ButtonControlTypeId, UIA_CheckBoxControlTypeId, UIA_ComboBoxControlTypeId,
-    UIA_CONTROLTYPE_ID, UIA_DocumentControlTypeId, UIA_EditControlTypeId,
-    UIA_ExpandCollapsePatternId, UIA_HyperlinkControlTypeId, UIA_InvokePatternId,
-    UIA_ListItemControlTypeId, UIA_MenuBarControlTypeId, UIA_MenuControlTypeId,
-    UIA_MenuItemControlTypeId, UIA_PaneControlTypeId, UIA_RadioButtonControlTypeId,
-    UIA_RangeValuePatternId, UIA_ScrollBarControlTypeId, UIA_ScrollPatternId,
-    UIA_SelectionItemPatternId, UIA_SliderControlTypeId, UIA_TabItemControlTypeId,
-    UIA_TextControlTypeId, UIA_TextPatternId, UIA_TogglePatternId, UIA_TreeItemControlTypeId,
-    UIA_ValuePatternId, UIA_WindowControlTypeId,
+    UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_ExpandCollapsePatternId,
+    UIA_HyperlinkControlTypeId, UIA_InvokePatternId, UIA_ListItemControlTypeId,
+    UIA_MenuBarControlTypeId, UIA_MenuControlTypeId, UIA_MenuItemControlTypeId,
+    UIA_PaneControlTypeId, UIA_RadioButtonControlTypeId, UIA_RangeValuePatternId,
+    UIA_ScrollBarControlTypeId, UIA_ScrollPatternId, UIA_SelectionItemPatternId,
+    UIA_SliderControlTypeId, UIA_TabItemControlTypeId, UIA_TextControlTypeId, UIA_TextPatternId,
+    UIA_TogglePatternId, UIA_TreeItemControlTypeId, UIA_ValuePatternId, UIA_WindowControlTypeId,
+    UIA_CONTROLTYPE_ID,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetAncestor, GetWindow, PostMessageW, GA_ROOT, GW_OWNER, WM_CONTEXTMENU,
@@ -57,9 +59,10 @@ impl UiaSession {
         unsafe {
             let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
             let com_initialized = hr.is_ok();
-            let automation: IUIAutomation = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)
-                .or_else(|_| CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER))
-                .ok()?;
+            let automation: IUIAutomation =
+                CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)
+                    .or_else(|_| CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER))
+                    .ok()?;
             let walker = automation.ControlViewWalker().ok()?;
             Some(Self {
                 automation,
@@ -130,7 +133,11 @@ impl UiaSession {
         }
     }
 
-    fn child_at(&self, parent: &IUIAutomationElement, target_index: usize) -> Option<IUIAutomationElement> {
+    fn child_at(
+        &self,
+        parent: &IUIAutomationElement,
+        target_index: usize,
+    ) -> Option<IUIAutomationElement> {
         unsafe {
             let mut child = self.walker.GetFirstChildElement(parent).ok()?;
             for _ in 0..target_index {
@@ -140,7 +147,11 @@ impl UiaSession {
         }
     }
 
-    fn resolve_path(&self, root: &IUIAutomationElement, path: &str) -> Option<IUIAutomationElement> {
+    fn resolve_path(
+        &self,
+        root: &IUIAutomationElement,
+        path: &str,
+    ) -> Option<IUIAutomationElement> {
         if path.is_empty() {
             return Some(root.clone());
         }
@@ -172,14 +183,18 @@ impl UiaSession {
     fn read_bounded_text(el: &IUIAutomationElement, max_chars: i32) -> Option<(String, bool)> {
         let max_units = max_chars.max(1) as usize;
         unsafe {
-            if let Ok(pattern) = el.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId) {
+            if let Ok(pattern) =
+                el.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+            {
                 if let Ok(range) = pattern.DocumentRange() {
                     if let Ok(text) = range.GetText(max_chars.saturating_add(1)) {
                         return Some(Self::truncate_utf16(text.to_string(), max_units));
                     }
                 }
             }
-            if let Ok(pattern) = el.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) {
+            if let Ok(pattern) =
+                el.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+            {
                 if let Ok(text) = pattern.CurrentValue() {
                     return Some(Self::truncate_utf16(text.to_string(), max_units));
                 }
@@ -190,10 +205,14 @@ impl UiaSession {
 
     fn is_writable(el: &IUIAutomationElement) -> bool {
         unsafe {
-            if let Ok(pattern) = el.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) {
+            if let Ok(pattern) =
+                el.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+            {
                 return pattern.CurrentIsReadOnly().is_ok_and(|ro| !ro.as_bool());
             }
-            if let Ok(pattern) = el.GetCurrentPatternAs::<IUIAutomationRangeValuePattern>(UIA_RangeValuePatternId) {
+            if let Ok(pattern) =
+                el.GetCurrentPatternAs::<IUIAutomationRangeValuePattern>(UIA_RangeValuePatternId)
+            {
                 return pattern.CurrentIsReadOnly().is_ok_and(|ro| !ro.as_bool());
             }
             false
@@ -205,14 +224,20 @@ impl UiaSession {
             let ct = el.CurrentControlType().unwrap_or(UIA_CONTROLTYPE_ID(0));
             let role = Self::role_name(ct);
             let label = el.CurrentName().map(Self::short_str).unwrap_or_default();
-            let identifier = el.CurrentAutomationId().map(Self::short_str).unwrap_or_default();
+            let identifier = el
+                .CurrentAutomationId()
+                .map(Self::short_str)
+                .unwrap_or_default();
             let bounds = el
                 .CurrentBoundingRectangle()
                 .ok()
                 .filter(|r| r.right > r.left && r.bottom > r.top)
                 .map(|r| json!([r.left, r.top, r.right - r.left, r.bottom - r.top]))
                 .unwrap_or_else(|| json!([]));
-            let enabled = el.CurrentIsEnabled().map(|b| json!(b.as_bool())).unwrap_or(Value::Null);
+            let enabled = el
+                .CurrentIsEnabled()
+                .map(|b| json!(b.as_bool()))
+                .unwrap_or(Value::Null);
             let writable = Self::is_writable(el);
             let mut record = json!({
                 "element": path,
@@ -226,21 +251,30 @@ impl UiaSession {
             if let Ok(focused) = el.CurrentHasKeyboardFocus() {
                 record["focused"] = json!(focused.as_bool());
             }
-            if let Ok(sel) = el.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId) {
+            if let Ok(sel) = el.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
+                UIA_SelectionItemPatternId,
+            ) {
                 if let Ok(selected) = sel.CurrentIsSelected() {
                     record["selected"] = json!(selected.as_bool());
                 }
             }
-            if let Ok(toggle) = el.GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId) {
+            if let Ok(toggle) =
+                el.GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
+            {
                 if let Ok(state) = toggle.CurrentToggleState() {
                     record["value"] = json!(if state == ToggleState_On { 1 } else { 0 });
                 }
-            } else if let Ok(range) = el.GetCurrentPatternAs::<IUIAutomationRangeValuePattern>(UIA_RangeValuePatternId) {
+            } else if let Ok(range) =
+                el.GetCurrentPatternAs::<IUIAutomationRangeValuePattern>(UIA_RangeValuePatternId)
+            {
                 if let Ok(val) = range.CurrentValue() {
                     record["value"] = json!(val);
                 }
             }
-            if matches!(ct, UIA_EditControlTypeId | UIA_DocumentControlTypeId | UIA_ComboBoxControlTypeId) {
+            if matches!(
+                ct,
+                UIA_EditControlTypeId | UIA_DocumentControlTypeId | UIA_ComboBoxControlTypeId
+            ) {
                 if let Some((text, truncated)) = Self::read_bounded_text(el, MAX_UIA_TEXT_CHARS) {
                     record["text_length"] = json!(text.encode_utf16().count());
                     record["range_editable"] = json!(writable && !truncated);
@@ -249,7 +283,9 @@ impl UiaSession {
                     }
                 }
             } else if ct == UIA_ScrollBarControlTypeId {
-                if let Ok(scroll) = el.GetCurrentPatternAs::<IUIAutomationScrollPattern>(UIA_ScrollPatternId) {
+                if let Ok(scroll) =
+                    el.GetCurrentPatternAs::<IUIAutomationScrollPattern>(UIA_ScrollPatternId)
+                {
                     let v = scroll.CurrentVerticalScrollPercent().ok();
                     let h = scroll.CurrentHorizontalScrollPercent().ok();
                     if let Some(val) = v.filter(|p| (0.0..=100.0).contains(p)) {
@@ -338,16 +374,24 @@ impl UiaSession {
 
     fn trigger_element(el: &IUIAutomationElement) -> bool {
         unsafe {
-            if let Ok(invoke) = el.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId) {
+            if let Ok(invoke) =
+                el.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
+            {
                 return invoke.Invoke().is_ok();
             }
-            if let Ok(toggle) = el.GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId) {
+            if let Ok(toggle) =
+                el.GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
+            {
                 return toggle.Toggle().is_ok();
             }
-            if let Ok(sel) = el.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId) {
+            if let Ok(sel) = el.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
+                UIA_SelectionItemPatternId,
+            ) {
                 return sel.Select().is_ok();
             }
-            if let Ok(ec) = el.GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId) {
+            if let Ok(ec) = el.GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(
+                UIA_ExpandCollapsePatternId,
+            ) {
                 return ec.Expand().is_ok();
             }
             false
@@ -418,7 +462,11 @@ impl UiaSession {
         Ok(best.map(|(_, el)| el))
     }
 
-    fn trigger_with_ancestors(&self, hwnd: HWND, start: IUIAutomationElement) -> Result<bool, &'static str> {
+    fn trigger_with_ancestors(
+        &self,
+        hwnd: HWND,
+        start: IUIAutomationElement,
+    ) -> Result<bool, &'static str> {
         let mut current = start;
         for _ in 0..4 {
             if Self::is_password(&current) {
@@ -439,7 +487,11 @@ impl UiaSession {
         Ok(false)
     }
 
-    pub(super) fn try_background_click(&self, hwnd: HWND, screen_pt: (i32, i32)) -> Result<bool, &'static str> {
+    pub(super) fn try_background_click(
+        &self,
+        hwnd: HWND,
+        screen_pt: (i32, i32),
+    ) -> Result<bool, &'static str> {
         let pt = POINT {
             x: screen_pt.0,
             y: screen_pt.1,
@@ -494,7 +546,9 @@ impl UiaSession {
             if !self.element_belongs_to_window(&current, hwnd) {
                 return false;
             }
-            if let Ok(scroll) = unsafe { current.GetCurrentPatternAs::<IUIAutomationScrollPattern>(UIA_ScrollPatternId) } {
+            if let Ok(scroll) = unsafe {
+                current.GetCurrentPatternAs::<IUIAutomationScrollPattern>(UIA_ScrollPatternId)
+            } {
                 let (h, v): (ScrollAmount, ScrollAmount) = if horizontal {
                     (amount, ScrollAmount_NoAmount)
                 } else {
@@ -526,9 +580,15 @@ impl UiaSession {
         if !self.element_belongs_to_window(&focused, hwnd) || Self::is_password(&focused) {
             return false;
         }
-        let ct = unsafe { focused.CurrentControlType().unwrap_or(UIA_CONTROLTYPE_ID(0)) };
-        matches!(ct, UIA_EditControlTypeId | UIA_DocumentControlTypeId | UIA_ComboBoxControlTypeId)
-            && unsafe { focused.CurrentIsEnabled().is_ok_and(|b| b.as_bool()) }
+        let ct = unsafe {
+            focused
+                .CurrentControlType()
+                .unwrap_or(UIA_CONTROLTYPE_ID(0))
+        };
+        matches!(
+            ct,
+            UIA_EditControlTypeId | UIA_DocumentControlTypeId | UIA_ComboBoxControlTypeId
+        ) && unsafe { focused.CurrentIsEnabled().is_ok_and(|b| b.as_bool()) }
             && Self::is_writable(&focused)
     }
 
@@ -541,7 +601,9 @@ impl UiaSession {
         let Some(el) = self.resolve_path(&root, path) else {
             return json!({"error": "element_changed"});
         };
-        if Self::is_password(&el) || Self::describe_element(&el, path) != request["expected_element"] {
+        if Self::is_password(&el)
+            || Self::describe_element(&el, path) != request["expected_element"]
+        {
             return json!({"error": "element_changed"});
         }
         if !win32::is_desktop_unlocked()
@@ -552,7 +614,8 @@ impl UiaSession {
         let enabled = unsafe { el.CurrentIsEnabled().is_ok_and(|b| b.as_bool()) };
         match action {
             "read_text" => {
-                let Some((text, truncated)) = Self::read_bounded_text(&el, MAX_UIA_TEXT_CHARS) else {
+                let Some((text, truncated)) = Self::read_bounded_text(&el, MAX_UIA_TEXT_CHARS)
+                else {
                     return json!({"error": "text_range_unavailable"});
                 };
                 let offset = request["offset"].as_u64().unwrap_or(0) as usize;
@@ -573,7 +636,8 @@ impl UiaSession {
                 if !enabled {
                     return json!({"error": "element_disabled"});
                 }
-                let Some((text, truncated)) = Self::read_bounded_text(&el, MAX_UIA_TEXT_CHARS) else {
+                let Some((text, truncated)) = Self::read_bounded_text(&el, MAX_UIA_TEXT_CHARS)
+                else {
                     return json!({"error": "text_range_unavailable"});
                 };
                 if truncated {
@@ -587,7 +651,9 @@ impl UiaSession {
                     Err(e) => return json!({"error": e.to_string()}),
                 };
                 unsafe {
-                    let Ok(val) = el.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) else {
+                    let Ok(val) =
+                        el.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                    else {
                         return json!({"error": "range_edit_unavailable"});
                     };
                     if val.CurrentIsReadOnly().is_ok_and(|ro| ro.as_bool()) {
@@ -615,7 +681,9 @@ impl UiaSession {
                     return json!({"error": "element_disabled"});
                 }
                 unsafe {
-                    if let Ok(ec) = el.GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId) {
+                    if let Ok(ec) = el.GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(
+                        UIA_ExpandCollapsePatternId,
+                    ) {
                         if ec.Expand().is_ok() {
                             return json!({"delivered": true, "delivery": "background_uia"});
                         }
@@ -638,7 +706,9 @@ impl UiaSession {
                     return json!({"error": "invalid_element_action"});
                 };
                 unsafe {
-                    let Ok(val) = el.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) else {
+                    let Ok(val) =
+                        el.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                    else {
                         return json!({"error": "element_read_only"});
                     };
                     if val.CurrentIsReadOnly().is_ok_and(|ro| ro.as_bool()) {
@@ -655,17 +725,23 @@ impl UiaSession {
                 if !enabled {
                     return json!({"error": "element_disabled"});
                 }
-                let Some(pos) = request["position"].as_f64().filter(|p| (0.0..=1.0).contains(p)) else {
+                let Some(pos) = request["position"]
+                    .as_f64()
+                    .filter(|p| (0.0..=1.0).contains(p))
+                else {
                     return json!({"error": "invalid_scroll_position"});
                 };
-                let horizontal = request["expected_element"]["orientation"].as_str() == Some("horizontal");
+                let horizontal =
+                    request["expected_element"]["orientation"].as_str() == Some("horizontal");
                 let (h, v) = if horizontal {
                     (pos * 100.0, -1.0)
                 } else {
                     (-1.0, pos * 100.0)
                 };
                 unsafe {
-                    let Ok(scroll) = el.GetCurrentPatternAs::<IUIAutomationScrollPattern>(UIA_ScrollPatternId) else {
+                    let Ok(scroll) =
+                        el.GetCurrentPatternAs::<IUIAutomationScrollPattern>(UIA_ScrollPatternId)
+                    else {
                         return json!({"error": "accessibility_action_unavailable"});
                     };
                     if scroll.SetScrollPercent(h, v).is_ok() {
@@ -726,7 +802,11 @@ impl UiaSession {
         if focused_pid != pid {
             return None;
         }
-        let ct = unsafe { focused.CurrentControlType().unwrap_or(UIA_CONTROLTYPE_ID(0)) };
+        let ct = unsafe {
+            focused
+                .CurrentControlType()
+                .unwrap_or(UIA_CONTROLTYPE_ID(0))
+        };
         let menu = if ct == UIA_MenuControlTypeId {
             focused
         } else if ct == UIA_MenuItemControlTypeId {
@@ -818,7 +898,12 @@ impl UiaSession {
                 }
                 let mut matched = None;
                 for entry in entries {
-                    let name = unsafe { entry.CurrentName().map(|b| b.to_string()).unwrap_or_default() };
+                    let name = unsafe {
+                        entry
+                            .CurrentName()
+                            .map(|b| b.to_string())
+                            .unwrap_or_default()
+                    };
                     if name == title {
                         if matched.is_some() {
                             return json!({"error": "menu_item_ambiguous"});
@@ -832,7 +917,11 @@ impl UiaSession {
                 if step + 1 < path.len() {
                     // Expand intermediate menu item if needed before reading submenu.
                     unsafe {
-                        if let Ok(ec) = item.GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId) {
+                        if let Ok(ec) = item
+                            .GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(
+                                UIA_ExpandCollapsePatternId,
+                            )
+                        {
                             let _ = ec.Expand();
                         }
                     }

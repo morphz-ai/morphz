@@ -480,8 +480,8 @@ async fn sqlite_cognitive_versions_quota_and_pairing() -> Result<(), RuntimeErro
 }
 
 #[tokio::test]
-async fn non_root_blank_context_captures_versions_and_rewinds_with_options() -> Result<(), RuntimeError>
-{
+async fn non_root_blank_context_captures_versions_and_rewinds_with_options(
+) -> Result<(), RuntimeError> {
     let tmp = tempfile::tempdir()?;
     let dir = tmp.path();
     let rt = build(dir, false, Some(true)).await?;
@@ -517,7 +517,9 @@ async fn non_root_blank_context_captures_versions_and_rewinds_with_options() -> 
         .await?;
     let principal = rt.identity().principal_id.clone();
 
-    let first = s.send("turn 1 prompt", "User", Some("c-turn-1".into())).await?;
+    let first = s
+        .send("turn 1 prompt", "User", Some("c-turn-1".into()))
+        .await?;
     wait_point(&rt, 1).await?;
     let _ = rt
         .wait_for_turn_reply(s.id(), &first.event_id, std::time::Duration::from_secs(8))
@@ -546,7 +548,8 @@ async fn non_root_blank_context_captures_versions_and_rewinds_with_options() -> 
     assert_ne!(page1.items[0].event_id, page2.items[0].event_id);
 
     // Verify SQLite EXPLAIN QUERY PLAN uses index seek without table scan or temp B-tree
-    let ledger = sqlx::SqlitePool::connect(dir.join("version.db.versions.sqlite").to_str().unwrap()).await?;
+    let ledger =
+        sqlx::SqlitePool::connect(dir.join("version.db.versions.sqlite").to_str().unwrap()).await?;
     let plan_rows: Vec<(i64, i64, i64, String)> = sqlx::query_as(
         "EXPLAIN QUERY PLAN SELECT created,event_id,lease,manifest,checksum FROM mz_version_points WHERE session_id=?1 AND (created,event_id)<(?2,?3) ORDER BY created DESC,event_id DESC LIMIT 2",
     )
@@ -573,7 +576,10 @@ async fn non_root_blank_context_captures_versions_and_rewinds_with_options() -> 
     let inspected = s
         .inspect_cognitive_version_as_principal(&principal, "c-turn-2", &second.event_id)
         .await?;
-    assert!(inspected.available, "expected version point to be available");
+    assert!(
+        inspected.available,
+        "expected version point to be available"
+    );
 
     // Inject an external attachment message before turn 2 so summarize_external_material=false fails closed
     // while summarize_external_material=true succeeds and produces a safe plain-text summary.
@@ -582,8 +588,14 @@ async fn non_root_blank_context_captures_versions_and_rewinds_with_options() -> 
     ext_payload.insert("session_id".into(), serde_json::json!(s.id()));
     ext_payload.insert("context_id".into(), serde_json::json!(blank_ctx));
     ext_payload.insert("principal_id".into(), serde_json::json!(principal));
-    ext_payload.insert("client_message_id".into(), serde_json::json!("ext-client-1"));
-    ext_payload.insert("text".into(), serde_json::json!("Check attached screenshot"));
+    ext_payload.insert(
+        "client_message_id".into(),
+        serde_json::json!("ext-client-1"),
+    );
+    ext_payload.insert(
+        "text".into(),
+        serde_json::json!("Check attached screenshot"),
+    );
     ext_payload.insert(
         "attachments".into(),
         serde_json::json!([{"asset_id": "deadbeef", "name": "shot.png"}]),

@@ -152,8 +152,7 @@ pub(crate) async fn covering_capability_lease_grant(
             }
             CapabilityLeaseScope::Principal => lease.scope_id == thread.agent_id,
             _ => false,
-        }
-            && lease.agent_id == thread.agent_id
+        } && lease.agent_id == thread.agent_id
             && requirement.requested.is_empty()
             && requirement
                 .action

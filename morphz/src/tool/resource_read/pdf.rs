@@ -61,7 +61,9 @@ fn read_inner(
     let pdf = match Pdf::new(Arc::new(bytes)) {
         Ok(pdf) => pdf,
         Err(LoadPdfError::Decryption(_)) => {
-            return Err("READ_FORBIDDEN: encrypted PDF requires an authorized decrypted copy".into());
+            return Err(
+                "READ_FORBIDDEN: encrypted PDF requires an authorized decrypted copy".into(),
+            );
         }
         Err(LoadPdfError::Invalid) => {
             return Err("READ_DECODE_FAILED: invalid or unsupported PDF document".into());
@@ -204,16 +206,18 @@ fn render_page_png(
                 bg_color: WHITE,
             },
         );
-        let png = pixmap
-            .into_png()
-            .map_err(|_| -> ReadError { "READ_DECODE_FAILED: failed to encode PDF page PNG".into() })?;
+        let png = pixmap.into_png().map_err(|_| -> ReadError {
+            "READ_DECODE_FAILED: failed to encode PDF page PNG".into()
+        })?;
         if png.len() <= cap {
             return Ok(png);
         }
         if attempt == 0 && scale * 0.5 >= 0.25 {
             scale *= 0.5;
         } else {
-            return Err("READ_OUTPUT_LIMIT: rendered PDF page exceeds the attachment budget".into());
+            return Err(
+                "READ_OUTPUT_LIMIT: rendered PDF page exceeds the attachment budget".into(),
+            );
         }
     }
     Err("READ_OUTPUT_LIMIT: rendered PDF page exceeds the attachment budget".into())
@@ -290,6 +294,7 @@ impl PdfTextExtractor {
         true
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn place_text(
         &mut self,
         text: &str,
@@ -309,8 +314,8 @@ impl PdfTextExtractor {
         if let Some(prev) = &self.last {
             let ref_size = prev.font_size.max(font_size).max(1.0);
             if vertical && prev.vertical {
-                let same_col = (x - prev.x).abs() <= ref_size * 0.45
-                    && y >= prev.end_y - ref_size * 0.35;
+                let same_col =
+                    (x - prev.x).abs() <= ref_size * 0.45 && y >= prev.end_y - ref_size * 0.35;
                 if !same_col {
                     if !self.push_char_bounded('\n') {
                         return;
@@ -331,8 +336,8 @@ impl PdfTextExtractor {
                     }
                 }
             } else {
-                let same_line = (y - prev.y).abs() <= ref_size * 0.45
-                    && x >= prev.end_x - ref_size * 0.35;
+                let same_line =
+                    (y - prev.y).abs() <= ref_size * 0.45 && x >= prev.end_x - ref_size * 0.35;
                 if !same_line {
                     let sep = if (y - prev.y) > ref_size * 1.65 {
                         "\n\n"
@@ -470,7 +475,9 @@ impl<'a> Device<'a> for PdfTextExtractor {
                 if self
                     .last_fill_run
                     .take()
-                    .is_some_and(|(prev_pos, prev_text)| prev_pos == pos_key && prev_text == run_text)
+                    .is_some_and(|(prev_pos, prev_text)| {
+                        prev_pos == pos_key && prev_text == run_text
+                    })
                 {
                     return;
                 }
@@ -561,7 +568,7 @@ fn is_cjk(ch: char) -> bool {
 fn decode_pdf_text_string(bytes: &[u8]) -> Option<String> {
     if bytes.starts_with(&[0xFE, 0xFF]) {
         let rest = &bytes[2..];
-        if rest.len() % 2 != 0 {
+        if !rest.len().is_multiple_of(2) {
             return None;
         }
         let units: Vec<u16> = rest

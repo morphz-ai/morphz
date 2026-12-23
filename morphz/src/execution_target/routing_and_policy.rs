@@ -598,7 +598,10 @@ pub fn edge_node_preflight_approval_requirement(
     let browser_node = crate::browser_edge::is_browser_edge(&target.id);
     let mobile_node = crate::mobile_sandbox::is_mobile_edge_target(&target.id);
     if (browser_node || mobile_node)
-        && matches!(tool_name, "read" | "write" | "edit" | "list_files" | "search")
+        && matches!(
+            tool_name,
+            "read" | "write" | "edit" | "list_files" | "search"
+        )
     {
         let value: serde_json::Value = serde_json::from_str(arguments)?;
         let path = value["path"].as_str();
@@ -667,8 +670,8 @@ pub fn remote_target_approval_requirement(
         .map(std::path::PathBuf::from);
     let mut requested = CapabilityDelta::default();
     match tool_name {
-        "read" | "list_files" | "search" | "list_skills" | "git_status" | "git_diff" | "git_log"
-        | "diagnostics" => {
+        "read" | "list_files" | "search" | "list_skills" | "git_status" | "git_diff"
+        | "git_log" | "diagnostics" => {
             if let Some(path) = path.clone() {
                 requested.read_roots.push(path);
             }
@@ -687,7 +690,10 @@ pub fn remote_target_approval_requirement(
             }
         }
         "apply_patch" => {
-            if let Some(ops) = object.get("operations").and_then(serde_json::Value::as_array) {
+            if let Some(ops) = object
+                .get("operations")
+                .and_then(serde_json::Value::as_array)
+            {
                 for op in ops {
                     for key in ["path", "from", "to"] {
                         if let Some(raw) = op.get(key).and_then(serde_json::Value::as_str) {

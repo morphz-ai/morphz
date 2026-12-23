@@ -427,6 +427,7 @@ async fn window_cutoff(conn: &mut Conn, session: &str, now: Time) -> ResultOf<Wi
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn summarize_point_row(
     created: String,
     event_id: String,

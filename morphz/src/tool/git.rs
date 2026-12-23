@@ -21,11 +21,12 @@ fn validate_git_ref_expr(raw: &str, field: &str) -> Result<String, String> {
     if trimmed.starts_with('-') || trimmed.contains('\0') {
         return Err(format!("invalid git {field} '{trimmed}'"));
     }
-    if !trimmed
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '/' | '@' | '~' | '^' | ':' | '-'))
-    {
-        return Err(format!("git {field} contains unsupported characters: '{trimmed}'"));
+    if !trimmed.chars().all(|c| {
+        c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '/' | '@' | '~' | '^' | ':' | '-')
+    }) {
+        return Err(format!(
+            "git {field} contains unsupported characters: '{trimmed}'"
+        ));
     }
     Ok(trimmed.to_string())
 }
@@ -42,8 +43,12 @@ fn validate_git_pathspec(
     let path = Path::new(trimmed);
     for comp in path.components() {
         match comp {
-            std::path::Component::ParentDir | std::path::Component::RootDir | std::path::Component::Prefix(_) => {
-                return Err(format!("git pathspec '{trimmed}' cannot escape repository root"));
+            std::path::Component::ParentDir
+            | std::path::Component::RootDir
+            | std::path::Component::Prefix(_) => {
+                return Err(format!(
+                    "git pathspec '{trimmed}' cannot escape repository root"
+                ));
             }
             std::path::Component::Normal(seg) if seg == ".git" => {
                 return Err("access to '.git' internals is denied".to_string());
@@ -93,7 +98,9 @@ async fn run_hardened_git(
     Ok(output)
 }
 
-async fn ensure_git_repo(cwd: &Path) -> Result<Option<PathBuf>, Box<dyn std::error::Error + Send + Sync>> {
+async fn ensure_git_repo(
+    cwd: &Path,
+) -> Result<Option<PathBuf>, Box<dyn std::error::Error + Send + Sync>> {
     let out = run_hardened_git(cwd, &["rev-parse", "--show-toplevel"]).await?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr).to_ascii_lowercase();
@@ -229,7 +236,13 @@ impl Tool for GitStatusTool {
         } else {
             serde_json::from_str(arguments)?
         };
-        let cwd = authorize_git_cwd(&self.permissions, args.cwd.as_deref(), self.name(), "git_status").await?;
+        let cwd = authorize_git_cwd(
+            &self.permissions,
+            args.cwd.as_deref(),
+            self.name(),
+            "git_status",
+        )
+        .await?;
         let Some(_repo_root) = ensure_git_repo(&cwd).await? else {
             return Ok(serde_json::json!({
                 "is_git_repo": false,
@@ -252,7 +265,11 @@ impl Tool for GitStatusTool {
         } else {
             "--untracked-files=no"
         };
-        let out = run_hardened_git(&cwd, &["status", "--porcelain=v2", "--branch", "-z", untracked_flag]).await?;
+        let out = run_hardened_git(
+            &cwd,
+            &["status", "--porcelain=v2", "--branch", "-z", untracked_flag],
+        )
+        .await?;
         if !out.status.success() {
             return Err(format!(
                 "git status failed: {}",
@@ -526,7 +543,13 @@ impl Tool for GitDiffTool {
         } else {
             serde_json::from_str(arguments)?
         };
-        let cwd = authorize_git_cwd(&self.permissions, args.cwd.as_deref(), self.name(), "git_diff").await?;
+        let cwd = authorize_git_cwd(
+            &self.permissions,
+            args.cwd.as_deref(),
+            self.name(),
+            "git_diff",
+        )
+        .await?;
         let mut raw_pathspecs = Vec::new();
         if let Some(single) = args.path.as_deref() {
             raw_pathspecs.push(validate_git_pathspec(&self.permissions, &cwd, single)?);
@@ -785,7 +808,13 @@ impl Tool for GitLogTool {
         } else {
             serde_json::from_str(arguments)?
         };
-        let cwd = authorize_git_cwd(&self.permissions, args.cwd.as_deref(), self.name(), "git_log").await?;
+        let cwd = authorize_git_cwd(
+            &self.permissions,
+            args.cwd.as_deref(),
+            self.name(),
+            "git_log",
+        )
+        .await?;
         let prevalidated_path = match args.path.as_deref() {
             Some(p) => Some(validate_git_pathspec(&self.permissions, &cwd, p)?),
             None => None,
@@ -812,7 +841,9 @@ impl Tool for GitLogTool {
             Some(cursor) => {
                 let valid = validate_git_ref_expr(cursor, "cursor")?;
                 // Check if cursor has a parent; if it's a root commit, history ends cleanly.
-                let parent_out = run_hardened_git(&cwd, &["rev-parse", "--verify", &format!("{valid}^")]).await?;
+                let parent_out =
+                    run_hardened_git(&cwd, &["rev-parse", "--verify", &format!("{valid}^")])
+                        .await?;
                 if !parent_out.status.success() {
                     return Ok(serde_json::json!({
                         "is_git_repo": true,
@@ -899,9 +930,11 @@ mod tests {
     use tempfile::TempDir;
 
     fn test_broker(root: &Path) -> Arc<PermissionBroker> {
-        let mut config = PermissionConfig::default();
-        config.mode = PermissionMode::RequestApproval;
-        config.workspace_root = root.to_string_lossy().into_owned();
+        let config = PermissionConfig {
+            mode: PermissionMode::RequestApproval,
+            workspace_root: root.to_string_lossy().into_owned(),
+            ..Default::default()
+        };
         broker_from_config(Arc::new(config))
     }
 
@@ -923,7 +956,8 @@ mod tests {
     async fn git_tools_handle_non_repo_and_reject_flag_or_git_internals() {
         let non_repo = TempDir::new().unwrap();
         let status_tool = GitStatusTool::new_with_permissions(test_broker(non_repo.path()));
-        let res: serde_json::Value = serde_json::from_str(&status_tool.execute("{}").await.unwrap()).unwrap();
+        let res: serde_json::Value =
+            serde_json::from_str(&status_tool.execute("{}").await.unwrap()).unwrap();
         assert_eq!(res["is_git_repo"], false);
         assert_eq!(res["entries"], serde_json::json!([]));
 
@@ -958,10 +992,8 @@ mod tests {
 
         let broker = test_broker(repo.path());
         let status_tool = GitStatusTool::new_with_permissions(Arc::clone(&broker));
-        let p1: serde_json::Value = serde_json::from_str(
-            &status_tool.execute(r#"{"limit":2}"#).await.unwrap(),
-        )
-        .unwrap();
+        let p1: serde_json::Value =
+            serde_json::from_str(&status_tool.execute(r#"{"limit":2}"#).await.unwrap()).unwrap();
         assert_eq!(p1["is_git_repo"], true);
         assert_eq!(p1["total_entries"], 3);
         assert_eq!(p1["entries"].as_array().unwrap().len(), 2);
@@ -979,24 +1011,23 @@ mod tests {
         assert_eq!(p2["truncated"], false);
 
         let diff_tool = GitDiffTool::new_with_permissions(Arc::clone(&broker));
-        let diff_res: serde_json::Value = serde_json::from_str(
-            &diff_tool.execute(r#"{"path":"file1.txt"}"#).await.unwrap(),
-        )
-        .unwrap();
+        let diff_res: serde_json::Value =
+            serde_json::from_str(&diff_tool.execute(r#"{"path":"file1.txt"}"#).await.unwrap())
+                .unwrap();
         assert_eq!(diff_res["files"][0]["path"], "file1.txt");
         assert!(diff_res["diff"].as_str().unwrap().contains("+changed"));
 
         let log_tool = GitLogTool::new_with_permissions(broker);
-        let l1: serde_json::Value = serde_json::from_str(
-            &log_tool.execute(r#"{"limit":2}"#).await.unwrap(),
-        )
-        .unwrap();
+        let l1: serde_json::Value =
+            serde_json::from_str(&log_tool.execute(r#"{"limit":2}"#).await.unwrap()).unwrap();
         assert_eq!(l1["commits"].as_array().unwrap().len(), 2);
         assert_eq!(l1["commits"][0]["subject"], "commit 3");
         assert_eq!(l1["truncated"], true);
         let l2: serde_json::Value = serde_json::from_str(
             &log_tool
-                .execute(&serde_json::json!({ "cursor": l1["next_cursor"], "limit": 2 }).to_string())
+                .execute(
+                    &serde_json::json!({ "cursor": l1["next_cursor"], "limit": 2 }).to_string(),
+                )
                 .await
                 .unwrap(),
         )

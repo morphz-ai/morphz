@@ -144,7 +144,10 @@ fn authenticate(base: &Path, profile: &str, hello: &Value) -> Result<String> {
     if let Some(code) = hello["code"].as_str() {
         let _lock = platform::open_host_lock(&base.join("invite.lock"))?;
         let invite = base.join("invite");
-        let f = fs::OpenOptions::new().read(true).write(true).open(&invite)?;
+        let f = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&invite)?;
         f.try_lock()?;
         let identity_ok = platform::file_identity_matches(&invite, &f)?;
         let token: Value = serde_json::from_reader(&f)?;
@@ -352,7 +355,8 @@ pub(crate) async fn control(
 
 pub(super) async fn run(work: Work, mut task: Value, source: Option<PathBuf>) -> Result<String> {
     let base = root()?;
-    let profile = selected(&base).map_err(|_| "connect this device to the browser extension first")?;
+    let profile =
+        selected(&base).map_err(|_| "connect this device to the browser extension first")?;
     if task.get("profile").is_some() && task["profile"] != profile {
         return Err("browser profile changed; confirm the selected browser".into());
     }
@@ -487,9 +491,15 @@ mod tests {
             "LPT1",
             "lpt9.dat",
         ] {
-            assert!(files::filename(Some(bad)).is_err(), "expected reject: {bad:?}");
+            assert!(
+                files::filename(Some(bad)).is_err(),
+                "expected reject: {bad:?}"
+            );
         }
-        assert_eq!(files::filename(Some("report-2026.csv")).unwrap(), "report-2026.csv");
+        assert_eq!(
+            files::filename(Some("report-2026.csv")).unwrap(),
+            "report-2026.csv"
+        );
         assert_eq!(files::filename(Some("console.txt")).unwrap(), "console.txt");
     }
     #[tokio::test]

@@ -182,11 +182,15 @@ pub(super) fn perform(path: &Path, request: &Value) -> Result<Value> {
         *state = Connection::Connected(connect(path)?);
     }
     let Connection::Connected(stream) = &mut *state else {
-        return Err("computer control was revoked on this Mac; restore it in Morphz Computer Use".into());
+        return Err(
+            "computer control was revoked on this Mac; restore it in Morphz Computer Use".into(),
+        );
     };
     if !matches!(
         request["action"].as_str(),
-        Some("preview" | "observe" | "status" | "windows" | "displays" | "control_status" | "launch")
+        Some(
+            "preview" | "observe" | "status" | "windows" | "displays" | "control_status" | "launch"
+        )
     ) && started.elapsed() > Duration::from_millis(500)
     {
         return Err("input expired waiting for helper".into());

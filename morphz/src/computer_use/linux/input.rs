@@ -65,7 +65,12 @@ fn fake_key(x11: &X11Session, keycode: KeyCode, down: bool) -> bool {
         return false;
     };
     unsafe {
-        let ok = f(x11.dpy, keycode as c_uint, if down { 1 } else { 0 }, CURRENT_TIME) != 0;
+        let ok = f(
+            x11.dpy,
+            keycode as c_uint,
+            if down { 1 } else { 0 },
+            CURRENT_TIME,
+        ) != 0;
         let _ = (x11.libs.x_flush)(x11.dpy);
         ok
     }
@@ -321,7 +326,11 @@ pub(super) fn dispatch_physical_input(
                     return json!({"error": "invalid_delta"});
                 }
                 let btn = if action == "horizontal_scroll" {
-                    if delta > 0 { BTN_SCROLL_LEFT } else { BTN_SCROLL_RIGHT }
+                    if delta > 0 {
+                        BTN_SCROLL_LEFT
+                    } else {
+                        BTN_SCROLL_RIGHT
+                    }
                 } else if delta > 0 {
                     BTN_SCROLL_UP
                 } else {

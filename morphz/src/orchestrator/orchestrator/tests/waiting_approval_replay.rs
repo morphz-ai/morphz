@@ -43,8 +43,10 @@ impl Tool for StubReadFileTool {
     fn approval_requirement(
         &self,
         _arguments: &str,
-    ) -> Result<Option<crate::permission::ApprovalRequirement>, Box<dyn std::error::Error + Send + Sync>>
-    {
+    ) -> Result<
+        Option<crate::permission::ApprovalRequirement>,
+        Box<dyn std::error::Error + Send + Sync>,
+    > {
         Ok(Some(crate::permission::ApprovalRequirement {
             action: ApprovalAction::ToolOperation {
                 tool: "read_file".to_string(),
@@ -156,13 +158,8 @@ async fn local_replay_cancels_superseded_waiting_approval_and_claims_under_cover
         secret_env: Vec::new(),
     })
     .unwrap();
-    let identity = stable_approval_identity(
-        &job_id,
-        &action,
-        &requested,
-        &broker.policy_digest(),
-    )
-    .unwrap();
+    let identity =
+        stable_approval_identity(&job_id, &action, &requested, &broker.policy_digest()).unwrap();
 
     // Seed a local ExecutionJob already parked in WaitingApproval with a pending human approval.
     let new_job = NewExecutionJob {
@@ -255,14 +252,11 @@ async fn local_replay_cancels_superseded_waiting_approval_and_claims_under_cover
             .with_session_store(store.clone())
             .with_context_store(store.clone()),
     );
-    let execution_targets = Arc::new(
-        crate::execution_target::ExecutionTargetDispatcher::new(
-            store.clone() as Arc<dyn ExecutionTargetStore>,
-            store.clone() as Arc<dyn crate::memory::ExecutionTargetAuthorizationStore>,
-        ),
-    );
-    execution_targets
-        .register_backend(Arc::new(crate::execution_target::InProcessLocalBackend));
+    let execution_targets = Arc::new(crate::execution_target::ExecutionTargetDispatcher::new(
+        store.clone() as Arc<dyn ExecutionTargetStore>,
+        store.clone() as Arc<dyn crate::memory::ExecutionTargetAuthorizationStore>,
+    ));
+    execution_targets.register_backend(Arc::new(crate::execution_target::InProcessLocalBackend));
     let orchestrator = Orchestrator::assemble_with_scheduler_kernel(
         Arc::new(InMemoryEventBus::new()),
         store.clone(),
@@ -280,7 +274,7 @@ async fn local_replay_cancels_superseded_waiting_approval_and_claims_under_cover
         Arc::new(TimerEngine::new(store.clone())),
         None,
         Some(Arc::new(ExecutionJobManager::new(
-            store.clone() as Arc<dyn ExecutionJobStore>,
+            store.clone() as Arc<dyn ExecutionJobStore>
         ))),
         Some(execution_targets),
         Some(store.clone() as Arc<dyn ActionGroupStore>),

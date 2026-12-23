@@ -40,13 +40,8 @@ fn backend() -> Result<&'static BackendHandle> {
                 let mut overlay = overlay::OverlayController::new();
                 let _ = ready_tx.send(Ok(()));
                 while let Ok(req) = rx.recv() {
-                    let response = handle_request(
-                        &uia,
-                        &mut ledger,
-                        &mut frames,
-                        &mut overlay,
-                        &req.payload,
-                    );
+                    let response =
+                        handle_request(&uia, &mut ledger, &mut frames, &mut overlay, &req.payload);
                     let _ = req.reply.send(response);
                 }
             });
@@ -176,7 +171,9 @@ fn handle_request(
     let pid = win["pid"].as_u64().unwrap_or(0) as u32;
     let is_operator = request["operator"].as_bool().unwrap_or(false);
     let controller = if is_operator { "human" } else { "agent" };
-    let epoch = is_operator.then(|| request["view_epoch"].as_str()).flatten();
+    let epoch = is_operator
+        .then(|| request["view_epoch"].as_str())
+        .flatten();
     let observe = action == "observe";
     let preview = action == "preview";
 
@@ -231,9 +228,15 @@ fn handle_request(
             Some(win32::last_input_tick())
         };
         let expected_rev = (!revision.is_empty()).then_some(revision.as_str());
-        let Some(next_rev) =
-            ledger.check(&win, controller, epoch, physical_tick, expected_rev, is_operator, now)
-        else {
+        let Some(next_rev) = ledger.check(
+            &win,
+            controller,
+            epoch,
+            physical_tick,
+            expected_rev,
+            is_operator,
+            now,
+        ) else {
             return json!({"error": "local_user_control"});
         };
         overlay.show(window_key, bounds, is_operator);
@@ -253,7 +256,15 @@ fn handle_request(
     };
     if expected_rev.is_none()
         || ledger
-            .check(&win, controller, None, physical_tick, expected_rev, is_operator, now)
+            .check(
+                &win,
+                controller,
+                None,
+                physical_tick,
+                expected_rev,
+                is_operator,
+                now,
+            )
             .is_none()
     {
         return json!({"error": "local_user_control_observe_again"});

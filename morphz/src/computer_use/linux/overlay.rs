@@ -2,8 +2,8 @@
 //! `override_redirect` edge strips plus optional XFixes empty input shape.
 use super::x11::X11Session;
 use super::x11_ffi::{
-    clear_x11_error, take_x11_error, Window, XSetWindowAttributes, COPY_FROM_PARENT,
-    CW_BACK_PIXEL, CW_OVERRIDE_REDIRECT, INPUT_OUTPUT, SHAPE_INPUT,
+    clear_x11_error, take_x11_error, Window, XSetWindowAttributes, COPY_FROM_PARENT, CW_BACK_PIXEL,
+    CW_OVERRIDE_REDIRECT, INPUT_OUTPUT, SHAPE_INPUT,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::c_ulong;
@@ -138,12 +138,17 @@ impl OverlayController {
         let Some(frame) = self.windows.get(key) else {
             return;
         };
-        let (x, y, w, h) = (bounds[0], bounds[1], bounds[2].max(BORDER_PX), bounds[3].max(BORDER_PX));
+        let (x, y, w, h) = (
+            bounds[0],
+            bounds[1],
+            bounds[2].max(BORDER_PX),
+            bounds[3].max(BORDER_PX),
+        );
         let rects = [
-            (x, y, w as u32, BORDER_PX as u32),                        // top
-            (x, y + h - BORDER_PX, w as u32, BORDER_PX as u32),        // bottom
-            (x, y, BORDER_PX as u32, h as u32),                        // left
-            (x + w - BORDER_PX, y, BORDER_PX as u32, h as u32),        // right
+            (x, y, w as u32, BORDER_PX as u32),                 // top
+            (x, y + h - BORDER_PX, w as u32, BORDER_PX as u32), // bottom
+            (x, y, BORDER_PX as u32, h as u32),                 // left
+            (x + w - BORDER_PX, y, BORDER_PX as u32, h as u32), // right
         ];
         clear_x11_error();
         unsafe {

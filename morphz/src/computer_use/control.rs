@@ -82,7 +82,9 @@ impl Frame {
                 .as_object_mut()
                 .and_then(|o| o.remove("local_revision"))
                 .and_then(|v| v.as_str().filter(|s| !s.is_empty()).map(str::to_owned))
-                .ok_or("missing local control revision; update Morphz Computer Use on this device")?,
+                .ok_or(
+                    "missing local control revision; update Morphz Computer Use on this device",
+                )?,
             at: Instant::now(),
             source: info["source"].clone(),
             elements: info["elements"].clone(),

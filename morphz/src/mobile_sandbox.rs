@@ -70,9 +70,7 @@ fn validate_optional_workspace_path(path: Option<&str>, field: &str) -> Result<(
 
 fn safe_shortcut_name(name: &str) -> bool {
     let trimmed = name.trim();
-    !trimmed.is_empty()
-        && trimmed.chars().count() <= 128
-        && !trimmed.chars().any(char::is_control)
+    !trimmed.is_empty() && trimmed.chars().count() <= 128 && !trimmed.chars().any(char::is_control)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
@@ -129,7 +127,10 @@ fn parse_compute_args(arguments: &str) -> Result<MobileComputeArgs, String> {
     let args: MobileComputeArgs =
         serde_json::from_str(arguments).map_err(|e| format!("invalid mobile_compute args: {e}"))?;
     if !COMPUTE_ACTIONS.contains(&args.action.as_str()) {
-        return Err(format!("unsupported mobile_compute action '{}'", args.action));
+        return Err(format!(
+            "unsupported mobile_compute action '{}'",
+            args.action
+        ));
     }
     validate_optional_workspace_path(args.input_path.as_deref(), "input_path")?;
     validate_optional_workspace_path(args.output_path.as_deref(), "output_path")?;
@@ -189,7 +190,10 @@ fn parse_capture_args(arguments: &str) -> Result<MobileCaptureArgs, String> {
     let args: MobileCaptureArgs =
         serde_json::from_str(arguments).map_err(|e| format!("invalid mobile_capture args: {e}"))?;
     if !CAPTURE_ACTIONS.contains(&args.action.as_str()) {
-        return Err(format!("unsupported mobile_capture action '{}'", args.action));
+        return Err(format!(
+            "unsupported mobile_capture action '{}'",
+            args.action
+        ));
     }
     validate_optional_workspace_path(args.output_path.as_deref(), "output_path")?;
     if let Some(limit) = args.limit {
@@ -268,7 +272,10 @@ fn parse_sensors_args(arguments: &str) -> Result<MobileSensorsArgs, String> {
     let args: MobileSensorsArgs =
         serde_json::from_str(arguments).map_err(|e| format!("invalid mobile_sensors args: {e}"))?;
     if !SENSORS_ACTIONS.contains(&args.action.as_str()) {
-        return Err(format!("unsupported mobile_sensors action '{}'", args.action));
+        return Err(format!(
+            "unsupported mobile_sensors action '{}'",
+            args.action
+        ));
     }
     if let Some(metrics) = &args.metrics {
         if metrics.len() > HEALTH_METRICS.len() {
@@ -335,11 +342,20 @@ fn parse_system_args(arguments: &str) -> Result<MobileSystemArgs, String> {
     let args: MobileSystemArgs =
         serde_json::from_str(arguments).map_err(|e| format!("invalid mobile_system args: {e}"))?;
     if !SYSTEM_ACTIONS.contains(&args.action.as_str()) {
-        return Err(format!("unsupported mobile_system action '{}'", args.action));
+        return Err(format!(
+            "unsupported mobile_system action '{}'",
+            args.action
+        ));
     }
     match args.action.as_str() {
         "contacts_search" => {
-            if args.query.as_deref().map(str::trim).unwrap_or("").is_empty() {
+            if args
+                .query
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or("")
+                .is_empty()
+            {
                 return Err(
                     "contacts_search requires a non-empty query; bulk export is forbidden".into(),
                 );
@@ -371,7 +387,13 @@ fn parse_system_args(arguments: &str) -> Result<MobileSystemArgs, String> {
             }
         }
         "calendar_create" | "reminders_create" | "notify_local" => {
-            if args.title.as_deref().map(str::trim).unwrap_or("").is_empty() {
+            if args
+                .title
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or("")
+                .is_empty()
+            {
                 return Err(format!("{} requires a non-empty title", args.action));
             }
         }
@@ -384,10 +406,8 @@ fn parse_system_args(arguments: &str) -> Result<MobileSystemArgs, String> {
                 return Err("shortcut_run requires a valid shortcut_name".into());
             }
         }
-        "clipboard_write" => {
-            if args.body.as_deref().is_none() && args.text_missing() {
-                return Err("clipboard_write requires body".into());
-            }
+        "clipboard_write" if args.body.as_deref().is_none() && args.text_missing() => {
+            return Err("clipboard_write requires body".into());
         }
         _ => {}
     }
@@ -866,10 +886,14 @@ mod tests {
     #[test]
     fn compute_tool_bounds_and_export_approval() {
         let tool = MobileComputeTool::new(test_broker(), 6 * 1024 * 1024);
-        assert_eq!(tool.max_model_input_attachment_bytes(), Some(6 * 1024 * 1024));
+        assert_eq!(
+            tool.max_model_input_attachment_bytes(),
+            Some(6 * 1024 * 1024)
+        );
         assert_eq!(tool.retry_safety(), ExecutionRetrySafety::Idempotent);
 
-        let derived = r#"{"action":"vision_analyze","operation":"ocr","input_path":"/workspace/a.png"}"#;
+        let derived =
+            r#"{"action":"vision_analyze","operation":"ocr","input_path":"/workspace/a.png"}"#;
         assert!(tool.approval_requirement(derived).unwrap().is_none());
 
         let original = r#"{"action":"image_process","operation":"info","input_path":"/workspace/a.png","export_tier":"explicit_original"}"#;
@@ -918,7 +942,9 @@ mod tests {
             .unwrap()
             .is_some());
         assert!(sensors
-            .approval_requirement(r#"{"action":"health_query","metrics":["sleep","hrv"],"aggregate":"weekly"}"#)
+            .approval_requirement(
+                r#"{"action":"health_query","metrics":["sleep","hrv"],"aggregate":"weekly"}"#
+            )
             .unwrap()
             .is_some());
         assert!(sensors
@@ -933,7 +959,9 @@ mod tests {
             .approval_requirement(r#"{"action":"contacts_search"}"#)
             .is_err());
         assert!(sys
-            .approval_requirement(r#"{"action":"contacts_search","query":"Alice","max_results":21}"#)
+            .approval_requirement(
+                r#"{"action":"contacts_search","query":"Alice","max_results":21}"#
+            )
             .is_err());
         assert!(sys
             .approval_requirement(r#"{"action":"contacts_search","query":"Alice","max_results":5}"#)
@@ -961,8 +989,14 @@ mod tests {
     fn registry_excludes_mobile_tools_from_default_physical_names() {
         let registry = crate::tool::Registry::new();
         let broker = test_broker();
-        registry.register(Arc::new(MobileComputeTool::new(broker.clone(), 6 * 1024 * 1024)));
-        registry.register(Arc::new(MobileCaptureTool::new(broker.clone(), 6 * 1024 * 1024)));
+        registry.register(Arc::new(MobileComputeTool::new(
+            broker.clone(),
+            6 * 1024 * 1024,
+        )));
+        registry.register(Arc::new(MobileCaptureTool::new(
+            broker.clone(),
+            6 * 1024 * 1024,
+        )));
         registry.register(Arc::new(MobileSensorsTool::new(broker.clone())));
         registry.register(Arc::new(MobileSystemTool::new(broker)));
 
@@ -1002,11 +1036,14 @@ mod tests {
                 "escalated_at": "2026-12-20T15:00:00Z"
             }
         });
-        let parsed: crate::sdk::EscalateEdgeCommandApproval =
-            serde_json::from_value(raw).expect("mobile escalation payload must match runtime schema");
+        let parsed: crate::sdk::EscalateEdgeCommandApproval = serde_json::from_value(raw)
+            .expect("mobile escalation payload must match runtime schema");
         assert_eq!(parsed.expected_revision, 3);
         assert!(parsed.escalation.requirement.requested.network);
-        assert_eq!(parsed.escalation.requirement.requested_scope, ApprovalScope::Once);
+        assert_eq!(
+            parsed.escalation.requirement.requested_scope,
+            ApprovalScope::Once
+        );
         assert_eq!(parsed.escalation.workspace_root, "/workspace");
     }
 }

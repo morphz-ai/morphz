@@ -900,7 +900,10 @@ async fn builtin_pdf_reads_metadata_paginated_text_and_rendered_page_images_with
 
     let second = observation(&reader, first["next"].clone()).await;
     let second_text = second["content"]["text"].as_str().unwrap();
-    assert!(second_text.contains("Second page evidence"), "{second_text}");
+    assert!(
+        second_text.contains("Second page evidence"),
+        "{second_text}"
+    );
     assert_eq!(second["complete"], true);
 
     let oob = reader
@@ -942,7 +945,11 @@ async fn builtin_pdf_reads_metadata_paginated_text_and_rendered_page_images_with
         }
     );
 
-    std::fs::write(root.path().join("corrupt.pdf"), b"%PDF-1.4\nnot-a-valid-pdf").unwrap();
+    std::fs::write(
+        root.path().join("corrupt.pdf"),
+        b"%PDF-1.4\nnot-a-valid-pdf",
+    )
+    .unwrap();
     let corrupt_err = reader
         .execute_result(r#"{"path":"corrupt.pdf","view":"text"}"#)
         .await
@@ -969,7 +976,11 @@ async fn builtin_pdf_reads_metadata_paginated_text_and_rendered_page_images_with
     .unwrap();
     let stroked = observation(&reader, json!({"path":"fill_stroke.pdf"})).await;
     let stroked_text = stroked["content"]["text"].as_str().unwrap();
-    assert_eq!(stroked_text.matches("StrokedOnce").count(), 1, "{stroked_text}");
+    assert_eq!(
+        stroked_text.matches("StrokedOnce").count(),
+        1,
+        "{stroked_text}"
+    );
 }
 
 #[tokio::test]
@@ -1038,7 +1049,8 @@ async fn ocr_availability_is_reflected_honestly_in_schema_metadata_and_error_gui
             .unwrap_err()
             .to_string();
         assert!(
-            img_ocr_err.contains("READ_DECODER_UNAVAILABLE") && img_ocr_err.contains("view \"image\""),
+            img_ocr_err.contains("READ_DECODER_UNAVAILABLE")
+                && img_ocr_err.contains("view \"image\""),
             "{img_ocr_err}"
         );
 
@@ -1049,7 +1061,8 @@ async fn ocr_availability_is_reflected_honestly_in_schema_metadata_and_error_gui
             .unwrap_err()
             .to_string();
         assert!(
-            pdf_ocr_err.contains("READ_DECODER_UNAVAILABLE") && pdf_ocr_err.contains("view \"image\""),
+            pdf_ocr_err.contains("READ_DECODER_UNAVAILABLE")
+                && pdf_ocr_err.contains("view \"image\""),
             "{pdf_ocr_err}"
         );
     }

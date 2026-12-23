@@ -228,7 +228,9 @@ impl SessionHandle {
         crate::sdk::MorphzSdk::new(self.runtime.clone())
             .authorize_session(principal, &self.id)
             .await?;
-        versions.list_points(&self.id, principal, before, limit).await
+        versions
+            .list_points(&self.id, principal, before, limit)
+            .await
     }
 
     pub async fn inspect_cognitive_version_as_principal(
@@ -246,7 +248,9 @@ impl SessionHandle {
         crate::sdk::MorphzSdk::new(self.runtime.clone())
             .authorize_session(principal, &self.id)
             .await?;
-        versions.inspect_point(&self.id, principal, client, event).await
+        versions
+            .inspect_point(&self.id, principal, client, event)
+            .await
     }
 
     /// Verify the exact pre-input state for an existing receipt. This never
@@ -1192,7 +1196,9 @@ impl SessionHandle {
             dispatch_mode,
         );
         let pending = crate::session_io::interruption::with_streams(
-            dispatch_mode, &self.runtime.inner.bus, pending,
+            dispatch_mode,
+            &self.runtime.inner.bus,
+            pending,
         );
         let claim = match &self.runtime.inner.versions {
             Some(versions) if !event.payload.contains_key("lane") => {
@@ -1265,7 +1271,9 @@ impl SessionHandle {
                 self.runtime.inner.observability.discard_turn(&event_id);
                 discard_message_attachments(prepared_attachments, &event_id).await;
                 let accepted = if dispatch_mode == MessageDispatchMode::Interrupt
-                    || event.payload.contains_key(crate::permission::write_roots::KEY)
+                    || event
+                        .payload
+                        .contains_key(crate::permission::write_roots::KEY)
                 {
                     Some(self.io_input_event(&existing_event_id).await?)
                 } else {
@@ -1276,7 +1284,9 @@ impl SessionHandle {
                         .payload
                         .contains_key(crate::permission::write_roots::KEY)
                     {
-                        accepted.as_ref().and_then(crate::permission::write_roots::receipt)
+                        accepted
+                            .as_ref()
+                            .and_then(crate::permission::write_roots::receipt)
                     } else {
                         None
                     },

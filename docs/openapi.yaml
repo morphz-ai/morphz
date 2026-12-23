@@ -82,6 +82,7 @@ components:
         - thread
         - objective
         - session
+        - principal
       type: string
     ApprovalStatus:
       description: Durable authorization state for one exact Execution Job capability request. Pending human approval has no Runtime timeout and survives process restart.
@@ -1361,12 +1362,16 @@ components:
         - allow_thread
         - allow_objective
         - allow_session
+        - allow_principal
         - deny
       type: string
     SessionApprovalCommand:
       additionalProperties: false
       description: The client chooses only a lifetime, never paths, identity, or a Permission Profile.
       properties:
+        app_interaction:
+          default: false
+          type: boolean
         decision:
           $ref: "#/components/schemas/SessionApprovalChoice"
         expected_revision:
@@ -1885,10 +1890,18 @@ components:
         - active
         - archived
       type: string
+    SessionTargetEntryKind:
+      enum:
+        - file
+        - directory
+      type: string
     SessionTargetFileLocation:
       description: An authorized native-open receipt. A connected Desktop Edge must resolve the requested path inside its own workspace. It never uses a server path.
       oneOf:
         - properties:
+            entryKind:
+              $ref: "#/components/schemas/SessionTargetEntryKind"
+              nullable: true
             kind:
               enum:
                 - local-path
@@ -6170,6 +6183,111 @@ paths:
       x-handler: handle_resume_objective
       x-scenarios:
         - approvals
+  /api/principal/capability-leases:
+    get:
+      description: 由 web.rs `handle_list_principal_capability_leases` 处理。
+      operationId: getApiPrincipalCapabilityLeases
+      responses:
+        "200":
+          description: Successful response
+        4XX:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorEnvelope"
+          description: Error response envelope
+      summary: GET /api/principal/capability-leases
+      tags:
+        - Sessions & Messaging
+      x-auth-scope: GatewayOrOperatorToken
+      x-handler: handle_list_principal_capability_leases
+      x-scenarios:
+        - sessions
+  /api/principal/capability-leases/revoke:
+    post:
+      description: 由 web.rs `handle_revoke_principal_capability_leases` 处理。
+      operationId: postApiPrincipalCapabilityLeasesRevoke
+      responses:
+        "200":
+          description: Successful response
+        4XX:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorEnvelope"
+          description: Error response envelope
+      summary: POST /api/principal/capability-leases/revoke
+      tags:
+        - Sessions & Messaging
+      x-auth-scope: GatewayOrOperatorToken
+      x-handler: handle_revoke_principal_capability_leases
+      x-scenarios:
+        - sessions
+  /api/principal/capability-leases/{lease_id}:
+    delete:
+      description: 由 web.rs `handle_revoke_principal_capability_lease` 处理。
+      operationId: deleteApiPrincipalCapabilityLeasesByLeaseId
+      responses:
+        "200":
+          description: Successful response
+        4XX:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorEnvelope"
+          description: Error response envelope
+      summary: "DELETE /api/principal/capability-leases/:lease_id"
+      tags:
+        - Sessions & Messaging
+      x-auth-scope: GatewayOrOperatorToken
+      x-handler: handle_revoke_principal_capability_lease
+      x-scenarios:
+        - sessions
+    parameters:
+      - in: path
+        name: lease_id
+        required: true
+        schema:
+          type: string
+  /api/principal/policy:
+    get:
+      description: 由 web.rs `handle_get_principal_policy` 处理。
+      operationId: getApiPrincipalPolicy
+      responses:
+        "200":
+          description: Successful response
+        4XX:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorEnvelope"
+          description: Error response envelope
+      summary: GET /api/principal/policy
+      tags:
+        - Sessions & Messaging
+      x-auth-scope: GatewayOrOperatorToken
+      x-handler: handle_get_principal_policy
+      x-scenarios:
+        - sessions
+    patch:
+      description: 由 web.rs `handle_update_principal_policy` 处理。
+      operationId: patchApiPrincipalPolicy
+      responses:
+        "200":
+          description: Successful response
+        4XX:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorEnvelope"
+          description: Error response envelope
+      summary: PATCH /api/principal/policy
+      tags:
+        - Sessions & Messaging
+      x-auth-scope: GatewayOrOperatorToken
+      x-handler: handle_update_principal_policy
+      x-scenarios:
+        - sessions
   /api/principal/self:
     post:
       description: Trusted Gateway 接入第一步：由受信任网关携带服务令牌与 X-Morphz-Principal / X-Morphz-Principal-Name 调用。

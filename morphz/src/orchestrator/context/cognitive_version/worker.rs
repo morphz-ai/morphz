@@ -244,6 +244,7 @@ async fn record(
     stats.unavailable += count - saved;
     if count != saved {
         tracing::warn!(
+            event_code = "context.cognitive_version.candidates_unavailable",
             skipped = count - saved,
             "Cognitive version candidates unavailable"
         );

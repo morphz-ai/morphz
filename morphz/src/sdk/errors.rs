@@ -234,7 +234,9 @@ pub(super) fn classify_cognitive_version_error(
         SdkErrorCode::Unavailable
     } else if lower.contains("unauthorized") || lower.contains("forbidden") {
         SdkErrorCode::Forbidden
-    } else if lower.contains("version gap") || lower.contains("missing") || lower.contains("not found")
+    } else if lower.contains("version gap")
+        || lower.contains("missing")
+        || lower.contains("not found")
     {
         SdkErrorCode::NotFound
     } else if lower.contains("expired")

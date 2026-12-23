@@ -244,7 +244,9 @@ fn handle_request(
     let title = win_info["title"].as_str().unwrap_or_default();
     let is_operator = request["operator"].as_bool().unwrap_or(false);
     let controller = if is_operator { "human" } else { "agent" };
-    let epoch = is_operator.then(|| request["view_epoch"].as_str()).flatten();
+    let epoch = is_operator
+        .then(|| request["view_epoch"].as_str())
+        .flatten();
     let observe = action == "observe";
     let preview = action == "preview";
 
@@ -257,7 +259,8 @@ fn handle_request(
         };
         let max_side = request["max_side"].as_u64().unwrap_or(1280) as u32;
         let previous = request["previous"].as_str();
-        let mut out = capture::capture_window(x11, window_key, win, bounds, max_side, previous, frames);
+        let mut out =
+            capture::capture_window(x11, window_key, win, bounds, max_side, previous, frames);
         if out.get("error").is_some() {
             if atspi.is_screen_locked() || x11.lookup_window(window_key).is_none() {
                 return json!({"error": "window_changed"});
@@ -279,7 +282,8 @@ fn handle_request(
         }
         if preview && is_operator {
             let menu = atspi.detect_shown_menu(pid, title, bounds);
-            out["text_input"] = json!(menu.is_none() && atspi.is_focused_text_input(pid, title, bounds));
+            out["text_input"] =
+                json!(menu.is_none() && atspi.is_focused_text_input(pid, title, bounds));
             if let Some(ref m) = menu {
                 let offset = request["menu_offset"].as_u64().unwrap_or(0) as usize;
                 atspi.menu_page(&mut out, m, offset);
@@ -296,9 +300,15 @@ fn handle_request(
             x11.last_input_tick()
         };
         let expected_rev = (!revision.is_empty()).then_some(revision.as_str());
-        let Some(next_rev) =
-            ledger.check(&win_info, controller, epoch, physical_tick, expected_rev, is_operator, now)
-        else {
+        let Some(next_rev) = ledger.check(
+            &win_info,
+            controller,
+            epoch,
+            physical_tick,
+            expected_rev,
+            is_operator,
+            now,
+        ) else {
             return json!({"error": "local_user_control"});
         };
         overlay.show(x11, window_key, bounds, is_operator);
@@ -318,7 +328,15 @@ fn handle_request(
     };
     if expected_rev.is_none()
         || ledger
-            .check(&win_info, controller, None, physical_tick, expected_rev, is_operator, now)
+            .check(
+                &win_info,
+                controller,
+                None,
+                physical_tick,
+                expected_rev,
+                is_operator,
+                now,
+            )
             .is_none()
     {
         return json!({"error": "local_user_control_observe_again"});

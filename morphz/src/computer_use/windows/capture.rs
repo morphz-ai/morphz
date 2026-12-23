@@ -46,8 +46,14 @@ fn next_preview_id() -> String {
 }
 
 fn bgra_buffer_is_blank(pixels: &[u8]) -> bool {
-    pixels.chunks_exact(4).take(1024).all(|px| px[0] == 0 && px[1] == 0 && px[2] == 0)
-        && pixels.chunks_exact(4).step_by(64).all(|px| px[0] == 0 && px[1] == 0 && px[2] == 0)
+    pixels
+        .chunks_exact(4)
+        .take(1024)
+        .all(|px| px[0] == 0 && px[1] == 0 && px[2] == 0)
+        && pixels
+            .chunks_exact(4)
+            .step_by(64)
+            .all(|px| px[0] == 0 && px[1] == 0 && px[2] == 0)
 }
 
 fn capture_bgra(hwnd: HWND, raw_w: i32, raw_h: i32) -> Option<Vec<u8>> {
@@ -146,7 +152,11 @@ pub(super) fn capture_window(
         let row = &bgra[(crop_y + y) * stride..];
         for x in 0..crop_w {
             let idx = (crop_x + x) * 4;
-            rgb.put_pixel(x as u32, y as u32, image::Rgb([row[idx + 2], row[idx + 1], row[idx]]));
+            rgb.put_pixel(
+                x as u32,
+                y as u32,
+                image::Rgb([row[idx + 2], row[idx + 1], row[idx]]),
+            );
         }
     }
 

@@ -458,12 +458,7 @@ impl Tool for ReadFileTool {
                 .local
                 .decoders
                 .supports_view(super::resource_read::ReadView::Ocr);
-        let mut views = vec![
-            "auto",
-            "metadata",
-            "text",
-            "image",
-        ];
+        let mut views = vec!["auto", "metadata", "text", "image"];
         if has_ocr {
             views.push("ocr");
         }
@@ -477,24 +472,69 @@ impl Tool for ReadFileTool {
             "bytes",
         ]);
         let mut select_properties = serde_json::Map::from_iter([
-            ("page".into(), serde_json::json!({"type":"integer","minimum":1})),
-            ("offset".into(), serde_json::json!({"type":"integer","minimum":0})),
-            ("byte_offset".into(), serde_json::json!({"type":"integer","minimum":0})),
-            ("limit".into(), serde_json::json!({"type":"integer","minimum":1,"maximum":12000})),
-            ("at_ms".into(), serde_json::json!({"type":"integer","minimum":0})),
-            ("start_ms".into(), serde_json::json!({"type":"integer","minimum":0})),
-            ("end_ms".into(), serde_json::json!({"type":"integer","minimum":1})),
-            ("max_frames".into(), serde_json::json!({"type":"integer","minimum":1,"maximum":6})),
-            ("track".into(), serde_json::json!({"type":"integer","minimum":0})),
-            ("columns".into(), serde_json::json!({"type":"array","items":{"type":"integer"},"minItems":2,"maxItems":2})),
-            ("query".into(), serde_json::json!({"type":"string","maxLength":500,"description":"Filter registered table rows"})),
-            ("sort".into(), serde_json::json!({"type":"object","properties":{"column_id":{"type":"string"},"descending":{"type":"boolean"}},"required":["column_id","descending"],"additionalProperties":false})),
+            (
+                "page".into(),
+                serde_json::json!({"type":"integer","minimum":1}),
+            ),
+            (
+                "offset".into(),
+                serde_json::json!({"type":"integer","minimum":0}),
+            ),
+            (
+                "byte_offset".into(),
+                serde_json::json!({"type":"integer","minimum":0}),
+            ),
+            (
+                "limit".into(),
+                serde_json::json!({"type":"integer","minimum":1,"maximum":12000}),
+            ),
+            (
+                "at_ms".into(),
+                serde_json::json!({"type":"integer","minimum":0}),
+            ),
+            (
+                "start_ms".into(),
+                serde_json::json!({"type":"integer","minimum":0}),
+            ),
+            (
+                "end_ms".into(),
+                serde_json::json!({"type":"integer","minimum":1}),
+            ),
+            (
+                "max_frames".into(),
+                serde_json::json!({"type":"integer","minimum":1,"maximum":6}),
+            ),
+            (
+                "track".into(),
+                serde_json::json!({"type":"integer","minimum":0}),
+            ),
+            (
+                "columns".into(),
+                serde_json::json!({"type":"array","items":{"type":"integer"},"minItems":2,"maxItems":2}),
+            ),
+            (
+                "query".into(),
+                serde_json::json!({"type":"string","maxLength":500,"description":"Filter registered table rows"}),
+            ),
+            (
+                "sort".into(),
+                serde_json::json!({"type":"object","properties":{"column_id":{"type":"string"},"descending":{"type":"boolean"}},"required":["column_id","descending"],"additionalProperties":false}),
+            ),
             ("sheet".into(), serde_json::json!({"type":"string"})),
             ("entry".into(), serde_json::json!({"type":"string"})),
             ("pointer".into(), serde_json::json!({"type":"string"})),
-            ("heading".into(), serde_json::json!({"type":"string","description":"Exact visible heading for public HTML"})),
-            ("crop".into(), serde_json::json!({"type":"array","items":{"type":"integer"},"minItems":4,"maxItems":4,"description":"Image crop [x,y,width,height] in pixels"})),
-            ("original".into(), serde_json::json!({"type":"boolean","description":"Return the original image within the byte budget"})),
+            (
+                "heading".into(),
+                serde_json::json!({"type":"string","description":"Exact visible heading for public HTML"}),
+            ),
+            (
+                "crop".into(),
+                serde_json::json!({"type":"array","items":{"type":"integer"},"minItems":4,"maxItems":4,"description":"Image crop [x,y,width,height] in pixels"}),
+            ),
+            (
+                "original".into(),
+                serde_json::json!({"type":"boolean","description":"Return the original image within the byte budget"}),
+            ),
         ]);
         if has_ocr {
             select_properties.insert(
@@ -810,10 +850,7 @@ pub(in crate::tool) fn select_file_lines(
     let start = args.start_line.unwrap_or(1);
     let end = args.end_line.unwrap_or(total).min(total);
     if total == 0 {
-        if start == 0
-            || (args.start_line.is_some() && start > 1)
-            || args.end_line == Some(0)
-        {
+        if start == 0 || (args.start_line.is_some() && start > 1) || args.end_line == Some(0) {
             return Err(format!(
                 "invalid line range: start_line={}, end_line={}, file has 0 lines",
                 start, end
@@ -1842,8 +1879,8 @@ mod select_file_lines_empty_tests {
         );
 
         let range_args = parse_file_read_args(r#"{"path":"empty.txt","start_line":1}"#).unwrap();
-        let range_res = select_file_lines("", &range_args)
-            .expect("empty file start_line=1 should succeed");
+        let range_res =
+            select_file_lines("", &range_args).expect("empty file start_line=1 should succeed");
         assert_eq!(range_res, "[lines=0..0, total-lines=0]\n");
 
         let invalid_start = parse_file_read_args(r#"{"path":"empty.txt","start_line":2}"#).unwrap();

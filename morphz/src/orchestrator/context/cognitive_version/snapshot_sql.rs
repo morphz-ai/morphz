@@ -222,6 +222,7 @@ pub(super) async fn capture(
     ))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn resolve(
     workspace: &Workspace,
     db: &Pool,

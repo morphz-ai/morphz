@@ -3214,10 +3214,30 @@ async fn event_input_previews_resolves_delegation_task_without_json_leak_or_scan
             .unwrap();
     }
     for (sess_id, ctx_id, agent_id, mount_kind) in [
-        ("sess-parent", parent_ctx, "agent-preview", SessionMountKind::ExistingContext),
-        ("sess-child", child_ctx, "agent-preview", SessionMountKind::DelegationProjection),
-        ("sess-other", other_ctx, "agent-other", SessionMountKind::ExistingContext),
-        ("sess-child-other", other_child_ctx, "agent-other", SessionMountKind::DelegationProjection),
+        (
+            "sess-parent",
+            parent_ctx,
+            "agent-preview",
+            SessionMountKind::ExistingContext,
+        ),
+        (
+            "sess-child",
+            child_ctx,
+            "agent-preview",
+            SessionMountKind::DelegationProjection,
+        ),
+        (
+            "sess-other",
+            other_ctx,
+            "agent-other",
+            SessionMountKind::ExistingContext,
+        ),
+        (
+            "sess-child-other",
+            other_child_ctx,
+            "agent-other",
+            SessionMountKind::DelegationProjection,
+        ),
     ] {
         store
             .create_session(NewSession {
@@ -3288,7 +3308,10 @@ async fn event_input_previews_resolves_delegation_task_without_json_leak_or_scan
             [
                 ("context_id".to_string(), serde_json::json!(parent_ctx)),
                 ("session_id".to_string(), serde_json::json!("sess-parent")),
-                ("delegation_id".to_string(), serde_json::json!("del-other-ctx")),
+                (
+                    "delegation_id".to_string(),
+                    serde_json::json!("del-other-ctx"),
+                ),
                 (
                     "text".to_string(),
                     serde_json::json!(r#"{"delegation_id":"del-other-ctx","status":"failed"}"#),
@@ -3389,12 +3412,18 @@ async fn event_input_previews_resolves_delegation_task_without_json_leak_or_scan
         .map(|row| row.get::<String, _>("detail"))
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(plan.contains("sqlite_autoindex_events_1"), "expected PK lookup on events: {plan}");
+    assert!(
+        plan.contains("sqlite_autoindex_events_1"),
+        "expected PK lookup on events: {plan}"
+    );
     assert!(
         plan.contains("sqlite_autoindex_delegations_1"),
         "expected PK lookup on delegations: {plan}"
     );
-    assert!(!plan.contains("SCAN"), "unexpected table scan in preview query: {plan}");
+    assert!(
+        !plan.contains("SCAN"),
+        "unexpected table scan in preview query: {plan}"
+    );
 }
 
 #[tokio::test]

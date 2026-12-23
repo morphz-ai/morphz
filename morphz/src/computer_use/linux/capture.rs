@@ -78,24 +78,25 @@ fn capture_rgb_from_drawable(
     }
     let decoded = unsafe {
         let img = &*img_ptr;
-        let result = if !img.data.is_null() && img.width > 0 && img.height > 0 && img.bytes_per_line > 0 {
-            let total_bytes = (img.height as usize).checked_mul(img.bytes_per_line as usize)?;
-            let raw = std::slice::from_raw_parts(img.data.cast::<u8>(), total_bytes);
-            ximage_to_rgb8(
-                raw,
-                img.width as usize,
-                img.height as usize,
-                img.bits_per_pixel as usize,
-                img.bytes_per_line as usize,
-                img.byte_order == MSB_FIRST,
-                img.red_mask as u64,
-                img.green_mask as u64,
-                img.blue_mask as u64,
-            )
-            .and_then(|rgb| RgbImage::from_raw(img.width as u32, img.height as u32, rgb))
-        } else {
-            None
-        };
+        let result =
+            if !img.data.is_null() && img.width > 0 && img.height > 0 && img.bytes_per_line > 0 {
+                let total_bytes = (img.height as usize).checked_mul(img.bytes_per_line as usize)?;
+                let raw = std::slice::from_raw_parts(img.data.cast::<u8>(), total_bytes);
+                ximage_to_rgb8(
+                    raw,
+                    img.width as usize,
+                    img.height as usize,
+                    img.bits_per_pixel as usize,
+                    img.bytes_per_line as usize,
+                    img.byte_order == MSB_FIRST,
+                    img.red_mask as u64,
+                    img.green_mask as u64,
+                    img.blue_mask as u64,
+                )
+                .and_then(|rgb| RgbImage::from_raw(img.width as u32, img.height as u32, rgb))
+            } else {
+                None
+            };
         x11.libs.destroy_ximage(img_ptr);
         result
     };

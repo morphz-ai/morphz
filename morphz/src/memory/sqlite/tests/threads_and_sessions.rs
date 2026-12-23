@@ -4111,10 +4111,12 @@ async fn thread_wait_heads_and_flags_cover_owned_thread_groups_and_wait_timers()
         .execute(&store.pool)
         .await
         .unwrap();
-    sqlx::query("UPDATE runtime_timers SET status = 'cancelled' WHERE id = 'thread-wait:wait-thread-a'")
-        .execute(&store.pool)
-        .await
-        .unwrap();
+    sqlx::query(
+        "UPDATE runtime_timers SET status = 'cancelled' WHERE id = 'thread-wait:wait-thread-a'",
+    )
+    .execute(&store.pool)
+    .await
+    .unwrap();
 
     let settled_flags = store
         .thread_activity_flags("wait-ctx-a", &["wait-thread-a".to_string()])

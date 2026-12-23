@@ -253,7 +253,9 @@ async fn measure(queued: bool, width: usize) -> TestResult<(u128, u128)> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "release measurement on temporary SQLite stores"]
 async fn message_admission_cost() -> TestResult {
-    assert!(!cfg!(debug_assertions), "use --release");
+    if cfg!(debug_assertions) {
+        panic!("use --release");
+    }
     for round in 0..6 {
         for width in [1, 2, 8] {
             for queued in [round % 2 == 0, round % 2 != 0] {

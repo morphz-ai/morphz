@@ -617,7 +617,9 @@ impl Tool for DelegateTool {
         };
         let mut args: DelegateArgs = serde_json::from_str(arguments)?;
         if args.task.trim() == crate::orchestrator::context::cognitive_version::historical::ORIGINAL
-            && fork.as_ref().is_none_or(|(_, spec, _, implicit)| *implicit || spec.execution.profile != "sealed")
+            && fork.as_ref().is_none_or(|(_, spec, _, implicit)| {
+                *implicit || spec.execution.profile != "sealed"
+            })
         {
             return Err("@original requires an explicit sealed historical snapshot".into());
         }
@@ -1122,6 +1124,7 @@ pub(in crate::tool) fn parse_skill_frontmatter(
     (name, description)
 }
 
+#[cfg(test)]
 pub(in crate::tool) async fn discover_skills_in_roots(
     roots: &[PathBuf],
     target_id: &str,
@@ -1230,7 +1233,8 @@ async fn discover_skills_in_classified_roots(
                         }
                         continue;
                     }
-                    Ok(crate::permission::PathDecision::NeedsApproval { .. }) if *trusted_bundled => {}
+                    Ok(crate::permission::PathDecision::NeedsApproval { .. })
+                        if *trusted_bundled => {}
                     Ok(crate::permission::PathDecision::NeedsApproval { .. }) => {
                         if root_record.error.is_none() {
                             root_record.error = Some(format!(
@@ -1468,9 +1472,11 @@ mod bundled_skills_tests {
 
         let bundled = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../application/harnesses/skills/coding");
-        let mut cfg = PermissionConfig::default();
-        cfg.workspace_root = workspace.path().to_string_lossy().into_owned();
-        cfg.read_only_outside_workspace = false;
+        let cfg = PermissionConfig {
+            workspace_root: workspace.path().to_string_lossy().into_owned(),
+            read_only_outside_workspace: false,
+            ..Default::default()
+        };
         let broker = broker_from_config(Arc::new(cfg));
         let tool = ListSkillsTool::new_with_permissions(broker);
 
@@ -1491,7 +1497,10 @@ mod bundled_skills_tests {
             .iter()
             .filter_map(|s| s["name"].as_str())
             .collect();
-        assert!(names.contains(&"local-helper"), "missing workspace skill: {names:?}");
+        assert!(
+            names.contains(&"local-helper"),
+            "missing workspace skill: {names:?}"
+        );
         for expected in [
             "repo-onboarding",
             "bugfix-tdd",
@@ -1501,7 +1510,10 @@ mod bundled_skills_tests {
             "test-and-debug",
             "refactor-safe",
         ] {
-            assert!(names.contains(&expected), "missing bundled skill {expected}: {names:?}");
+            assert!(
+                names.contains(&expected),
+                "missing bundled skill {expected}: {names:?}"
+            );
         }
     }
 

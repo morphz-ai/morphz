@@ -4287,11 +4287,8 @@ async fn cognitive_version_http_routes_paginate_inspect_and_rewind_idempotently(
     config.storage.cognitive_versions = Some(true);
     let db_path = temp.path().join("cognitive_http.sqlite");
     config.storage.sqlite.path = db_path.to_string_lossy().into_owned();
-    config.background_task.artifact_dir = temp
-        .path()
-        .join("artifacts")
-        .to_string_lossy()
-        .into_owned();
+    config.background_task.artifact_dir =
+        temp.path().join("artifacts").to_string_lossy().into_owned();
     config.permissions.workspace_root = temp.path().to_string_lossy().into_owned();
     let (_state, runtime) =
         test_state_at_with_config_auth_and_secrets(&db_path, true, config, None, None).await;
@@ -4366,7 +4363,10 @@ async fn cognitive_version_http_routes_paginate_inspect_and_rewind_idempotently(
 
     // Unauthenticated fails closed
     let unauth = client
-        .get(format!("{base_url}/api/sessions/{}/cognitive-versions", sess.id()))
+        .get(format!(
+            "{base_url}/api/sessions/{}/cognitive-versions",
+            sess.id()
+        ))
         .send()
         .await
         .unwrap();
@@ -4374,7 +4374,10 @@ async fn cognitive_version_http_routes_paginate_inspect_and_rewind_idempotently(
 
     // Mismatched principal header fails closed
     let bad_principal = client
-        .get(format!("{base_url}/api/sessions/{}/cognitive-versions", sess.id()))
+        .get(format!(
+            "{base_url}/api/sessions/{}/cognitive-versions",
+            sess.id()
+        ))
         .bearer_auth("gw-secret-token")
         .header("x-morphz-principal", "foreign-principal")
         .send()
@@ -4405,7 +4408,8 @@ async fn cognitive_version_http_routes_paginate_inspect_and_rewind_idempotently(
     let inspect_res = client
         .get(format!(
             "{base_url}/api/sessions/{}/cognitive-versions/{}?client_message_id=http-c-2",
-            sess.id(), turn2.event_id
+            sess.id(),
+            turn2.event_id
         ))
         .bearer_auth("dash-secret-token")
         .send()
@@ -4425,7 +4429,10 @@ async fn cognitive_version_http_routes_paginate_inspect_and_rewind_idempotently(
         "summarize_external_material": true
     });
     let rw1 = client
-        .post(format!("{base_url}/api/sessions/{}/cognitive-rewind", sess.id()))
+        .post(format!(
+            "{base_url}/api/sessions/{}/cognitive-rewind",
+            sess.id()
+        ))
         .bearer_auth("dash-secret-token")
         .json(&body)
         .send()
@@ -4436,7 +4443,10 @@ async fn cognitive_version_http_routes_paginate_inspect_and_rewind_idempotently(
     assert_eq!(r1["duplicate"], json!(false));
 
     let rw2 = client
-        .post(format!("{base_url}/api/sessions/{}/cognitive-rewind", sess.id()))
+        .post(format!(
+            "{base_url}/api/sessions/{}/cognitive-rewind",
+            sess.id()
+        ))
         .bearer_auth("dash-secret-token")
         .json(&body)
         .send()

@@ -1,7 +1,7 @@
 use super::*;
 
 pub(super) enum DeltaLookup {
-    Reuse(Box<ToolContinuationEnvelope>, Option<EvaluationPatch>),
+    Reuse(Box<ToolContinuationEnvelope>, Option<Box<EvaluationPatch>>),
     Start(DeltaReason),
 }
 
@@ -2885,7 +2885,7 @@ impl Orchestrator {
                 prompt_cache_seed_event_sequence: Some(seed_sequence),
                 prompt_cache_persisted_delta_count: persisted_delta_count,
             }),
-            patch,
+            patch.map(Box::new),
         ))
     }
 

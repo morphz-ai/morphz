@@ -119,14 +119,16 @@ impl EdgeApprovalCoordinator {
         )
         .await?
         .unwrap_or_default();
-        Ok(crate::permission::CURRENT_REQUEST_PERMISSION_MODE.sync_scope(
-            (job.session_id.clone(), permissions.mode),
-            || {
-                crate::permission::write_roots::REQUEST.sync_scope(permissions.roots, || {
-                    self.current_authority(&job.session_id, approval_grant)
-                })
-            },
-        ))
+        Ok(
+            crate::permission::CURRENT_REQUEST_PERMISSION_MODE.sync_scope(
+                (job.session_id.clone(), permissions.mode),
+                || {
+                    crate::permission::write_roots::REQUEST.sync_scope(permissions.roots, || {
+                        self.current_authority(&job.session_id, approval_grant)
+                    })
+                },
+            ),
+        )
     }
 
     fn job_lease_expiry(&self) -> chrono::DateTime<Utc> {
@@ -1124,7 +1126,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn resolve_escalation_restores_request_permission_mode_for_full_access_and_preserves_request_approval() {
+    async fn resolve_escalation_restores_request_permission_mode_for_full_access_and_preserves_request_approval(
+    ) {
         use super::{EdgeApprovalCoordinator, EdgeApprovalEscalation, EdgeEscalationResolution};
         use crate::approval::{
             ApprovalAction, ApprovalScope, CapabilityDelta, DenyAllApprovalProvider,
@@ -1138,8 +1141,8 @@ mod tests {
             ExecutionRetrySafety, ExecutionTargetKind, ExecutionTargetRegistration,
             ExecutionTargetStatus, ExecutionTargetStore, NewAgent, NewCognitiveContext,
             NewEdgeCommand, NewExecutionJob, NewNodePairingCode, NewPrincipal, NewSession,
-            NewThread, NewThreadActivation, PairExecutionNode, RuntimeStore,
-            SessionDirectoryStore, SessionMountKind, ThreadStore, ThreadSupervision,
+            NewThread, NewThreadActivation, PairExecutionNode, RuntimeStore, SessionDirectoryStore,
+            SessionMountKind, ThreadStore, ThreadSupervision,
         };
         use crate::orchestrator::orchestrator::DurableApprovalServices;
         use crate::permission::{
@@ -1439,9 +1442,7 @@ mod tests {
 
     #[tokio::test]
     async fn joint_full_access_window_continuous_remote_reads_lease_reuse_and_negatives() {
-        use super::{
-            EdgeApprovalCoordinator, EdgeApprovalEscalation, EdgeEscalationResolution,
-        };
+        use super::{EdgeApprovalCoordinator, EdgeApprovalEscalation, EdgeEscalationResolution};
         use crate::approval::{
             ApprovalAction, ApprovalDecision, ApprovalProvider, ApprovalRequest, ApprovalScope,
             CapabilityDelta, HumanApprovalHub,
@@ -1453,10 +1454,10 @@ mod tests {
             CapabilityLeaseFilter, CapabilityLeaseStore, EdgeCommandStatus, EdgeExecutionStore,
             EventStore, ExecutionJobMutation, ExecutionJobStore, ExecutionTargetKind,
             ExecutionTargetRegistration, ExecutionTargetStatus, ExecutionTargetStore, NewAgent,
-            NewCognitiveContext, NewEdgeCommand, NewExecutionJob, NewNodePairingCode,
-            NewPrincipal, NewSession, NewThread, NewThreadActivation, PairExecutionNode,
-            RuntimeStore, SessionDirectoryStore, SessionMountKind, ThreadKind, ThreadLifetime,
-            ThreadStore, ThreadSupervision, ThreadSupervisorKind,
+            NewCognitiveContext, NewEdgeCommand, NewExecutionJob, NewNodePairingCode, NewPrincipal,
+            NewSession, NewThread, NewThreadActivation, PairExecutionNode, RuntimeStore,
+            SessionDirectoryStore, SessionMountKind, ThreadKind, ThreadLifetime, ThreadStore,
+            ThreadSupervision, ThreadSupervisorKind,
         };
         use crate::orchestrator::orchestrator::DurableApprovalServices;
         use crate::permission::{
@@ -1722,13 +1723,10 @@ mod tests {
             manager: Arc::new(crate::computer_use::Computer::default()),
             permissions: broker.clone(),
         };
-        let child_perms = RequestPermissions::resolve_with_stores(
-            store.as_ref(),
-            store.as_ref(),
-            &child_act,
-        )
-        .await
-        .unwrap();
+        let child_perms =
+            RequestPermissions::resolve_with_stores(store.as_ref(), store.as_ref(), &child_act)
+                .await
+                .unwrap();
         assert_eq!(child_perms.mode, Some(PermissionMode::FullAccess));
 
         let win_req_in_child_fa = crate::permission::CURRENT_REQUEST_PERMISSION_MODE.sync_scope(
@@ -1746,11 +1744,12 @@ mod tests {
             "FullAccess inherited across schedule_tx child thread must authorize computer_use.windows with 0 approvals"
         );
 
-        let win_req_in_ordinary = crate::tool::CURRENT_SESSION_ID.sync_scope("sess-joint".into(), || {
-            computer_tool
-                .approval_requirement(r#"{"action":"windows"}"#)
-                .unwrap()
-        });
+        let win_req_in_ordinary =
+            crate::tool::CURRENT_SESSION_ID.sync_scope("sess-joint".into(), || {
+                computer_tool
+                    .approval_requirement(r#"{"action":"windows"}"#)
+                    .unwrap()
+            });
         assert!(
             win_req_in_ordinary.is_some(),
             "Ordinary RequestApproval session must require human approval for computer_use.windows"
@@ -1788,8 +1787,16 @@ mod tests {
         let mut last_valid_job = None;
         for idx in 1..=3 {
             let path = format!("/Users/alice/Desktop/remote_img_{idx}.png");
-            let act_id = if idx == 3 { "act-fa-child" } else { "act-fa-root" };
-            let thread_id = if idx == 3 { "thread-fa-child" } else { "thread-fa-root" };
+            let act_id = if idx == 3 {
+                "act-fa-child"
+            } else {
+                "act-fa-root"
+            };
+            let thread_id = if idx == 3 {
+                "thread-fa-child"
+            } else {
+                "thread-fa-root"
+            };
             let job_id = format!("job-fa-img-{idx}");
             let job = store
                 .create_execution_job(NewExecutionJob {
@@ -1842,7 +1849,10 @@ mod tests {
             requires_approval: false,
         };
         assert!(
-            store.create_execution_job(forged_principal_job).await.is_err(),
+            store
+                .create_execution_job(forged_principal_job)
+                .await
+                .is_err(),
             "SQLite causal boundary MUST reject creating cross-principal job on alice's activation"
         );
         let valid_job = last_valid_job.expect("valid job");

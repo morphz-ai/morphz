@@ -501,7 +501,9 @@ pub fn validate_binary_header_for_target(
                 return Err(format!("downloaded binary for '{target}' is not a Windows PE").into());
             }
             if header.len() < 64 {
-                return Err(format!("downloaded binary for '{target}' has truncated PE header").into());
+                return Err(
+                    format!("downloaded binary for '{target}' has truncated PE header").into(),
+                );
             }
             let pe_offset =
                 u32::from_le_bytes([header[0x3c], header[0x3d], header[0x3e], header[0x3f]])

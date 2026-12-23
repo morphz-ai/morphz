@@ -14,13 +14,13 @@ mod control;
 mod helper;
 mod input;
 use input::Input;
-mod native;
-mod ownership;
-pub(crate) mod relay;
-mod stream;
-mod protocol;
 #[cfg(target_os = "linux")]
 mod linux;
+mod native;
+mod ownership;
+mod protocol;
+pub(crate) mod relay;
+mod stream;
 #[cfg(target_os = "windows")]
 mod windows;
 pub(crate) use control::{Computer, Control};
@@ -319,7 +319,9 @@ impl Args {
                         c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'_' | b'!')
                     })
                 {
-                    return Err("expected a valid application identifier (bundle_id or app_id)".into());
+                    return Err(
+                        "expected a valid application identifier (bundle_id or app_id)".into(),
+                    );
                 }
                 Action::Launch(id.to_owned())
             }

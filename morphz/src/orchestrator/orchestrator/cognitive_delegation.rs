@@ -74,7 +74,11 @@ impl Orchestrator {
                     .await?
                 {
                     if let Err(e) = self.bus.dispatch_persisted(input).await {
-                        tracing::warn!(error=%e,"Committed fork signal awaiting scheduler recovery");
+                        tracing::warn!(
+                            event_code = "orchestrator.cognitive_delegation.signal_recovery_pending",
+                            error = %e,
+                            "Committed fork signal awaiting scheduler recovery"
+                        );
                     }
                 }
             }
@@ -297,7 +301,9 @@ impl Orchestrator {
         if d.task == crate::orchestrator::context::cognitive_version::historical::ORIGINAL {
             // Never turn either the answer or an error into a parent signal,
             // a Recall document, a Session reply or a new Activation.
-            return v.finish_historical(&o, &d, status == "success", &text).await;
+            return v
+                .finish_historical(&o, &d, status == "success", &text)
+                .await;
         }
         let event = Event::new(
             format!("fork_return_{}", d.id),

@@ -28,9 +28,8 @@ pub(super) fn open_host_lock(path: &Path) -> Result<fs::File> {
 }
 
 pub(super) fn is_host_locked(path: &Path) -> bool {
-    fs::File::open(path).is_ok_and(|f| {
-        matches!(f.try_lock_shared(), Err(fs::TryLockError::WouldBlock))
-    })
+    fs::File::open(path)
+        .is_ok_and(|f| matches!(f.try_lock_shared(), Err(fs::TryLockError::WouldBlock)))
 }
 
 pub(super) fn manifest_bytes(exe: &Path, host_name: &str, origins: &[&str]) -> Result<Vec<u8>> {
@@ -81,13 +80,17 @@ pub(super) use self::windows::{
 mod unix {
     use super::*;
     use std::os::unix::ffi::OsStrExt;
-    use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+    use std::os::unix::fs::{
+        DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt,
+    };
     use tokio::net::{UnixListener, UnixStream};
 
     const MAX_SUN_PATH_BYTES: usize = 100;
 
     fn home_dir() -> Result<PathBuf> {
-        Ok(PathBuf::from(std::env::var_os("HOME").ok_or("missing home")?))
+        Ok(PathBuf::from(
+            std::env::var_os("HOME").ok_or("missing home")?,
+        ))
     }
 
     #[cfg(target_os = "macos")]
@@ -217,7 +220,9 @@ mod unix {
         let uid = format!("{:x}", Sha256::digest(profile.as_bytes()));
         let path = base.join(format!("{}.sock", &uid[..16]));
         if path.as_os_str().as_bytes().len() >= MAX_SUN_PATH_BYTES {
-            return Err("browser socket path exceeds OS limit; set a shorter MORPHZ_BROWSER_HOME".into());
+            return Err(
+                "browser socket path exceeds OS limit; set a shorter MORPHZ_BROWSER_HOME".into(),
+            );
         }
         Ok(path)
     }
@@ -300,7 +305,9 @@ mod windows {
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     use std::ptr::{null, null_mut};
     use std::time::Duration;
-    use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient, NamedPipeServer, ServerOptions};
+    use tokio::net::windows::named_pipe::{
+        ClientOptions, NamedPipeClient, NamedPipeServer, ServerOptions,
+    };
     use windows_sys::Win32::Foundation::{
         CloseHandle, LocalFree, ERROR_PIPE_BUSY, ERROR_SUCCESS, HANDLE, HLOCAL,
     };
@@ -309,9 +316,9 @@ mod windows {
         SetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT,
     };
     use windows_sys::Win32::Security::{
-        GetSecurityDescriptorDacl, GetTokenInformation, TokenUser, ACL,
-        DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
-        SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
+        GetSecurityDescriptorDacl, GetTokenInformation, TokenUser, ACL, DACL_SECURITY_INFORMATION,
+        PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES,
+        TOKEN_QUERY, TOKEN_USER,
     };
     use windows_sys::Win32::Storage::FileSystem::{
         MoveFileExW, FILE_ATTRIBUTE_REPARSE_POINT, MOVEFILE_REPLACE_EXISTING,
@@ -592,7 +599,11 @@ mod windows {
         is_host_locked(&lock_path(base, profile))
     }
 
-    fn create_pipe_instance(name: &str, sd: &LocalAllocGuard, first: bool) -> Result<NamedPipeServer> {
+    fn create_pipe_instance(
+        name: &str,
+        sd: &LocalAllocGuard,
+        first: bool,
+    ) -> Result<NamedPipeServer> {
         let mut attrs = SECURITY_ATTRIBUTES {
             nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
             lpSecurityDescriptor: sd.0,

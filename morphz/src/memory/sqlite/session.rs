@@ -1519,10 +1519,10 @@ fn principal_policy_from_row(
         .transpose()?;
     let revision = u64::try_from(row.get::<i64, _>("revision"))
         .map_err(|_| "Principal policy revision is negative")?;
-    let created_at =
-        chrono::DateTime::parse_from_rfc3339(&row.get::<String, _>("created_at"))?.with_timezone(&Utc);
-    let updated_at =
-        chrono::DateTime::parse_from_rfc3339(&row.get::<String, _>("updated_at"))?.with_timezone(&Utc);
+    let created_at = chrono::DateTime::parse_from_rfc3339(&row.get::<String, _>("created_at"))?
+        .with_timezone(&Utc);
+    let updated_at = chrono::DateTime::parse_from_rfc3339(&row.get::<String, _>("updated_at"))?
+        .with_timezone(&Utc);
     Ok(PrincipalPolicyRecord {
         agent_id: row.get("agent_id"),
         principal_id: row.get("principal_id"),

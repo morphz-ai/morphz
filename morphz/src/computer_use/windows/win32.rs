@@ -18,7 +18,7 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, MonitorFromRect, HDC, HMONITOR, MONITORINFO,
-    MONITOR_DEFAULTTOPRIMARY, MONITOR_DEFAULTTONULL,
+    MONITOR_DEFAULTTONULL, MONITOR_DEFAULTTOPRIMARY,
 };
 use windows::Win32::Security::{
     GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TokenIntegrityLevel,
@@ -64,7 +64,7 @@ const MAX_WINDOWS_PAGE: usize = 16;
 pub(super) struct OwnedHandle(pub(super) HANDLE);
 impl Drop for OwnedHandle {
     fn drop(&mut self) {
-        if !self.0.is_invalid() && !self.0.0.is_null() {
+        if !self.0.is_invalid() && !self.0 .0.is_null() {
             unsafe {
                 let _ = CloseHandle(self.0);
             }
@@ -292,7 +292,11 @@ fn process_identity(pid: u32) -> Option<(u32, u32, String)> {
         } else {
             format!("pid-{pid}")
         };
-        Some((created.dwHighDateTime, created.dwLowDateTime, short_text(app_name)))
+        Some((
+            created.dwHighDateTime,
+            created.dwLowDateTime,
+            short_text(app_name),
+        ))
     }
 }
 
@@ -382,19 +386,32 @@ pub(super) fn enumerate_windows(after: Option<&str>) -> Result<Value> {
     }
     let mut all: Vec<Value> = Vec::new();
     unsafe {
-        let _ = EnumWindows(Some(enum_windows_proc), LPARAM((&mut all as *mut Vec<Value>) as isize));
+        let _ = EnumWindows(
+            Some(enum_windows_proc),
+            LPARAM((&mut all as *mut Vec<Value>) as isize),
+        );
     }
     let start = match after {
-        Some(cursor) => match all.iter().position(|w| w["window"].as_str() == Some(cursor)) {
+        Some(cursor) => match all
+            .iter()
+            .position(|w| w["window"].as_str() == Some(cursor))
+        {
             Some(idx) => idx + 1,
             None => return Ok(json!({"error": "window_cursor_expired"})),
         },
         None => 0,
     };
-    let page: Vec<Value> = all.into_iter().skip(start).take(MAX_WINDOWS_PAGE + 1).collect();
+    let page: Vec<Value> = all
+        .into_iter()
+        .skip(start)
+        .take(MAX_WINDOWS_PAGE + 1)
+        .collect();
     if page.len() > MAX_WINDOWS_PAGE {
         let out = page[..MAX_WINDOWS_PAGE].to_vec();
-        let next = out.last().and_then(|w| w["window"].as_str()).map(str::to_owned);
+        let next = out
+            .last()
+            .and_then(|w| w["window"].as_str())
+            .map(str::to_owned);
         Ok(json!({"windows": out, "after": next}))
     } else {
         Ok(json!({"windows": page}))
@@ -520,11 +537,17 @@ pub(super) fn manage_window(request: &Value, hwnd: HWND, _pid: u32) -> Value {
                 }
             }
             "resize_window" => {
-                let Some(width) = request["width"].as_i64().map(|v| v as i32).filter(|&v| v > 0)
+                let Some(width) = request["width"]
+                    .as_i64()
+                    .map(|v| v as i32)
+                    .filter(|&v| v > 0)
                 else {
                     return json!({"error": "window_geometry_invalid"});
                 };
-                let Some(height) = request["height"].as_i64().map(|v| v as i32).filter(|&v| v > 0)
+                let Some(height) = request["height"]
+                    .as_i64()
+                    .map(|v| v as i32)
+                    .filter(|&v| v > 0)
                 else {
                     return json!({"error": "window_geometry_invalid"});
                 };
@@ -575,8 +598,14 @@ fn query_app_path_registry(root: HKEY, name: &str) -> Option<PathBuf> {
         }
         let u16_len = (byte_len as usize) / std::mem::size_of::<u16>();
         let trimmed = &buf[..u16_len.min(buf.len())];
-        let end = trimmed.iter().position(|&c| c == 0).unwrap_or(trimmed.len());
-        let raw = String::from_utf16_lossy(&trimmed[..end]).trim().trim_matches('"').to_owned();
+        let end = trimmed
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(trimmed.len());
+        let raw = String::from_utf16_lossy(&trimmed[..end])
+            .trim()
+            .trim_matches('"')
+            .to_owned();
         if raw.is_empty() {
             None
         } else {
@@ -700,9 +729,14 @@ pub(super) fn clipboard_action(request: &Value) -> Value {
                                 let _ = GlobalFree(mem);
                                 json!({"error": "clipboard_write_unknown"})
                             } else {
-                                std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr.cast::<u16>(), wide.len());
+                                std::ptr::copy_nonoverlapping(
+                                    wide.as_ptr(),
+                                    ptr.cast::<u16>(),
+                                    wide.len(),
+                                );
                                 let _ = GlobalUnlock(mem);
-                                if SetClipboardData(CF_UNICODETEXT.0 as u32, HANDLE(mem.0)).is_ok() {
+                                if SetClipboardData(CF_UNICODETEXT.0 as u32, HANDLE(mem.0)).is_ok()
+                                {
                                     json!({"delivered": true})
                                 } else {
                                     let _ = GlobalFree(mem);
@@ -734,7 +768,8 @@ pub(super) fn clipboard_action(request: &Value) -> Value {
                                     break;
                                 }
                             }
-                            let text = String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len));
+                            let text =
+                                String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len));
                             let _ = GlobalUnlock(mem);
                             if GetClipboardSequenceNumber() as i64 != revision {
                                 json!({"error": "clipboard_changed"})

@@ -178,17 +178,12 @@ impl Tool for DiagnosticsTool {
                 vec!["check", "--message-format=json"],
                 "rust",
             ),
-            DiagnosticsKind::Python => (
-                "pyright".to_string(),
-                vec!["--outputjson"],
-                "python",
-            ),
+            DiagnosticsKind::Python => ("pyright".to_string(), vec!["--outputjson"], "python"),
             DiagnosticsKind::Auto => unreachable!(),
         };
 
-        let remove_sensitive_env =
-            self.permissions.profile().shell_environment_policy
-                == ShellEnvironmentPolicy::RemoveSensitive;
+        let remove_sensitive_env = self.permissions.profile().shell_environment_policy
+            == ShellEnvironmentPolicy::RemoveSensitive;
         let (output, actual_runner) = match run_diag_command(
             &cwd,
             &program,
@@ -211,14 +206,20 @@ impl Tool for DiagnosticsTool {
                 {
                     Ok(out) => (out, "ruff".to_string()),
                     Err(DiagRunError::NotFound) => {
-                        return Ok(tool_unavailable_json(label, "neither pyright nor ruff is installed in PATH"));
+                        return Ok(tool_unavailable_json(
+                            label,
+                            "neither pyright nor ruff is installed in PATH",
+                        ));
                     }
                     Err(DiagRunError::Timeout) => return Ok(timeout_json(label, timeout_secs)),
                     Err(DiagRunError::Spawn(msg)) => return Err(msg.into()),
                 }
             }
             Err(DiagRunError::NotFound) => {
-                return Ok(tool_unavailable_json(label, &format!("executable '{program}' was not found")));
+                return Ok(tool_unavailable_json(
+                    label,
+                    &format!("executable '{program}' was not found"),
+                ));
             }
             Err(DiagRunError::Timeout) => return Ok(timeout_json(label, timeout_secs)),
             Err(DiagRunError::Spawn(msg)) => return Err(msg.into()),
@@ -238,10 +239,12 @@ impl Tool for DiagnosticsTool {
             }
             DiagnosticsKind::Auto => Vec::new(),
         };
-        if parsed.is_empty() && !output.status.success() && !stderr.trim().is_empty() {
-            if kind == DiagnosticsKind::Typescript {
-                parsed = parse_tsc_diagnostics(&stderr);
-            }
+        if parsed.is_empty()
+            && !output.status.success()
+            && !stderr.trim().is_empty()
+            && kind == DiagnosticsKind::Typescript
+        {
+            parsed = parse_tsc_diagnostics(&stderr);
         }
 
         if !args.paths.is_empty() {
@@ -253,7 +256,11 @@ impl Tool for DiagnosticsTool {
                 .collect();
             parsed.retain(|d| {
                 let norm = d.path.trim_start_matches("./");
-                filters.iter().any(|f| norm == f || norm.ends_with(&format!("/{f}")) || norm.starts_with(&format!("{f}/")))
+                filters.iter().any(|f| {
+                    norm == f
+                        || norm.ends_with(&format!("/{f}"))
+                        || norm.starts_with(&format!("{f}/"))
+                })
             });
         }
 
@@ -374,7 +381,10 @@ pub(crate) fn parse_tsc_diagnostics(output: &str) -> Vec<StructuredDiagnostic> {
         let (Some(line_str), Some(col_str)) = (loc_parts.next(), loc_parts.next()) else {
             continue;
         };
-        let (Ok(line_num), Ok(col_num)) = (line_str.trim().parse::<usize>(), col_str.trim().parse::<usize>()) else {
+        let (Ok(line_num), Ok(col_num)) = (
+            line_str.trim().parse::<usize>(),
+            col_str.trim().parse::<usize>(),
+        ) else {
             continue;
         };
         let rest = &line[paren_open + 3..];
@@ -596,10 +606,13 @@ mod tests {
     #[tokio::test]
     async fn diagnostics_returns_tool_unavailable_gracefully_in_empty_dir() {
         let dir = TempDir::new().unwrap();
-        let mut config = PermissionConfig::default();
-        config.workspace_root = dir.path().to_string_lossy().into_owned();
+        let config = PermissionConfig {
+            workspace_root: dir.path().to_string_lossy().into_owned(),
+            ..Default::default()
+        };
         let tool = DiagnosticsTool::new_with_permissions(broker_from_config(Arc::new(config)));
-        let out: serde_json::Value = serde_json::from_str(&tool.execute("{}").await.unwrap()).unwrap();
+        let out: serde_json::Value =
+            serde_json::from_str(&tool.execute("{}").await.unwrap()).unwrap();
         assert_eq!(out["status"], "tool_unavailable");
         assert_eq!(out["total_count"], 0);
     }

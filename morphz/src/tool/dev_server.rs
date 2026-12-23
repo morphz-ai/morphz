@@ -1,5 +1,7 @@
 use super::*;
-use crate::tool::core::{mark_physical_side_effect, Tool, ToolExecutionClass, ToolExecutionRouting};
+use crate::tool::core::{
+    mark_physical_side_effect, Tool, ToolExecutionClass, ToolExecutionRouting,
+};
 use std::io::{Read, Seek, SeekFrom};
 use std::process::Stdio;
 use std::sync::Mutex;
@@ -284,9 +286,8 @@ impl Tool for DevServerTool {
                     port,
                     ready_pattern,
                 };
-                let remove_sensitive =
-                    self.permissions.profile().shell_environment_policy
-                        == ShellEnvironmentPolicy::RemoveSensitive;
+                let remove_sensitive = self.permissions.profile().shell_environment_policy
+                    == ShellEnvironmentPolicy::RemoveSensitive;
                 let wait_ms = wait_ready_ms
                     .unwrap_or(DEFAULT_WAIT_READY_MS)
                     .min(MAX_WAIT_READY_MS);
@@ -330,7 +331,9 @@ impl Tool for DevServerTool {
             DevServerArgs::Stop { name, grace_ms } => {
                 let handle = get_server_handle(&name)?;
                 mark_physical_side_effect().await?;
-                let grace = grace_ms.unwrap_or(DEFAULT_GRACE_MS).clamp(100, MAX_GRACE_MS);
+                let grace = grace_ms
+                    .unwrap_or(DEFAULT_GRACE_MS)
+                    .clamp(100, MAX_GRACE_MS);
                 stop_server_handle(&handle, grace).await?;
                 let guard = handle.lock().await;
                 Ok(serde_json::to_string(&server_status_json(&guard))?)
@@ -357,9 +360,8 @@ impl Tool for DevServerTool {
                     .await?;
                 mark_physical_side_effect().await?;
                 stop_server_handle(&handle, DEFAULT_GRACE_MS).await?;
-                let remove_sensitive =
-                    self.permissions.profile().shell_environment_policy
-                        == ShellEnvironmentPolicy::RemoveSensitive;
+                let remove_sensitive = self.permissions.profile().shell_environment_policy
+                    == ShellEnvironmentPolicy::RemoveSensitive;
                 let new_handle =
                     spawn_managed_server(config, prev_restarts + 1, remove_sensitive).await?;
                 dev_servers_map().insert(clean_name, Arc::clone(&new_handle));
@@ -371,9 +373,9 @@ impl Tool for DevServerTool {
                 Ok(serde_json::to_string(&server_status_json(&guard))?)
             }
             DevServerArgs::List { cwd } => {
-                let cwd_filter = cwd.as_deref().map(|c| {
-                    std::fs::canonicalize(c).unwrap_or_else(|_| PathBuf::from(c))
-                });
+                let cwd_filter = cwd
+                    .as_deref()
+                    .map(|c| std::fs::canonicalize(c).unwrap_or_else(|_| PathBuf::from(c)));
                 let handles: Vec<Arc<tokio::sync::Mutex<ManagedDevServer>>> = dev_servers_map()
                     .iter()
                     .map(|entry| Arc::clone(entry.value()))
@@ -727,8 +729,10 @@ mod tests {
     use tempfile::TempDir;
 
     fn test_broker(root: &Path) -> Arc<PermissionBroker> {
-        let mut config = PermissionConfig::default();
-        config.workspace_root = root.to_string_lossy().into_owned();
+        let config = PermissionConfig {
+            workspace_root: root.to_string_lossy().into_owned(),
+            ..Default::default()
+        };
         broker_from_config(Arc::new(config))
     }
 
@@ -759,18 +763,27 @@ mod tests {
 
         let logs1: serde_json::Value = serde_json::from_str(
             &tool
-                .execute(&serde_json::json!({ "action": "logs", "name": name, "after_byte": 0 }).to_string())
+                .execute(
+                    &serde_json::json!({ "action": "logs", "name": name, "after_byte": 0 })
+                        .to_string(),
+                )
                 .await
                 .unwrap(),
         )
         .unwrap();
-        assert!(logs1["chunk"].as_str().unwrap().contains("SERVER_READY_LINE"));
+        assert!(logs1["chunk"]
+            .as_str()
+            .unwrap()
+            .contains("SERVER_READY_LINE"));
         let next_byte = logs1["next_byte"].as_u64().unwrap();
         assert!(next_byte > 0);
 
         let logs2: serde_json::Value = serde_json::from_str(
             &tool
-                .execute(&serde_json::json!({ "action": "logs", "name": name, "after_byte": next_byte }).to_string())
+                .execute(
+                    &serde_json::json!({ "action": "logs", "name": name, "after_byte": next_byte })
+                        .to_string(),
+                )
                 .await
                 .unwrap(),
         )
@@ -778,7 +791,10 @@ mod tests {
         assert_eq!(logs2["chunk"], "");
 
         let listed: serde_json::Value = serde_json::from_str(
-            &tool.execute(&serde_json::json!({ "action": "list" }).to_string()).await.unwrap(),
+            &tool
+                .execute(&serde_json::json!({ "action": "list" }).to_string())
+                .await
+                .unwrap(),
         )
         .unwrap();
         assert!(listed["servers"]
@@ -799,7 +815,10 @@ mod tests {
 
         let stopped: serde_json::Value = serde_json::from_str(
             &tool
-                .execute(&serde_json::json!({ "action": "stop", "name": name, "grace_ms": 1000 }).to_string())
+                .execute(
+                    &serde_json::json!({ "action": "stop", "name": name, "grace_ms": 1000 })
+                        .to_string(),
+                )
                 .await
                 .unwrap(),
         )

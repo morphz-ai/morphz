@@ -203,42 +203,6 @@ pub(super) fn material_with_options(e: &Event, summarize_external: bool) -> Resu
     Ok(text.to_owned())
 }
 
-#[cfg(test)]
-mod cognitive_versions {
-    use super::*;
-
-    #[test]
-    fn rewind_only_imports_self_contained_messages() {
-        let mut e = Event::new(
-            "history".into(),
-            "Agent".into(),
-            crate::event::TYPE_AGENT_CALL.into(),
-            "session/io_output".into(),
-            Default::default(),
-        );
-        let plain = crate::session_io::Message::chat("ordinary".into());
-        e.payload.insert("io_message".into(), json!(plain));
-        assert_eq!(material(&e).unwrap(), plain.wire_data().json());
-        for content in [
-            json!({"encoding":"resource","resource_id":"original"}),
-            json!({"encoding":"json","value":{"attachments":[{"stage_id":"local"}]}}),
-            json!({"encoding":"json","value":{"references":[{"kind":"session","session_id":"other"}]}}),
-        ] {
-            e.payload["io_message"]["content"] = content;
-            assert!(material(&e).is_err());
-        }
-        e.payload.insert("io_message".into(), json!(plain));
-        e.payload
-            .insert("io_resources".into(), json!([{"resource_id":"original"}]));
-        assert!(material(&e).is_err());
-        e.payload.remove("io_resources");
-        e.payload
-            .insert("text".into(), json!("incomplete fallback"));
-        e.payload.insert("io_message".into(), json!({}));
-        assert!(material(&e).is_err());
-    }
-}
-
 impl Genesis {
     async fn build(
         point: &Verified,
@@ -393,6 +357,7 @@ impl Genesis {
 }
 
 impl Versions {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn rewind_with_options(
         &self,
         session: &crate::memory::SessionRecord,
@@ -446,5 +411,41 @@ impl Versions {
             duplicate,
             ..g.receipt
         })
+    }
+}
+
+#[cfg(test)]
+mod cognitive_versions {
+    use super::*;
+
+    #[test]
+    fn rewind_only_imports_self_contained_messages() {
+        let mut e = Event::new(
+            "history".into(),
+            "Agent".into(),
+            crate::event::TYPE_AGENT_CALL.into(),
+            "session/io_output".into(),
+            Default::default(),
+        );
+        let plain = crate::session_io::Message::chat("ordinary".into());
+        e.payload.insert("io_message".into(), json!(plain));
+        assert_eq!(material(&e).unwrap(), plain.wire_data().json());
+        for content in [
+            json!({"encoding":"resource","resource_id":"original"}),
+            json!({"encoding":"json","value":{"attachments":[{"stage_id":"local"}]}}),
+            json!({"encoding":"json","value":{"references":[{"kind":"session","session_id":"other"}]}}),
+        ] {
+            e.payload["io_message"]["content"] = content;
+            assert!(material(&e).is_err());
+        }
+        e.payload.insert("io_message".into(), json!(plain));
+        e.payload
+            .insert("io_resources".into(), json!([{"resource_id":"original"}]));
+        assert!(material(&e).is_err());
+        e.payload.remove("io_resources");
+        e.payload
+            .insert("text".into(), json!("incomplete fallback"));
+        e.payload.insert("io_message".into(), json!({}));
+        assert!(material(&e).is_err());
     }
 }

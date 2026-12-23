@@ -990,7 +990,11 @@ impl Versions {
             });
             for event in events {
                 if let Err(e) = meter.bus.dispatch_persisted(event).await {
-                    tracing::warn!(error=%e,"Fork usage delivery deferred");
+                    tracing::warn!(
+                        event_code = "context.cognitive_version.fork_usage_deferred",
+                        error = %e,
+                        "Fork usage delivery deferred"
+                    );
                 }
             }
             let (response, _) = response?;

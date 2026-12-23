@@ -28,8 +28,9 @@ pub(in crate::tool) fn ocr_available() -> bool {
     #[cfg(target_os = "linux")]
     {
         trusted_binary("bwrap").is_ok()
-            && trusted_binary("tesseract")
-                .is_ok_and(|path| path.starts_with("/usr/bin") || path.starts_with("/usr/local/bin"))
+            && trusted_binary("tesseract").is_ok_and(|path| {
+                path.starts_with("/usr/bin") || path.starts_with("/usr/local/bin")
+            })
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
@@ -76,7 +77,13 @@ pub(super) fn read(
 ) -> Result<Box<ToolExecutionResult>, ReadError> {
     match format {
         Format::Image => image_read(reference, name, bytes, bytes.len() as u64, request, limit),
-        Format::Pdf => super::pdf::read(reference, request, bytes.to_vec(), bytes.len() as u64, limit),
+        Format::Pdf => super::pdf::read(
+            reference,
+            request,
+            bytes.to_vec(),
+            bytes.len() as u64,
+            limit,
+        ),
         Format::Audio | Format::Video => av(
             reference,
             format,
@@ -187,8 +194,8 @@ pub(crate) fn image_read(
     if request.view != ReadView::Metadata && bytes.len() as u64 != source_size {
         return Err("READ_VERSION_CHANGED: incomplete image source".into());
     }
-    let source_digest = matches!(request.view, ReadView::Auto | ReadView::Image)
-        .then(|| digest(bytes));
+    let source_digest =
+        matches!(request.view, ReadView::Auto | ReadView::Image).then(|| digest(bytes));
     if request.expected_sha256.is_some() && request.expected_sha256 != source_digest {
         return Err("READ_VERSION_CHANGED: image digest changed".into());
     }

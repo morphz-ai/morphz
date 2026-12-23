@@ -1415,23 +1415,29 @@ impl MorphzRuntime {
                             side_effect_tx,
                             CURRENT_ARTIFACT_TRANSFER_PROGRESS.scope(
                                 progress_tx,
-                                crate::tool::CURRENT_EXECUTION_JOB.scope(Some(tool_context), async {
-                                    crate::tool::CURRENT_PRINCIPAL_ID
-                                        .scope(execution_principal_id, async {
-                                            crate::tool::CURRENT_ATTEMPT_ID
-                                                .scope(execution_activation_id, async {
-                                                    crate::tool::CURRENT_CONTEXT_ID
-                                                        .scope(execution_context_id, async {
-                                                            crate::tool::CURRENT_SESSION_ID
-                                                                .scope(execution_session_id, execute)
-                                                                .await
-                                                        })
-                                                        .await
-                                                })
-                                                .await
-                                        })
-                                        .await
-                                }),
+                                crate::tool::CURRENT_EXECUTION_JOB.scope(
+                                    Some(tool_context),
+                                    async {
+                                        crate::tool::CURRENT_PRINCIPAL_ID
+                                            .scope(execution_principal_id, async {
+                                                crate::tool::CURRENT_ATTEMPT_ID
+                                                    .scope(execution_activation_id, async {
+                                                        crate::tool::CURRENT_CONTEXT_ID
+                                                            .scope(execution_context_id, async {
+                                                                crate::tool::CURRENT_SESSION_ID
+                                                                    .scope(
+                                                                        execution_session_id,
+                                                                        execute,
+                                                                    )
+                                                                    .await
+                                                            })
+                                                            .await
+                                                    })
+                                                    .await
+                                            })
+                                            .await
+                                    },
+                                ),
                             ),
                         ),
                     )

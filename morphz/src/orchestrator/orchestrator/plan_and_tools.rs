@@ -1621,7 +1621,8 @@ impl Orchestrator {
                 // `manager.ensure` with `requires_approval: false` would fail its
                 // Queued-vs-WaitingApproval identity check. Point-read first and
                 // verify immutable causal equality before superseding the pending approval.
-                let job_id = crate::execution::deterministic_job_id(&route.activation_id, &call.id)?;
+                let job_id =
+                    crate::execution::deterministic_job_id(&route.activation_id, &call.id)?;
                 let existing = manager.store().get_execution_job(&job_id).await?;
                 let job = if let Some(existing) = existing {
                     if existing.status == ExecutionJobStatus::WaitingApproval {

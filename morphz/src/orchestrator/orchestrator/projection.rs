@@ -82,8 +82,7 @@ impl ObservationFields {
         }
         let mut delta = parse(text).ok()?;
         let projected = project(&mut delta);
-        (self.compact(&mut delta, "inbox-append") || projected)
-            .then(|| delta.to_string())
+        (self.compact(&mut delta, "inbox-append") || projected).then(|| delta.to_string())
     }
 
     #[cfg(test)]

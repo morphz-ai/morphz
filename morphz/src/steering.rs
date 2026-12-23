@@ -804,8 +804,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn natural_steering_allows_downgraded_conditional_interrupt_and_strips_interruption_metadata()
-    {
+    async fn natural_steering_allows_downgraded_conditional_interrupt_and_strips_interruption_metadata(
+    ) {
         use crate::session_io::{
             Activation, ConditionalInterrupt, Delivery, Message, Registry, Request,
         };
@@ -843,9 +843,10 @@ mod tests {
         source
             .payload
             .insert("text".into(), json!("Reminder for the running thread"));
-        source
-            .payload
-            .insert("interrupt_if_pending".into(), json!("already-running-predecessor"));
+        source.payload.insert(
+            "interrupt_if_pending".into(),
+            json!("already-running-predecessor"),
+        );
         source.payload.insert(
             "interrupt_excerpt_candidate".into(),
             json!({"text": "partial draft"}),
@@ -930,8 +931,9 @@ mod tests {
         assert!(!event.payload.contains_key("interrupt_if_pending"));
         assert!(!event.payload.contains_key("interrupt_excerpt_candidate"));
         assert!(!event.payload.contains_key("concurrent_assistant_reply"));
-        assert!(event.payload["session_io"]["request"]["activation"]["interrupt_if_pending"]
-            .is_null());
+        assert!(
+            event.payload["session_io"]["request"]["activation"]["interrupt_if_pending"].is_null()
+        );
         let after = store
             .query(QueryFilter {
                 event_id: Some(source.id),
@@ -998,7 +1000,9 @@ mod tests {
             .pop()
             .unwrap();
         assert_eq!(persisted.payload["dispatch_mode"], "parallel");
-        assert!(persisted.payload["session_io"]["request"]["activation"]["dispatch_mode"].is_null());
+        assert!(
+            persisted.payload["session_io"]["request"]["activation"]["dispatch_mode"].is_null()
+        );
         let source_thread = store.get_thread_by_root(&source.id).await.unwrap().unwrap();
         let tool = SteerTool {
             context: Arc::new(
@@ -1117,7 +1121,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(forwarded.len(), 1);
-        assert!(!forwarded[0].payload.contains_key("concurrent_assistant_reply"));
+        assert!(!forwarded[0]
+            .payload
+            .contains_key("concurrent_assistant_reply"));
         assert!(!forwarded[0].payload.contains_key("interrupt_if_pending"));
     }
 

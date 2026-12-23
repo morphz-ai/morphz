@@ -305,7 +305,9 @@ async fn conformance(runtime: &MorphzRuntime, sdk: &MorphzSdk) {
     );
     let allow = SessionApprovalCommand {
         expected_revision: approval.revision,
-        decision: SessionApprovalChoice::AllowSession, app_interaction: false, };
+        decision: SessionApprovalChoice::AllowSession,
+        app_interaction: false,
+    };
     assert_eq!(
         sdk.decide_session_approval(
             &principal("bob"),
@@ -320,7 +322,8 @@ async fn conformance(runtime: &MorphzRuntime, sdk: &MorphzSdk) {
     );
     let wrong_revision = SessionApprovalCommand {
         expected_revision: approval.revision + 1,
-        ..allow.clone() };
+        ..allow.clone()
+    };
     assert_eq!(
         sdk.decide_session_approval(
             &principal("alice"),
@@ -374,7 +377,9 @@ async fn conformance(runtime: &MorphzRuntime, sdk: &MorphzSdk) {
             &approval.id,
             SessionApprovalCommand {
                 expected_revision: allowed.revision,
-                decision: SessionApprovalChoice::Deny, app_interaction: false, }
+                decision: SessionApprovalChoice::Deny,
+                app_interaction: false,
+            }
         )
         .await
         .unwrap_err()
@@ -429,7 +434,9 @@ async fn conformance(runtime: &MorphzRuntime, sdk: &MorphzSdk) {
         let (job, approval) = seed(runtime, suffix, ApprovalStatus::PendingHuman, scope).await;
         let decision = SessionApprovalCommand {
             expected_revision: approval.revision,
-            decision: choice, app_interaction: false, };
+            decision: choice,
+            app_interaction: false,
+        };
         let view = sdk
             .session_approval("alice", &job.session_id, &approval.id)
             .await
@@ -487,7 +494,9 @@ async fn conformance(runtime: &MorphzRuntime, sdk: &MorphzSdk) {
             &approval.id,
             SessionApprovalCommand {
                 expected_revision: approval.revision,
-                decision: SessionApprovalChoice::Deny, app_interaction: false, }
+                decision: SessionApprovalChoice::Deny,
+                app_interaction: false,
+            }
         )
         .await
         .unwrap_err()
@@ -514,7 +523,9 @@ async fn conformance(runtime: &MorphzRuntime, sdk: &MorphzSdk) {
             &approval.id,
             SessionApprovalCommand {
                 expected_revision: approval.revision,
-                decision: SessionApprovalChoice::AllowOnce, app_interaction: false, }
+                decision: SessionApprovalChoice::AllowOnce,
+                app_interaction: false,
+            }
         )
         .await
         .unwrap_err()
@@ -650,7 +661,9 @@ async fn computer_use_sqlite_app_interaction_requires_explicit_thread_approval()
                 id,
                 SessionApprovalCommand {
                     expected_revision: approval.revision,
-                    decision: SessionApprovalChoice::AllowSession, app_interaction: false, }
+                    decision: SessionApprovalChoice::AllowSession,
+                    app_interaction: false,
+                }
             )
             .await
             .unwrap_err()
@@ -994,7 +1007,9 @@ async fn delayed_human_approval_starts_its_finite_lifetime_at_the_durable_decisi
         .contains(&ApprovalScope::Session));
     let command = SessionApprovalCommand {
         expected_revision: approval.revision,
-        decision: SessionApprovalChoice::AllowSession, app_interaction: false, };
+        decision: SessionApprovalChoice::AllowSession,
+        app_interaction: false,
+    };
     let receipt = sdk
         .decide_session_approval(
             &principal("alice"),
@@ -1220,7 +1235,9 @@ async fn session_approval_sqlite_contract_and_recovery() {
     );
     let command = SessionApprovalCommand {
         expected_revision: approval.revision,
-        decision: SessionApprovalChoice::AllowOnce, app_interaction: false, };
+        decision: SessionApprovalChoice::AllowOnce,
+        app_interaction: false,
+    };
     let receipt = sdk
         .decide_session_approval(
             &principal("alice"),
@@ -1383,7 +1400,7 @@ async fn approval_lease_offer_matches_covering_lease_when_session_or_request_mod
     );
     store
         .append(Event::new(
-            format!("root-mode-override"),
+            "root-mode-override".to_string(),
             "User-alice".into(),
             TYPE_USER_MESSAGE.into(),
             "chat/user_message".into(),
@@ -1414,7 +1431,9 @@ async fn approval_lease_offer_matches_covering_lease_when_session_or_request_mod
         &approval.id,
         SessionApprovalCommand {
             expected_revision: approval.revision,
-            decision: SessionApprovalChoice::AllowThread, app_interaction: false, },
+            decision: SessionApprovalChoice::AllowThread,
+            app_interaction: false,
+        },
     )
     .await
     .unwrap();
@@ -1427,7 +1446,12 @@ async fn approval_lease_offer_matches_covering_lease_when_session_or_request_mod
         runtime.inner.human_approval_hub.clone(),
         true,
         true,
-        runtime.inner.config.edge_execution.capability_lease_ttl.as_secs(),
+        runtime
+            .inner
+            .config
+            .edge_execution
+            .capability_lease_ttl
+            .as_secs(),
     );
     let record = store.get_approval(&approval.id).await.unwrap().unwrap();
     ensure_approved_capability_lease(&services, &record, Some(&offer), None)
@@ -1486,7 +1510,10 @@ async fn approval_lease_offer_matches_covering_lease_when_session_or_request_mod
 
     let matched = CURRENT_REQUEST_PERMISSION_MODE
         .scope(
-            (job.session_id.clone(), Some(PermissionMode::RequestApproval)),
+            (
+                job.session_id.clone(),
+                Some(PermissionMode::RequestApproval),
+            ),
             crate::tool::CURRENT_SESSION_ID.scope(
                 job.session_id.clone(),
                 covering_capability_lease_grant(
@@ -1509,7 +1536,10 @@ async fn approval_lease_offer_matches_covering_lease_when_session_or_request_mod
     // Negative checks: unrelated principal must not match, and revoking lease removes coverage.
     let foreign = CURRENT_REQUEST_PERMISSION_MODE
         .scope(
-            (job.session_id.clone(), Some(PermissionMode::RequestApproval)),
+            (
+                job.session_id.clone(),
+                Some(PermissionMode::RequestApproval),
+            ),
             crate::tool::CURRENT_SESSION_ID.scope(
                 job.session_id.clone(),
                 covering_capability_lease_grant(
@@ -1540,7 +1570,10 @@ async fn approval_lease_offer_matches_covering_lease_when_session_or_request_mod
         .unwrap();
     let after_revoke = CURRENT_REQUEST_PERMISSION_MODE
         .scope(
-            (job.session_id.clone(), Some(PermissionMode::RequestApproval)),
+            (
+                job.session_id.clone(),
+                Some(PermissionMode::RequestApproval),
+            ),
             crate::tool::CURRENT_SESSION_ID.scope(
                 job.session_id.clone(),
                 covering_capability_lease_grant(
@@ -1559,7 +1592,8 @@ async fn approval_lease_offer_matches_covering_lease_when_session_or_request_mod
 }
 
 #[tokio::test]
-async fn principal_scoped_capability_lease_reuses_across_sessions_isolates_principals_and_revokes_globally() {
+async fn principal_scoped_capability_lease_reuses_across_sessions_isolates_principals_and_revokes_globally(
+) {
     use crate::memory::{
         ExecutionTargetStore, NewSession, NewThread, SessionDirectoryStore, ThreadStore,
         ThreadSupervision,
@@ -1605,7 +1639,9 @@ async fn principal_scoped_capability_lease_reuses_across_sessions_isolates_princ
         &approval.id,
         SessionApprovalCommand {
             expected_revision: approval.revision,
-            decision: SessionApprovalChoice::AllowPrincipal, app_interaction: false, },
+            decision: SessionApprovalChoice::AllowPrincipal,
+            app_interaction: false,
+        },
     )
     .await
     .unwrap();
@@ -1618,7 +1654,12 @@ async fn principal_scoped_capability_lease_reuses_across_sessions_isolates_princ
         runtime.inner.human_approval_hub.clone(),
         true,
         true,
-        runtime.inner.config.edge_execution.capability_lease_ttl.as_secs(),
+        runtime
+            .inner
+            .config
+            .edge_execution
+            .capability_lease_ttl
+            .as_secs(),
     );
     let record = store.get_approval(&approval.id).await.unwrap().unwrap();
     ensure_approved_capability_lease(&services, &record, Some(&offer), None)
@@ -1698,7 +1739,10 @@ async fn principal_scoped_capability_lease_reuses_across_sessions_isolates_princ
         )
         .await
         .unwrap();
-    assert!(matched_b.is_some(), "principal lease must reuse in Session B");
+    assert!(
+        matched_b.is_some(),
+        "principal lease must reuse in Session B"
+    );
 
     // 2. Denied for different principal
     let denied_bob = CURRENT_REQUEST_PERMISSION_MODE
@@ -1766,6 +1810,9 @@ async fn principal_scoped_capability_lease_reuses_across_sessions_isolates_princ
             )
             .await
             .unwrap();
-        assert!(after.is_none(), "revoked principal lease must not match {sid}");
+        assert!(
+            after.is_none(),
+            "revoked principal lease must not match {sid}"
+        );
     }
 }

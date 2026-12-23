@@ -1897,7 +1897,10 @@ async fn handle_read_session_target_file_serves_authorized_session_attachments()
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
-    assert_eq!(resp.headers()["x-morphz-file-target-id"], "runtime-attachment");
+    assert_eq!(
+        resp.headers()["x-morphz-file-target-id"],
+        "runtime-attachment"
+    );
     assert_eq!(resp.headers()["x-morphz-file-media-type"], "image%2Fpng");
     assert_eq!(resp.headers()["x-morphz-file-sha256"], tool_sha);
     assert_eq!(
@@ -1917,7 +1920,10 @@ async fn handle_read_session_target_file_serves_authorized_session_attachments()
         .await
         .unwrap();
     assert_eq!(stream.status(), StatusCode::OK);
-    assert_eq!(stream.headers()["x-morphz-file-target-id"], "runtime-attachment");
+    assert_eq!(
+        stream.headers()["x-morphz-file-target-id"],
+        "runtime-attachment"
+    );
     assert_eq!(stream.headers()["x-morphz-file-sha256"], user_sha);
     assert_eq!(stream.bytes().await.unwrap().as_ref(), user_bytes);
 

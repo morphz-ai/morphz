@@ -242,7 +242,10 @@ impl Versions {
     {
         use crate::memory::version_capture::{Capture, CURRENT};
         let Ok(slot) = self.writer.tx.try_reserve() else {
-            tracing::warn!("Cognitive version queue unavailable");
+            tracing::warn!(
+                event_code = "context.cognitive_version.queue_unavailable",
+                "Cognitive version queue unavailable"
+            );
             return claim.await;
         };
         CURRENT

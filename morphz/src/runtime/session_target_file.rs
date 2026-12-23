@@ -244,11 +244,15 @@ impl Drop for PendingFileProxy {
     }
 }
 
+#[cfg(test)]
 fn validate_requested_path(raw: &str) -> Result<String, SdkError> {
     validate_requested_path_for_delivery(raw, false)
 }
 
-fn validate_requested_path_for_delivery(raw: &str, allow_directory: bool) -> Result<String, SdkError> {
+fn validate_requested_path_for_delivery(
+    raw: &str,
+    allow_directory: bool,
+) -> Result<String, SdkError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > 4096 {
         return Err(SdkError::new(
@@ -273,14 +277,13 @@ fn validate_requested_path_for_delivery(raw: &str, allow_directory: bool) -> Res
         && trimmed.as_bytes()[0].is_ascii_alphabetic()
         && trimmed.as_bytes()[1] == b':'
         && matches!(trimmed.as_bytes()[2], b'\\' | b'/');
-    if trimmed.starts_with("~/") {
-        if trimmed.starts_with("~//") || trimmed.contains('\\') {
+    if let Some(rest) = trimmed.strip_prefix("~/") {
+        if rest.starts_with('/') || trimmed.contains('\\') {
             return Err(SdkError::new(
                 SdkErrorCode::InvalidArgument,
                 "主目录文件路径格式无效。",
             ));
         }
-        let rest = &trimmed[2..];
         let stripped = if allow_directory {
             rest.strip_suffix('/').unwrap_or(rest)
         } else {
@@ -2200,13 +2203,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(resolved_home, home_folder.canonicalize().unwrap());
-        let protected_home = authorized_local_file_path_with_home(
-            &profile,
-            "~/.env",
-            None,
-            Some(home.path()),
-        )
-        .unwrap_err();
+        let protected_home =
+            authorized_local_file_path_with_home(&profile, "~/.env", None, Some(home.path()))
+                .unwrap_err();
         assert_eq!(protected_home.code, SdkErrorCode::Forbidden);
 
         // Remote EdgeNode must reject directories immediately without starting a transfer.

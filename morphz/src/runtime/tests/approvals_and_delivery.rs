@@ -30,17 +30,19 @@ async fn run_static_approval_case(
     config.orchestrator.tool_timeout_secs = 1;
     // White-box fixture asserts the full Work tool schema on Turn 1 before responding.
     config.orchestrator.session_posture.enabled = false;
-    let runtime = MorphzRuntime::builder(config, client.clone())
-        .database_path(database.path().to_string_lossy())
-        .tool_policy(RuntimeToolPolicy {
-            context_only: false,
-            coding_eval: true,
-        })
-        .approval_provider(provider.clone())
-        .build()
-        .await
-        .unwrap();
-    runtime.start().await.unwrap();
+    let runtime = Box::pin(
+        MorphzRuntime::builder(config, client.clone())
+            .database_path(database.path().to_string_lossy())
+            .tool_policy(RuntimeToolPolicy {
+                context_only: false,
+                coding_eval: true,
+            })
+            .approval_provider(provider.clone())
+            .build(),
+    )
+    .await
+    .unwrap();
+    Box::pin(runtime.start()).await.unwrap();
     let session_id = if expected_rejected {
         "session-approval-deny"
     } else {
@@ -554,27 +556,27 @@ async fn managed_ssh_target_lease_avoids_per_command_approval() {
 
 #[tokio::test]
 async fn durable_auto_approval_waits_before_claim_without_consuming_tool_timeout() {
-    run_static_approval_case(
+    Box::pin(run_static_approval_case(
         ApprovalDecision::AllowOnce {
             rationale: "fixture read is narrowly scoped".to_string(),
             risk_tags: vec!["test-allow".to_string()],
         },
         std::time::Duration::from_millis(1_250),
         false,
-    )
+    ))
     .await;
 }
 
 #[tokio::test]
 async fn durable_denial_becomes_explicit_batch_tool_result_without_execution() {
-    run_static_approval_case(
+    Box::pin(run_static_approval_case(
         ApprovalDecision::Deny {
             rationale: "test denial".to_string(),
             risk_tags: vec!["test-deny".to_string()],
         },
         std::time::Duration::ZERO,
         true,
-    )
+    ))
     .await;
 }
 
@@ -1103,7 +1105,9 @@ async fn session_approval_creates_a_restricted_rule_without_enabling_full_access
         &approval_id,
         SessionApprovalCommand {
             expected_revision: page.approvals[0].revision,
-            decision: SessionApprovalChoice::AllowSession, app_interaction: false, },
+            decision: SessionApprovalChoice::AllowSession,
+            app_interaction: false,
+        },
     )
     .await
     .unwrap();

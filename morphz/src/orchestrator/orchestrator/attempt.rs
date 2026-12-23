@@ -2481,7 +2481,7 @@ impl Orchestrator {
                     delta_reason = reason;
                     None
                 }
-                DeltaLookup::Reuse(candidate, patch) if prior_output_ids.is_subset(&candidate.delivered_output_ids) => Some((*candidate, patch)),
+                DeltaLookup::Reuse(candidate, patch) if prior_output_ids.is_subset(&candidate.delivered_output_ids) => Some((*candidate, patch.map(|p| *p))),
                 DeltaLookup::Reuse(..) => {
                     delta_reason = DeltaReason::MissingOutput;
                     None
@@ -5300,6 +5300,7 @@ impl Orchestrator {
         .await;
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn record_posture_turn_outcome(
         &self,
         session_id: &str,

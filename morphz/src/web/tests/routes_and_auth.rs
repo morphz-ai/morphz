@@ -225,7 +225,9 @@ async fn session_approval_http_requires_gateway_auth_before_principal_assertion(
             headers.clone(),
             Json(crate::runtime::SessionApprovalCommand {
                 expected_revision: 1,
-                decision: crate::runtime::SessionApprovalChoice::AllowOnce, app_interaction: false, })
+                decision: crate::runtime::SessionApprovalChoice::AllowOnce,
+                app_interaction: false,
+            })
         )
         .await
         .status(),
@@ -4635,7 +4637,10 @@ async fn principal_policy_and_lease_revoke_endpoints_enforce_delegated_operator_
 
     // 2. Owner WITH delegated operator token updates policy -> 200 rev 1
     let mut op_headers = gateway_headers(Some("owner-p"));
-    op_headers.insert("x-morphz-operator-token", "dashboard-secret".parse().unwrap());
+    op_headers.insert(
+        "x-morphz-operator-token",
+        "dashboard-secret".parse().unwrap(),
+    );
     let custom_rejected = handle_update_principal_policy(
         State(Arc::clone(&state)),
         op_headers.clone(),
@@ -4751,7 +4756,11 @@ async fn principal_capability_leases_endpoints_list_paginate_and_revoke_with_iso
         auth_tickets: Arc::new(AuthTicketStore::default()),
         shutting_down: Arc::new(AtomicBool::new(false)),
     });
-    let store = Arc::new(SqliteStore::new(database.path().to_str().unwrap()).await.unwrap());
+    let store = Arc::new(
+        SqliteStore::new(database.path().to_str().unwrap())
+            .await
+            .unwrap(),
+    );
     let default_agent = state.runtime.default_agent_id().to_string();
 
     // Verify SQLite EXPLAIN QUERY PLAN uses our composite principal+scope+scope_id indexes
@@ -4813,7 +4822,9 @@ async fn principal_capability_leases_endpoints_list_paginate_and_revoke_with_iso
 
     // Seed FK rows (session, thread) matching capability_leases constraints
     {
-        use crate::memory::{NewSession, NewThread, SessionDirectoryStore, SessionMountKind, ThreadKind, ThreadStore};
+        use crate::memory::{
+            NewSession, NewThread, SessionDirectoryStore, SessionMountKind, ThreadKind, ThreadStore,
+        };
         store
             .create_session(NewSession {
                 id: "sess-1".into(),
@@ -4849,11 +4860,31 @@ async fn principal_capability_leases_endpoints_list_paginate_and_revoke_with_iso
     // Seed 3 principal leases for owner-p + 1 thread lease for owner-p + 1 principal lease for other-p
     let expires = chrono::Utc::now() + chrono::Duration::hours(2);
     for (id, principal_id, scope, scope_id) in [
-        ("pl-1", "owner-p", CapabilityLeaseScope::Principal, default_agent.as_str()),
-        ("pl-2", "owner-p", CapabilityLeaseScope::Principal, default_agent.as_str()),
-        ("pl-3", "owner-p", CapabilityLeaseScope::Principal, default_agent.as_str()),
+        (
+            "pl-1",
+            "owner-p",
+            CapabilityLeaseScope::Principal,
+            default_agent.as_str(),
+        ),
+        (
+            "pl-2",
+            "owner-p",
+            CapabilityLeaseScope::Principal,
+            default_agent.as_str(),
+        ),
+        (
+            "pl-3",
+            "owner-p",
+            CapabilityLeaseScope::Principal,
+            default_agent.as_str(),
+        ),
         ("tl-1", "owner-p", CapabilityLeaseScope::Thread, "thr-1"),
-        ("pl-other", "other-p", CapabilityLeaseScope::Principal, default_agent.as_str()),
+        (
+            "pl-other",
+            "other-p",
+            CapabilityLeaseScope::Principal,
+            default_agent.as_str(),
+        ),
     ] {
         store
             .ensure_capability_lease(NewCapabilityLease {

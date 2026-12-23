@@ -3640,7 +3640,13 @@ async fn explicit_offline_target_allows_plain_dialogue_without_409() {
         .await
         .unwrap();
     runtime.bind_default_principal(&session.id).await.unwrap();
-    assert!(session.record().await.unwrap().unwrap().default_target_id.is_none());
+    assert!(session
+        .record()
+        .await
+        .unwrap()
+        .unwrap()
+        .default_target_id
+        .is_none());
 
     let mut replies = runtime.subscribe("chat/reply", 4);
     let receipt = session
@@ -3725,7 +3731,13 @@ async fn explicit_offline_target_defers_error_until_physical_tool_without_local_
         .await
         .unwrap();
     runtime.bind_default_principal(&session.id).await.unwrap();
-    assert!(session.record().await.unwrap().unwrap().default_target_id.is_none());
+    assert!(session
+        .record()
+        .await
+        .unwrap()
+        .unwrap()
+        .default_target_id
+        .is_none());
 
     let mut replies = runtime.subscribe("chat/reply", 4);
     let receipt = session
@@ -3819,7 +3831,10 @@ async fn explicit_offline_target_defers_error_until_physical_tool_without_local_
     );
     assert_eq!(recovered.generation, 2);
     runtime
-        .cancel_session_durable(&session.id, "explicit deferred target recovery test complete")
+        .cancel_session_durable(
+            &session.id,
+            "explicit deferred target recovery test complete",
+        )
         .await
         .unwrap();
 }

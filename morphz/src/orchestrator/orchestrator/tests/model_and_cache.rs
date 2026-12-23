@@ -4,8 +4,10 @@ use super::*;
 fn delta_work_settles_only_after_dialogue_and_new_destructive_maintenance() {
     let mut policy = crate::config::SessionPostureConfig::default();
     let mut state = SessionPostureState::default();
-    let mut mind = crate::context_state::MindState::default();
-    mind.version = 7;
+    let mut mind = crate::context_state::MindState {
+        version: 7,
+        ..Default::default()
+    };
     mind.retired.insert("old".into());
     mind.mutation_clocks
         .lifecycle_versions

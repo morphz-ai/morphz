@@ -226,7 +226,11 @@ impl Expiry {
                     }
                     Err(e) => {
                         errors += 1;
-                        tracing::warn!(error=%e,"Fork expiry deferred");
+                        tracing::warn!(
+                            event_code = "context.cognitive_version.fork_expiry_deferred",
+                            error = %e,
+                            "Fork expiry deferred"
+                        );
                         if errors > 4 {
                             i64::MAX
                         } else {

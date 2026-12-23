@@ -14,7 +14,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW,
     GetWindowLongPtrW, PostMessageW, RegisterClassW, SetLayeredWindowAttributes, SetWindowLongPtrW,
     SetWindowPos, ShowWindow, TranslateMessage, GWLP_USERDATA, HWND_MESSAGE, HWND_TOPMOST,
-    LWA_COLORKEY, MSG, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WNDCLASSW, WM_PAINT, WM_USER,
+    LWA_COLORKEY, MSG, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WM_PAINT, WM_USER, WNDCLASSW,
     WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
@@ -200,7 +200,8 @@ impl OverlayController {
                                             order.push_back(key);
                                             created
                                         };
-                                        let color = if human { HUMAN_COLOR.0 } else { AGENT_COLOR.0 };
+                                        let color =
+                                            if human { HUMAN_COLOR.0 } else { AGENT_COLOR.0 };
                                         SetWindowLongPtrW(hwnd, GWLP_USERDATA, color as isize);
                                         let _ = SetWindowPos(
                                             hwnd,

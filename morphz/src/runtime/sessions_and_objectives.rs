@@ -1821,9 +1821,7 @@ impl MorphzRuntime {
                     .as_ref()
                     .is_some_and(|offer| offer.offers_app_interaction()))
             {
-                return Err(
-                    "This request does not offer app interaction for this scope".into(),
-                );
+                return Err("This request does not offer app interaction for this scope".into());
             }
             if pending.request.lease_offer.is_none() {
                 return Err(format!(

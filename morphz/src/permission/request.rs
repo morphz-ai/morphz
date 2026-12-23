@@ -129,7 +129,10 @@ impl RequestPermissions {
         if activation.initiating_principal_id.is_none() {
             return Ok(Self::default());
         }
-        let Some(mut child) = sessions.get_thread_by_root(&activation.root_turn_id).await? else {
+        let Some(mut child) = sessions
+            .get_thread_by_root(&activation.root_turn_id)
+            .await?
+        else {
             return Ok(Self::default());
         };
         let same_scope = |thread: &ThreadRecord| {

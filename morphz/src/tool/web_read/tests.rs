@@ -592,7 +592,10 @@ fn uri_alias_routes_public_urls_and_attachment_uris_without_weakening_validation
             "{invalid}"
         );
         assert!(tool.approval_requirement(invalid).is_err(), "{invalid}");
-        assert!(crate::tool::parse_file_read_args(invalid).is_none(), "{invalid}");
+        assert!(
+            crate::tool::parse_file_read_args(invalid).is_none(),
+            "{invalid}"
+        );
     }
 }
 

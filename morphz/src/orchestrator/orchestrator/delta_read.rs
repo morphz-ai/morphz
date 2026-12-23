@@ -181,7 +181,7 @@ fn compact(tree: &SExpr) -> Option<(SExpr, SExpr)> {
         fields(source, ["attempt", "assistant-text", "tool-call", "ref"])?;
     let [_, name, args] = fields(tool, ["id", "name", "arguments"])?;
     if value(name)? != "read"
-        || value(assistant)? != ""
+        || !value(assistant)?.is_empty()
         || value(status)? != "success"
         || value(empty)? != "false"
         || value(result)? != "source.tool-call"

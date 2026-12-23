@@ -272,7 +272,8 @@ impl X11Session {
     }
 
     fn get_ulong_list(&self, win: Window, prop: Atom) -> Vec<c_ulong> {
-        let Some((_, 32, bytes)) = self.get_prop_raw(win, prop, ANY_PROPERTY_TYPE, false, MAX_PROP_WORDS)
+        let Some((_, 32, bytes)) =
+            self.get_prop_raw(win, prop, ANY_PROPERTY_TYPE, false, MAX_PROP_WORDS)
         else {
             return Vec::new();
         };
@@ -374,7 +375,8 @@ impl X11Session {
     }
 
     fn window_class_app(&self, win: Window) -> Option<String> {
-        let (_, 8, bytes) = self.get_prop_raw(win, self.atoms.wm_class, ANY_PROPERTY_TYPE, false, 256)?
+        let (_, 8, bytes) =
+            self.get_prop_raw(win, self.atoms.wm_class, ANY_PROPERTY_TYPE, false, 256)?
         else {
             return None;
         };
@@ -435,16 +437,26 @@ impl X11Session {
             }
         }
         let start = match after {
-            Some(cursor) => match all.iter().position(|w| w["window"].as_str() == Some(cursor)) {
+            Some(cursor) => match all
+                .iter()
+                .position(|w| w["window"].as_str() == Some(cursor))
+            {
                 Some(idx) => idx + 1,
                 None => return json!({"error": "window_cursor_expired"}),
             },
             None => 0,
         };
-        let page: Vec<Value> = all.into_iter().skip(start).take(MAX_WINDOWS_PAGE + 1).collect();
+        let page: Vec<Value> = all
+            .into_iter()
+            .skip(start)
+            .take(MAX_WINDOWS_PAGE + 1)
+            .collect();
         if page.len() > MAX_WINDOWS_PAGE {
             let out = page[..MAX_WINDOWS_PAGE].to_vec();
-            let next = out.last().and_then(|w| w["window"].as_str()).map(str::to_owned);
+            let next = out
+                .last()
+                .and_then(|w| w["window"].as_str())
+                .map(str::to_owned);
             json!({"windows": out, "after": next})
         } else {
             json!({"windows": page})
@@ -510,7 +522,12 @@ impl X11Session {
         false
     }
 
-    fn send_ewmh_client_message(&self, target: Window, message_type: Atom, data: [c_long; 5]) -> bool {
+    fn send_ewmh_client_message(
+        &self,
+        target: Window,
+        message_type: Atom,
+        data: [c_long; 5],
+    ) -> bool {
         let mut ev = XEvent {
             xclient: XClientMessageEvent {
                 type_: CLIENT_MESSAGE,
@@ -637,11 +654,17 @@ impl X11Session {
                 }
             }
             "resize_window" => {
-                let Some(width) = request["width"].as_i64().map(|v| v as u32).filter(|&v| v > 0)
+                let Some(width) = request["width"]
+                    .as_i64()
+                    .map(|v| v as u32)
+                    .filter(|&v| v > 0)
                 else {
                     return json!({"error": "window_geometry_invalid"});
                 };
-                let Some(height) = request["height"].as_i64().map(|v| v as u32).filter(|&v| v > 0)
+                let Some(height) = request["height"]
+                    .as_i64()
+                    .map(|v| v as u32)
+                    .filter(|&v| v > 0)
                 else {
                     return json!({"error": "window_geometry_invalid"});
                 };
@@ -686,7 +709,8 @@ impl X11Session {
         for target in [self.atoms.utf8_string, self.atoms.string_atom] {
             clear_x11_error();
             unsafe {
-                let _ = (self.libs.x_delete_property)(self.dpy, self.clip_window, self.atoms.clip_prop);
+                let _ =
+                    (self.libs.x_delete_property)(self.dpy, self.clip_window, self.atoms.clip_prop);
                 let _ = (self.libs.x_convert_selection)(
                     self.dpy,
                     self.atoms.clipboard,
@@ -722,8 +746,11 @@ impl X11Session {
                             // Incremental clipboard transfer with strict 1MB cap.
                             data.clear();
                             let incr_deadline = Instant::now() + Duration::from_millis(1000);
-                            while Instant::now() < incr_deadline && data.len() < MAX_CLIPBOARD_BYTES {
-                                if unsafe { (self.libs.x_events_queued)(self.dpy, QUEUED_ALREADY) } == 0 {
+                            while Instant::now() < incr_deadline && data.len() < MAX_CLIPBOARD_BYTES
+                            {
+                                if unsafe { (self.libs.x_events_queued)(self.dpy, QUEUED_ALREADY) }
+                                    == 0
+                                {
                                     thread::sleep(Duration::from_millis(5));
                                     continue;
                                 }
@@ -733,7 +760,9 @@ impl X11Session {
                                 }
                                 if unsafe { pev.type_ } == PROPERTY_NOTIFY {
                                     let p = unsafe { pev.xproperty };
-                                    if p.atom == self.atoms.clip_prop && p.state == PROPERTY_NEW_VALUE {
+                                    if p.atom == self.atoms.clip_prop
+                                        && p.state == PROPERTY_NEW_VALUE
+                                    {
                                         let Some((_, _, chunk)) = self.get_prop_raw(
                                             self.clip_window,
                                             self.atoms.clip_prop,
@@ -747,7 +776,9 @@ impl X11Session {
                                             break;
                                         }
                                         let remaining = MAX_CLIPBOARD_BYTES - data.len();
-                                        data.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
+                                        data.extend_from_slice(
+                                            &chunk[..chunk.len().min(remaining)],
+                                        );
                                     }
                                 }
                             }
@@ -901,7 +932,9 @@ impl X11Session {
         let Ok(handle) = handle else {
             return false;
         };
-        let ok = ready_rx.recv_timeout(Duration::from_millis(500)).unwrap_or(false);
+        let ok = ready_rx
+            .recv_timeout(Duration::from_millis(500))
+            .unwrap_or(false);
         if ok {
             self.clip_owner = Some(ClipboardOwner {
                 stop_tx,

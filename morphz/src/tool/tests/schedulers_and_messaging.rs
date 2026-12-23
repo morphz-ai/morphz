@@ -954,19 +954,37 @@ async fn send_message_enforces_principal_boundaries_and_allows_collaborator_to_o
     };
 
     // Allowed: same owner across sessions
-    assert!(run("sess-owner-desk", "sess-owner-wechat", owner, "att-1", "hi wechat")
-        .await
-        .is_ok());
+    assert!(run(
+        "sess-owner-desk",
+        "sess-owner-wechat",
+        owner,
+        "att-1",
+        "hi wechat"
+    )
+    .await
+    .is_ok());
     let ev_owner = receiver.recv().await.unwrap();
     assert_eq!(ev_owner.payload["session_id"], "sess-owner-wechat");
 
     // Allowed: collaborator reporting passively to owner twice in one attempt; distinct timeline entry_id
-    assert!(run("sess-collab-a", "sess-owner-wechat", collab_a, "att-c1", "report 1")
-        .await
-        .is_ok());
-    assert!(run("sess-collab-a", "sess-owner-wechat", collab_a, "att-c1", "report 2")
-        .await
-        .is_ok());
+    assert!(run(
+        "sess-collab-a",
+        "sess-owner-wechat",
+        collab_a,
+        "att-c1",
+        "report 1"
+    )
+    .await
+    .is_ok());
+    assert!(run(
+        "sess-collab-a",
+        "sess-owner-wechat",
+        collab_a,
+        "att-c1",
+        "report 2"
+    )
+    .await
+    .is_ok());
     let ev_c1 = receiver.recv().await.unwrap();
     let ev_c2 = receiver.recv().await.unwrap();
     let m1 = crate::memory::session_timeline::classify(&ev_c1, 1).expect("timeline entry 1");
@@ -998,7 +1016,10 @@ async fn send_message_enforces_principal_boundaries_and_allows_collaborator_to_o
             .await
             .unwrap_err()
             .to_string();
-        assert!(err.contains("may not deliver a message"), "unexpected err: {err}");
+        assert!(
+            err.contains("may not deliver a message"),
+            "unexpected err: {err}"
+        );
     }
 
     // Denied: collaborator to shared/other collaborator/team member
@@ -1007,7 +1028,10 @@ async fn send_message_enforces_principal_boundaries_and_allows_collaborator_to_o
             .await
             .unwrap_err()
             .to_string();
-        assert!(err.contains("may not deliver a message"), "unexpected err: {err}");
+        assert!(
+            err.contains("may not deliver a message"),
+            "unexpected err: {err}"
+        );
     }
     // Denied: shared member to owner or another shared member
     for target in ["sess-owner-wechat", "sess-shared-b"] {
@@ -1015,14 +1039,26 @@ async fn send_message_enforces_principal_boundaries_and_allows_collaborator_to_o
             .await
             .unwrap_err()
             .to_string();
-        assert!(err.contains("may not deliver a message"), "unexpected err: {err}");
+        assert!(
+            err.contains("may not deliver a message"),
+            "unexpected err: {err}"
+        );
     }
     // Denied: team member A to team member B
-    let err = run("sess-member-a", "sess-member-b", member_a, "att-deny", "nope")
-        .await
-        .unwrap_err()
-        .to_string();
-    assert!(err.contains("may not deliver a message"), "unexpected err: {err}");
+    let err = run(
+        "sess-member-a",
+        "sess-member-b",
+        member_a,
+        "att-deny",
+        "nope",
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(
+        err.contains("may not deliver a message"),
+        "unexpected err: {err}"
+    );
 }
 
 #[tokio::test]
@@ -1216,12 +1252,24 @@ async fn session_signal_enforces_same_principal_rejects_missing_and_backfills_se
             ("agent_id".to_string(), serde_json::json!("agent-sig-p")),
             ("context_id".to_string(), serde_json::json!("ctx-sig-p")),
             ("session_id".to_string(), serde_json::json!(target)),
-            ("source_context_id".to_string(), serde_json::json!("ctx-sig-p")),
+            (
+                "source_context_id".to_string(),
+                serde_json::json!("ctx-sig-p"),
+            ),
             ("source_session_id".to_string(), serde_json::json!(source)),
             ("source_attempt_id".to_string(), serde_json::json!("att-1")),
-            ("source_activation_id".to_string(), serde_json::json!("act-1")),
-            ("source_root_turn_id".to_string(), serde_json::json!("root-1")),
-            ("source_trigger_event_id".to_string(), serde_json::json!("trig-1")),
+            (
+                "source_activation_id".to_string(),
+                serde_json::json!("act-1"),
+            ),
+            (
+                "source_root_turn_id".to_string(),
+                serde_json::json!("root-1"),
+            ),
+            (
+                "source_trigger_event_id".to_string(),
+                serde_json::json!("trig-1"),
+            ),
             ("correlation_id".to_string(), serde_json::json!(id)),
             ("dedupe_id".to_string(), serde_json::json!(id)),
             ("text".to_string(), serde_json::json!("sync ping")),
@@ -1239,12 +1287,20 @@ async fn session_signal_enforces_same_principal_rejects_missing_and_backfills_se
         )
     };
     match store
-        .claim_session_signal(&make_signal("sig-ok-1", "sess-sig-owner-a", "sess-sig-owner-b", Some(owner)))
+        .claim_session_signal(&make_signal(
+            "sig-ok-1",
+            "sess-sig-owner-a",
+            "sess-sig-owner-b",
+            Some(owner),
+        ))
         .await
         .unwrap()
     {
         SessionSignalClaim::Accepted { event } => {
-            assert!(event.sequence.is_some(), "accepted session_signal must backfill sequence");
+            assert!(
+                event.sequence.is_some(),
+                "accepted session_signal must backfill sequence"
+            );
             assert_eq!(event.payload["principal_id"], owner);
         }
         other => panic!("expected Accepted, got {other:?}"),
@@ -1268,7 +1324,12 @@ async fn session_signal_enforces_same_principal_rejects_missing_and_backfills_se
 
     // 3. Missing principal_id targeting a principal-bound session is rejected
     match store
-        .claim_session_signal(&make_signal("sig-deny-missing", "sess-sig-owner-a", "sess-sig-owner-b", None))
+        .claim_session_signal(&make_signal(
+            "sig-deny-missing",
+            "sess-sig-owner-a",
+            "sess-sig-owner-b",
+            None,
+        ))
         .await
         .unwrap()
     {
@@ -1277,7 +1338,11 @@ async fn session_signal_enforces_same_principal_rejects_missing_and_backfills_se
         }
         other => panic!("expected ForbiddenPrincipal for missing principal, got {other:?}"),
     }
-    assert!(store.get_thread_by_root("sig-deny-missing").await.unwrap().is_none());
+    assert!(store
+        .get_thread_by_root("sig-deny-missing")
+        .await
+        .unwrap()
+        .is_none());
 }
 
 #[tokio::test]

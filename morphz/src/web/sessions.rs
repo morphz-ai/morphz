@@ -2080,7 +2080,10 @@ pub(super) async fn handle_get_session_event_attachment(
             return if message.starts_with("READ_FORBIDDEN:") {
                 error_response(StatusCode::FORBIDDEN, message)
             } else {
-                error_response(StatusCode::NOT_FOUND, "attachment does not exist in the Event")
+                error_response(
+                    StatusCode::NOT_FOUND,
+                    "attachment does not exist in the Event",
+                )
             };
         }
     };
