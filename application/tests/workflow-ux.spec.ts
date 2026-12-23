@@ -1,4 +1,4 @@
-import { openSettings } from "./settings-helpers.js";
+import { openSettings, selectSolidBackdrop } from "./settings-helpers.js";
 import { test, expect } from "@playwright/test";
 import {
   openInput,
@@ -117,6 +117,7 @@ test("half-open history has a translucent boundary without dimming text or resiz
   page,
 }) => {
   await page.goto("/");
+  await selectSolidBackdrop(page);
   await openWorkspaceDesk(page);
   for (const appearance of ["亮色", "暗色"]) {
     await openSettings(page, "外观");
@@ -382,9 +383,9 @@ test("notification settings are not list filters and dialog centers in content",
   await expect(modeGroup.getByRole("button")).toHaveCount(2);
   await expect(modeGroup.getByRole("button", { name: "全部接收" })).toBeVisible();
   await expect(modeGroup.getByRole("button", { name: "静音关闭" })).toBeVisible();
-  const content = await page.locator(".workspace").boundingBox();
+  const viewportWidth = page.viewportSize()!.width;
   const bounds = await dialog.boundingBox();
   expect(
-    Math.abs(bounds!.x + bounds!.width / 2 - (content!.x + content!.width / 2)),
+    Math.abs(bounds!.x + bounds!.width / 2 - viewportWidth / 2),
   ).toBeLessThan(2);
 });

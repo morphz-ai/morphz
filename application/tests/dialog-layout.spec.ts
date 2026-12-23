@@ -42,9 +42,24 @@ async function assertContained(dialog: Locator) {
           )
           .filter((child) => {
             const rect = child.getBoundingClientRect();
+            const horizontalOutside =
+              rect.left < box.left - 1 || rect.right > box.right + 1;
+            let scrollAncestor: HTMLElement | null = child.parentElement;
+            let verticallyScrollable = false;
+            while (scrollAncestor && scrollAncestor !== element) {
+              const style = getComputedStyle(scrollAncestor);
+              if (
+                (style.overflowY === "auto" || style.overflowY === "scroll") &&
+                scrollAncestor.scrollHeight > scrollAncestor.clientHeight + 1
+              ) {
+                verticallyScrollable = true;
+                break;
+              }
+              scrollAncestor = scrollAncestor.parentElement;
+            }
+            if (verticallyScrollable) return horizontalOutside;
             return (
-              rect.left < box.left - 1 ||
-              rect.right > box.right + 1 ||
+              horizontalOutside ||
               rect.top < box.top - 1 ||
               rect.bottom > box.bottom + 1
             );

@@ -307,9 +307,16 @@ test("事项状态与安排选择器鼠标保留焦点不留外框，键盘提�
     .getByRole("navigation", { name: "主导航" })
     .getByRole("button", { name: /^事项/ })
     .click();
-  const row = page.locator(`.task-row[data-task-id="${taskId}"]`);
-  const status = row.getByLabel("事项状态", { exact: true });
-  await expect(status).toHaveValue("planned");
+  const openTask = page
+    .locator(`[data-task-id="${taskId}"]`)
+    .getByRole("button", { name: `打开事项：${title}`, exact: true });
+  await openTask.click();
+  const inspector = page.getByRole("complementary", {
+    name: `事项详情：${title}`,
+    exact: true,
+  });
+  const assignee = inspector.getByLabel("详情页负责人", { exact: true });
+  await expect(assignee).toHaveValue(client.boot.actantId);
   for (const appearance of ["亮色", "暗色"]) {
     const settings = await openSettings(page, "外观");
     await settings
@@ -318,25 +325,18 @@ test("事项状态与安排选择器鼠标保留焦点不留外框，键盘提�
     await page.keyboard.press("Escape");
     // Inspect retained focus while the native choice is open. No blur or
     // tabindex removal is allowed to obtain the pointer appearance.
-    await status.click();
-    await expect(status).toBeFocused();
-    expect((await focusStyle(status)).mode).toBe("pointer");
-    expect((await focusStyle(status)).outline).toBe("none");
+    await assignee.click();
+    await expect(assignee).toBeFocused();
+    expect((await focusStyle(assignee)).mode).toBe("pointer");
+    expect((await focusStyle(assignee)).outline).toBe("none");
     await page.keyboard.press("Escape");
-    await keyboardFocus(page, status);
-    expect((await focusStyle(status)).outline).toBe("solid");
-    await returnToPointer(page, status);
-    const openTask = row.getByRole("button", {
-      name: `打开事项：${title}`,
-      exact: true,
-    });
+    await keyboardFocus(page, assignee);
+    expect((await focusStyle(assignee)).outline).toBe("solid");
+    await returnToPointer(page, assignee);
     await keyboardFocus(page, openTask);
     expect((await focusStyle(openTask)).outline).toBe("solid");
     await returnToPointer(page, openTask);
-    await row
-      .getByRole("button", { name: `安排事项：${title}`, exact: true })
-      .click();
-    const project = row.getByLabel("项目", { exact: true });
+    const project = inspector.getByLabel("详情页所属项目", { exact: true });
     await keyboardFocus(page, project);
     expect((await focusStyle(project)).outline).toBe("solid");
     await project.click();
@@ -348,7 +348,7 @@ test("事项状态与安排选择器鼠标保留焦点不留外框，键盘提�
     await search.click();
     await expect(search).toBeFocused();
     expect((await focusStyle(search.locator(".."))).outline).toBe("solid");
-    await expect(status).toHaveValue("planned");
+    await expect(assignee).toHaveValue(client.boot.actantId);
   }
   await page.screenshot({
     path: info.outputPath("task-select-pointer-focus.png"),

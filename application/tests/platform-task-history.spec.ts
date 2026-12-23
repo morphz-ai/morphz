@@ -76,7 +76,14 @@ test("事项列表不拉取全部历史，打开原事项后版本菜单仍完�
   expect(historyReads).toBe(0);
   expect(exactVersionReads).toBe(0);
   await open.click();
-  await expect(page.getByLabel("事项说明")).toContainText("第三版");
+  const inspector = page.getByRole("complementary", {
+    name: `事项详情：${title}`,
+    exact: true,
+  });
+  await expect(inspector).toContainText("第三版");
+  await inspector
+    .getByRole("button", { name: `版本与历史：${title}`, exact: true })
+    .click();
   await page.getByRole("button", { name: "版本历史" }).click();
   const versions = page.getByLabel("查看版本");
   await expect(versions.locator("option")).toHaveCount(3);

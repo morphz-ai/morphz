@@ -2,6 +2,7 @@ import { test, expect, type Page } from "@playwright/test";
 import { PlatformClient } from "../apps/web/src/platform-client.js";
 import { HttpApplicationClient } from "../packages/core/src/http-application-client.js";
 import { platformInputState } from "./platform-input-state-fixture.js";
+import { selectSolidBackdrop } from "./settings-helpers.js";
 import {
   composerAction,
   navigateWorkspace,
@@ -93,12 +94,17 @@ test("全宽输入、单底栏与执行设置在明暗和窄窗口中可用", as
     }),
   );
   await page.goto("/");
+  await selectSolidBackdrop(page);
   await page
     .getByRole("navigation", { name: "主导航" })
     .getByRole("button", { name: /^事项/ })
     .click();
-  await page.getByRole("button", { name: "新建事项", exact: true }).click();
   const input = await openInput(page);
+  await page.getByRole("button", { name: "新建或添加", exact: true }).click();
+  await page
+    .getByRole("group", { name: "新建与添加", exact: true })
+    .getByRole("button", { name: "新建事项，事项", exact: true })
+    .click();
   const composer = page.locator(".composer");
   const finish = await preserveReadOnlyState(page);
   const draft =
@@ -292,6 +298,10 @@ test("输入按钮悬停不移动命中区域；键盘、减少动态和弹窗�
   await page.keyboard.press("ArrowDown");
   await expect(
     media.getByRole("button", { name: "起草文档，资料", exact: true }),
+  ).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(
+    media.getByRole("button", { name: /引用资料/ }),
   ).toBeFocused();
   await page.keyboard.press("ArrowDown");
   await expect(capture).toBeFocused();

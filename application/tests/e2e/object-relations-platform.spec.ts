@@ -77,7 +77,7 @@ test("内容页添加对象关联后刷新仍可打开目标", async ({ page }) 
     .selectOption({ label: targetTitle });
   await relations.getByRole("button", { name: "添加关联" }).click();
   await expect(
-    relations.getByRole("button", { name: targetTitle }),
+    relations.getByRole("button", { name: targetTitle, exact: true }),
   ).toBeVisible();
 
   await page.reload();
@@ -90,11 +90,11 @@ test("内容页添加对象关联后刷新仍可打开目标", async ({ page }) 
   await expect(
     page
       .getByRole("region", { name: "关联对象" })
-      .getByRole("button", { name: targetTitle }),
+      .getByRole("button", { name: targetTitle, exact: true }),
   ).toBeVisible();
   await page
     .getByRole("region", { name: "关联对象" })
-    .getByRole("button", { name: targetTitle })
+    .getByRole("button", { name: targetTitle, exact: true })
     .click();
   await expect(page.locator(".document-body")).toContainText(
     `正文 ${targetTitle}`,

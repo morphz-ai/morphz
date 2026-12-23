@@ -1,10 +1,16 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { Page } from "@playwright/test";
+import { HttpApplicationClient } from "../packages/core/src/http-application-client.js";
 import {
   test,
   expect,
   conversationClient,
 } from "./project-conversation-fixture.js";
+
+const TEST_IMAGE_PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLytQAAAABJRU5ErkJggg==",
+  "base64",
+);
 
 /** Real Host/catalog/original reads with only the original response delivery
  * gated. Keep the catalog preview cold until the pointer is already down. */
@@ -14,7 +20,7 @@ async function coldDocumentPreview(page: Page) {
   const client = await conversationClient(page);
   const spaces = await client.ensurePersonalSpaces();
   const title = `TEST 预览水合不吞点击 ${randomUUID()}`;
-  const markdown = "";
+  const alt = "冷预览图片说明";
   let release!: () => void;
   const held = new Promise<void>((resolve) => {
     release = resolve;
@@ -44,13 +50,28 @@ async function coldDocumentPreview(page: Page) {
     release();
   };
   try {
+    const origin = new URL(page.url()).origin;
+    const http = new HttpApplicationClient(origin, async (url, options) => {
+      const headers = new Headers(options?.headers);
+      const cookies = await page.context().cookies(origin);
+      headers.set(
+        "Cookie",
+        cookies.map((cookie) => `${cookie.name}=${cookie.value}`).join("; "),
+      );
+      return fetch(url, { ...options, headers });
+    });
+    const assetId = createHash("sha256").update(TEST_IMAGE_PNG).digest("hex");
+    await http.call("asset.add", TEST_IMAGE_PNG, {
+      identityGeneration: client.boot.csrfToken,
+    });
     const objectId = randomUUID();
-    await client.createDocument({
+    await client.createImage({
       commandId: randomUUID(),
       objectId,
       projectId: spaces.deskId,
       title,
-      markdown,
+      assetId,
+      alt,
     });
     contentId = (
       await client.resolveContent({
@@ -75,7 +96,7 @@ async function coldDocumentPreview(page: Page) {
     return {
       card,
       title,
-      markdown,
+      alt,
       release: unblock,
     };
   } catch (error) {
@@ -116,8 +137,8 @@ for (const appearance of ["light", "dark"] as const)
       });
       fixture.release();
       await expect(
-        fixture.card.locator('.artifact-preview[data-kind="document"]'),
-      ).toContainText("空白文档");
+        fixture.card.locator('.artifact-preview[data-kind="image"] img'),
+      ).toHaveAttribute("alt", fixture.alt);
       expect(await preview.evaluate((node) => node.isConnected)).toBe(false);
       expect(
         await button.evaluate(
@@ -131,7 +152,13 @@ for (const appearance of ["light", "dark"] as const)
       expect(await button.getAttribute("data-test-clicks")).toBe("0");
       await page.mouse.up();
       expect(await button.getAttribute("data-test-clicks")).toBe("1");
-      await expect(page.locator(".document-body")).toHaveText("尚未填写正文。");
+      await expect(page.locator(".object-paper > h1")).toHaveText(
+        fixture.title,
+      );
+      await expect(page.locator(".object-paper img")).toHaveAttribute(
+        "alt",
+        fixture.alt,
+      );
       expect(messageHost.deliveries()).toEqual([]);
       await page.screenshot({
         path: info.outputPath(`preview-opened-${appearance}.png`),
@@ -157,18 +184,20 @@ test("预览水合时拖出取消不提前打开，原按钮的 Enter 和空格�
     await page.mouse.down();
     fixture.release();
     await expect(
-      fixture.card.locator('.artifact-preview[data-kind="document"]'),
-    ).toContainText("空白文档");
+      fixture.card.locator('.artifact-preview[data-kind="image"] img'),
+    ).toHaveAttribute("alt", fixture.alt);
     expect(await button.evaluate((node) => node.isConnected)).toBe(true);
-    await expect(page.locator(".document-body")).toHaveCount(0);
+    await expect(page.locator(".object-paper > h1")).toHaveCount(0);
     await page.mouse.move(10, 10);
     await page.mouse.up();
     await expect(fixture.card).toBeVisible();
-    await expect(page.locator(".document-body")).toHaveCount(0);
+    await expect(page.locator(".object-paper > h1")).toHaveCount(0);
     for (const key of ["Enter", "Space"]) {
       await fixture.card.focus();
       await fixture.card.press(key);
-      await expect(page.locator(".document-body")).toHaveText("尚未填写正文。");
+      await expect(page.locator(".object-paper > h1")).toHaveText(
+        fixture.title,
+      );
       await page
         .getByRole("navigation", { name: "主导航" })
         .getByRole("button", { name: "资料", exact: true })

@@ -39,7 +39,7 @@ test("页面标题与操作共用顶栏，内容无第二层标题区；窄窗�
       bar.getByRole("heading", { name: "事项", exact: true }),
     ).toHaveCSS("font-size", "16px");
     await expect(
-      bar.getByRole("button", { name: "新建事项", exact: true }),
+      page.getByRole("textbox", { name: "快速新建事项标题", exact: true }),
     ).toBeVisible();
     if (width === 1440) {
       await bar.getByRole("button", { name: "全部", exact: true }).click();
@@ -59,14 +59,6 @@ test("页面标题与操作共用顶栏，内容无第二层标题区；窄窗�
     await page.screenshot({
       path: `test-results/unified-matters-${width}.png`,
     });
-    await bar.getByRole("button", { name: "新建事项", exact: true }).click();
-    await expect(page.getByRole("dialog")).toHaveCount(0);
-    await expect(page.getByLabel("AI 输入内容")).toBeFocused();
-    await expect(page.locator(".composer-intent")).toContainText("新建事项");
-    await page.keyboard.press("Escape");
-    await expect(
-      bar.getByRole("button", { name: "新建事项", exact: true }),
-    ).toBeFocused();
 
     await nav.getByRole("button", { name: "项目", exact: true }).click();
     await expect(

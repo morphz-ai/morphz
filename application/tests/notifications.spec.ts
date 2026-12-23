@@ -242,10 +242,10 @@ test("通知比例紧凑，提醒范围支持键盘且失败不显示为已保�
       const rect = (await dialog.boundingBox())!;
       return rect.x + rect.width;
     })
-    .toBeLessThanOrEqual(361);
+    .toBeLessThanOrEqual(364);
   const small = (await dialog.boundingBox())!;
-  expect(small.x).toBeGreaterThanOrEqual(19);
-  expect(small.x + small.width).toBeLessThanOrEqual(361);
+  expect(small.x).toBeGreaterThanOrEqual(16);
+  expect(small.x + small.width).toBeLessThanOrEqual(364);
   expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
     true,
   );

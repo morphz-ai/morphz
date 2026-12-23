@@ -21,6 +21,7 @@ async function openProjectDocument(page: Page) {
     markdown: "保留原文与草稿。",
   });
   await page.goto("/");
+  await enableExperimentalApps(page);
   await page
     .getByRole("navigation", { name: "主导航" })
     .getByRole("button", { name: "项目", exact: true })
@@ -49,6 +50,7 @@ async function openDeskDocument(page: Page) {
     markdown: "保留工作台原文与草稿。",
   });
   await page.goto("/");
+  await enableExperimentalApps(page);
   await page
     .getByRole("navigation", { name: "主导航" })
     .getByRole("button", { name: "资料", exact: true })
@@ -57,11 +59,6 @@ async function openDeskDocument(page: Page) {
   await page.getByLabel("搜索内容", { exact: true }).fill(title + "文档");
   await page.getByLabel("打开内容：" + title + "文档", { exact: true }).click();
   const document = page.locator(".object-paper > h1");
-  await expect(document).toHaveText(title + "文档");
-  await openWorkspaceDesk(page);
-  await page
-    .getByRole("button", { name: "继续打开：" + title + "文档", exact: true })
-    .click();
   await expect(document).toHaveText(title + "文档");
   await (await openInput(page)).fill("TEST 导航期间保留的草稿");
   await page
@@ -103,25 +100,36 @@ for (const operation of ["close", "launch"] as const) {
           .getByRole("button", { name: "关闭应用 写作", exact: true })
           .click();
         await ready;
-        await openWorkspaceDesk(page);
         await page
-          .getByRole("button", {
-            name: "继续打开：" + title + "文档",
-            exact: true,
-          })
+          .getByRole("navigation", { name: "主导航" })
+          .getByRole("button", { name: "项目", exact: true })
           .click();
+        await page.getByRole("button", { name: title, exact: true }).click();
+        const reopenDoc = page.getByRole("button", {
+          name: "继续打开：" + title + "文档",
+          exact: true,
+        });
+        const projectOverviewBtn = page
+          .getByRole("banner")
+          .getByRole("button", { name: title, exact: true });
+        await expect(reopenDoc.or(projectOverviewBtn)).toBeVisible();
+        if (!(await reopenDoc.isVisible()) && (await projectOverviewBtn.isVisible()))
+          await projectOverviewBtn.click();
+        await reopenDoc.click();
       } else {
         await openWorkspaceDesk(page);
         await page
           .getByRole("button", { name: "阅读 1.0.0", exact: true })
           .click();
         await ready;
-        await openWorkspaceDesk(page);
         await page
-          .getByRole("button", {
-            name: "继续打开：" + title + "文档",
-            exact: true,
-          })
+          .getByRole("navigation", { name: "主导航" })
+          .getByRole("button", { name: "资料", exact: true })
+          .click();
+        await page.getByLabel("内容范围", { exact: true }).selectOption("all");
+        await page.getByLabel("搜索内容", { exact: true }).fill(title + "文档");
+        await page
+          .getByLabel("打开内容：" + title + "文档", { exact: true })
           .click();
       }
       const response = page.waitForResponse((r) =>

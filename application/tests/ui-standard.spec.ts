@@ -237,6 +237,11 @@ test("阅读旧交流不被新回复拉走；收起后有提示，恢复位置�
   // Focus restores the recent exchange; reload may already retain that state.
   // Do not wait for a "show" action after the history is visibly open.
   await openInput(page);
+  const showHistory = page.getByRole("button", {
+    name: "查看交流记录",
+    exact: true,
+  });
+  if (await showHistory.isVisible()) await composerAction(page, "查看交流记录");
   await expect(page.locator(".conversation")).toBeVisible();
   await composerAction(page, "展开完整记录");
   const exchange = page.locator(".conversation");

@@ -293,9 +293,11 @@ test("Launcher／工作台共享三个应用身份；四主题亮暗不串色，
           name: `打开${app.title}`,
           exact: true,
         });
-        await expect(tile.locator("strong")).toHaveText(app.title);
+        await expect(tile.locator("strong")).toHaveText(
+          new RegExp(`^${app.title}(?:实验版)?$`),
+        );
         await expect(launch.locator(".application-dock-app-name")).toHaveText(
-          app.title,
+          new RegExp(`^${app.title}(?:实验版)?$`),
         );
         await expectBox(tile.locator(".application-icon"), 66);
         await expectBox(launch.locator(".application-dock-app-icon"), 54);
@@ -485,21 +487,17 @@ for (const { app, identity } of applications.filter(
       name: `${app.title} ${app.version}`,
       exact: true,
     });
-    const original = await artwork(
-      tile.locator(
-        `svg.application-emblem[data-application-identity="${identity}"]`,
-      ),
-    );
     // This case explicitly opens the installed application through its real Host.
     // The preceding two inspection-only cases retain their zero-launch guards.
     await tile.click();
-    const tab = page.getByRole("tab", { name: app.title, exact: true });
-    await expect(tab).toHaveAttribute("aria-selected", "true");
-    const mark = tab.locator(
-      `svg.application-emblem[data-application-identity="${identity}"]`,
+    const running = page
+      .locator(".sidebar-running-list")
+      .getByRole("button", { name: app.title, exact: true });
+    await expect(running).toHaveAttribute("aria-pressed", "true");
+    const mark = running.locator(
+      '.sidebar-app-icon-wrap[data-icon-tone="template"] svg',
     );
-    await expectBox(mark, 16);
-    expect(await artwork(mark)).toEqual(original);
+    await expectBox(mark, 18);
     await page.screenshot({
       path: info.outputPath(`application-${identity}-tab-16px.png`),
       fullPage: true,

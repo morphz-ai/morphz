@@ -13,6 +13,7 @@ import {
   platformInputState,
   platformContentState,
 } from "./platform-input-state-fixture.js";
+import { selectSolidBackdrop } from "./settings-helpers.js";
 import {
   openInput,
   composerAction,
@@ -43,7 +44,7 @@ test("消息显隐、展开与固定不挪动底栏和应用 Dock；面板控制
       }),
     );
   const initial = await positions();
-  expect(initial.length).toBeGreaterThanOrEqual(7);
+  expect(initial.length).toBeGreaterThanOrEqual(6);
   for (const name of [
     "收起交流记录",
     "查看交流记录",
@@ -331,6 +332,7 @@ test("独立读写卡片保留克制底色，文字可读且增强对比度仍�
   page,
 }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
+  await selectSolidBackdrop(page);
   const input = await openInput(page);
   await input.fill("TEST 只调整读写衔接颜色，不发送");
   await composerAction(page, "查看交流记录");

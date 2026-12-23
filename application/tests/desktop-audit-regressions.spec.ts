@@ -30,6 +30,7 @@ test("生产编译 CSS 覆盖自审回归项（划词浮窗、快速搜索、深
   // 2. .reader-selection 挂在 document.body（.app 外部）时，亮暗模式均拥有有效背景与高对比度文字
   for (const colorScheme of ["light", "dark"] as const) {
     await page.emulateMedia({ colorScheme });
+    await expect(page.locator("html")).toHaveCSS("color-scheme", colorScheme);
     const readerSelectionPaint = await page.evaluate(() => {
       const host = document.createElement("div");
       host.className = "reader-selection popover-surface";

@@ -1790,12 +1790,10 @@ for (const subject of ["agent", "human"] as const) {
       ).toBeFocused();
       await page.keyboard.press("Shift+Tab");
     } else {
-      const master = editor.getByRole("checkbox", {
-        name: "使用个人资料",
-        exact: true,
-      });
-      await master.focus();
-      await master.press("Tab");
+      await editor
+        .getByRole("button", { name: "编辑你的名字", exact: true })
+        .focus();
+      await page.keyboard.press("Shift+Tab");
     }
     await expect(camera).toBeFocused();
     await expect(camera).toHaveCSS("opacity", "1");
@@ -2065,7 +2063,7 @@ test.describe("触控资料操作", () => {
     await waitForAutosave(human);
     const reopenedAddress = await editText(human, "preferredAddress");
     await reopenedAddress.fill("");
-    await human.locator(".personality-heading > h2").tap();
+    await human.locator(".personality-portrait").tap();
     await expect(reopenedAddress).toBeHidden();
     await waitForAutosave(human);
     expect(fixture.snapshot.human).toMatchObject({
@@ -4334,7 +4332,7 @@ for (const appearance of ["light", "dark"] as const) {
     await cssProfileZoom(page, 2);
     await expectCompactIdentity(human, 2);
     await expect(human.getByRole("textbox")).toHaveCount(0);
-    await expect(human.locator(".personality-heading")).toBeInViewport({
+    await expect(human.locator(".personality-identity")).toBeInViewport({
       ratio: 1,
     });
     await page.screenshot({

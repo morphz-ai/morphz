@@ -181,7 +181,10 @@ test("切换协作伙伴时保留当前页签（对话 / 事项 / 设置）且�
   await settingsTab.click();
   await expect(settingsTab).toHaveAttribute("aria-selected", "true");
   await page.getByRole("button", { name: /只读顾问/ }).click();
-  await page.getByRole("button", { name: "保存", exact: true }).first().waitFor();
+  await expect(page.getByRole("button", { name: /只读顾问/ })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
   await page.getByRole("button", { name: /高级设置/ }).click();
   const nameInput = page.locator("section[aria-label='高级设置'] input").first();
   await expect(nameInput).toHaveValue(antigravityName);
@@ -193,8 +196,11 @@ test("切换协作伙伴时保留当前页签（对话 / 事项 / 设置）且�
   await expect(codexBtn).toHaveAttribute("aria-current", "page");
   await expect(settingsTab).toHaveAttribute("aria-selected", "true");
   await expect(
-    page.getByRole("button", { name: /专注执行/ }),
+    page.getByRole("button", { name: /自由协作/ }),
   ).toHaveAttribute("aria-pressed", "true");
+  await expect(
+    page.getByRole("button", { name: /只读顾问/ }),
+  ).toHaveAttribute("aria-pressed", "false");
   await expect(page.getByRole("button", { name: "保存", exact: true })).toHaveCount(0);
   await page.getByRole("button", { name: /高级设置/ }).click();
   await expect(

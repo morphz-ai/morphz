@@ -547,7 +547,7 @@ test("Code M2 跨项目树、Worktree 创建/强删、Turn Diff、快照回滚/�
 
     // 1. Quick Folder -> 关联到项目 (default shared inside 高级选项; expand to test isolated)
     await codeSidebar.getByRole("button", { name: "关联" }).click();
-    const promoteDialog = page.getByRole("dialog", { name: "关联到项目" });
+    const promoteDialog = page.getByRole("dialog", { name: "关联目录到项目" });
     await expect(promoteDialog).toBeVisible();
     await promoteDialog.getByPlaceholder("输入项目名称").fill("M2 Code Project");
     await promoteDialog.getByText("高级选项").click();
@@ -573,17 +573,34 @@ test("Code M2 跨项目树、Worktree 创建/强删、Turn Diff、快照回滚/�
     await expect(inspector.getByRole("button", { name: "本轮变更" })).toBeVisible();
     const pane = codeView.locator(".code-workspace-pane");
     await expect(pane).toBeVisible();
-    await expect(pane.getByText("+export const count = 2;")).toBeVisible();
+    const addedLine = pane.locator(".code-diff-line.is-added", {
+      hasText: "export const count = 2;",
+    });
+    await expect(addedLine).toBeVisible();
+    await expect(
+      addedLine.locator('.code-diff-sign[data-sign="+"]'),
+    ).toBeAttached();
 
     // 3. Code sidebar mirrors Projects session UX: create a new session while staying inside Code, no Worktree buttons exposed
     await expect(codeSidebar.getByRole("button", { name: "新建 Worktree" })).toHaveCount(0);
+    await codeSidebar
+      .getByRole("button", { name: "M2 Code Project", exact: true })
+      .hover();
     await codeSidebar.getByRole("button", { name: /新建项目对话：M2 Code Project/ }).click();
     await expect(codeView).toBeVisible();
     await expect(
       codeSidebar.getByRole("button", { name: "M2 Code Project", exact: true }),
     ).toBeVisible();
 
-    // 4. Open Rewind dialog -> screenshot -> execute files-only rewind -> verify disk restored -> Undo -> restored!
+    // 4. Switch back to the original project session owning the turn checkpoint,
+    // close the diff pane if open, then open Rewind dialog -> execute files-only rewind -> Undo.
+    await codeSidebar
+      .getByRole("button", { name: "M2 Code Project", exact: true })
+      .click();
+    const backToStream = codeView.getByRole("button", { name: "返回执行流" });
+    if ((await backToStream.count()) > 0 && (await backToStream.isVisible())) {
+      await backToStream.click();
+    }
     await cpBar.getByRole("button", { name: "回滚到此步前" }).click();
     const rewindDialog = page.getByRole("dialog", { name: /回滚|分叉/ });
     await expect(rewindDialog).toBeVisible();
@@ -676,7 +693,7 @@ test("Code M2 跨项目树、Worktree 创建/强删、Turn Diff、快照回滚/�
       "export const count = 2;\n",
     );
     await expect(
-      codeSidebar.getByRole("button", { name: "fork-in-m2-1 独立" }),
+      codeSidebar.getByRole("button", { name: "fork-in-m2-1", exact: true }),
     ).toBeVisible();
 
     // 5b. Unified 「+ 添加项目」: default shared context under 高级选项 + create multi-directory project
@@ -701,9 +718,17 @@ test("Code M2 跨项目树、Worktree 创建/强删、Turn Diff、快照回滚/�
     await expect(
       codeSidebar.getByRole("button", { name: "Multi Dir Workspace", exact: true }),
     ).toBeVisible();
-    await expect(codeSidebar.getByRole("button", { name: "svc-api" })).toBeVisible();
-    await expect(codeSidebar.getByRole("button", { name: "svc-web" })).toBeVisible();
-    await codeSidebar.getByRole("button", { name: "svc-web" }).click();
+    // Commit d31a75b8b keeps the Code sidebar focused on project sessions;
+    // multi-directory switching lives in the inspector select ("切换授权工作区").
+    await page
+      .getByRole("button", { name: "Multi Dir Workspace · svc-api" })
+      .click();
+    const grantSelect = inspector.getByRole("combobox", { name: "切换授权工作区" });
+    await expect(grantSelect).toBeVisible();
+    await grantSelect.selectOption({ label: "svc-web" });
+    await expect(
+      page.getByRole("button", { name: "Multi Dir Workspace · svc-web" }),
+    ).toBeVisible();
 
     // Bind an existing project ("Existing Reference Project") using Morphz searchable picker WITHOUT forced directory chooser
     await codeSidebar.getByRole("button", { name: "添加项目", exact: true }).click();
@@ -723,7 +748,7 @@ test("Code M2 跨项目树、Worktree 创建/强删、Turn Diff、快照回滚/�
     await expect(unaddedOption).toContainText("已挂 1 目录");
     await expect(unaddedOption).not.toContainText("已在 Code");
     await unaddedOption.click();
-    await expect(addProjectDialog.getByRole("button", { name: "添加到 Code" })).toBeVisible();
+    await expect(addProjectDialog.getByRole("button", { name: "添加项目到 Code" })).toBeVisible();
 
     const refOption = projectListbox.getByRole("option", {
       name: /Existing Reference Project/,
@@ -736,12 +761,12 @@ test("Code M2 跨项目树、Worktree 创建/强删、Turn Diff、快照回滚/�
         "code-m2-add-existing-project-dialog.png",
       ),
     });
-    await addProjectDialog.getByRole("button", { name: "添加到 Code" }).click();
+    await addProjectDialog.getByRole("button", { name: "添加项目到 Code" }).click();
     await expect(addProjectDialog).toHaveCount(0);
     expect(pickCallCount).toBe(1);
     expect(chooseCallCount).toBe(0);
     await expect(
-      codeSidebar.getByRole("button", { name: "Existing Reference Project 独立" }),
+      codeSidebar.getByRole("button", { name: "Existing Reference Project", exact: true }),
     ).toBeVisible();
     await expect(
       codeSidebar.getByRole("button", { name: "Multi Dir Workspace", exact: true }),
@@ -778,7 +803,7 @@ test("Code M2 跨项目树、Worktree 创建/强删、Turn Diff、快照回滚/�
       codeSidebar.getByRole("button", { name: "Multi Dir Workspace", exact: true }),
     ).toBeVisible();
     await expect(
-      codeSidebar.getByRole("button", { name: "Existing Reference Project 独立" }),
+      codeSidebar.getByRole("button", { name: "Existing Reference Project", exact: true }),
     ).toBeVisible();
 
     // Clicking pinned Code or returning from 对话 keeps the active project instead of kicking back to desk
@@ -792,7 +817,7 @@ test("Code M2 跨项目树、Worktree 创建/强删、Turn Diff、快照回滚/�
       codeSidebar.getByRole("button", { name: "Multi Dir Workspace", exact: true }),
     ).toBeVisible();
     await expect(
-      codeSidebar.getByRole("button", { name: "Existing Reference Project 独立" }),
+      codeSidebar.getByRole("button", { name: "Existing Reference Project", exact: true }),
     ).toBeVisible();
 
     // Drag pinned Code back out below mainNav (unpin back to Running)
@@ -807,26 +832,45 @@ test("Code M2 跨项目树、Worktree 创建/强删、Turn Diff、快照回滚/�
       codeSidebar.getByRole("button", { name: "Multi Dir Workspace", exact: true }),
     ).toBeVisible();
     await expect(
-      codeSidebar.getByRole("button", { name: "Existing Reference Project 独立" }),
+      codeSidebar.getByRole("button", { name: "Existing Reference Project", exact: true }),
     ).toBeVisible();
 
     await mainNav.getByRole("button", { name: "对话", exact: true }).click();
     await codeRunningTrigger.click();
     await expect(codeView).toBeVisible();
     await expect(
-      codeSidebar.getByRole("button", { name: "Existing Reference Project 独立" }),
+      codeSidebar.getByRole("button", { name: "Existing Reference Project", exact: true }),
     ).toBeVisible();
 
-    // Append 2 directories to Existing Reference Project via row '+' action, then re-open via 已有项目 with 0 extra pickers
-    await codeSidebar
+    // Append 2 directories to Existing Reference Project via project menu extraMenuOptions,
+    // then re-open via 已有项目 with 0 extra pickers
+    const refGroup = codeSidebar.getByRole("group", {
+      name: "Existing Reference Project的会话",
+    });
+    const openRefMenu = async () => {
+      await refGroup
+        .getByRole("button", { name: "Existing Reference Project", exact: true })
+        .hover();
+      await refGroup
+        .getByRole("button", { name: "项目操作：Existing Reference Project" })
+        .click();
+    };
+    await openRefMenu();
+    await page
       .getByRole("button", { name: "为 Existing Reference Project 添加目录" })
       .click();
-    await codeSidebar
+    await openRefMenu();
+    await page
       .getByRole("button", { name: "为 Existing Reference Project 添加目录" })
       .click();
     expect(chooseCallCount).toBe(2);
-    await expect(codeSidebar.getByRole("button", { name: "ref-one" })).toBeVisible();
-    await expect(codeSidebar.getByRole("button", { name: "ref-two" })).toBeVisible();
+    await page.getByRole("button", { name: /^Existing Reference Project · / }).click();
+    const refGrantSelect = inspector.getByRole("combobox", {
+      name: "切换授权工作区",
+    });
+    await expect(refGrantSelect.locator("option")).toHaveCount(2);
+    await expect(refGrantSelect).toContainText("ref-one");
+    await expect(refGrantSelect).toContainText("ref-two");
 
     await codeSidebar.getByRole("button", { name: "添加项目", exact: true }).click();
     await expect(addProjectDialog).toBeVisible();
@@ -848,14 +892,17 @@ test("Code M2 跨项目树、Worktree 创建/强删、Turn Diff、快照回滚/�
     // Returning to Code restores the Code workspace & active project intact
     await codeRunningTrigger.click();
     await expect(codeView).toBeVisible();
-    await expect(codeSidebar.getByRole("button", { name: "Existing Reference Project 独立" })).toBeVisible();
+    await expect(
+      codeSidebar.getByRole("button", { name: "Existing Reference Project", exact: true }),
+    ).toBeVisible();
 
     // Remove Existing Reference Project from Code sidebar (original project under 项目 stays intact)
-    await codeSidebar
+    await openRefMenu();
+    await page
       .getByRole("button", { name: "从 Code 移除 Existing Reference Project", exact: true })
       .click();
     await expect(
-      codeSidebar.getByRole("button", { name: "Existing Reference Project 独立" }),
+      codeSidebar.getByRole("button", { name: "Existing Reference Project", exact: true }),
     ).toHaveCount(0);
     await expect(
       projectSidebarList.getByRole("button", { name: "Existing Reference Project", exact: true }),

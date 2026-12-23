@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { openInput } from "./interaction-helpers.js";
+import { enableExperimentalApps, openInput } from "./interaction-helpers.js";
 import { test as conversationTest } from "./project-conversation-fixture.js";
 import { openSettings } from "./settings-helpers.js";
 import { summarizeMonitorAttempts } from "../packages/core/src/monitor.js";
@@ -1029,6 +1029,7 @@ conversationTest('跨工作区保留驾驶舱时切换、刷新及返回均不�
   const title = `监控切换${Date.now()}`;
   const hub = page.getByLabel(`${title}项目主页`, { exact: true });
   await page.goto('/');
+  await enableExperimentalApps(page);
   await dialogue.click();
   await launchMonitor(page);
   const tab = page.locator('.workspace-inspector #subject-tab-monitor');

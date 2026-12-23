@@ -73,7 +73,7 @@ test("选区批注使用同一输入但不发送 Agent；对象交流可以切�
     .click();
   await page.getByRole("textbox", { name: "搜索内容" }).fill(title);
   await page.getByRole("button", { name: `打开内容：${title}` }).click();
-  await page.locator(".document-body p").evaluate((el) => {
+  await page.locator(".object-paper .document-body p").evaluate((el) => {
     const range = document.createRange();
     range.selectNodeContents(el);
     const selection = window.getSelection()!;
@@ -84,25 +84,24 @@ test("选区批注使用同一输入但不发送 Agent；对象交流可以切�
     .getByRole("toolbar", { name: "选中文本操作" })
     .getByRole("button", { name: "添加笔记", exact: true })
     .click();
-  await expect(
-    page.locator(".annotation-mode").getByText("保存为批注", { exact: true }),
-  ).toBeVisible();
-  await expect(page.getByText("Agent 未连接", { exact: true })).toHaveCount(0);
-  await expect(
-    page.getByRole("button", { name: "截图输入", exact: true }),
-  ).toHaveCount(0);
-  await expect(
-    page.getByRole("button", { name: "上传到会话", exact: true }),
-  ).toHaveCount(0);
-  await page.getByLabel("AI 输入内容").fill("这是我自己的批注。");
-  await page.getByRole("button", { name: "保存批注", exact: true }).click();
-  await expect(page.locator(".annotation")).toContainText("这是我自己的批注。");
+  const addPopover = page.getByRole("dialog", { name: "添加高亮笔记" });
+  await expect(addPopover).toBeVisible();
+  await addPopover
+    .getByLabel("高亮笔记内容", { exact: true })
+    .fill("这是我自己的批注。");
+  await addPopover.getByRole("button", { name: "保存", exact: true }).click();
+  const marksBar = page.getByRole("region", { name: "高亮与笔记" });
+  await expect(marksBar).toContainText("这是我自己的批注。");
   expect(await deliveryIds(source)).toEqual(beforeDeliveries);
-  const annotations = (await source.listObjectAnnotations(
-    created.contentId,
-  )) as Array<{ annotation: { body: string } }>;
-  expect(annotations).toHaveLength(1);
-  expect(annotations[0]?.annotation.body).toBe("这是我自己的批注。");
+  const marksResponse = await page.request.get(
+    `/api/reader/marks?artifactId=${encodeURIComponent(created.contentId)}&revision=1&deleted=false&limit=50`,
+  );
+  expect(marksResponse.ok()).toBeTruthy();
+  const marks = (
+    (await marksResponse.json()) as { marks: Array<{ note: string }> }
+  ).marks;
+  expect(marks).toHaveLength(1);
+  expect(marks[0]?.note).toBe("这是我自己的批注。");
   await openExchangeReading(page);
   await expect(
     page.getByRole("button", { name: "全部交流", exact: true }),

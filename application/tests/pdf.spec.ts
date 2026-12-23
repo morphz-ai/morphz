@@ -50,7 +50,7 @@ test("既有 PDF 在阅读器中保留真实画布、中文文字层、分页批
     toolbar.getByRole("heading", { name: "reader", exact: true }),
   ).toHaveCount(1);
   expect((await toolbar.boundingBox())!.height).toBeLessThanOrEqual(48);
-  await paper.getByRole("button", { name: "阅读设置", exact: true }).click();
+  await page.getByRole("button", { name: "阅读设置", exact: true }).click();
   const settings = paper.getByRole("complementary", { name: "阅读设置" });
   // A fixed-layout PDF is not re-typeset: do not offer inert typography controls.
   await expect(settings.getByLabel("阅读字号", { exact: true })).toHaveCount(0);
@@ -195,7 +195,7 @@ test("既有 PDF 在阅读器中保留真实画布、中文文字层、分页批
     await ocr.getByText("扫描文字识别", { exact: true }).click();
     await expect(ocr.getByLabel("OCR 阅读顺序", { exact: true })).toBeVisible();
     await ocr.getByText("扫描文字识别", { exact: true }).click();
-    const paging = (await paper.locator(".reader-page-count").boundingBox())!;
+    const paging = (await page.locator(".reader-page-count").boundingBox())!;
     expect(paging.x + paging.width).toBeLessThanOrEqual(width);
     await expect(toolbar).toHaveJSProperty(
       "scrollWidth",
@@ -266,7 +266,7 @@ test("既有 PDF 在阅读器中保留真实画布、中文文字层、分页批
   await page.reload();
   await expect(page.getByRole("main")).toBeVisible();
   await expect(paper.locator(".pdf-page")).toBeVisible();
-  await expect(paper.locator(".reader-page-count")).toHaveText("2 / 2");
+  await expect(page.locator(".reader-page-count")).toHaveText("2 / 2");
   await expect(paper.locator(".pdf-text-layer")).toContainText(
     "durable butterfly",
   );

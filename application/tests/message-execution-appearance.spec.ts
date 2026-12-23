@@ -7,7 +7,7 @@ import {
   test,
 } from "./platform-conversation-fixture.js";
 import { openInput, settleTransitions } from "./interaction-helpers.js";
-import { openSettings } from "./settings-helpers.js";
+import { openSettings, selectSolidBackdrop } from "./settings-helpers.js";
 
 async function prepare(
   page: Page,
@@ -69,6 +69,7 @@ async function prepare(
     route.fulfill({ json: { jobs: [], approvals: [], limit: 100 } }),
   );
   await page.goto("/");
+  await selectSolidBackdrop(page);
   await page
     .getByRole("navigation", { name: "主导航" })
     .getByRole("button", { name: "对话", exact: true })

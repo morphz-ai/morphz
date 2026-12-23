@@ -22,7 +22,10 @@ test("项目表单共用紧凑控件，四主题焦点不重边，窄窗与键�
   await expect(submit).toBeDisabled();
   await assertCompactDialogHeader(dialog);
   await assertVerticalFieldDialog(dialog);
-  await expect(field).toHaveAttribute("placeholder", "输入项目名称");
+  await expect(field).toHaveAttribute(
+    "placeholder",
+    "输入项目名称，如「产品改版」或「论文研究」",
+  );
   await assertDialogControlMetrics(dialog);
   const title = "TEST 统一弹窗 " + Date.now();
   for (const appearance of ["light", "dark"]) {
@@ -77,6 +80,9 @@ test("项目表单共用紧凑控件，四主题焦点不重边，窄窗与键�
   await trigger.click();
   await field.fill(title);
   await field.press("Tab");
+  // Tab visits the collapsed advanced-options summary before Cancel and Submit.
+  await expect(dialog.locator("summary")).toBeFocused();
+  await page.keyboard.press("Tab");
   await expect(cancel).toBeFocused();
   await cancel.press("Tab");
   await expect(submit).toBeFocused();
@@ -87,6 +93,7 @@ test("项目表单共用紧凑控件，四主题焦点不重边，窄窗与键�
     name: title + "的会话",
     exact: true,
   });
+  await group.hover();
   await group.getByLabel("项目操作：" + title, { exact: true }).click();
   await page
     .getByRole("group", { name: "项目操作", exact: true })

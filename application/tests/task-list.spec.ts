@@ -209,7 +209,7 @@ test("负责人、状态、日期与搜索分开；详情返回及刷新保留�
     .getByRole("button", { name: "智能体", exact: true })
     .click();
   await expect(list.locator(".task-row")).toHaveCount(2);
-  await expect(list.getByRole("checkbox")).toHaveCount(0);
+  await expect(list.getByRole("checkbox")).toHaveCount(2);
   await page.getByRole("button", { name: /^筛选事项：/ }).click();
   await page
     .getByLabel("事项状态筛选")
@@ -562,7 +562,7 @@ test("等待明确指向前置事项；失败与未完成交付不混入等待�
   await inspector
     .getByRole("button", { name: `${prefix} 等待交接`, exact: true })
     .click();
-  await expect(inspector.getByLabel("事项标题")).toHaveValue(
+  await expect(inspector.locator(".task-detail-title")).toHaveText(
     `${prefix} 等待交接`,
   );
   await expect(
@@ -571,7 +571,7 @@ test("等待明确指向前置事项；失败与未完成交付不混入等待�
   await inspector
     .getByRole("button", { name: `${prefix} Agent 工作`, exact: true })
     .click();
-  await expect(inspector.getByLabel("事项标题")).toHaveValue(
+  await expect(inspector.locator(".task-detail-title")).toHaveText(
     `${prefix} Agent 工作`,
   );
   phase = "failed";

@@ -9,6 +9,7 @@ import {
   test,
 } from "./platform-conversation-fixture.js";
 import {
+  enableExperimentalApps,
   openAppShortcutMenuItem,
   openInput,
   openWorkspaceDesk,
@@ -971,6 +972,7 @@ test("应用 Dock 固定可刷新恢复，真实启动不发消息或新建 Sess
       writes.push(request.url());
   });
   await page.goto("/");
+  await enableExperimentalApps(page);
   await page
     .getByRole("navigation", { name: "主导航" })
     .getByRole("button", { name: "对话", exact: true })
@@ -1210,8 +1212,10 @@ test("应用 Dock 固定可刷新恢复，真实启动不发消息或新建 Sess
   await page.keyboard.press("Enter");
   await launched;
   await expect(
-    page.getByRole("tab", { name: "阅读", exact: true }),
-  ).toHaveAttribute("aria-selected", "true");
+    page
+      .getByRole("region", { name: "运行中的应用" })
+      .getByRole("button", { name: "阅读", exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
   await expect(
     page.getByRole("region", { name: "阅读书库", exact: true }),
   ).toBeVisible();
@@ -1225,8 +1229,10 @@ test("应用 Dock 固定可刷新恢复，真实启动不发消息或新建 Sess
   await expect(await openInput(page)).toHaveValue(draft);
   await dock.getByRole("button", { name: "打开阅读", exact: true }).click();
   await expect(
-    page.getByRole("tab", { name: "阅读", exact: true }),
-  ).toHaveAttribute("aria-selected", "true");
+    page
+      .getByRole("region", { name: "运行中的应用" })
+      .getByRole("button", { name: "阅读", exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
   await expect(await openInput(page)).toHaveValue(readerDraft);
   await page.reload();
   await expect(await openInput(page)).toHaveValue(readerDraft);

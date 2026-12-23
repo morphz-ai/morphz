@@ -8,6 +8,7 @@ import {
   test,
 } from "./platform-conversation-fixture.js";
 import { openExecutionPanel } from "./interaction-helpers.js";
+import { selectSolidBackdrop } from "./settings-helpers.js";
 
 test("待答线程明确显示等待你回复，原补充按钮呼吸而不流转，失去新鲜状态不冒称当前待答", async ({
   page,
@@ -70,6 +71,7 @@ test("待答线程明确显示等待你回复，原补充按钮呼吸而不流�
     },
   });
   await page.goto("/");
+  await selectSolidBackdrop(page);
   await page
     .getByRole("navigation", { name: "主导航" })
     .getByRole("button", { name: "对话", exact: true })

@@ -1985,7 +1985,7 @@ test("剧本共用弹窗：紧凑几何、长错误保留、窄窗与键盘操�
   const submit = dialog.getByRole("button", { name: "创建", exact: true });
   const cancel = dialog.getByRole("button", { name: "取消", exact: true });
   await expect(submit).toHaveClass(/primary/);
-  await expect(cancel).toHaveClass(/secondary-action/);
+  await expect(cancel).toHaveAttribute("data-variant", "secondary");
   await expect(submit).toBeDisabled();
   const title = "TEST 弹窗键盘创建 " + randomUUID().slice(0, 8);
   await name.fill(title);
@@ -2082,6 +2082,7 @@ test("隔离内嵌 Electron：四主题明暗、真实 200% 缩放与编辑恢�
       window.setSize(1440, 960);
       window.webContents.setZoomFactor(1);
     });
+    await enableExperimentalApps(page);
     await openWorkspaceDesk(page);
     await page
       .getByRole("region", { name: "应用", exact: true })

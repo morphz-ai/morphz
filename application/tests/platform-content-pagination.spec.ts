@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import { PlatformClient } from "../apps/web/src/platform-client.js";
 import { HttpApplicationClient } from "../packages/core/src/http-application-client.js";
-import { openWorkspaceDesk } from "./interaction-helpers.js";
+import { enableExperimentalApps, openWorkspaceDesk } from "./interaction-helpers.js";
 
 test("原内容界面按授权范围分页，搜索和切换范围不混入旧结果", async ({
   page,
@@ -110,13 +110,15 @@ test("冷启动最近打开可恢复首屏之外的原件", async ({ page }) => 
   const source = await PlatformClient.connect(
     new HttpApplicationClient("http://127.0.0.1:65421"),
   );
-  const personal = await source.ensurePersonalSpaces();
   const suffix = randomUUID().replaceAll("-", "");
+  const projectId = `recent_${suffix}`;
+  const projectTitle = `TEST 最近打开项目 ${suffix}`;
+  await source.createProject(projectTitle, randomUUID(), projectId);
   const title = `TEST 首屏外的最近内容 ${suffix}`;
   const target = (await source.createDocument({
     commandId: randomUUID(),
     objectId: randomUUID(),
-    projectId: personal.deskId,
+    projectId,
     title,
     markdown: "最近打开的原文",
   })) as { contentId: string };
@@ -124,7 +126,7 @@ test("冷启动最近打开可恢复首屏之外的原件", async ({ page }) => 
     await source.createDocument({
       commandId: randomUUID(),
       objectId: randomUUID(),
-      projectId: personal.deskId,
+      projectId,
       title: `TEST 后续内容 ${index} ${suffix}`,
       markdown: "正文",
     });
@@ -142,8 +144,12 @@ test("冷启动最近打开可恢复首屏之外的原件", async ({ page }) => 
     },
   );
   await page.goto("/");
-  await openWorkspaceDesk(page);
-  const recent = page.getByRole("region", { name: "继续工作" });
+  await page
+    .getByRole("navigation", { name: "主导航" })
+    .getByRole("button", { name: "项目", exact: true })
+    .click();
+  await page.getByRole("button", { name: projectTitle, exact: true }).click();
+  const recent = page.getByRole("list", { name: "最近打开的内容" });
   await expect(
     recent.getByRole("button", { name: `继续打开：${title}` }),
   ).toBeVisible();
@@ -335,6 +341,7 @@ test("剧本工作室从应用目录逐页列出剧本", async ({ page }) => {
     });
 
   await page.goto("/");
+  await enableExperimentalApps(page);
   await openWorkspaceDesk(page);
   await page
     .getByRole("button", { name: "剧本工作室 1.0.0", exact: true })
@@ -390,6 +397,7 @@ test("阅读书库逐页列出可读内容并按书名查找", async ({ page }) 
   }
 
   await page.goto("/");
+  await enableExperimentalApps(page);
   await openWorkspaceDesk(page);
   await page.getByRole("button", { name: "阅读 1.0.0", exact: true }).click();
   const returnToLibrary = page.getByRole("button", {
@@ -434,6 +442,7 @@ test("剧本引用项目原文从授权目录查找超过首屏的对象", async
   });
 
   await page.goto("/");
+  await enableExperimentalApps(page);
   await openWorkspaceDesk(page);
   await page
     .getByRole("button", { name: "剧本工作室 1.0.0", exact: true })

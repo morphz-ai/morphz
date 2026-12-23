@@ -132,7 +132,7 @@ test("活动结束保留对勾且失败回执仍可见，步骤按创建时间�
   ).toHaveCount(1);
   await expect(
     panel.locator(
-      '[data-thread-id="TEST-cancelled"] .execution-activity-icon svg.lucide-circle-slash',
+      '[data-thread-id="TEST-cancelled"] .execution-activity-icon svg.lucide-ban',
     ),
   ).toHaveCount(1);
   await panel.screenshot({

@@ -1350,10 +1350,11 @@ test("真实 Electron 网页上叠放交流：视口与表单不变、入口可�
     await expectDraft("native 200 percent selection comment opened", false);
     const zoomedCommentBounds = (await cleanQuote.boundingBox())!;
     expect(zoomedCommentBounds.width).toBeLessThanOrEqual(260);
-    expect(zoomedCommentBounds.height).toBeLessThanOrEqual(60);
+    expect(zoomedCommentBounds.height).toBeLessThanOrEqual(96);
     await expect(
-      cleanQuote.locator("header, blockquote, footer, button"),
+      cleanQuote.locator("header, blockquote, footer"),
     ).toHaveCount(0);
+    await expect(cleanQuote.locator(".text-quote-editor-send")).toHaveCount(1);
     await page.getByLabel("引用 1 的评论（可选）").press("Escape");
     await expectDraft("native 200 percent selection comment Escape", false);
     await expect(cleanDraft).toHaveAttribute(

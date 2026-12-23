@@ -80,6 +80,7 @@ test("时钟页签打开日常，管理规则与执行共用入口，空闲没�
     status: "queued",
     nextAt: at,
   };
+  const rows: RoutineItem[] = [row];
   const calls: string[] = [];
   await page.route(/\/api\/platform\/routines(?:\?.*)?$/, async (route) => {
     const req = route.request();
@@ -89,9 +90,14 @@ test("时钟页签打开日常，管理规则与执行共用入口，空闲没�
         : req.postDataJSON();
     const { action } = call.request;
     calls.push(action);
+    if (action === "feed")
+      return route.fulfill({ json: { runs: [], next: null } });
     if (action === "list")
-      return route.fulfill({ json: { items: [row], next: null } });
-    if (action === "get") return route.fulfill({ json: row });
+      return route.fulfill({ json: { items: rows, next: null } });
+    if (action === "get")
+      return route.fulfill({
+        json: rows.find((item) => item.id === call.request.id) ?? row,
+      });
     if (action === "history")
       return route.fulfill({
         json: {
@@ -112,20 +118,30 @@ test("时钟页签打开日常，管理规则与执行共用入口，空闲没�
     if (action === "create") {
       expect(call.projectId).toBeTruthy();
       expect(call.request.intervalSeconds).toBe(604800);
-      row.title = call.request.title;
-      row.intent = call.request.intent;
-      row.intervalSeconds = 604800;
-    } else {
-      expect(call.request.revision).toBe(row.revision);
-      row.status =
-        action === "pause"
-          ? "paused"
-          : action === "cancel"
-            ? "cancelled"
-            : "queued";
+      const created: RoutineItem = {
+        ...row,
+        id: "auto_2",
+        revision: 1,
+        title: call.request.title,
+        intent: call.request.intent,
+        intervalSeconds: 604800,
+        status: "queued",
+      };
+      rows.push(created);
+      return route.fulfill({
+        json: { action, confirmed: true, item: created },
+      });
     }
-    row.revision++;
-    await route.fulfill({ json: { action, confirmed: true, item: row } });
+    const target = rows.find((item) => item.id === call.request.id) ?? row;
+    expect(call.request.revision).toBe(target.revision);
+    target.status =
+      action === "pause"
+        ? "paused"
+        : action === "cancel"
+          ? "cancelled"
+          : "queued";
+    target.revision++;
+    await route.fulfill({ json: { action, confirmed: true, item: target } });
   });
   await page.goto("/");
   await page
@@ -173,31 +189,29 @@ test("时钟页签打开日常，管理规则与执行共用入口，空闲没�
     path: info.outputPath("workspace.png"),
   });
   await area.getByRole("button", { name: /行业晨报/ }).click();
-  const dialog = page.getByRole("dialog");
-  await expect(dialog).toContainText("为我整理");
-  await expect(dialog.getByText(row.intent)).toHaveCSS("font-size", "13px");
-  await assertRoutineDialog(dialog);
-  const more = dialog.getByRole("button", { name: "更多日常操作" });
+  await expect(area).toContainText("为我整理");
+  await expect(area.getByText(row.intent)).toHaveCSS("font-size", "13px");
+  const more = area.getByRole("button", { name: "更多日常操作" });
+  const history = area.getByRole("region", { name: "运行记录" });
+  await expect(history).toContainText("早报已整理。");
+  await history.getByRole("button", { name: "刷新运行记录" }).click();
+  await expect(history.getByText("早报已整理。")).toHaveCount(1);
   await page.screenshot({
     animations: "disabled",
     path: info.outputPath("detail.png"),
   });
   await more.click();
   await expect(
-    dialog.getByRole("button", { name: "取消安排" }),
+    page.getByRole("button", { name: "取消安排" }),
   ).toHaveAttribute("data-destructive", "true");
-  await expect(dialog.getByRole("button", { name: "暂停" })).toHaveCSS(
-    "opacity",
-    "1",
-  );
   await page.screenshot({
     animations: "disabled",
     path: info.outputPath("menu.png"),
   });
   await page.keyboard.press("Escape");
   await expect(more).toHaveAttribute("aria-expanded", "false");
-  await more.click();
-  await dialog.getByRole("button", { name: "编辑", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await area.getByRole("button", { name: "编辑", exact: true }).click();
   await expect(dialog).toHaveAccessibleName("编辑日常");
   await assertRoutineDialog(dialog);
   await expect(dialog.getByRole("textbox", { name: "名称" })).toHaveValue(
@@ -209,24 +223,12 @@ test("时钟页签打开日常，管理规则与执行共用入口，空闲没�
     path: info.outputPath("edit.png"),
   });
   await page.keyboard.press("Escape");
-  await expect(dialog).toHaveAccessibleName(row.title);
-  await dialog.getByRole("button", { name: "运行记录", exact: true }).click();
-  await expect(dialog).toContainText("早报已整理。");
-  await dialog.getByRole("button", { name: "刷新运行记录" }).click();
-  await expect(dialog.getByText("早报已整理。")).toHaveCount(1);
-  await assertRoutineDialog(dialog);
-  await page.screenshot({
-    animations: "disabled",
-    path: info.outputPath("history.png"),
-  });
-  await dialog.getByRole("button", { name: "返回" }).click();
-  await more.click();
-  await dialog.getByRole("button", { name: "暂停" }).click();
-  await expect(dialog).toContainText("已暂停");
-  await more.click();
-  await dialog.getByRole("button", { name: "恢复" }).click();
-  await expect(dialog).toContainText("下次");
-  await dialog.getByRole("button", { name: "关闭" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(area).toContainText("早报已整理。");
+  await area.getByRole("button", { name: "暂停", exact: true }).click();
+  await expect(area).toContainText("已暂停");
+  await area.getByRole("button", { name: "恢复", exact: true }).click();
+  await expect(area).toContainText("下次");
   await page.getByRole("button", { name: "添加日常", exact: true }).click();
   await expect(dialog).toHaveAccessibleName("添加日常");
   await assertRoutineDialog(dialog);
@@ -235,43 +237,45 @@ test("时钟页签打开日常，管理规则与执行共用入口，空闲没�
   await dialog
     .getByRole("textbox", { name: "交给 Morphz 的工作" })
     .fill("总结本周产品进展。");
-  await dialog.getByRole("combobox", { name: "重复" }).selectOption("604800");
+  await dialog
+    .getByRole("group", { name: "重复" })
+    .getByText("每周", { exact: true })
+    .click();
   await page.screenshot({
     animations: "disabled",
     path: info.outputPath("form.png"),
   });
   await dialog.getByRole("button", { name: "添加", exact: true }).click();
-  await expect(dialog).toContainText("周报");
+  await expect(dialog).toHaveAccessibleName("周报");
+  await dialog.getByRole("button", { name: "关闭", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(area).toContainText("周报");
+  await area.getByRole("button", { name: /周报/ }).click();
   const requests = calls.length;
   await page.setViewportSize({ width: 390, height: 806 });
-  await expect(dialog).toContainText("总结本周");
-  const buttons = await dialog
-    .locator("footer button")
-    .evaluateAll((elements) =>
-      elements.map((element) => element.getBoundingClientRect().top),
-    );
-  expect(buttons).toHaveLength(2);
-  expect(buttons[0]).toBe(buttons[1]);
-  await expect(dialog.locator("footer button")).toHaveText([
-    "运行记录",
-    "运行一次",
-  ]);
-  await expect(dialog.locator("footer button").last()).toHaveAttribute(
-    "data-variant",
-    "primary",
-  );
+  await expect(area).toContainText("总结本周");
+  await expect(
+    area.getByRole("button", { name: "运行一次", exact: true }),
+  ).toHaveAttribute("data-variant", "primary");
+  await expect(
+    area.getByRole("button", { name: "返回列表", exact: true }),
+  ).toBeVisible();
   await page.screenshot({
     animations: "disabled",
     path: info.outputPath("narrow.png"),
   });
-  for (const b of await dialog.getByRole("button").all()) {
-    const box = await b.boundingBox();
-    if (box) expect(box.x + box.width).toBeLessThanOrEqual(390);
-  }
+  expect(
+    await area.evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+  ).toBe(true);
   await page.waitForTimeout(900);
   expect(calls.length).toBeLessThanOrEqual(requests + 2);
+  const hideInspector = page.getByRole("button", {
+    name: "隐藏右侧栏",
+    exact: true,
+  });
+  if (await hideInspector.isVisible()) await hideInspector.click();
   await more.click();
-  await dialog.getByRole("button", { name: "取消安排" }).click();
+  await page.getByRole("button", { name: "取消安排" }).click();
   await assertRoutineDialog(dialog);
   await expect(dialog).toHaveAttribute("data-size", "sm");
   await expect(dialog.locator("footer button")).toHaveText([
@@ -289,10 +293,12 @@ test("时钟页签打开日常，管理规则与执行共用入口，空闲没�
   await dialog.getByRole("button", { name: "保留安排" }).click();
   expect(calls).not.toContain("cancel");
   await more.click();
-  await dialog.getByRole("button", { name: "取消安排" }).click();
+  await page.getByRole("button", { name: "取消安排" }).click();
   await dialog.getByRole("button", { name: "确认取消" }).click();
-  await expect(dialog).toContainText("已取消");
-  expect(calls.filter((c) => !["list", "get", "history"].includes(c))).toEqual([
+  await expect(area).toContainText("已取消");
+  expect(
+    calls.filter((c) => !["list", "get", "history", "feed"].includes(c)),
+  ).toEqual([
     "pause",
     "resume",
     "create",
@@ -475,7 +481,10 @@ test("日常与项目的按钮和表单共用样式，窄窗和两倍缩放保�
   await modal
     .getByRole("textbox", { name: "交给 Morphz 的工作" })
     .fill("整理本周读书笔记，按书名分组。");
-  await modal.getByRole("combobox", { name: "重复" }).selectOption("604800");
+  await modal
+    .getByRole("radiogroup")
+    .getByText("每周", { exact: true })
+    .click();
   const app = page.locator(".app");
   for (const accent of ["cyan", "coral", "iris", "mono"]) {
     await app.evaluate((el, value) => {
@@ -495,7 +504,12 @@ test("日常与项目的按钮和表单共用样式，窄窗和两倍缩放保�
     [1120, 768, 2],
   ] as const) {
     await page.setViewportSize({ width, height });
-    await app.evaluate((el, z) => (el.style.zoom = String(z)), zoom);
+    await app.evaluate((el, z) => {
+      el.style.zoom = String(z);
+      return new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      );
+    }, zoom);
     const geometry = await modal.evaluate((d) => {
       const body = d.querySelector<HTMLElement>('[data-slot="dialog-body"]')!;
       const footer = d.querySelector("footer")!.getBoundingClientRect();
@@ -575,6 +589,10 @@ test.describe("日常触屏布局", () => {
         new URL(route.request().url()).searchParams.get("request")!,
       );
       actions.push(request.after ?? request.action);
+      if (request.action === "feed")
+        return route.fulfill({ json: { runs: [], next: null } });
+      if (request.action === "history")
+        return route.fulfill({ json: { steps: [], next: null } });
       if (request.action === "get") return route.fulfill({ json: row });
       return route.fulfill({
         json: request.after
@@ -600,26 +618,28 @@ test.describe("日常触屏布局", () => {
     const last = list.getByRole("button", { name: /每周读书笔记/ });
     await last.scrollIntoViewIfNeeded();
     await last.tap();
-    const dialog = page.getByRole("dialog", { name: row.title });
-    await expect(dialog.locator("footer button")).toHaveText([
-      "运行记录",
-      "运行一次",
-    ]);
-    await expect(dialog.locator("header")).toBeInViewport();
-    await expect(dialog.locator("footer")).toBeInViewport();
-    await expect(dialog.locator('[data-slot="dialog-body"]')).toHaveCSS(
-      "overflow-y",
-      "auto",
-    );
+    await expect(list.getByRole("button", { name: "返回列表" })).toBeVisible();
+    await expect(
+      list.getByRole("heading", { name: row.title, exact: true }),
+    ).toBeVisible();
+    await expect(
+      list.getByRole("button", { name: "运行一次", exact: true }),
+    ).toBeVisible();
+    await expect(
+      list.getByRole("button", { name: "暂停", exact: true }),
+    ).toBeVisible();
+    const intentRegion = list.getByRole("region", { name: "委托说明" });
+    await expect(
+      intentRegion.getByRole("button", { name: "展开全文", exact: true }),
+    ).toBeVisible();
     expect(
-      await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+      await list.evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
     ).toBe(true);
     await page.screenshot({
       path: info.outputPath("touch-detail.png"),
       animations: "disabled",
     });
-    await dialog.getByRole("button", { name: "更多日常操作" }).tap();
-    await dialog.getByRole("button", { name: "编辑", exact: true }).tap();
+    await list.getByRole("button", { name: "编辑", exact: true }).tap();
     const edit = page.getByRole("dialog", { name: "编辑日常" });
     await assertDialogControlMetrics(edit, 44);
     await expect(edit.getByLabel("名称", { exact: true })).toHaveCSS(
@@ -627,7 +647,11 @@ test.describe("日常触屏布局", () => {
       "16px",
     );
     await edit.getByRole("button", { name: "取消", exact: true }).tap();
-    await dialog.getByRole("button", { name: "关闭", exact: true }).tap();
-    expect(actions).toEqual(["list", "page2", "get"]);
+    await list.getByRole("button", { name: "返回列表" }).tap();
+    expect(actions.filter((a) => a !== "feed" && a !== "history")).toEqual([
+      "list",
+      "page2",
+      "get",
+    ]);
   });
 });

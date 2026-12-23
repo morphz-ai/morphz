@@ -172,6 +172,19 @@ test("日期分隔与回到最新独立于未读；新回复不抢旧消息阅�
   ).toBeVisible();
   await expectReturnAboveDock(page);
   const top = await scroll.evaluate((el) => el.scrollTop);
+  const readingAnchor = await scroll.evaluate((el) => {
+    const scrollerTop = el.getBoundingClientRect().top;
+    const messages = [...el.querySelectorAll<HTMLElement>("[data-message-id]")];
+    const visible = messages.find(
+      (m) => m.getBoundingClientRect().bottom > scrollerTop + 1,
+    );
+    if (!visible) return null;
+    return {
+      id: visible.dataset.messageId!,
+      offset: visible.getBoundingClientRect().top - scrollerTop,
+    };
+  });
+  expect(readingAnchor).not.toBeNull();
   expect(await scroll.evaluate((el) => el.scrollHeight)).toBe(initialHeight);
   // Showing or hiding the return control must not become part of the log height.
   expect(
@@ -187,7 +200,18 @@ test("日期分隔与回到最新独立于未读；新回复不抢旧消息阅�
   await expect(
     page.getByRole("button", { name: "有新内容 · 返回最新", exact: true }),
   ).toBeVisible();
-  expect(await scroll.evaluate((el) => el.scrollTop)).toBe(top);
+  // A late reply to an earlier message above the fold may insert a jump link,
+  // increasing scrollTop by the same height to keep the visible message pinned.
+  const afterAnchorOffset = await scroll.evaluate((el, id) => {
+    const scrollerTop = el.getBoundingClientRect().top;
+    const target = el.querySelector<HTMLElement>(
+      `[data-message-id="${CSS.escape(id)}"]`,
+    );
+    return target ? target.getBoundingClientRect().top - scrollerTop : null;
+  }, readingAnchor!.id);
+  expect(afterAnchorOffset).not.toBeNull();
+  expect(Math.abs(afterAnchorOffset! - readingAnchor!.offset)).toBeLessThanOrEqual(1);
+  expect(await scroll.evaluate((el) => el.scrollTop)).toBeGreaterThanOrEqual(top);
   await expectReturnAboveDock(page);
   await page.screenshot({
     path: test.info().outputPath("dialogue-return-unread.png"),

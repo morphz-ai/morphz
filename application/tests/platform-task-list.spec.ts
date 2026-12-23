@@ -333,10 +333,14 @@ test("单页四层流、分栏详情、协作留言、完成回推、驳回改�
     `${prefix} 自动巡检报告`,
   );
 
-  // Desktop opens with right-pane detail already populated for the top decision task
+  // Desktop opens with right-pane detail already populated for a decision task
   const inspector = page.locator(".task-inspector-panel");
   await expect(inspector).toBeVisible();
-  await expect(inspector.getByLabel("事项标题")).toHaveValue(
+  await list
+    .locator('[data-section-id="decision"]')
+    .getByRole("button", { name: `打开事项：${prefix} 待验收通过报告`, exact: true })
+    .click();
+  await expect(inspector.locator(".task-detail-title")).toHaveText(
     `${prefix} 待验收通过报告`,
   );
 
@@ -355,11 +359,11 @@ test("单页四层流、分栏详情、协作留言、完成回推、驳回改�
   // Keyboard J / K moves active selection cleanly across items
   await list.focus();
   await list.press("j");
-  await expect(inspector.getByLabel("事项标题")).toHaveValue(
+  await expect(inspector.locator(".task-detail-title")).toHaveText(
     `${prefix} 待打回修改报告`,
   );
   await list.press("k");
-  await expect(inspector.getByLabel("事项标题")).toHaveValue(
+  await expect(inspector.locator(".task-detail-title")).toHaveText(
     `${prefix} 待验收通过报告`,
   );
 
@@ -405,7 +409,7 @@ test("单页四层流、分栏详情、协作留言、完成回推、驳回改�
   await list
     .getByRole("button", { name: `打开事项：${prefix} 核对窗口`, exact: true })
     .click();
-  await expect(inspector.getByLabel("事项标题")).toHaveValue(
+  await expect(inspector.locator(".task-detail-title")).toHaveText(
     `${prefix} 核对窗口`,
   );
   await expect(list.getByText(/处理确认/)).toHaveCount(0);
@@ -583,7 +587,7 @@ test("单页四层流、分栏详情、协作留言、完成回推、驳回改�
 
   await expect(list.locator('[data-section-id="agent"]')).toBeVisible();
   await inspector.getByRole("button", { name: "返回事项详情", exact: true }).click();
-  await expect(inspector.getByLabel("事项标题")).toHaveValue(
+  await expect(inspector.locator(".task-detail-title")).toHaveText(
     `${prefix} 自动巡检报告`,
   );
 

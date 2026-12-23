@@ -111,9 +111,11 @@ test("多条导出历史只读不可变版本标题，真正重新下载才精�
   await page
     .getByRole("button", { name: `打开剧本：${title}`, exact: true })
     .click();
-  await expect(page.getByLabel("当前剧本", { exact: true })).toContainText(
-    title,
-  );
+  await expect(
+    page
+      .locator(".application-pane:not([hidden])")
+      .getByLabel("当前剧本", { exact: true }),
+  ).toContainText(title);
   expect(bodyReads).toEqual([]);
   await page
     .locator(".script-overview-details > summary", { hasText: "导出历史（3）" })

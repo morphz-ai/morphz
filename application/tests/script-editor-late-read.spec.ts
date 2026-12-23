@@ -59,9 +59,11 @@ test("实际精确正文迟到时，已切换条目的正文、焦点与未保�
   await expect(search.or(library).first()).toBeVisible();
   if (!(await search.isVisible())) await library.click();
   await page.getByRole("button", { name: `打开剧本：${title}` }).click();
-  await expect(page.getByLabel("当前剧本", { exact: true })).toContainText(
-    title,
-  );
+  await expect(
+    page
+      .locator(".application-pane:not([hidden])")
+      .getByLabel("当前剧本", { exact: true }),
+  ).toContainText(title);
 
   const path = `/api/platform/scripts/${catalog.id}/items/${itemIds[0]}`;
   const matchesPath = (url: URL) => url.pathname === path;

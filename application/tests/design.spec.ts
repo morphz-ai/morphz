@@ -1,6 +1,5 @@
-import { openSettings } from "./settings-helpers.js";
+import { openSettings, selectSolidBackdrop } from "./settings-helpers.js";
 import { test, expect } from "@playwright/test";
-import { openLibrary } from "./application-helpers.js";
 import { seedLibraryArtifact, humanTask } from "./artifact-fixtures.js";
 import { navigateWorkspace, openInput } from "./interaction-helpers.js";
 
@@ -13,6 +12,7 @@ test("桌面视觉与真实集合操作：检索、筛选、布局、侧边栏�
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
   await page.goto("/");
+  await selectSolidBackdrop(page);
   await page.getByRole("button", { name: "新建项目", exact: true }).click();
   await page.getByLabel("项目名称", { exact: true }).fill("设计工作室");
   const creation = page.waitForResponse(
@@ -38,8 +38,15 @@ test("桌面视觉与真实集合操作：检索、筛选、布局、侧边栏�
       .locator(".project-card")
       .filter({ hasText: "设计工作室" })
       .click();
-    await openLibrary(page);
-    await expect(page.getByLabel("内容范围", { exact: true })).toHaveCount(0);
+    const overviewBtn = page
+      .getByRole("banner")
+      .getByRole("button", { name: "设计工作室", exact: true });
+    const libTab = page.getByRole("tab", { name: /^资料/ });
+    await expect(libTab.or(overviewBtn)).toBeVisible();
+    if (!(await libTab.isVisible()) && (await overviewBtn.isVisible()))
+      await overviewBtn.click();
+    await libTab.click();
+    await expect(page.locator(".content-actions")).toBeVisible();
   };
   const docs: [string, string][] = [
     [
@@ -86,7 +93,7 @@ test("桌面视觉与真实集合操作：检索、筛选、布局、侧边栏�
       );
       await expect(page.locator(".workspace")).toHaveCSS(
         "background-color",
-        appearance === "亮色" ? "rgb(236, 236, 239)" : "rgb(18, 18, 20)",
+        appearance === "亮色" ? "rgb(243, 243, 246)" : "rgb(18, 18, 20)",
       );
       await expect(page.locator(".workspace-canvas")).toHaveCSS(
         "background-color",
@@ -110,9 +117,9 @@ test("桌面视觉与真实集合操作：检索、筛选、布局、侧边栏�
   await expect(page.locator(".artifact-list .artifact-card")).toHaveCount(3);
   await page.getByLabel("搜索内容").fill("no-such-object");
   await expect(
-    page.getByRole("heading", { name: "没有找到匹配的内容" }),
+    page.getByRole("heading", { name: "没有找到匹配的资料" }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "显示全部内容", exact: true }).click();
+  await page.getByRole("button", { name: "显示全部资料", exact: true }).click();
   await expect(page.locator(".artifact-list .artifact-card")).toHaveCount(3);
   await expect(page.locator(".artifact-list")).not.toContainText(
     "审阅交互方案",
@@ -129,6 +136,8 @@ test("桌面视觉与真实集合操作：检索、筛选、布局、侧边栏�
   await page.reload();
   await expect(page.locator(".sidebar")).toBeHidden();
   await page.getByRole("button", { name: "显示侧边栏", exact: true }).click();
+  const postReloadLibTab = page.getByRole("tab", { name: /^资料/ });
+  if (await postReloadLibTab.isVisible()) await postReloadLibTab.click();
   await openSettings(page, "外观");
   await page.getByRole("button", { name: "亮色", exact: true }).click();
   await page.getByRole("button", { name: "电光青", exact: true }).click();
@@ -153,6 +162,11 @@ test("桌面视觉与真实集合操作：检索、筛选、布局、侧边栏�
   await page.getByRole("button", { name: "取消编辑", exact: true }).click();
   await (await openInput(page)).fill("请帮我梳理这份文档的重点。");
   await page.getByRole("button", { name: "保存输入", exact: true }).click();
+  const showHistory = page.getByRole("button", {
+    name: "查看交流记录",
+    exact: true,
+  });
+  if (await showHistory.isVisible()) await showHistory.click();
   await expect(
     page
       .locator(".human-message")
@@ -208,12 +222,9 @@ test("桌面视觉与真实集合操作：检索、筛选、布局、侧边栏�
       .getByRole("button")
       .filter({ hasText: title })
       .click();
-    await page.getByRole("button", { name: "手动编辑", exact: true }).click();
-    await page.getByLabel("事项负责人").selectOption("morphz-agent");
-    await page.getByRole("button", { name: "保存版本", exact: true }).click();
-    await expect(
-      page.getByRole("button", { name: "手动编辑", exact: true }),
-    ).toBeVisible();
+    const assignee = page.getByLabel("详情页负责人", { exact: true });
+    await assignee.selectOption("morphz-agent");
+    await expect(assignee).toHaveValue("morphz-agent");
   }
   expect(errors).toEqual([]);
 });

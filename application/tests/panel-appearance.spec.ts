@@ -1,4 +1,4 @@
-import { openSettings } from "./settings-helpers.js";
+import { openSettings, selectSolidBackdrop } from "./settings-helpers.js";
 import { test, expect } from "@playwright/test";
 import { openLibrary } from "./application-helpers.js";
 import { libraryDestination } from "./artifact-fixtures.js";
@@ -11,6 +11,7 @@ test("搜索与通知在四主题亮暗模式下保持清爽中性色、可读�
   page,
 }) => {
   await page.goto("/");
+  await selectSolidBackdrop(page);
   await openLibrary(page);
   const project = await libraryDestination(page);
   await seedAgentOriginal(
@@ -63,7 +64,7 @@ test("搜索与通知在四主题亮暗模式下保持清爽中性色、可读�
       );
       await expect(search.locator("article[data-selected=true]")).toHaveCSS(
         "background-color",
-        appearance === "亮色" ? "rgb(228, 228, 233)" : "rgb(46, 46, 53)",
+        appearance === "亮色" ? "rgb(231, 231, 236)" : "rgb(46, 46, 53)",
       );
       await field.fill("产品资料");
       await expect(search.getByText("找到 1 项内容")).toBeVisible();
@@ -172,9 +173,13 @@ test("搜索与通知在四主题亮暗模式下保持清爽中性色、可读�
         name: "设置",
         exact: true,
       });
-      await expect(preferences.locator("input:checked + span")).toHaveCSS(
+      await expect(
+        preferences
+          .getByRole("group", { name: "通知提醒", exact: true })
+          .locator('button[aria-pressed="true"]'),
+      ).toHaveCSS(
         "background-color",
-        appearance === "亮色" ? "rgb(255, 255, 255)" : "rgb(27, 27, 31)",
+        appearance === "亮色" ? "rgb(255, 255, 255)" : "rgb(46, 46, 53)",
       );
       await preferences.screenshot({
         path: `test-results/notifications-${appearance}-${color}.png`,

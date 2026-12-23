@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { expect, test } from "@playwright/test";
 import { PlatformClient } from "../apps/web/src/platform-client.js";
 import { HttpApplicationClient } from "../packages/core/src/http-application-client.js";
-import { openWorkspaceDesk } from "./interaction-helpers.js";
+import { openInput, openWorkspaceDesk } from "./interaction-helpers.js";
 
 test("便笺只保存原件入口：重载继续同一文档，版本冲突不覆盖，不托管私有正文", async ({
   page,
@@ -11,16 +11,13 @@ test("便笺只保存原件入口：重载继续同一文档，版本冲突不�
   const source = await PlatformClient.connect(
     new HttpApplicationClient("http://127.0.0.1:65421"),
   );
-  const projectId = `scratchpad_${randomUUID().replaceAll("-", "")}`;
-  const title = `TEST 便笺原件 ${randomUUID()}`;
+  const { deskId } = await source.ensurePersonalSpaces();
   const manifest = JSON.parse(
     readFileSync("examples/applications/scratchpad.json", "utf8"),
   );
   manifest.id = `example.scratchpad-validation-${randomUUID().replaceAll("-", "")}`;
   manifest.title = "TEST 便笺恢复样例";
-  await source.createProject(title, randomUUID(), projectId);
   await page.goto("/");
-  await page.getByRole("button", { name: title, exact: true }).click();
   await openWorkspaceDesk(page);
   await page.getByLabel("应用包文件").setInputFiles({
     name: "scratchpad-validation.json",
@@ -28,8 +25,12 @@ test("便笺只保存原件入口：重载继续同一文档，版本冲突不�
     buffer: Buffer.from(JSON.stringify(manifest)),
   });
   await page.getByRole("button", { name: "允许并安装", exact: true }).click();
+  await openInput(page);
   await page
-    .getByRole("button", { name: "TEST 便笺恢复样例 1.3.0", exact: true })
+    .getByRole("button", { name: "全部应用", exact: true })
+    .click();
+  await page
+    .getByRole("button", { name: "打开TEST 便笺恢复样例", exact: true })
     .click();
   const app = page.frameLocator('iframe[title="TEST 便笺恢复样例应用界面"]');
   const note = app.locator("#note"),
@@ -39,11 +40,14 @@ test("便笺只保存原件入口：重载继续同一文档，版本冲突不�
   await note.fill("TEST 便笺保存的第一版");
   await save.click();
   await expect(status).toContainText("文档已保存到工作空间");
-  const { items: originals } = await source.content({ projectId, limit: 100 });
+  const { items: originals } = await source.content({
+    projectId: deskId,
+    limit: 100,
+  });
   expect(originals).toHaveLength(1);
   const contentId = originals[0]!.id;
   const view = (await source.appViews()).find(
-    (v) => v.workspaceId === projectId && v.applicationId === manifest.id,
+    (v) => v.workspaceId === deskId && v.applicationId === manifest.id,
   );
   expect(view?.state).toEqual({ artifactId: contentId });
   const denied = await app.locator("body").evaluate(
@@ -79,9 +83,9 @@ test("便笺只保存原件入口：重载继续同一文档，版本冲突不�
   };
   expect(revised.revision).toBe(2);
   expect(revised.content.markdown).toBe("TEST 同一原件的第二版");
-  expect((await source.content({ projectId, limit: 100 })).items).toHaveLength(
-    1,
-  );
+  expect(
+    (await source.content({ projectId: deskId, limit: 100 })).items,
+  ).toHaveLength(1);
 
   // Another writer changes the original. The embedded editor must keep its
   // actual base revision rather than rebasing silently or creating a copy.
@@ -103,9 +107,9 @@ test("便笺只保存原件入口：重载继续同一文档，版本冲突不�
   };
   expect(current.revision).toBe(3);
   expect(current.content.markdown).toBe("TEST 外部保存的第三版");
-  expect((await source.content({ projectId, limit: 100 })).items).toHaveLength(
-    1,
-  );
+  expect(
+    (await source.content({ projectId: deskId, limit: 100 })).items,
+  ).toHaveLength(1);
   await page.reload();
   await expect(note).toHaveValue("TEST 外部保存的第三版");
 });

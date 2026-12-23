@@ -66,9 +66,11 @@ test("快速切换剧本条目按序保存定位：真实 CAS 不冲突，最后
   await page
     .getByRole("button", { name: `打开剧本：${title}`, exact: true })
     .click();
-  await expect(page.getByLabel("当前剧本", { exact: true })).toContainText(
-    title,
-  );
+  await expect(
+    page
+      .locator(".application-pane:not([hidden])")
+      .getByLabel("当前剧本", { exact: true }),
+  ).toContainText(title);
   const view = (await client.appViews()).find(
     (view) =>
       view.applicationId === "morphz.script-studio" &&

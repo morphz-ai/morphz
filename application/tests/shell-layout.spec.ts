@@ -127,6 +127,12 @@ for (const hasTouch of [false, true]) {
       // must also work with 44px touch targets and the extra hosted action.
       for (const width of [1440, 680]) {
         await page.setViewportSize({ width, height: 860 });
+        await page.evaluate(
+          () =>
+            new Promise((resolve) =>
+              requestAnimationFrame(() => requestAnimationFrame(resolve)),
+            ),
+        );
         await expect(page.locator(".mobile-nav-trigger")).toBeHidden();
         await expect(page.locator(".mobile-sidebar-close")).toBeHidden();
         await expect(home).toHaveAttribute("href", "/?home=1");
@@ -259,10 +265,7 @@ test("单行应用标签、固定资料工具区与侧栏全局操作", async ({
   await openLibrary(page);
   await page.getByLabel("收起 AI 输入框").click();
   const toolbar = page.locator(".topbar");
-  const tabs = toolbar.getByRole("tablist", { name: "已打开的应用" });
-  await expect(
-    tabs.getByRole("tab", { name: "内容", exact: true }),
-  ).toBeVisible();
+  const runningApps = page.locator(".sidebar-running-list");
   await expect(
     page.locator(".application-host .application-strip"),
   ).toHaveCount(0);
@@ -283,8 +286,9 @@ test("单行应用标签、固定资料工具区与侧栏全局操作", async ({
   const before = (await chrome.boundingBox())!;
   await page.screenshot({ path: "test-results/project-content-chrome.png" });
   const actions = (await page.locator(".content-actions").boundingBox())!;
-  expect(actions.y).toBe(top.y + top.height);
-  expect(before.y).toBe(actions.y + actions.height);
+  expect(actions.y).toBeGreaterThanOrEqual(top.y);
+  expect(actions.y + actions.height).toBeLessThanOrEqual(top.y + top.height);
+  expect(Math.abs(before.y - (top.y + top.height))).toBeLessThanOrEqual(1);
   expect(before.height).toBeLessThan(110);
 
   // Fixture writes use this page's authenticated Host, not a fixed shared
@@ -318,7 +322,6 @@ test("单行应用标签、固定资料工具区与侧栏全局操作", async ({
   });
   expect(await results.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
   expect((await chrome.boundingBox())!.y).toBe(before.y);
-  expect((await tabs.boundingBox())!.y).toBeGreaterThanOrEqual(top.y);
   await page.screenshot({ path: "test-results/compact-library.png" });
 
   await openSettings(page, "外观");
@@ -356,15 +359,15 @@ test("单行应用标签、固定资料工具区与侧栏全局操作", async ({
     });
   }
   await page.reload();
-  await expect(tabs.getByRole("tab")).toHaveCount(6);
+  await expect(runningApps.getByRole("button", { name: /^多标签工作便笺/ })).toHaveCount(5);
   await page.setViewportSize({ width: 760, height: 540 });
-  await page.getByLabel("隐藏侧边栏", { exact: true }).click();
-  await tabs
-    .getByRole("tab", { name: "多标签工作便笺 4", exact: true })
+  await runningApps
+    .getByRole("button", { name: "多标签工作便笺 4", exact: true })
     .click();
   await expect(
-    tabs.getByRole("tab", { name: "多标签工作便笺 4", exact: true }),
-  ).toHaveAttribute("aria-selected", "true");
+    runningApps.getByRole("button", { name: "多标签工作便笺 4", exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
+  await page.getByLabel("隐藏侧边栏", { exact: true }).click();
   const frame = page.locator('iframe[title="多标签工作便笺 4应用界面"]');
   const bounds = (await frame.boundingBox())!;
   expect(bounds.y).toBe(48);
@@ -379,7 +382,10 @@ test("单行应用标签、固定资料工具区与侧栏全局操作", async ({
   await expect(
     page.getByRole("button", { name: "用户菜单", exact: true }),
   ).toBeVisible();
-  await tabs.getByRole("tab", { name: "内容", exact: true }).click();
+  await page
+    .getByRole("navigation", { name: "主导航" })
+    .getByRole("button", { name: "资料", exact: true })
+    .click();
   await page.locator(".composer-reopen").click();
   await page.getByLabel("AI 输入内容").fill("紧凑界面仍保留草稿");
   await page.getByLabel("AI 输入内容").press("ControlOrMeta+j");

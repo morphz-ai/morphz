@@ -159,8 +159,8 @@ test("真实执行波形沿路径流动，底线与几何稳定；静态、陈�
     expect(sample.transform).toBe("none");
     expect(sample.stroke).toBe(samples[0]!.stroke);
     expect(sample.bounds).toEqual(samples[0]!.bounds);
-    expect(sample.bounds.width).toBe(24);
-    expect(sample.bounds.height).toBe(24);
+    expect(sample.bounds.width).toBe(16);
+    expect(sample.bounds.height).toBe(16);
     expect(sample.duration).toBe(2400);
     expect(sample.iterations).toBe(Infinity);
   }

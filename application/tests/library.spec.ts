@@ -33,6 +33,13 @@ test("导入副本可阅读、引用和打开历史版本，但不进入 Agent �
   await expect(
     page
       .getByRole("dialog", { name: "搜索资料" })
+      .getByRole("button", { name: /打开资料|产品说明/ })
+      .first(),
+  ).toBeVisible();
+  await page.getByLabel("全文搜索").fill("不存在的蝴蝶检索词99999");
+  await expect(
+    page
+      .getByRole("dialog", { name: "搜索资料" })
       .getByText("没有找到匹配内容"),
   ).toBeVisible();
   await page.keyboard.press("Escape");

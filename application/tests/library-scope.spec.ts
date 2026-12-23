@@ -225,21 +225,20 @@ test("内容排除事项及其计数，事项入口仍能编辑和关联输入�
     .getByRole("button")
     .filter({ hasText: title })
     .click();
-  await expect(page.locator(".breadcrumb")).toContainText("事项");
-  await expect(page.getByLabel("事项说明")).toContainText("同一个事项的正文");
-  await page.getByRole("button", { name: "手动编辑", exact: true }).click();
-  await expect(page.getByLabel("优先级", { exact: true })).toHaveCount(0);
-  await page.getByLabel("截止日期", { exact: true }).fill("2099-09-18");
-  await page.getByRole("button", { name: "保存版本", exact: true }).click();
+  const inspector = page.getByRole("complementary", {
+    name: `事项详情：${title}`,
+    exact: true,
+  });
+  await expect(inspector).toContainText("同一个事项的正文");
+  await expect(inspector.getByLabel("优先级", { exact: true })).toHaveCount(0);
+  await inspector
+    .getByLabel("详情页截止日期", { exact: true })
+    .fill("2099-09-18");
   await expect.poll(async () => (await source.taskHead(id)).revision).toBe(2);
   expect((await source.taskVersion(id, 2)).description).toContain(
     "同一个事项的正文",
   );
   expect((await source.taskHead(id)).dueDate).toBe("2099-09-18");
-  await page
-    .locator(".breadcrumb")
-    .getByRole("button", { name: "事项", exact: true })
-    .click();
   await nav.getByRole("button", { name: "资料", exact: true }).click();
   await expect(page.getByLabel("搜索内容")).toHaveValue(title);
   await expect(page.locator(".artifact-card")).toHaveCount(0);
@@ -249,9 +248,10 @@ test("内容排除事项及其计数，事项入口仍能编辑和关联输入�
     .getByRole("button")
     .filter({ hasText: title })
     .click();
-  await expect(page.locator(".breadcrumb")).toContainText("事项");
-  await expect(page.locator(".breadcrumb")).not.toContainText("对话");
-  await expect(page.getByLabel("事项说明")).toContainText("同一个事项的正文");
+  await expect(inspector).toContainText("同一个事项的正文");
+  await inspector
+    .getByRole("button", { name: `版本与历史：${title}`, exact: true })
+    .click();
   const body = "从事项入口补充-" + randomUUID();
   await (await openInput(page)).fill(body);
   const inputScope = page.locator(".composer .composer-scope-label");

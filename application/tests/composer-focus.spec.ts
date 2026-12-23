@@ -1,5 +1,10 @@
 import { test, expect } from "@playwright/test";
-import {openInput, composerAction, openWorkspaceDesk } from "./interaction-helpers.js";
+import {
+  hoverProjectHeading,
+  openInput,
+  composerAction,
+  openWorkspaceDesk,
+} from "./interaction-helpers.js";
 import { randomUUID } from "node:crypto";
 
 test.beforeEach(async ({ page }) => {
@@ -287,6 +292,9 @@ test("单底栏；截图归添加菜单，语音常驻，窄窗口和空记录�
   const projectName = "空记录布局验收-" + randomUUID();
   await page.getByLabel("项目名称", { exact: true }).fill(projectName);
   await page.getByRole("button", { name: "创建", exact: true }).click();
+  await hoverProjectHeading(
+    page.getByRole("group", { name: projectName + "的会话", exact: true }),
+  );
   await page
     .getByLabel("新建项目对话：" + projectName, { exact: true })
     .click();

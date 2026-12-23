@@ -140,7 +140,8 @@ test("发送失败只在原气泡提供重试图标，重开后仍用原 ID 和�
   await expect(
     bubble.getByRole("button", { name: "重新发送消息" }),
   ).toBeVisible();
-  await expect(bubble.locator(".delivery-error")).toHaveCount(0);
+  await expect(bubble.locator(".delivery-error")).toHaveCount(1);
+  await expect(bubble.locator(".local-submission-recovery")).toBeVisible();
   const original = commands[0]!;
   await page.reload();
   await expect(

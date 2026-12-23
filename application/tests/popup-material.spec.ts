@@ -1,4 +1,4 @@
-import { openSettings } from "./settings-helpers.js";
+import { openSettings, selectSolidBackdrop } from "./settings-helpers.js";
 import { test, expect, type Locator } from "@playwright/test";
 import { openLibrary } from "./application-helpers.js";
 import { seedLibraryArtifact } from "./artifact-fixtures.js";
@@ -22,6 +22,7 @@ test("外观模式的选中面不与底槽或悬停混淆，系统模式和键�
   page,
 }) => {
   await page.goto("/");
+  await selectSolidBackdrop(page);
   await openSettings(page, "外观");
   const menu = page.getByRole("region", { name: "外观设置面板", exact: true });
   const modes = menu.getByRole("group", { name: "外观模式", exact: true });
@@ -126,6 +127,7 @@ test("亮暗模式的大弹窗与轻菜单分别共用中性材质、边界和�
   page,
 }) => {
   await page.goto("/");
+  await selectSolidBackdrop(page);
   // Normal workspace material; a previously restored browser intentionally
   // requests the solid guest fallback, covered by the separate test below.
   await page

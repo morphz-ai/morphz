@@ -136,7 +136,7 @@ test("公开状态不混入内容；未知筛选恢复全部，原件和草稿�
     }),
   ).toHaveCount(0);
   await openApplicationLauncher(page);
-  await expect(page.getByLabel("继续工作")).not.toContainText(prefix + "状态");
+  await expect(page.getByText(prefix + "状态")).toHaveCount(0);
   expect(await records()).toEqual(before);
   expect(
     (await source.navigationRuntime()).runtime.deliveries.map(

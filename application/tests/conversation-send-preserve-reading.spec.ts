@@ -269,6 +269,7 @@ async function readAndClearMaxScrollSpy(page: Page) {
 
 async function scrollMessageIntoViewport(page: Page, selector: string, topOffset = 120) {
   const scroller = page.locator(".conversation");
+  await expect(scroller.locator(selector)).toBeAttached();
   await scroller.evaluate(
     (el, { sel, offset }) => {
       const target = el.querySelector(sel);

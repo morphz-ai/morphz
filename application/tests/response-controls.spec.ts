@@ -1,4 +1,5 @@
 import { expect, type Page } from "@playwright/test";
+import { selectSolidBackdrop } from "./settings-helpers.js";
 import {
   openInput,
   openExchangeReading,
@@ -130,6 +131,7 @@ test("本人气泡使用清透主题面色，四主题明暗可读且不增加�
   page,
 }) => {
   const { add, input, inputs, refresh } = await fixture(page);
+  await selectSolidBackdrop(page);
   await add("TEST 消息配色回归：正文与操作保持原位。", "completed");
   inputs[0]!.textQuotes = [
     {

@@ -155,7 +155,12 @@ test("事项意图按空间保存；本机保存失败留草稿，未连接不�
   await page.goto("/");
   const nav = page.getByRole("navigation", { name: "主导航" });
   await nav.getByRole("button", { name: /^事项/ }).click();
-  await page.getByRole("button", { name: "新建事项", exact: true }).click();
+  await openInput(page);
+  await page.getByRole("button", { name: "新建或添加", exact: true }).click();
+  await page
+    .getByRole("group", { name: "新建与添加", exact: true })
+    .getByRole("button", { name: "新建事项，事项", exact: true })
+    .click();
   const input = page.getByLabel("AI 输入内容");
   const body = "先记下核对宣传文案这件事，由我处理，不要执行";
   await input.fill(body);
@@ -292,6 +297,14 @@ test("关联跟随当前视图和事项，只作用于新输入，不切换持�
   await page
     .getByRole("button", { name: `打开事项：${title}`, exact: true })
     .filter({ has: page.getByRole("heading", { name: title, exact: true }) })
+    .click();
+  const inspector = page.getByRole("complementary", {
+    name: `事项详情：${title}`,
+    exact: true,
+  });
+  await expect(inspector).toBeVisible();
+  await inspector
+    .getByRole("button", { name: `版本与历史：${title}`, exact: true })
     .click();
   await openInput(page);
   await expect(page.locator(".composer-scope-label")).toContainText(title);

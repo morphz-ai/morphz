@@ -66,7 +66,7 @@ test("真实对象、刷新恢复、引用批注、关联、事项和全局输�
   ).toHaveText("保留人和 Agent 的对等关系");
   await composerAction(page, "收起交流记录");
   await page
-    .locator(".document-body p")
+    .locator(".object-paper .document-body p")
     .first()
     .evaluate((el) => {
       const r = document.createRange();
@@ -79,11 +79,15 @@ test("真实对象、刷新恢复、引用批注、关联、事项和全局输�
     .getByRole("toolbar", { name: "选中文本操作" })
     .getByRole("button", { name: "添加笔记", exact: true })
     .click();
-  await page.getByLabel("AI 输入内容").fill("这是核心机制。");
-  await page.getByRole("button", { name: "保存批注", exact: true }).click();
-  await expect(page.locator(".annotation blockquote")).toHaveText(
-    "多条工作线共享上下文。",
-  );
+  const addPopover = page.getByRole("dialog", { name: "添加高亮笔记" });
+  await expect(addPopover).toBeVisible();
+  await addPopover
+    .getByLabel("高亮笔记内容", { exact: true })
+    .fill("这是核心机制。");
+  await addPopover.getByRole("button", { name: "保存", exact: true }).click();
+  const marksBar = page.getByRole("region", { name: "高亮与笔记" });
+  await expect(marksBar).toContainText("多条工作线共享上下文。");
+  await expect(marksBar).toContainText("这是核心机制。");
   await page
     .locator("nav")
     .getByRole("button", { name: "项目", exact: true })
@@ -99,7 +103,17 @@ test("真实对象、刷新恢复、引用批注、关联、事项和全局输�
     exact: true,
   });
   if (await closeContentTab1.isVisible()) await closeContentTab1.click();
-  await page.getByRole("tab", { name: /^资料/ }).click();
+  const myProjectOverview = page
+    .getByRole("banner")
+    .getByRole("button", { name: "我的项目", exact: true });
+  const myProjectLibraryTab = page.getByRole("tab", { name: /^资料/ });
+  await expect(myProjectLibraryTab.or(myProjectOverview)).toBeVisible();
+  if (
+    !(await myProjectLibraryTab.isVisible()) &&
+    (await myProjectOverview.isVisible())
+  )
+    await myProjectOverview.click();
+  await myProjectLibraryTab.click();
   await page.getByLabel("选择要导入的文件", { exact: true }).setInputFiles({
     name: "示例封面.png",
     mimeType: "image/png",
@@ -222,7 +236,7 @@ test("多端旧版本冲突不会覆盖已保存内容，草稿刷新后恢复",
   await other.getByRole("button", { name: "编辑", exact: true }).click();
   await other.getByLabel("文档正文").fill("第二端的未保存草稿");
   await page.getByRole("button", { name: "保存版本" }).click();
-  await expect(page.locator(".document-body")).toContainText("第一端保存");
+  await expect(page.locator(".object-paper .document-body")).toContainText("第一端保存");
   await expect(other.locator(".conflict-banner")).toBeVisible({
     timeout: 8000,
   });

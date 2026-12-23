@@ -54,7 +54,9 @@ test("正式通知入口读取 Platform 事项，刷新后仍可直达原事项"
   await page.locator(".notification-trigger").click();
   await dialog.getByRole("button", { name: new RegExp(title) }).click();
   await expect(
-    page.getByRole("heading", { name: title, exact: true }),
+    page
+      .locator(".task-inspector-panel")
+      .getByRole("heading", { name: title, exact: true }),
   ).toBeVisible();
 });
 

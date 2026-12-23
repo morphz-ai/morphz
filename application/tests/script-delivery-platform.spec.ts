@@ -29,7 +29,9 @@ test("新存储中的剧本条目可从消息交付直达，返回后保留对�
   const create = page.getByRole("dialog", { name: "手动新建剧本" });
   await create.getByLabel("剧本名称").fill(title);
   await create.getByRole("button", { name: "创建", exact: true }).click();
-  await expect(page.getByLabel("当前剧本")).toContainText(title);
+  await expect(
+    page.locator(".application-pane:not([hidden])").getByLabel("当前剧本"),
+  ).toContainText(title);
   await page
     .getByRole("region", { name: "创作入口" })
     .getByRole("button", { name: "新建一集" })

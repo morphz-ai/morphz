@@ -21,6 +21,11 @@ async function action(
   expect((await control.boundingBox())!.height).toBeGreaterThanOrEqual(28);
 }
 
+async function iconAction(control: Locator) {
+  await expect(control.locator("svg")).toHaveCount(1);
+  expect((await control.boundingBox())!.height).toBeGreaterThanOrEqual(28);
+}
+
 test("常用操作用图标与短标签区分正文，完整语义及未发送状态保留", async ({
   page,
 }) => {
@@ -31,10 +36,13 @@ test("常用操作用图标与短标签区分正文，完整语义及未发送�
   await page.goto("/");
   const before = await platformInputState(page, source);
   await openLibrary(page);
-  await action(
-    page.getByRole("button", { name: "让 Morphz 起草", exact: true }),
-    "AI 起草文档",
-  );
+  const draftButton = page.getByRole("button", {
+    name: "让 Morphz 起草",
+    exact: true,
+  });
+  await expect(draftButton).toBeVisible();
+  await expect(draftButton).toHaveAttribute("title", /AI 起草文档/);
+  await expect(draftButton.locator("svg")).toHaveCount(1);
   await expect(
     page.getByRole("button", { name: "导入资料", exact: true }),
   ).toHaveCount(0);
@@ -45,15 +53,11 @@ test("常用操作用图标与短标签区分正文，完整语义及未发送�
     kind: "document",
     markdown: "## 明确层级\n\n正文、辅助信息与操作不应混为一谈。",
   });
-  await action(
-    page.getByRole("button", { name: "朗读对象", exact: true }),
-    "朗读",
-  );
-  await action(
-    page.getByRole("button", { name: "版本历史", exact: true }),
-    "版本",
-  );
-  await action(page.getByRole("button", { name: "编辑", exact: true }), "编辑");
+  await iconAction(page.getByRole("button", { name: "朗读对象", exact: true }));
+  await iconAction(page.getByRole("button", { name: "版本历史", exact: true }));
+  await expect(
+    page.getByRole("button", { name: "编辑", exact: true }),
+  ).toBeVisible();
   // Document comments share the selection-driven entry with other surfaces;
   // the old permanent toolbar button has been retired.
   await expect(
@@ -64,7 +68,7 @@ test("常用操作用图标与短标签区分正文，完整语义及未发送�
     .filter({ hasText: "正文、辅助信息与操作不应混为一谈。" })
     .click({ clickCount: 3 });
   const comment = page.getByRole("button", {
-    name: "加入对话",
+    name: "将选文加入对话",
     exact: true,
   });
   // The paired selection actions share one outlined surface; each action still
@@ -72,7 +76,7 @@ test("常用操作用图标与短标签区分正文，完整语义及未发送�
   await action(
     comment,
     "加入对话",
-    page.getByRole("toolbar", { name: "选文操作", exact: true }),
+    page.getByRole("toolbar", { name: "选中文本操作", exact: true }),
   );
   await expect(comment).toHaveCSS("border-width", "0px");
   await comment.click();

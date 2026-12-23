@@ -43,6 +43,7 @@ test("默认4个核心应用（对话与项目可展开）与无图钉交互、�
   page,
 }) => {
   await page.goto("/");
+  await enableExperimentalApps(page);
   const source = await conversationClient(page);
   const projectTitle = `TEST 侧栏项目 ${randomUUID().slice(0, 6)}`;
   await source.createProject(projectTitle, randomUUID(), randomUUID());
@@ -542,6 +543,7 @@ test("唯一对话保留显示、全部移出进入纯净空侧栏顶栏接管�
   browser,
 }) => {
   await page.goto("/");
+  await enableExperimentalApps(page);
   await conversationClient(page);
   const nav = page.getByRole("navigation", { name: "主导航", exact: true });
 

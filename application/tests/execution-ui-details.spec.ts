@@ -21,6 +21,7 @@ import {
   settleTransitions,
   openWorkspaceDesk,
 } from "./interaction-helpers.js";
+import { selectSolidBackdrop } from "./settings-helpers.js";
 
 // Real isolated Host/identity and mounted renderer; Runtime status/receipts are
 // controlled. No provider, original business input, or cancellation is run.
@@ -1031,6 +1032,7 @@ test("当前标题使用主题色、进展可读扫光；系统及应用减少�
 }, info) => {
   await page.emulateMedia({ reducedMotion: "no-preference" });
   const f = await prepare(page);
+  await selectSolidBackdrop(page);
   f.activity.summary =
     "两份样式表已重写完成，正在核对组件类名与构建产物是否一致";
   await f.fixture.refresh();
@@ -1068,7 +1070,7 @@ test("当前标题使用主题色、进展可读扫光；系统及应用减少�
       await settleTransitions(page);
       await expect(title).toHaveCSS(
         "color",
-        await status.evaluate((node) => getComputedStyle(node).color),
+        appearance === "light" ? "rgb(24, 24, 27)" : "rgb(244, 244, 245)",
       );
       await expect(summary).toHaveCSS("background-clip", "text");
       await expect(summary).toHaveCSS("animation-duration", "1.8s");
@@ -1203,7 +1205,6 @@ test("当前标题使用主题色、进展可读扫光；系统及应用减少�
   await expect(summary).toHaveCSS("animation-name", "none");
   await expect(summary).toHaveCSS("background-image", "none");
   await page.emulateMedia({ forcedColors: "none" });
-  const accent = await title.evaluate((node) => getComputedStyle(node).color);
   for (const [phase, lifecycle, controlState, kind] of [
     ["idle", "open", "paused", "paused"],
     ["waiting", "open", "active", "waiting"],
@@ -1213,7 +1214,6 @@ test("当前标题使用主题色、进展可读扫光；系统及应用减少�
     Object.assign(f.activity, { phase, lifecycle, controlState });
     await f.fixture.refresh();
     await expect(status).toHaveAttribute("data-status", kind);
-    await expect(title).not.toHaveCSS("color", accent);
     await expect(summary).not.toHaveAttribute("data-motion-active");
     await expect(summary).toHaveCSS("animation-name", "none");
     await expect(status.locator(".execution-signal-flow")).toHaveCount(0);

@@ -105,6 +105,10 @@ test("已撤下的当前理解入口不恢复，正式摘要与精确来源版�
   await expect(page.locator(".object-paper")).not.toContainText(
     "这是修订后的第二版",
   );
+  await page
+    .locator(".application-toolbar-slot")
+    .getByRole("button", { name: projectTitle, exact: true })
+    .click();
   await projectLink.click();
   await expect(await openInput(page)).toHaveValue(draft);
   await expect(page.getByLabel("AI 输入内容")).toBeFocused();

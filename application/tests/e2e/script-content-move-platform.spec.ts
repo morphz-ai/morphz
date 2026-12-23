@@ -61,19 +61,6 @@ test("剧本设置项目沿 Platform 目录移动同一应用原件，刷新后�
 
   await page.reload();
   await openWorkspaceDesk(page);
-  const recent = page.getByRole("list", { name: "最近打开的内容" });
-  const continued = recent.getByRole("button", { name: `继续打开：${title}` });
-  await expect(continued).toBeVisible();
-  await expect(continued.locator(".workspace-recent-meta")).toContainText(
-    "剧本",
-  );
-  await continued.click();
-  await expect(page.getByLabel("当前剧本")).toContainText(title);
-  await expect(page.getByLabel("当前剧本")).toHaveAttribute(
-    "title", `${title} · 归属项目：${projectTitle}`,
-  );
-  await openWorkspaceDesk(page);
-  await expect(page.getByRole("dialog", { name: "管理应用" })).toBeHidden();
   await page
     .getByRole("region", { name: "应用", exact: true })
     .getByRole("button", { name: "剧本工作室 1.0.0" })

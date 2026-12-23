@@ -3,6 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {composerAction, openInput, openWorkspaceDesk } from "./interaction-helpers.js";
+import { selectSolidBackdrop } from "./settings-helpers.js";
 
 async function paint(button: Locator) {
   return button.evaluate(async (element) => {
@@ -101,6 +102,7 @@ test("交流控制选中态独立于悬停和焦点，四主题明暗下可辨�
   page,
 }) => {
   await page.goto("/");
+  await selectSolidBackdrop(page);
   await openWorkspaceDesk(page);
   const input = await openInput(page);
   await input.fill("TEST Dock 状态验收草稿，不发送");
@@ -243,6 +245,7 @@ test("生产 Desktop 的交流选中态在窄窗和真实 200% 缩放下清晰�
     await expect(
       page.getByRole("region", { name: "当前对话", exact: true }),
     ).toBeVisible();
+    await selectSolidBackdrop(page);
     await openWorkspaceDesk(page);
     const input = await openInput(page);
     await input.fill("TEST 原生 Dock 验收，不发送");

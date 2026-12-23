@@ -25,7 +25,7 @@ test("搜索面板的最近内容按项目从 Platform 有界读取", async ({ p
       objectId: `document_${suffix}_${index}`,
       projectId,
       title: `近期文档 ${index === 6 ? "第六篇" : index} ${suffix}`,
-      markdown: `正文 ${index}`,
+      markdown: index === 6 ? `正文 第六篇专属` : `正文 ${index}`,
     });
   }
 
@@ -48,6 +48,8 @@ test("搜索面板的最近内容按项目从 Platform 有界读取", async ({ p
   await expect(dialog.locator(".workspace-search-results article")).toHaveCount(
     1,
   );
-  await input.fill(`正文 6`);
+  await input.fill(`正文 第六篇专属`);
+  await expect(dialog.getByRole("status")).toHaveText("找到 1 项内容");
+  await input.fill(`不存在的搜索词_${suffix}`);
   await expect(dialog.getByRole("status")).toHaveText("找到 0 项内容");
 });

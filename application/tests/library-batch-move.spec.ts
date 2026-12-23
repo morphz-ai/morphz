@@ -187,7 +187,7 @@ test("资料页批量设置项目：同名区分、确认清单与目标、真�
     .click();
   await page.getByLabel("打开项目：待清理旧项目", { exact: true }).click();
 
-  await page.getByRole("tab", { name: "资料", exact: true }).click();
+  await page.getByRole("tab", { name: /^资料/ }).click();
   await expect(page.getByText("批量移-正常文档B")).toBeVisible();
   await page.getByRole("button", { name: "批量管理", exact: true }).click();
   await page.getByLabel("选择资料：批量移-正常文档B", { exact: true }).check();
