@@ -24,7 +24,6 @@ import {
 test.beforeEach(async ({ page }) => {
   await page.goto("/");
   await openWorkspaceDesk(page);
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
 });
 
 test("消息显隐、展开与固定不挪动底栏和应用 Dock；面板控制始终可达", async ({

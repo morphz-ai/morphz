@@ -35,7 +35,6 @@ test("收起入口跟随真实形状的运行、并行、等待、重试、审�
   });
   await page.goto("/");
   await openWorkspaceDesk(page);
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   const input = await openInput(page);
   await input.fill("TEST 原草稿仍在，不要发送");
   await page.getByRole("heading", { name: "应用", exact: true }).click();

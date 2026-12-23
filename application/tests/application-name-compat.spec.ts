@@ -58,7 +58,6 @@ for (const legacy of [false, true])
       }
       await page.goto(origin);
       await openWorkspaceDesk(page);
-      await page.getByRole("button", { name: "应用启动台", exact: true }).click();
       await page.getByLabel("应用包文件").setInputFiles({
         name: "compat.json",
         mimeType: "application/json",

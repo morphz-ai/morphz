@@ -366,7 +366,7 @@ try {
     window.locator(".sidebar-header .notification-trigger"),
   ).toBeVisible();
   await expect(window.locator(".topbar .input-toggle")).toHaveCount(0);
-  await window.getByRole("button", { name: "应用启动台", exact: true }).click();
+  await openWorkspaceDesk(window);
   console.log(
     "PASS: real Electron installs and launches an independent application, saves a document, restores the app window, and exposes neither Node nor desktop IPC to its frame. App-owned draft restoration is asserted separately.",
   );
@@ -718,14 +718,10 @@ try {
       app.emit("second-instance");
     });
     const restored = await reopened;
-    // A restored desk with open tabs uses the tab strip in place of the
-    // empty desk's title. Verify both the active launcher and the saved tab.
-    await expect(
-      restored.getByRole("button", { name: "应用启动台", exact: true }),
-    ).toHaveAttribute("aria-pressed", "true");
-    await expect(
-      restored.getByRole("tab", { name: "工作便笺", exact: true }),
-    ).toBeVisible();
+    // Verify the restored app management surface, list, and saved recent entry.
+    await expect(restored.locator(".topbar .toolbar-title")).toHaveText(
+      "应用管理",
+    );
     await expect(
       restored.getByRole("list", { name: "应用列表", exact: true }),
     ).toBeVisible();

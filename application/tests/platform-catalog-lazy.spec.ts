@@ -264,7 +264,6 @@ test("剧本目录不批量读摘要，可见卡片按需读，打开与选中�
   await expect(page.getByRole("navigation", { name: "主导航" })).toBeVisible();
   expect(overviews).toEqual([]);
   await openWorkspaceDesk(page);
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await page
     .getByRole("button", { name: "剧本工作室 1.0.0", exact: true })
     .click();

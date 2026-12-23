@@ -178,7 +178,6 @@ try {
     );
   }
   await openWorkspaceDesk(page);
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await page
     .getByRole("region", { name: "应用", exact: true })
     .getByRole("button", { name: "阅读 1.0.0" })
@@ -230,8 +229,11 @@ try {
     ).toHaveAttribute("aria-busy", "false");
     // Open/close another surface without replacing the book or its reading state.
     roundPhase.stage = "switch-reading-tab";
-    await page.getByRole("button", { name: "应用启动台", exact: true }).click();
-    await page.getByRole("tab", { name: "阅读", exact: true }).click();
+    await openWorkspaceDesk(page);
+    await page
+      .getByRole("region", { name: "应用", exact: true })
+      .getByRole("button", { name: "阅读 1.0.0" })
+      .click();
     await expect(
       page.locator(".reading-app:visible .pdf-page"),
     ).toHaveAttribute("aria-label", `PDF 第 ${pageNumber} 页`);

@@ -46,7 +46,6 @@ test("实际精确正文迟到时，已切换条目的正文、焦点与未保�
   const snapshots = observeScriptSnapshotReads(page);
   await page.goto("/");
   await openWorkspaceDesk(page);
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await page
     .getByRole("region", { name: "应用", exact: true })
     .getByRole("button", { name: "剧本工作室 1.0.0" })

@@ -146,7 +146,6 @@ test.afterEach(async ({ page }, info) => {
 test.beforeEach(async ({ page }) => {
   await page.goto("/");
   await openWorkspaceDesk(page);
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await openInput(page);
   await composerAction(page, "查看交流记录");
 });

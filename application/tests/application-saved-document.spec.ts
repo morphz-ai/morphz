@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { expect, test } from "@playwright/test";
 import { PlatformClient } from "../apps/web/src/platform-client.js";
 import { HttpApplicationClient } from "../packages/core/src/http-application-client.js";
+import { openWorkspaceDesk } from "./interaction-helpers.js";
 
 test("便笺只保存原件入口：重载继续同一文档，版本冲突不覆盖，不托管私有正文", async ({
   page,
@@ -20,7 +21,7 @@ test("便笺只保存原件入口：重载继续同一文档，版本冲突不�
   await source.createProject(title, randomUUID(), projectId);
   await page.goto("/");
   await page.getByRole("button", { name: title, exact: true }).click();
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
+  await openWorkspaceDesk(page);
   await page.getByLabel("应用包文件").setInputFiles({
     name: "scratchpad-validation.json",
     mimeType: "application/json",

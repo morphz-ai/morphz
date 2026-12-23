@@ -164,7 +164,7 @@ test("启动回执刷新晚到不能收起用户已重新打开的输入", async
       path: testInfo.outputPath("launch-input-preserved.png"),
       fullPage: true,
     });
-    await page.getByRole("button", { name: "应用启动台", exact: true }).click();
+    await openWorkspaceDesk(page);
     await openInput(page);
     await expect(input).toHaveValue("TEST 启动仍在刷新时写下的草稿");
     await page.getByRole("tab", { name: "剧本工作室", exact: true }).click();
@@ -215,7 +215,6 @@ test("剧本应用普通交流也显示真实关联；发送冻结应用引用�
 }) => {
   await page.goto("/");
   await openWorkspaceDesk(page);
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await page
     .getByRole("button", { name: "剧本工作室 1.0.0", exact: true })
     .click();
@@ -391,7 +390,6 @@ test("新建加号直接操作；共享输入显示并冻结选中终端，应�
   });
   await page.goto("/");
   await openWorkspaceDesk(page);
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await page
     .getByRole("button", { name: "Terminal 1.0.0", exact: true })
     .click();
@@ -443,7 +441,7 @@ test("新建加号直接操作；共享输入显示并冻结选中终端，应�
   await openInput(page);
   await expect(association).toContainText("构建终端 1");
   expect(new Set(opens).size).toBe(2);
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
+  await openWorkspaceDesk(page);
   await page.getByRole("button", { name: "浏览器 1.0.0", exact: true }).click();
   await openInput(page);
   await expect(association).not.toContainText("构建终端");

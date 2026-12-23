@@ -106,7 +106,6 @@ test("已撤下的当前理解入口不恢复，正式摘要与精确来源版�
     "这是修订后的第二版",
   );
   await projectLink.click();
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await expect(await openInput(page)).toHaveValue(draft);
   await expect(page.getByLabel("AI 输入内容")).toBeFocused();
   expect(await client.projectUnderstanding(projectId)).toEqual(understanding);

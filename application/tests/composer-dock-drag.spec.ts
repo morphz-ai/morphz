@@ -53,7 +53,6 @@ async function drag(
 async function prepare(page: Page) {
   await page.goto("/");
   await openWorkspaceDesk(page);
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await expect(
     page.getByRole("list", { name: "应用列表", exact: true }),
   ).toBeVisible();

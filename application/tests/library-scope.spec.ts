@@ -342,7 +342,6 @@ test("内容库快捷入口与主导航打开同一固定目录；全局输入�
   const nav = page.getByRole("navigation", { name: "主导航" });
   const deskDraft = "工作台未发草稿-" + randomUUID();
   await openWorkspaceDesk(page);
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await (await openInput(page)).fill(deskDraft);
   // Core surfaces have launcher shortcuts now. There must still be only one
   // content entry, and opening it must never create an application tab.

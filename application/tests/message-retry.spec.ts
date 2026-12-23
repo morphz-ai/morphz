@@ -78,9 +78,6 @@ async function failedMessage(
   });
   await page.goto("/");
   await openWorkspaceDesk(page);
-  // Other suites may have left an artifact open in the shared test center.
-  // Test the work surface, not that artifact's scoped message history.
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   // Focusing the composer restores writing only; reading is an explicit action.
   await openExchangeReading(page);
   return {

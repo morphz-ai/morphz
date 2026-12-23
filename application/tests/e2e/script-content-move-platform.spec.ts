@@ -13,7 +13,6 @@ test("剧本设置项目沿 Platform 目录移动同一应用原件，刷新后�
   const projectTitle = `TEST 剧本项目 ${randomUUID().slice(0, 8)}`;
   await page.goto("/");
   await openWorkspaceDesk(page);
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await page
     .getByRole("region", { name: "应用", exact: true })
     .getByRole("button", { name: "剧本工作室 1.0.0" })
@@ -58,7 +57,6 @@ test("剧本设置项目沿 Platform 目录移动同一应用原件，刷新后�
 
   await page.reload();
   await openWorkspaceDesk(page);
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   const recent = page.getByRole("list", { name: "最近打开的内容" });
   const continued = recent.getByRole("button", { name: `继续打开：${title}` });
   await expect(continued).toBeVisible();
@@ -70,7 +68,7 @@ test("剧本设置项目沿 Platform 目录移动同一应用原件，刷新后�
   await expect(page.getByLabel("当前剧本")).toHaveAttribute(
     "title", `${title} · 归属项目：${projectTitle}`,
   );
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
+  await openWorkspaceDesk(page);
   await expect(page.getByRole("dialog", { name: "管理应用" })).toBeHidden();
   await page
     .getByRole("region", { name: "应用", exact: true })

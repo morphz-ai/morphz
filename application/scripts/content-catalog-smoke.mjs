@@ -1,4 +1,5 @@
 import { _electron, expect } from "@playwright/test";
+import { openWorkspaceDesk } from "../tests/interaction-helpers.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
@@ -241,7 +242,7 @@ import { agentDomainFixture } from "./tests/agent-domain-fixture.ts";
         exact: true,
       })
       .click();
-    await page.getByRole("button", { name: "应用启动台", exact: true }).click();
+    await openWorkspaceDesk(page);
     const recent = page.getByRole("region", { name: "继续工作", exact: true });
     await expect(
       recent.getByRole("heading", { name: "继续工作" }),
@@ -298,7 +299,7 @@ import { agentDomainFixture } from "./tests/agent-domain-fixture.ts";
     await expect(page.locator(".library-collection:visible")).toBeVisible();
     await page.reload();
     await expect(page.locator(".library-collection:visible")).toBeVisible();
-    await page.getByRole("button", { name: "应用启动台", exact: true }).click();
+    await openWorkspaceDesk(page);
     await collapseExchange();
     await recent
       .getByRole("button", { name: "继续打开：TEST 内容页验收" })

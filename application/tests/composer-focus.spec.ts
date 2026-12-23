@@ -57,7 +57,6 @@ test("主动打开记录，离开自动收起；固定按空间保存且不影�
   const input = page.getByLabel("AI 输入内容");
   const nav = page.getByRole("navigation", { name: "主导航" });
   await openWorkspaceDesk(page);
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await openInput(page);
   await input.fill("暂不发送的工作台草稿");
   await expect(page.locator(".primary-panel")).toHaveAttribute(
@@ -176,10 +175,7 @@ test("按钮和弹窗不误收起；键盘离开会收起，工作区动作一�
     exact: true,
   });
   if (await home.isVisible()) await home.click();
-  // Built-in content tabs preserve their own original object on navigation and
-  // do not expose the immersive return control. Select the actual launcher,
-  // rather than assuming a workbench click clears an open application's scope.
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
+  await openWorkspaceDesk(page);
   await expect(
     page.getByRole("heading", { name: "应用", exact: true }),
   ).toBeVisible();

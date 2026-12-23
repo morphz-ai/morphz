@@ -1,4 +1,5 @@
 import { _electron, expect } from "@playwright/test";
+import { openWorkspaceDesk } from "../tests/interaction-helpers.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
@@ -124,7 +125,7 @@ async function currentPage() {
   await expect(page.locator(".app")).toBeVisible();
 }
 async function launchStudio() {
-  await button("应用启动台").click();
+  await openWorkspaceDesk(page);
   await page
     .getByRole("region", { name: "应用", exact: true })
     .getByRole("button", { name: "剧本工作室 1.0.0" })

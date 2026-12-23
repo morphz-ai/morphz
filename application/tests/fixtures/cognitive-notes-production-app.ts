@@ -13,6 +13,7 @@ import { brotliDecompressSync, gunzipSync } from "node:zlib";
 import { build } from "vite";
 import {
   chromium,
+  expect,
   type Browser,
   type BrowserContext,
   type CDPSession,
@@ -30,6 +31,7 @@ import type { InputDraft } from "../../apps/web/src/host/exchange-drafts.js";
 import { platformContentSchema } from "../../apps/web/src/platform-client.js";
 import { parseCognitiveAppViewResponse } from "../../packages/core/src/cognitive-app-view-api.js";
 import { retainCognitiveNetworkResponses } from "./cognitive-network-observer.js";
+import { openInput } from "../interaction-helpers.js";
 
 /** Public automatic-fixture login configuration. The frozen transport fixture
  * initializes its real IdentityCenter member from SHA256 of this synthetic
@@ -908,12 +910,28 @@ export async function openNotesProductionApp(
             exact: true,
           })
           .click();
-        await page
-          .getByRole("button", {
-            name: "打开界面：独立笔记 1.1.0",
+        const launcher = page.getByRole("button", {
+          name: "打开界面：独立笔记 1.1.0",
+          exact: true,
+        });
+        if (!(await launcher.isVisible())) {
+          await openInput(page);
+          const expandDock = page.getByRole("button", {
+            name: "展开应用 Dock",
             exact: true,
-          })
-          .click();
+          });
+          const allApps = page.getByRole("button", {
+            name: "全部应用",
+            exact: true,
+          });
+          if (!(await allApps.isVisible()) && (await expandDock.isVisible())) {
+            await expandDock.click();
+          }
+          await expect(allApps).toBeVisible();
+          await allApps.click();
+        }
+        await expect(launcher).toBeVisible();
+        await launcher.click();
         const picker = page.getByRole("dialog", {
           name: "打开应用界面",
           exact: true,

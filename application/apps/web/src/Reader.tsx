@@ -3464,8 +3464,17 @@ function NoteDialog({
   const [color, setColor] = useState<ReadingMark["color"]>(initialColor);
 
   useEffect(() => {
+    const previousFocus =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
     const timer = window.setTimeout(() => input.current?.focus(), 0);
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.clearTimeout(timer);
+      if (previousFocus?.isConnected) {
+        previousFocus.focus();
+      }
+    };
   }, []);
 
   useEffect(() => {

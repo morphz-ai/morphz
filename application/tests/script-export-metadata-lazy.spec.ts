@@ -95,7 +95,6 @@ test("多条导出历史只读不可变版本标题，真正重新下载才精�
   });
   await page.goto("/");
   await openWorkspaceDesk(page);
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await page
     .getByRole("region", { name: "应用", exact: true })
     .getByRole("button", { name: "剧本工作室 1.0.0", exact: true })

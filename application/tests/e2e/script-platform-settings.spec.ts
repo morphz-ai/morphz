@@ -15,7 +15,6 @@ test("正式剧本工作室保存资料说明、保留旧字段并从同一原�
   });
   await page.goto("/");
   await openWorkspaceDesk(page);
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await page
     .getByRole("region", { name: "应用", exact: true })
     .getByRole("button", { name: "剧本工作室 1.0.0" })
@@ -69,7 +68,6 @@ test("正式剧本工作室保存资料说明、保留旧字段并从同一原�
 
   await page.reload();
   await openWorkspaceDesk(page);
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await page
     .getByRole("region", { name: "应用", exact: true })
     .getByRole("button", { name: "剧本工作室 1.0.0" })

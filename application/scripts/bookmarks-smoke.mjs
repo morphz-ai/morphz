@@ -1,4 +1,5 @@
 import { _electron, expect } from "@playwright/test";
+import { openWorkspaceDesk } from "../tests/interaction-helpers.ts";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
@@ -35,8 +36,7 @@ try {
     })
     .toBe(true);
   const page = app.windows().find((p) => p.url() === "morphz://app/");
-  await page.getByRole("button", { name: "工作台", exact: true }).click();
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
+  await openWorkspaceDesk(page);
   await page.getByRole("button", { name: "浏览器 1.0.0", exact: true }).click();
   const address = page.getByRole("textbox", { name: "网站地址" });
   await address.fill(url);

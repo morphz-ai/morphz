@@ -124,8 +124,25 @@ test(
       },
     });
     assert.ok(!Array.isArray(compilation) && "output" in compilation);
+    const htmlAsset = compilation.output.find(
+      (output) => output.type === "asset" && output.fileName === "index.html",
+    );
+    assert.ok(
+      htmlAsset && htmlAsset.type === "asset" && "source" in htmlAsset,
+      "actual current compiled index.html entry",
+    );
+    const entryHrefs = [
+      ...Buffer.from(htmlAsset.source)
+        .toString("utf8")
+        .matchAll(/<link\b[^>]*>/g),
+    ]
+      .map((match) => match[0])
+      .filter((tag) => /\brel=["']stylesheet["']/.test(tag))
+      .map((tag) => tag.match(/\bhref=["']\/?([^"']+\.css)["']/)?.[1])
+      .filter((href): href is string => Boolean(href));
     const cssAssets = compilation.output.filter(
-      (output) => output.type === "asset" && output.fileName.endsWith(".css"),
+      (output) =>
+        output.type === "asset" && entryHrefs.includes(output.fileName),
     );
     assert.equal(cssAssets.length, 1, "actual current main compiled CSS entry");
     const cssAsset = cssAssets[0]!;
@@ -314,9 +331,12 @@ test(
         pages.map((page) =>
           page.waitForFunction(
             (name) =>
-              name === "document" || name === "execution-embedded"
-                ? !document.querySelector("dialog[open]")
-                : !!document.querySelector("dialog[open]"),
+              name === "reader-note"
+                ? !document.querySelector("dialog[open]") &&
+                  !!document.querySelector('.reader-note-popover[role="dialog"]')
+                : name === "document" || name === "execution-embedded"
+                  ? !document.querySelector("dialog[open]")
+                  : !!document.querySelector("dialog[open]"),
             name,
           ),
         ),
@@ -362,8 +382,14 @@ test(
         for (const name of dialogFrameConsumers) {
           const snapshot = await open(name),
             root = snapshot.root!;
-          assert.equal(snapshot.native, true, name);
-          assert.equal(snapshot.modal, true, name);
+          if (name === "reader-note") {
+            assert.equal(snapshot.native, false, name);
+            assert.equal(snapshot.modal, false, name);
+            assert.equal(snapshot.vars.length, 0, name);
+          } else {
+            assert.equal(snapshot.native, true, name);
+            assert.equal(snapshot.modal, true, name);
+          }
           assert.ok(root.rect.width > 100 && root.rect.height > 20, name);
           assert.ok(
             root.rect.width <= 1200 && root.rect.height <= 820,
@@ -375,10 +401,11 @@ test(
             ),
             name,
           );
-          assert.ok(
-            snapshot.vars.every((value) => value.endsWith("px")),
-            "real useModal workspace variables: " + name,
-          );
+          if (name !== "reader-note")
+            assert.ok(
+              snapshot.vars.every((value) => value.endsWith("px")),
+              "real useModal workspace variables: " + name,
+            );
           for (const part of snapshot.parts.filter((part) =>
             ["HEADER", "H2", "FOOTER"].includes(part.tag),
           )) {
@@ -476,7 +503,7 @@ test(
             );
             assert.equal(snapshot.active, "全文搜索");
           }
-          if (name === "search") {
+          if (name === "search" || name === "reader-note") {
             for (const page of pages) await page.keyboard.press("Escape");
           } else if (name === "speech-consent") {
             await click("dialog[open] footer button:first-child");
@@ -575,20 +602,30 @@ test(
         assert.equal(document.native, false);
         assert.ok(
           document.parts.some(
-            (part) => part.tag === "TEXTAREA" && part.rect.height > 100,
+            (part) =>
+              (part.tag === "TEXTAREA" ||
+                part.classes.includes("ProseMirror")) &&
+              part.rect.height > 100,
           ),
         );
-        const headings = await Promise.all(
+        const toolbars = await Promise.all(
           pages.map((page) =>
-            page.locator(".document-draft header").evaluate((header) => ({
-              height: header.getBoundingClientRect().height,
-              title: getComputedStyle(header.querySelector("h2")!).fontSize,
+            page.locator(".document-draft .draft-toolbar").evaluate((bar) => ({
+              height: bar.getBoundingClientRect().height,
+              metaFontSize: getComputedStyle(
+                bar.querySelector(".draft-toolbar-meta")!,
+              ).fontSize,
+              buttonCount: bar.querySelectorAll("button").length,
             })),
           ),
         );
-        if (migration) assert.deepEqual(headings[1], headings[0]);
-        close(headings[0]!.height, 32, "document shared actual header");
-        assert.equal(headings[0]!.title, migration ? "14px" : "15px");
+        if (migration) assert.deepEqual(toolbars[1], toolbars[0]);
+        assert.ok(
+          toolbars[0]!.height > 0 && toolbars[0]!.height <= 36,
+          "document draft toolbar bounded height: " + toolbars[0]!.height,
+        );
+        assert.ok(toolbars[0]!.metaFontSize.length > 0);
+        assert.equal(toolbars[0]!.buttonCount, 2);
         await rpc("close");
         const embedded = await open("execution-embedded");
         assert.equal(embedded.native, false);

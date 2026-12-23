@@ -393,7 +393,6 @@ try {
   );
   assert.ok(imported.entityId);
   await openWorkspaceDesk(window);
-  await window.getByRole("button", { name: "应用启动台", exact: true }).click();
   await window
     .getByRole("region", { name: "应用", exact: true })
     .getByRole("button", { name: "阅读 1.0.0" })
@@ -445,7 +444,6 @@ try {
   app = await launch();
   window = await mainWindow(app);
   await openWorkspaceDesk(window);
-  await window.getByRole("button", { name: "应用启动台", exact: true }).click();
   await window
     .getByRole("region", { name: "应用", exact: true })
     .getByRole("button", { name: "阅读 1.0.0" })

@@ -28,6 +28,7 @@ import {
   applicationWindowKey,
 } from "../../packages/core/src/application-names.js";
 import type { InputDraft } from "../../apps/web/src/host/exchange-drafts.js";
+import { openInput } from "../interaction-helpers.js";
 import type { NotesGuiTransports } from "./cognitive-notes-gui-transports.js";
 import { nativeTestEnvironment as environment } from "./native-test-environment.js";
 import {
@@ -390,18 +391,23 @@ export async function openNotesNativeProduction(
           name: "打开界面：独立笔记 1.1.0",
           exact: true,
         });
-        await expect(launcher).toBeVisible();
-        // The real exchange overlays the canvas by design. Use its Human
-        // collapse control before selecting the tile underneath; never force
-        // a pointer through it or mutate the production DOM/preferences.
-        const collapse = page.getByRole("button", {
-          name: "收起 AI 输入框",
-          exact: true,
-        });
-        if (await collapse.isVisible()) {
-          await collapse.click();
-          await expect(collapse).toBeHidden();
+        if (!(await launcher.isVisible())) {
+          await openInput(page);
+          const expandDock = page.getByRole("button", {
+            name: "展开应用 Dock",
+            exact: true,
+          });
+          const allApps = page.getByRole("button", {
+            name: "全部应用",
+            exact: true,
+          });
+          if (!(await allApps.isVisible()) && (await expandDock.isVisible())) {
+            await expandDock.click();
+          }
+          await expect(allApps).toBeVisible();
+          await allApps.click();
         }
+        await expect(launcher).toBeVisible();
         await launcher.click();
         await page
           .getByRole("dialog", { name: "打开应用界面", exact: true })

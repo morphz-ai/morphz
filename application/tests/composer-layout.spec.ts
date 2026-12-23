@@ -333,7 +333,7 @@ test("应用悬浮 Dock 在入口悬停或键盘聚焦时显示，不增加占�
     exact: true,
   });
   if (await returnToWorkspace.isVisible()) await returnToWorkspace.click();
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
+  await openWorkspaceDesk(page);
   const input = await openInput(page);
   await input.fill("TEST 悬浮应用入口，不发送");
   const finish = await preserveReadOnlyState(page);

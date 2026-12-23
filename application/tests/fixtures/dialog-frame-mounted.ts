@@ -148,15 +148,15 @@ const ids=new WeakMap();let nextId=0;
 const properties=['display','position','width','height','min-width','max-width','min-height','max-height','padding-top','padding-right','padding-bottom','padding-left','margin-top','margin-right','margin-bottom','margin-left','gap','column-gap','row-gap','font-size','line-height','border-top-width','border-top-color','border-radius','background-color','color','outline-style','outline-width','outline-offset','box-shadow','overflow-x','overflow-y','flex-wrap','justify-content','align-items','transform','translate','animation-name','animation-duration'];
 const rect=node=>{const r=node.getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height};};
 function snapshot(){
-  const dialog=document.querySelector('dialog[open]'),section=document.querySelector('.execution-details'),doc=document.querySelector('section.document-draft[aria-label]');
-  const root=dialog??section??doc;
+  const dialog=document.querySelector('dialog[open]'),popover=document.querySelector('.reader-note-popover[role="dialog"]'),section=document.querySelector('.execution-details'),doc=document.querySelector('section.document-draft[aria-label]');
+  const root=dialog??popover??section??doc;
   const one=node=>{if(!ids.has(node))ids.set(node,++nextId);const s=getComputedStyle(node);const r=rect(node),x=r.x+r.width/2,y=r.y+r.height/2;const hit=document.elementFromPoint(x,y);
     return {identity:ids.get(node),tag:node.tagName,classes:node.className,label:node.getAttribute('aria-label')??node.id,
       type:node.getAttribute('type'),disabled:node.matches(':disabled'),value:'value'in node?node.value:null,rect:r,
       style:Object.fromEntries(properties.map(p=>[p,s.getPropertyValue(p)])),hit:!!hit&&(hit===node||node.contains(hit)),
       scrollHeight:node.scrollHeight,clientHeight:node.clientHeight,scrollTop:node.scrollTop};};
   return {root:root?one(root):null,native:!!dialog,modal:dialog?.matches(':modal')??false,
-    parts:root?[...root.querySelectorAll('header,h2,strong,footer,label.field,input,select,textarea,button,img')].map(one):[],
+    parts:root?[...root.querySelectorAll('header,h2,strong,footer,label.field,input,select,textarea,button,img,[contenteditable="true"]')].map(one):[],
     workspace:rect(document.querySelector('.workspace')),vars:dialog?['--modal-center','--modal-max-width','--modal-max-height'].map(k=>dialog.style.getPropertyValue(k)):[],
     active:document.activeElement?.getAttribute('aria-label')??document.activeElement?.id??'',
     events:[...events],requests:[...requests],media:{coarse:matchMedia('(pointer:coarse)').matches,reduced:matchMedia('(prefers-reduced-motion: reduce)').matches},facts:currentFacts};

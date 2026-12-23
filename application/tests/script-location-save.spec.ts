@@ -50,7 +50,7 @@ test("快速切换剧本条目按序保存定位：真实 CAS 不冲突，最后
     exact: true,
   });
   if (await returnToWorkspace.isVisible()) await returnToWorkspace.click();
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
+  await openWorkspaceDesk(page);
   await page
     .getByRole("region", { name: "应用", exact: true })
     .getByRole("button", { name: "剧本工作室 1.0.0" })

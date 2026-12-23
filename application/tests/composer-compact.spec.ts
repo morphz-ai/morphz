@@ -26,9 +26,6 @@ test("底栏仅一行；普通范围不弹空菜单，执行设置与媒体菜�
   );
   await page.goto("/");
   await openWorkspaceDesk(page);
-  // A previously open document is a real association. Exercise the implicit
-  // desk here, not whichever document another integration test left active.
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   const input = await openInput(page);
   await input.fill("TEST 单底栏草稿，不发送");
   const row = page.locator(".composer-action-bar");

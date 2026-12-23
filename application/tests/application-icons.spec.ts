@@ -27,7 +27,6 @@ const draft = "TEST 应用图标验证：原工作面草稿保留，不发送。
 async function openWorkbench(page: Page) {
   await page.goto("/");
   await openWorkspaceDesk(page);
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await expect(
     page.getByRole("list", { name: "应用列表", exact: true }),
   ).toBeVisible();
@@ -274,7 +273,7 @@ test("Launcher／工作台共享三个应用身份；四主题亮暗不串色，
       if (!baselineLauncher) baselineLauncher = collectionArt;
       expect(collectionArt).toEqual(baselineLauncher);
       const workspaceHome = page.getByRole("button", {
-        name: "应用启动台",
+        name: "全部应用",
         exact: true,
       });
       await expect(workspaceHome.locator("svg")).toHaveAttribute(
@@ -504,11 +503,7 @@ for (const { app, identity } of applications.filter(
       fullPage: true,
     });
     await openWorkspaceDesk(page);
-    // The navigation item retains the active app; return to the exact original
-    // launcher surface before reading that surface's independently scoped draft.
-    const home = page.getByRole("button", { name: "应用启动台", exact: true });
-    await home.click();
-    await expect(home).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator(".topbar .toolbar-title")).toHaveText("应用管理");
     await expect(
       page.getByRole("list", { name: "应用列表", exact: true }),
     ).toBeVisible();

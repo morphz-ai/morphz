@@ -84,7 +84,6 @@ async function setup(page: Page, artifactId: string | null = null) {
   );
   await page.goto("/");
   await openWorkspaceDesk(page);
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   const input = await openInput(page);
   await input.fill("TEST 保留未发送草稿");
   await openExchangeReading(page);

@@ -449,7 +449,6 @@ test("浏览器截图先等待原生网页恢复，选完恢复模态遮挡且�
   });
   await page.goto("/");
   await openWorkspaceDesk(page);
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await page.locator(".application-launcher").screenshot();
   await page.getByRole("button", { name: "浏览器 1.0.0", exact: true }).click();
   await page

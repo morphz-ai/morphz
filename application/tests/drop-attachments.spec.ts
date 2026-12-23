@@ -394,9 +394,7 @@ test("＋可以选本地或附件，同一个草稿里的本地文件上传失�
 
 test("输入框收起时，拖到内容区仍可上传到草稿", async ({ page }) => {
   await openWorkspaceDesk(page);
-  const home = page.getByRole("button", { name: "应用启动台", exact: true });
-  await home.click();
-  await expect(home).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator(".topbar .toolbar-title")).toHaveText("应用管理");
   // A launcher click can collapse the previous unpinned composer next frame.
   // Start from the focused composer on this surface before collapsing it.
   const input = await openInput(page);
