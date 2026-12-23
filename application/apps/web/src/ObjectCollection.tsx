@@ -2292,7 +2292,8 @@ export function ObjectCollection({
                       <h2>{script.title}</h2>
                       {renderHeadingStatusMarks(row)}
                     </div>
-                    {row.previewExcerpt ? (
+                    {row.previewExcerpt &&
+                    row.previewExcerpt.trim() !== script.title.trim() ? (
                       layout === "grid" ? (
                         <div className="artifact-preview" data-kind="script">
                           <p>{row.previewExcerpt}</p>
@@ -2731,7 +2732,8 @@ export function ObjectCollection({
                       <h2>{p.title}</h2>
                       {renderHeadingStatusMarks(row)}
                     </div>
-                    {row?.previewExcerpt ? (
+                    {row?.previewExcerpt &&
+                    row.previewExcerpt.trim() !== p.title.trim() ? (
                       layout === "grid" ? (
                         <div className="artifact-preview" data-kind="script">
                           <p>{row.previewExcerpt}</p>

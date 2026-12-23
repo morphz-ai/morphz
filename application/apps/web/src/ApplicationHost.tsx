@@ -205,16 +205,30 @@ export function ApplicationHost({
   const instances = state.applicationInstances.filter(
     (i) => i.workspaceId === workspaceId && i.status === "open",
   );
+  const navigationSnapshot = { workspaceId, navigationId, activeId, instances };
+  const onActivate = applicationActions.activate;
+  const active = instances.find((i) => i.id === activeId);
+  const [visitedInstanceIds, setVisitedInstanceIds] = useState<
+    ReadonlySet<string>
+  >(() => (enabled && activeId ? new Set([activeId]) : new Set()));
+  useEffect(() => {
+    if (!enabled || !active?.id) return;
+    setVisitedInstanceIds((prev) => {
+      if (prev.has(active.id)) return prev;
+      const next = new Set(prev);
+      next.add(active.id);
+      return next;
+    });
+  }, [enabled, active?.id]);
   const mountedInstances = state.applicationInstances.filter(
     (i) =>
       i.status === "open" &&
       state.projects.some(
         (p) => p.id === i.workspaceId && !p.deletedAt && !p.archivedAt,
-      ),
+      ) &&
+      ((enabled && Boolean(active) && i.workspaceId === workspaceId) ||
+        visitedInstanceIds.has(i.id)),
   );
-  const navigationSnapshot = { workspaceId, navigationId, activeId, instances };
-  const onActivate = applicationActions.activate;
-  const active = instances.find((i) => i.id === activeId);
   const recent = recentContent(
     recentContentVisits,
     catalogContentEntries(state, client.contentCatalog),

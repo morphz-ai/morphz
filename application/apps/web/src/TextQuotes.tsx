@@ -259,13 +259,28 @@ export function TextQuoteProvider({
         )
           return;
         const selection = captureTextQuote();
-        const root = selection?.range?.commonAncestorContainer;
-        const el = root instanceof Element ? root : root?.parentElement;
-        // Readers retain their highlight/note toolbar and invoke the same comment action.
-        if (el?.closest("[data-quote-menu='local']")) {
+        const range = selection?.range;
+        const elementOfNode = (node: Node | undefined | null) =>
+          node instanceof Element ? node : node?.parentElement;
+        // Readers and documents retain their own highlight/note toolbar and
+        // invoke the same comment action. Chromium triple-clicks on a final
+        // block can place the raw range end on the parent article outside the
+        // local menu container, so check both endpoints as well as ancestor.
+        if (
+          elementOfNode(range?.commonAncestorContainer)?.closest(
+            "[data-quote-menu='local']",
+          ) ||
+          elementOfNode(range?.startContainer)?.closest(
+            "[data-quote-menu='local']",
+          ) ||
+          elementOfNode(range?.endContainer)?.closest(
+            "[data-quote-menu='local']",
+          )
+        ) {
           setOffer(null);
           return;
         }
+        const el = elementOfNode(range?.commonAncestorContainer);
         // On touch devices, native selection handles and Copy/Translate menu
         // already sit right around <pre> selections; avoid sandwiching the code block.
         if (

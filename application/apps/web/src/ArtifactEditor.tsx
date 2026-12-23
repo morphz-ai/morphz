@@ -234,6 +234,15 @@ export function ArtifactEditor({
     revision: number;
     title: string;
   } | null>(null);
+  const doubleClickEditTimer = useRef<number | null>(null);
+  useEffect(() => {
+    return () => {
+      if (doubleClickEditTimer.current !== null) {
+        window.clearTimeout(doubleClickEditTimer.current);
+        doubleClickEditTimer.current = null;
+      }
+    };
+  }, []);
   function startReading(next: { text: string; revision: number; title: string }) {
     if (onReadAloud) {
       onReadAloud({
@@ -1540,8 +1549,18 @@ export function ArtifactEditor({
               ref={selectionRoot}
               data-quote-menu="local"
               onClick={(e) => {
+                if (e.detail >= 3 && doubleClickEditTimer.current !== null) {
+                  window.clearTimeout(doubleClickEditTimer.current);
+                  doubleClickEditTimer.current = null;
+                }
                 if (old || draft || isUnderstandingDoc) return;
-                if (window.getSelection()?.toString().trim()) return;
+                if (window.getSelection()?.toString().trim()) {
+                  if (doubleClickEditTimer.current !== null) {
+                    window.clearTimeout(doubleClickEditTimer.current);
+                    doubleClickEditTimer.current = null;
+                  }
+                  return;
+                }
                 const el = e.target as HTMLElement | null;
                 if (el?.closest("a, button, input, textarea, select, pre")) return;
                 const hits = documentMarks.marksAtPoint(e.clientX, e.clientY);
@@ -1567,8 +1586,17 @@ export function ArtifactEditor({
                 const target = e.target as HTMLElement | null;
                 if (target?.closest("a, button, input, textarea, select, pre"))
                   return;
+                if (e.detail !== 2) return;
                 if (window.getSelection()?.toString().trim()) return;
-                start();
+                if (doubleClickEditTimer.current !== null) {
+                  window.clearTimeout(doubleClickEditTimer.current);
+                }
+                // Wait briefly so a triple-click (select paragraph) cancels edit entry.
+                doubleClickEditTimer.current = window.setTimeout(() => {
+                  doubleClickEditTimer.current = null;
+                  if (window.getSelection()?.toString().trim()) return;
+                  start();
+                }, 260);
               }}
             >
               <SafeMarkdown

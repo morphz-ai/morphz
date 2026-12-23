@@ -118,19 +118,28 @@ export function ConversationMessageNavigator({
     };
   }, [scrollerRef, hostEl, visible]);
 
+  const anchorsRef = useRef(anchors);
+  anchorsRef.current = anchors;
+  const anchorsKey = useMemo(
+    () =>
+      `${anchors.length}:${anchors[0]?.id ?? ""}:${anchors[anchors.length - 1]?.id ?? ""}`,
+    [anchors],
+  );
+
   const measureCurrent = useCallback(() => {
     const scroller = scrollerRef.current;
-    if (!scroller || !anchors.length) return;
+    const currentAnchors = anchorsRef.current;
+    if (!scroller || !currentAnchors.length) return;
     const rect = scroller.getBoundingClientRect();
     if (rect.height <= 0) return;
     if (
       scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <=
       10
     ) {
-      setCurrentIndex(anchors.length - 1);
+      setCurrentIndex(currentAnchors.length - 1);
       return;
     }
-    const positions = anchors.map((anchor) => {
+    const positions = currentAnchors.map((anchor) => {
       const node = scroller.querySelector<HTMLElement>(
         `[data-message-id="${CSS.escape(anchor.messageId)}"]`,
       );
@@ -140,7 +149,7 @@ export function ConversationMessageNavigator({
     });
     const next = findActiveAnchorIndex(positions, rect.top, rect.height);
     if (next >= 0) setCurrentIndex(next);
-  }, [scrollerRef, anchors]);
+  }, [scrollerRef]);
 
   useEffect(() => {
     if (!visible) return;
@@ -150,7 +159,7 @@ export function ConversationMessageNavigator({
     return () => {
       window.cancelAnimationFrame(frame);
     };
-  }, [visible, hostEl, contentVersion, measureCurrent]);
+  }, [visible, hostEl, contentVersion, anchorsKey, measureCurrent]);
 
   useEffect(() => {
     const scroller = scrollerRef.current;

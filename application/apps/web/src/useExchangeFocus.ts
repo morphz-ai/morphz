@@ -43,8 +43,12 @@ export function useExchangeFocus(options: {
         // A button outside the exchange can explicitly open it. Its click is
         // observed in capture phase before the action runs; don't let that old
         // leave callback win over the user's newer intent to compose.
-        if (generation !== openGeneration.current) return;
         const current = latest.current;
+        if (
+          generation !== openGeneration.current &&
+          current.scope === snapshot.scope
+        )
+          return;
         // Native dialogs / out-of-process frames may deliver a window blur
         // after the main window has regained focus. Do not hide fresh input
         // because of that stale notification.

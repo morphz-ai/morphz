@@ -594,7 +594,9 @@ export async function mountStartupButterflyEngine(
   // Keep immediate 3D, but don't let CPU rasterization starve the renderer
   // that must also receive workspace data and retire the opening curtain.
   // Accelerated graphics, the tour, and the selected backdrop are unchanged.
-  const softwareSplash = mode === "splash" && usesSoftwareWebGL(renderer.getContext());
+  const softwareWebGL = usesSoftwareWebGL(renderer.getContext());
+  const softwareSplash = mode === "splash" && softwareWebGL;
+  const softwareAmbient = isAmbient && softwareWebGL;
   // Disable synchronous shader/program info-log queries that stall the main
   // thread waiting on ANGLE Metal / mobile GPU shader compilers.
   renderer.debug.checkShaderErrors = false;
@@ -741,9 +743,21 @@ export async function mountStartupButterflyEngine(
       lastMeasuredH = vh;
       currentVw = vw;
       currentVh = vh;
-      currentRatio = pr;
-      renderer.setSize(vw, vh, false);
-      syncComposerSize(vw, vh, pr);
+      if (softwareAmbient) {
+        const ratio = Math.min(pr, Math.sqrt(SOFTWARE_SPLASH_PIXEL_BUDGET / (vw * vh)));
+        currentRatio = ratio;
+        renderer.setDrawingBufferSize(vw, vh, ratio);
+        syncComposerSize(vw, vh, ratio);
+        if (darkSky) {
+          darkSky.dustMat.uniforms.uPr!.value = ratio;
+          darkSky.starMat.uniforms.uPr!.value = ratio;
+        }
+        flowerMeadow?.setPixelRatio(ratio);
+      } else {
+        currentRatio = pr;
+        renderer.setSize(vw, vh, false);
+        syncComposerSize(vw, vh, pr);
+      }
       curAspect = vw / Math.max(1, vh);
       nightSky?.setAspect(curAspect);
       flowerMeadow?.setAspect(curAspect);
@@ -761,11 +775,12 @@ export async function mountStartupButterflyEngine(
     const minFrameMs = 33;
     let lastNow = performance.now();
     let lastRenderNow = 0;
-    let fadeElapsed = 0;
+    let fadeElapsed = softwareAmbient ? 1 : 0;
     let worldTime = 4.2;
 
+    const staticOnly = () => externalPaused || softwareAmbient;
     const isPaused = () =>
-      disposed || document.hidden || externalPaused || windowBlurred;
+      disposed || document.hidden || staticOnly() || windowBlurred;
 
     const cancelSingleFrame = () => {
       if (singleFrameRafId) {
@@ -850,7 +865,7 @@ export async function mountStartupButterflyEngine(
     const ensureFirstFrame = () => {
       if (!firstFrameNotified && !disposed) {
         lastNow = performance.now();
-        if (externalPaused) drawFrame(lastNow, true);
+        if (staticOnly()) drawFrame(lastNow, true);
         else step(lastNow);
       }
     };
@@ -873,7 +888,7 @@ export async function mountStartupButterflyEngine(
     const onResize = () => {
       measureAndResize();
       if (!rafId && !isPaused()) kick();
-      else if (externalPaused && !disposed) renderSingleFrame();
+      else if (staticOnly() && !disposed) renderSingleFrame();
     };
     const onVisibility = () => syncPlayback();
     const onWindowBlur = () => {
@@ -894,7 +909,7 @@ export async function mountStartupButterflyEngine(
     window.addEventListener("focus", onWindowFocus);
 
     if (!disposed) {
-      if (externalPaused) {
+      if (staticOnly()) {
         if (document.hidden) ensureFirstFrame();
         else renderSingleFrame();
       } else if ((document.hidden || windowBlurred) && !firstFrameNotified) {
@@ -924,13 +939,13 @@ export async function mountStartupButterflyEngine(
       setBackdropIntensity(intensity: number) {
         backdropIntensity = clamp(Number.isFinite(intensity) ? intensity : 1, 0.25, 1.6);
         if (!isPaused() && !rafId) kick();
-        else if (externalPaused && !disposed) renderSingleFrame();
+        else if (staticOnly() && !disposed) renderSingleFrame();
       },
       setTheme(theme: "dark" | "light") {
         activeTheme = theme === "light" ? "light" : "dark";
         applyTheme();
         if (!isPaused() && !rafId) kick();
-        else if (externalPaused && !disposed) renderSingleFrame();
+        else if (staticOnly() && !disposed) renderSingleFrame();
       },
       dispose() {
         if (disposed) return;
@@ -1457,7 +1472,7 @@ export async function mountStartupButterflyEngine(
     currentVw = vw;
     currentVh = vh;
 
-    if (softwareSplash) {
+    if (softwareSplash || softwareAmbient) {
       const ratio = Math.min(pr, Math.sqrt(SOFTWARE_SPLASH_PIXEL_BUDGET / (vw * vh)));
       currentRatio = ratio;
       renderer.setDrawingBufferSize(vw, vh, ratio);
@@ -1469,9 +1484,21 @@ export async function mountStartupButterflyEngine(
       }
       flowerMeadow?.setPixelRatio(ratio);
     } else {
-      currentRatio = pr;
-      renderer.setSize(vw, vh, false);
-      syncComposerSize(vw, vh, pr);
+      if (softwareAmbient) {
+        const ratio = Math.min(pr, Math.sqrt(SOFTWARE_SPLASH_PIXEL_BUDGET / (vw * vh)));
+        currentRatio = ratio;
+        renderer.setDrawingBufferSize(vw, vh, ratio);
+        syncComposerSize(vw, vh, ratio);
+        if (darkSky) {
+          darkSky.dustMat.uniforms.uPr!.value = ratio;
+          darkSky.starMat.uniforms.uPr!.value = ratio;
+        }
+        flowerMeadow?.setPixelRatio(ratio);
+      } else {
+        currentRatio = pr;
+        renderer.setSize(vw, vh, false);
+        syncComposerSize(vw, vh, pr);
+      }
     }
 
     const aspect = vw / Math.max(1, vh);
@@ -1531,7 +1558,7 @@ export async function mountStartupButterflyEngine(
   const minFrameMs = softwareSplash ? 100 : isAmbient ? 33 : 0;
   let lastNow = performance.now();
   let lastRenderNow = 0;
-  let fadeElapsed = 0;
+  let fadeElapsed = softwareAmbient ? 1 : 0;
   let t = isAmbient || isTour ? T_SETTLE : T_START;
   let worldTime = isAmbient || isTour ? 4.2 : 0.4;
   let energy = 0;
@@ -1541,10 +1568,12 @@ export async function mountStartupButterflyEngine(
   let perchCycleT = 0;
   let shyCooldown = 0;
 
+  const staticAmbient = () => isAmbient && (externalPaused || softwareAmbient);
   const isPaused = () =>
     disposed ||
     document.hidden ||
     externalPaused ||
+    softwareAmbient ||
     (isAmbient && windowBlurred);
 
   const cancelSingleFrame = () => {
@@ -2480,7 +2509,7 @@ export async function mountStartupButterflyEngine(
   const ensureFirstFrame = () => {
     if (!firstFrameNotified && !disposed) {
       lastNow = performance.now();
-      if (isAmbient && externalPaused) drawFrame(lastNow, true);
+      if (staticAmbient()) drawFrame(lastNow, true);
       else step(lastNow);
     }
   };
@@ -2494,7 +2523,7 @@ export async function mountStartupButterflyEngine(
   const onResize = () => {
     measureAndResize();
     if (!rafId && !isPaused()) kick();
-    else if (isAmbient && externalPaused && !disposed) renderSingleFrame();
+    else if (staticAmbient() && !disposed) renderSingleFrame();
   };
 
   const onPointerMove = (e: PointerEvent) => {
@@ -2550,7 +2579,7 @@ export async function mountStartupButterflyEngine(
   }
 
   if (!disposed) {
-    if (isAmbient && externalPaused) {
+    if (staticAmbient()) {
       if (document.hidden) ensureFirstFrame();
       else renderSingleFrame();
     } else if (!externalPaused) {
@@ -2582,19 +2611,19 @@ export async function mountStartupButterflyEngine(
     setButterflyScale(scale: number) {
       if (!isAmbient) return;
       butterflyScale = clamp(Number.isFinite(scale) ? scale : 1, 0.35, 1.6);
-      if (externalPaused && !disposed) renderSingleFrame();
+      if (staticAmbient() && !disposed) renderSingleFrame();
     },
     setBackdropIntensity(intensity: number) {
       if (!isAmbient) return;
       backdropIntensity = clamp(Number.isFinite(intensity) ? intensity : 1, 0.25, 1.6);
       if (!isPaused() && !rafId) kick();
-      else if (externalPaused && !disposed) renderSingleFrame();
+      else if (staticAmbient() && !disposed) renderSingleFrame();
     },
     setTheme(theme: "dark" | "light") {
       activeTheme = theme === "light" ? "light" : "dark";
       applyTheme();
       if (!isPaused() && !rafId) kick();
-      else if (isAmbient && externalPaused && !disposed) renderSingleFrame();
+      else if (staticAmbient() && !disposed) renderSingleFrame();
     },
     setTourTarget(screenX: number, screenY: number, perchTilt?: number) {
       if (!isTour) return;

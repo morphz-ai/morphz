@@ -258,7 +258,7 @@ function Preview({
       style={isImage ? imageSize.style : undefined}
       aria-label={t("common.attachmentPreview.dialogLabel", { name: a.name })}
       lightDismiss
-      size="lg"
+      size={isPdf ? "full" : "lg"}
       onClose={onClose}
     >
       <DialogHeader>

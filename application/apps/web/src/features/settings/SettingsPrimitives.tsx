@@ -208,7 +208,7 @@ export function SettingsSegmented<T extends string>({
             size="xs"
             className={
               active
-                ? "settings-segmented-btn bg-[var(--studio-segment-active)] text-[var(--studio-ink)] shadow-xs font-semibold hover:bg-[var(--studio-segment-active)]"
+                ? "settings-segmented-btn bg-[var(--studio-segment-active)] text-[var(--studio-ink)] [box-shadow:var(--studio-elevation-small)] font-semibold hover:bg-[var(--studio-segment-active)]"
                 : "settings-segmented-btn text-[var(--studio-ink-secondary)]"
             }
             aria-pressed={active}

@@ -920,9 +920,12 @@
       border-radius: 18px 18px 6px 18px;
     }
 
-    .app .exchange-panel .composer-dock,
     .composer-dock {
       padding: 6px 12px max(10px, env(safe-area-inset-bottom, 0px));
+    }
+
+    .app .exchange-panel .composer-dock {
+      padding: 0 12px max(10px, env(safe-area-inset-bottom, 0px));
     }
 
     :root[data-keyboard-open="true"] .app .exchange-panel .composer-dock,

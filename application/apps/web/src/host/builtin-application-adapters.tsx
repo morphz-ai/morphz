@@ -42,14 +42,10 @@ const WritingWorkspace = lazy(() =>
     default: m.WritingWorkspace,
   })),
 );
+import { ActivityMonitor } from "../features/monitor/ActivityMonitor.js";
 const Terminal = lazy(() =>
   import("../features/terminal/Terminal.js").then((m) => ({
     default: m.Terminal,
-  })),
-);
-const ActivityMonitor = lazy(() =>
-  import("../features/monitor/ActivityMonitor.js").then((m) => ({
-    default: m.ActivityMonitor,
   })),
 );
 const CodeView = lazy(() =>

@@ -2313,6 +2313,12 @@ function WorkspaceApp({
   const cognitiveApplications = applicationDirectory.entries.filter(
     (entry) => entry.kind === "cognitive",
   );
+  const inputCognitiveApplications = cognitiveApplications.filter((entry) => {
+    const slots = entry.metadata.shellSlots as
+      | { composer?: { association?: string } }
+      | undefined;
+    return slots?.composer?.association !== "none";
+  });
   const eligibleApplicationDirectory = useMemo(
     () => ({
       entries: filterExperimentalPresentationEntries(
@@ -9129,7 +9135,7 @@ function WorkspaceApp({
                               !!(
                                 cognitiveInputTarget ||
                                 (showPlainComposerScope &&
-                                  cognitiveApplications.length > 0) ||
+                                  inputCognitiveApplications.length > 0) ||
                                 draft.scriptGeneration ||
                                 (!detachedAssociation &&
                                   !draft.continuation &&
@@ -9197,7 +9203,7 @@ function WorkspaceApp({
                           >
                             <div className="composer-meta">
                               {(cognitiveInputTarget ||
-                                cognitiveApplications.length > 0) && (
+                                inputCognitiveApplications.length > 0) && (
                                 <div className="cognitive-application-scope">
                                   <strong>
                                     {t("shell.composer.cognitiveAppHeading")}
@@ -10015,7 +10021,7 @@ function WorkspaceApp({
       {cognitiveChoice &&
         cognitiveChoice.scopeKey === cognitiveChoiceScopeKey && (
           <CognitiveApplicationPicker
-            entries={cognitiveApplications.filter(
+            entries={inputCognitiveApplications.filter(
               (entry) =>
                 !cognitiveChoice.entryKey ||
                 entry.key === cognitiveChoice.entryKey,

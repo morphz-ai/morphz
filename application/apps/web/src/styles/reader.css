@@ -489,6 +489,15 @@
     display: none;
   }
 }
+@container (max-width: 520px) {
+  .topbar:has(.reader-toolbar-merged)
+    .application-strip
+    > :is(.toolbar-project-title, .toolbar-title-sep, .toolbar-title),
+  .reader-toolbar-merged .reader-toolbar-title,
+  .reader-toolbar-merged .reader-toolbar-sep {
+    display: none;
+  }
+}
 .reader-layout {
   display: flex;
   min-height: 0;

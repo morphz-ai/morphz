@@ -258,7 +258,8 @@ export class HttpApplicationClient {
     string,
     {
       promise: Promise<Response>;
-      waiters: number;
+      pendingHeaders: number;
+      activeUsers: number;
       controller: AbortController;
     }
   >();
@@ -273,7 +274,7 @@ export class HttpApplicationClient {
     headers: Record<string, string>,
     signal: AbortSignal | undefined,
     epoch: number,
-  ): Promise<Response> {
+  ): Promise<{ response: Response; release: () => void }> {
     if (signal?.aborted) {
       return Promise.reject(
         signal.reason ?? new DOMException("Aborted", "AbortError"),
@@ -284,7 +285,8 @@ export class HttpApplicationClient {
       const controller = new AbortController();
       const created = {
         promise: undefined as unknown as Promise<Response>,
-        waiters: 0,
+        pendingHeaders: 0,
+        activeUsers: 0,
         controller,
       };
       created.promise = (async () => {
@@ -329,43 +331,66 @@ export class HttpApplicationClient {
       this.inflightGets.set(dedupKey, entry);
     }
     const current = entry;
-    current.waiters += 1;
-    return new Promise<Response>((resolve, reject) => {
-      let settled = false;
-      const cleanup = () => {
-        signal?.removeEventListener("abort", onAbort);
-      };
-      const onAbort = () => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        current.waiters -= 1;
-        if (current.waiters <= 0) {
-          if (this.inflightGets.get(dedupKey) === current) {
-            this.inflightGets.delete(dedupKey);
+    current.pendingHeaders += 1;
+    current.activeUsers += 1;
+    return new Promise<{ response: Response; release: () => void }>(
+      (resolve, reject) => {
+        let headerSettled = false;
+        let released = false;
+        let resolvedPromise = false;
+        let callerResponse: Response | undefined;
+        const cleanup = () => {
+          signal?.removeEventListener("abort", onAbort);
+        };
+        const release = () => {
+          if (released) return;
+          released = true;
+          cleanup();
+          current.activeUsers -= 1;
+        };
+        const onAbort = () => {
+          if (released) return;
+          released = true;
+          cleanup();
+          if (!headerSettled) {
+            headerSettled = true;
+            current.pendingHeaders -= 1;
           }
-          current.controller.abort(signal?.reason);
-        }
-        reject(signal?.reason ?? new DOMException("Aborted", "AbortError"));
-      };
-      signal?.addEventListener("abort", onAbort, { once: true });
-      current.promise.then(
-        (res) => {
-          if (settled) return;
-          settled = true;
-          cleanup();
-          current.waiters -= 1;
-          resolve(current.waiters > 0 ? res.clone() : res);
-        },
-        (err) => {
-          if (settled) return;
-          settled = true;
-          cleanup();
-          current.waiters -= 1;
-          reject(err);
-        },
-      );
-    });
+          current.activeUsers -= 1;
+          if (current.activeUsers <= 0) {
+            if (this.inflightGets.get(dedupKey) === current) {
+              this.inflightGets.delete(dedupKey);
+            }
+            current.controller.abort(signal?.reason);
+          } else if (callerResponse) {
+            void callerResponse.body?.cancel(signal?.reason).catch(() => {});
+          }
+          if (!resolvedPromise) {
+            reject(
+              signal?.reason ?? new DOMException("Aborted", "AbortError"),
+            );
+          }
+        };
+        signal?.addEventListener("abort", onAbort, { once: true });
+        current.promise.then(
+          (res) => {
+            if (headerSettled) return;
+            headerSettled = true;
+            current.pendingHeaders -= 1;
+            callerResponse = current.pendingHeaders > 0 ? res.clone() : res;
+            resolvedPromise = true;
+            resolve({ response: callerResponse, release });
+          },
+          (err) => {
+            if (headerSettled) return;
+            headerSettled = true;
+            current.pendingHeaders -= 1;
+            release();
+            reject(err);
+          },
+        );
+      },
+    );
   }
   call<M extends CognitiveAppViewApplicationMethod>(
     method: M,
@@ -1736,15 +1761,18 @@ export class HttpApplicationClient {
         !sessionFileRequest &&
         !path.includes("/stream");
       let response: Response;
+      let releaseSharedGet: (() => void) | undefined;
       if (canDeduplicateGet) {
         const dedupKey = `${epoch}\0${options.identityGeneration ?? ""}\0${path}`;
-        response = await this.requestGetShared(
+        const shared = await this.requestGetShared(
           dedupKey,
           this.origin + path,
           headers,
           options.signal,
           epoch,
         );
+        response = shared.response;
+        releaseSharedGet = shared.release;
       } else {
         response = await this.request(this.origin + path, {
           method: verb,
@@ -1780,22 +1808,7 @@ export class HttpApplicationClient {
           }
         }
       }
-      if (guarded && options.signal?.aborted)
-        throw new ApplicationRequestError(
-          408,
-          "请求已取消；已提交的操作不会回滚。",
-          "cancelled",
-          originalCommandId,
-        );
-      if (epoch !== this.epoch)
-        throw new ApplicationRequestError(
-          408,
-          "身份已切换，旧响应已丢弃。",
-          undefined,
-          originalCommandId,
-        );
-      if (!response.ok) {
-        const { message, code, details } = await parseApplicationFailure(response);
+      try {
         if (guarded && options.signal?.aborted)
           throw new ApplicationRequestError(
             408,
@@ -1810,74 +1823,97 @@ export class HttpApplicationClient {
             undefined,
             originalCommandId,
           );
-        throw new ApplicationRequestError(
-          response.status,
-          message,
-          code,
-          originalCommandId,
-          details,
-        );
-      }
-      const receiveView = async () => {
-        try {
-          return await viewResponse(response, view!.method, () => {
-            if (options.signal?.aborted || epoch !== this.epoch)
-              throw new ApplicationRequestError(
-                408,
-                "身份或请求已改变；旧响应已丢弃。",
-                "cancelled",
-                originalCommandId,
-              );
-          });
-        } catch (error) {
-          if (error instanceof ApplicationRequestError) throw error;
+        if (!response.ok) {
+          const { message, code, details } = await parseApplicationFailure(response);
+          if (guarded && options.signal?.aborted)
+            throw new ApplicationRequestError(
+              408,
+              "请求已取消；已提交的操作不会回滚。",
+              "cancelled",
+              originalCommandId,
+            );
+          if (epoch !== this.epoch)
+            throw new ApplicationRequestError(
+              408,
+              "身份已切换，旧响应已丢弃。",
+              undefined,
+              originalCommandId,
+            );
           throw new ApplicationRequestError(
-            503,
-            "窗口响应不符合固定契约。",
-            "contract",
+            response.status,
+            message,
+            code,
             originalCommandId,
+            details,
           );
         }
-      };
-      const receiveFile = async (request: ReturnType<typeof sessionTargetFileReadSchema.parse>) => {
-        if (response.status === 202 && request.delivery === "browser") {
-          const ticket = response.headers.get("X-Morphz-Download-Ticket");
-          await response.body?.cancel().catch(() => {});
-          if (!ticket || !/^[0-9a-f]{64}$/.test(ticket))
-            throw new ApplicationRequestError(503, "文件下载凭证无效。");
-          return { kind: "download", ticket };
+        const receiveView = async () => {
+          try {
+            return await viewResponse(response, view!.method, () => {
+              if (options.signal?.aborted || epoch !== this.epoch)
+                throw new ApplicationRequestError(
+                  408,
+                  "身份或请求已改变；旧响应已丢弃。",
+                  "cancelled",
+                  originalCommandId,
+                );
+            });
+          } catch (error) {
+            if (error instanceof ApplicationRequestError) throw error;
+            throw new ApplicationRequestError(
+              503,
+              "窗口响应不符合固定契约。",
+              "contract",
+              originalCommandId,
+            );
+          }
+        };
+        const receiveFile = async (request: ReturnType<typeof sessionTargetFileReadSchema.parse>) => {
+          if (response.status === 202 && request.delivery === "browser") {
+            const ticket = response.headers.get("X-Morphz-Download-Ticket");
+            await response.body?.cancel().catch(() => {});
+            if (!ticket || !/^[0-9a-f]{64}$/.test(ticket))
+              throw new ApplicationRequestError(503, "文件下载凭证无效。");
+            return { kind: "download", ticket };
+          }
+          return (await readNativeLocation(response, request)) ??
+            (await largeSessionFile(response, request)) ??
+            (await receiveSessionFile(response));
+        };
+        const value: unknown = view
+          ? await receiveView()
+          : sessionFileRequest
+            ? await receiveFile(sessionFileRequest)
+            : avatarBytes
+              ? {
+                  bytes: new Uint8Array(await response.arrayBuffer()),
+                  mime: response.headers.get("Content-Type"),
+                }
+              : wav
+                ? new Uint8Array(await response.arrayBuffer())
+                : await response.json();
+        if (options.signal?.aborted) {
+          if (guarded) {
+            throw new ApplicationRequestError(
+              408,
+              "请求已取消；已提交的操作不会回滚。",
+              "cancelled",
+              originalCommandId,
+            );
+          }
+          throw options.signal.reason ?? new DOMException("Aborted", "AbortError");
         }
-        return (await readNativeLocation(response, request)) ??
-          (await largeSessionFile(response, request)) ??
-          (await receiveSessionFile(response));
-      };
-      const value: unknown = view
-        ? await receiveView()
-        : sessionFileRequest
-          ? await receiveFile(sessionFileRequest)
-          : avatarBytes
-            ? {
-                bytes: new Uint8Array(await response.arrayBuffer()),
-                mime: response.headers.get("Content-Type"),
-              }
-            : wav
-              ? new Uint8Array(await response.arrayBuffer())
-              : await response.json();
-      if (guarded && options.signal?.aborted)
-        throw new ApplicationRequestError(
-          408,
-          "请求已取消；已提交的操作不会回滚。",
-          "cancelled",
-          originalCommandId,
-        );
-      if (epoch !== this.epoch)
-        throw new ApplicationRequestError(
-          408,
-          "身份已切换，旧响应已丢弃。",
-          undefined,
-          originalCommandId,
-        );
-      return value;
+        if (epoch !== this.epoch)
+          throw new ApplicationRequestError(
+            408,
+            "身份已切换，旧响应已丢弃。",
+            undefined,
+            originalCommandId,
+          );
+        return value;
+      } finally {
+        releaseSharedGet?.();
+      }
     } catch (error) {
       if (!guarded || error instanceof ApplicationRequestError) throw error;
       throw new ApplicationRequestError(

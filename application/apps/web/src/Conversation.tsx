@@ -9,7 +9,10 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { useStartupSplashActive } from "./StartupButterflyStage.js";
+import {
+  useStartupSplashActive,
+  useStartupSplashDeferWorkspace,
+} from "./StartupButterflyStage.js";
 import { ObjectResults, useScheduleReferences } from "./ObjectResults.js";
 import { attachReferences, groupReferences } from "./reference-timeline.js";
 import { createPortal } from "react-dom";
@@ -772,6 +775,7 @@ export function Conversation({
   const readVersion = JSON.stringify(receipts);
   const unread = hasUnreadReplies(seenReplies, receipts);
   const splashActive = useStartupSplashActive();
+  const deferWorkspaceMount = useStartupSplashDeferWorkspace();
   const [tailHydrated, setTailHydrated] = useState(() => !splashActive);
   useEffect(() => {
     if (tailHydrated) return;
@@ -779,7 +783,7 @@ export function Conversation({
       setTailHydrated(true);
       return;
     }
-    if (splashActive) return;
+    if (deferWorkspaceMount) return;
     if (typeof document !== "undefined" && document.hidden) {
       startTransition(() => setTailHydrated(true));
       return;
@@ -788,7 +792,7 @@ export function Conversation({
       startTransition(() => setTailHydrated(true));
     });
     return () => window.cancelAnimationFrame(raf);
-  }, [tailHydrated, splashActive, revealInputId, quoteReveal, messageReveal, awayFromLatest]);
+  }, [tailHydrated, deferWorkspaceMount, revealInputId, quoteReveal, messageReveal, awayFromLatest]);
   const INITIAL_SPLASH_TAIL_COUNT = 10;
   const sliceOffset =
     !tailHydrated &&
@@ -801,24 +805,46 @@ export function Conversation({
       : 0;
   const visibleTimeline =
     sliceOffset > 0 ? timeline.slice(sliceOffset) : timeline;
-  const streamingInputIds = new Set<string>();
-  for (const row of timeline) {
-    if (row.reply?.streaming && row.reply.inputId) {
-      streamingInputIds.add(row.reply.inputId);
+  const effectiveHasEarlierHistory = Boolean(
+    hasEarlierHistory && sliceOffset === 0,
+  );
+  const streamingInputIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const row of timeline) {
+      if (row.reply?.streaming && row.reply.inputId) {
+        ids.add(row.reply.inputId);
+      }
     }
-  }
-  const { anchors: navAnchors, delayedRepliesByInputId } =
-    deriveConversationNavAnchors({
+    return ids;
+  }, [timeline]);
+  const fallbackSourceLabel = t("conversation.sourceUnavailable");
+  const fallbackUntitledLabel = t("conversation.nav.untitled");
+  const runningHintLabel = t("conversation.nav.runningHint");
+  const { anchors: navAnchors, delayedRepliesByInputId } = useMemo(
+    () =>
+      deriveConversationNavAnchors({
+        timeline,
+        groupMessagesByInputId,
+        stateInputById,
+        seenReplies,
+        waitingInputIds: currentWaitingInputIds,
+        streamingInputIds,
+        fallbackSourceLabel,
+        fallbackUntitledLabel,
+        runningHintLabel,
+      }),
+    [
       timeline,
       groupMessagesByInputId,
       stateInputById,
       seenReplies,
-      waitingInputIds: currentWaitingInputIds,
+      currentWaitingInputIds,
       streamingInputIds,
-      fallbackSourceLabel: t("conversation.sourceUnavailable"),
-      fallbackUntitledLabel: t("conversation.nav.untitled"),
-      runningHintLabel: t("conversation.nav.runningHint"),
-    });
+      fallbackSourceLabel,
+      fallbackUntitledLabel,
+      runningHintLabel,
+    ],
+  );
   const contentVersion =
     timeline
       .map(
@@ -857,7 +883,7 @@ export function Conversation({
       focused,
       allInputs,
       messages,
-      hasEarlierHistory,
+      hasEarlierHistory: effectiveHasEarlierHistory,
       setAllHistory,
       client,
     },
@@ -869,7 +895,7 @@ export function Conversation({
     focused,
     allInputs,
     messages,
-    hasEarlierHistory,
+    hasEarlierHistory: effectiveHasEarlierHistory,
     setAllHistory,
     client,
     onUnavailable: onQuoteUnavailable,
@@ -904,7 +930,7 @@ export function Conversation({
         />
       )}
       {notice}
-      {hasEarlierHistory && onLoadEarlierHistory && (
+      {effectiveHasEarlierHistory && onLoadEarlierHistory && (
         <Button
           unstyled
           className="conversation-load-older"

@@ -18,7 +18,8 @@ export function Select({
           ? className
           : cn(
               "min-w-0 rounded-control border border-input bg-canvas px-2.5 py-1.5 text-[13px] text-foreground leading-5 transition-[border-color,background-color] duration-150 hover:border-border-strong hover:bg-surface",
-              !isListbox && "h-8 appearance-none pr-7 cursor-pointer",
+              !isListbox &&
+                "h-8 appearance-none pr-7 cursor-pointer [@media(pointer:coarse)]:h-[44px]",
               "focus-visible:outline-2 focus-visible:outline-ring focus-visible:-outline-offset-2 focus:shadow-none",
               "disabled:cursor-not-allowed disabled:opacity-50",
               className,

@@ -373,6 +373,132 @@ test("HttpApplicationClient 解析嵌套云端错误并在 GET 503 冷启动时�
   assert.equal(postCalls, 1);
 });
 
+test("HttpApplicationClient 共享 GET 在响应头到达后仍转发 AbortSignal 到读取阶段", async () => {
+  // Case 1: Single waiter aborts AFTER HTTP 200 headers arrive while body is held open.
+  let singleFetchSignal: AbortSignal | undefined;
+  let singleAbortedDuringBody = false;
+  const singleClient = new HttpApplicationClient("https://morphz.ai", (async (
+    _url,
+    init,
+  ) => {
+    singleFetchSignal = init?.signal ?? undefined;
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        init?.signal?.addEventListener(
+          "abort",
+          () => {
+            singleAbortedDuringBody = true;
+            controller.error(
+              init.signal!.reason ?? new DOMException("Aborted", "AbortError"),
+            );
+          },
+          { once: true },
+        );
+      },
+    });
+    return new Response(stream, {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  }) as typeof fetch);
+
+  const singleController = new AbortController();
+  const singleCall = singleClient.call("apps.list", undefined, {
+    signal: singleController.signal,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(singleFetchSignal?.aborted, false);
+  singleController.abort(new DOMException("Navigated away", "AbortError"));
+  await assert.rejects(() => singleCall, /Navigated away|Aborted/);
+  assert.equal(singleFetchSignal?.aborted, true);
+  assert.equal(singleAbortedDuringBody, true);
+
+  // Case 2: Two deduplicated waiters; aborting one after headers must NOT abort the other.
+  let fetchCalls = 0;
+  let sharedFetchSignal: AbortSignal | undefined;
+  let closeSharedBody!: () => void;
+  const sharedClient = new HttpApplicationClient("https://morphz.ai", (async (
+    _url,
+    init,
+  ) => {
+    fetchCalls += 1;
+    sharedFetchSignal = init?.signal ?? undefined;
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        closeSharedBody = () => {
+          controller.enqueue(encoder.encode(JSON.stringify({ apps: ["ok"] })));
+          controller.close();
+        };
+        init?.signal?.addEventListener(
+          "abort",
+          () => {
+            controller.error(
+              init.signal!.reason ?? new DOMException("Aborted", "AbortError"),
+            );
+          },
+          { once: true },
+        );
+      },
+    });
+    return new Response(stream, {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  }) as typeof fetch);
+
+  const c1 = new AbortController();
+  const c2 = new AbortController();
+  const p1 = sharedClient.call("apps.list", undefined, { signal: c1.signal });
+  const p2 = sharedClient.call("apps.list", undefined, { signal: c2.signal });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(fetchCalls, 1);
+  c1.abort(new DOMException("First cancelled", "AbortError"));
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(sharedFetchSignal?.aborted, false);
+  closeSharedBody();
+  await assert.rejects(() => p1, /First cancelled|Aborted/);
+  assert.deepEqual(await p2, { apps: ["ok"] });
+
+  // Case 3: Two deduplicated waiters; aborting BOTH after headers aborts the underlying stream.
+  let bothFetchSignal: AbortSignal | undefined;
+  const bothClient = new HttpApplicationClient("https://morphz.ai", (async (
+    _url,
+    init,
+  ) => {
+    bothFetchSignal = init?.signal ?? undefined;
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        init?.signal?.addEventListener(
+          "abort",
+          () => {
+            controller.error(
+              init.signal!.reason ?? new DOMException("Aborted", "AbortError"),
+            );
+          },
+          { once: true },
+        );
+      },
+    });
+    return new Response(stream, {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  }) as typeof fetch);
+
+  const b1 = new AbortController();
+  const b2 = new AbortController();
+  const bp1 = bothClient.call("apps.list", undefined, { signal: b1.signal });
+  const bp2 = bothClient.call("apps.list", undefined, { signal: b2.signal });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  b1.abort(new DOMException("Cancel 1", "AbortError"));
+  assert.equal(bothFetchSignal?.aborted, false);
+  b2.abort(new DOMException("Cancel 2", "AbortError"));
+  await assert.rejects(() => bp1);
+  await assert.rejects(() => bp2);
+  assert.equal(bothFetchSignal?.aborted, true);
+});
+
 test("Web EventSource 在 CLOSED 后退避重连，并在 reset 帧清除旧 contextUsages", async () => {
   const previousWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
   const previousEventSource = Object.getOwnPropertyDescriptor(

@@ -966,6 +966,7 @@ h3 {
 }
 .conversation .conversation-message {
   margin-bottom: 28px;
+  contain: layout style;
 }
 .conversation-message .message-author time {
   margin-left: auto;
@@ -7776,8 +7777,8 @@ summary:focus-visible {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 26px;
-  min-height: 26px;
+  height: 28px;
+  min-height: 28px;
   white-space: nowrap;
   padding: 0 7px;
   border: 0;
@@ -9896,6 +9897,12 @@ summary:focus-visible {
   appearance: none;
   padding-right: 24px;
 }
+.app .task-prop-select:focus-visible,
+.app .task-prop-date:focus-visible,
+.app .task-prop-time:focus-visible {
+  outline: 2px solid var(--studio-accent);
+  outline-offset: -1px;
+}
 .app .task-prop-date[data-empty="true"],
 .app .task-prop-time[data-empty="true"] {
   color: var(--studio-muted);
@@ -11662,6 +11669,15 @@ summary:focus-visible {
 .app .subject-objective-view {
   flex: none;
 }
+@media (pointer: coarse) {
+  .app .icon-button.subject-objective-view[data-size="icon-xs"],
+  .app .subject-objective-view {
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
 .subject-objective-dialog {
   min-width: min(280px, calc(var(--modal-viewport-width, 100vw) - 32px));
 }
@@ -12066,8 +12082,8 @@ summary:focus-visible {
 
 /* --- execution.css --- */
 .workspace .execution-origin {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
   align-items: center;
   column-gap: 10px;
   row-gap: 4px;
@@ -12079,7 +12095,7 @@ summary:focus-visible {
   box-shadow: none;
 }
 .execution-origin > :not(.execution-model):not(.execution-target) {
-  flex: 1 0 100%;
+  grid-column: 1 / -1;
   min-width: 0;
 }
 .execution-origin > p {
@@ -12109,6 +12125,7 @@ summary:focus-visible {
   overflow: hidden;
 }
 .execution-origin > .execution-model {
+  grid-column: 2;
   order: 2;
   color: var(--muted);
   font-size: 11px;
@@ -12116,7 +12133,11 @@ summary:focus-visible {
   margin: 6px 0 0;
   font-variant-numeric: tabular-nums;
 }
+.execution-origin:not(:has(> .execution-target)) > .execution-model {
+  grid-column: 1 / -1;
+}
 .execution-origin > .execution-target {
+  grid-column: 1;
   order: 1;
   display: inline-flex;
   align-items: center;
@@ -13279,8 +13300,8 @@ summary:focus-visible {
   align-items: center;
   gap: 8px;
   min-height: 32px;
-  margin-bottom: 4px;
-  padding: 0 4px 6px;
+  margin-bottom: 10px;
+  padding: 0 4px;
   background: transparent;
   border: 0;
 }
@@ -13293,7 +13314,7 @@ summary:focus-visible {
 .app .execution-header-context > .subject-back {
   flex-shrink: 0;
   min-height: 28px;
-  margin: 0 0 0 -6px;
+  margin: 0;
   padding: 4px 8px 4px 6px;
   border-radius: 7px;
   color: var(--text-secondary);
@@ -13337,6 +13358,11 @@ summary:focus-visible {
 .execution-origin[data-status="running"] > .execution-origin-title {
   color: var(--ink);
   font-weight: 550;
+}
+.execution-origin > .execution-activity-summary[data-motion-active] {
+  width: fit-content;
+  max-width: 100%;
+  justify-self: start;
 }
 @supports (background-clip: text) {
 .execution-origin > .execution-activity-summary[data-motion-active],
@@ -18850,9 +18876,10 @@ button.needs-input::before,
 }
 .exchange-panel:has(> .exchange-controls-slot) > .conversation {
   padding-top: 52px;
+  --conversation-top-scroll-margin: 52px;
 }
-.exchange-panel:has(> .exchange-controls-slot) > .conversation > :first-child {
-  scroll-margin-top: 52px;
+.exchange-panel > .conversation > :first-child {
+  scroll-margin-top: var(--conversation-top-scroll-margin, 0px);
 }
 .exchange-panel:has(> .exchange-controls-slot) > .exchange-panel-header {
   padding-right: calc(var(--exchange-controls-width) + 24px);

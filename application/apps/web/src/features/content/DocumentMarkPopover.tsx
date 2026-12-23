@@ -62,16 +62,25 @@ export function DocumentMarkPopover({
   const [color, setColor] = useState<MarkColor>(initialColor);
   const [note, setNote] = useState(initialNote);
 
-  useEffect(() => {
-    if (!target) return;
-    setColor(target.mode === "edit" ? target.mark.color : "yellow");
-    setNote(target.mode === "edit" ? target.mark.note : "");
-    const timer = window.setTimeout(() => inputRef.current?.focus(), 0);
-    return () => window.clearTimeout(timer);
-  }, [target]);
+  const targetKey = !target
+    ? null
+    : target.mode === "edit"
+      ? `edit:${target.mark.id}`
+      : `create:${target.quote}`;
+  const targetRef = useRef(target);
+  targetRef.current = target;
 
   useEffect(() => {
-    if (!target) return;
+    const current = targetRef.current;
+    if (!current) return;
+    setColor(current.mode === "edit" ? current.mark.color : "yellow");
+    setNote(current.mode === "edit" ? current.mark.note : "");
+    const timer = window.setTimeout(() => inputRef.current?.focus(), 0);
+    return () => window.clearTimeout(timer);
+  }, [targetKey]);
+
+  useEffect(() => {
+    if (!targetKey) return;
     const onPointerDown = (event: PointerEvent) => {
       if (!panelRef.current?.contains(event.target as Node)) {
         closeRef.current();
@@ -90,15 +99,18 @@ export function DocumentMarkPopover({
       document.removeEventListener("pointerdown", onPointerDown, true);
       document.removeEventListener("keydown", onKeyDown, true);
     };
-  }, [target]);
+  }, [targetKey]);
 
   useLayoutEffect(() => {
     const el = panelRef.current;
-    if (!target || !el) return;
+    if (!targetKey || !el) return;
     return observeTextPopover(el, () => {
-      void positionTextPopover(el, target.anchor, "bottom-start");
+      const anchor = targetRef.current?.anchor;
+      if (anchor) {
+        void positionTextPopover(el, anchor, "bottom-start");
+      }
     });
-  }, [target]);
+  }, [targetKey, target?.anchor.x, target?.anchor.y]);
 
   if (!target) return null;
 

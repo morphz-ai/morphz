@@ -1287,6 +1287,15 @@ function ReadingBook({
         );
         positionRevision.current = receipt.revision;
         savedPosition.current = { location, preferences: prefs };
+        if (readerScope) {
+          readerBookCache.state.set(bookCacheKey, {
+            position: {
+              revision: receipt.revision,
+              location,
+              preferences: prefs,
+            },
+          });
+        }
       })
       .catch(async (error) => {
         // Another mounted view of this book may have committed the same
@@ -1312,6 +1321,9 @@ function ReadingBook({
                 location: current.location,
                 preferences: current.preferences,
               };
+              if (readerScope) {
+                readerBookCache.state.set(bookCacheKey, { position: current });
+              }
               return;
             }
           } catch {
