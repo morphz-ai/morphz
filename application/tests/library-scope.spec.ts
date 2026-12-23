@@ -221,7 +221,7 @@ test("内容排除事项及其计数，事项入口仍能编辑和关联输入�
   await expect(page.locator(".artifact-card")).toHaveCount(0);
   await nav.getByRole("button", { name: /^事项/ }).click();
   await page
-    .locator(".matter-collection")
+    .locator(".task-workbench")
     .getByRole("button")
     .filter({ hasText: title })
     .click();
@@ -245,7 +245,7 @@ test("内容排除事项及其计数，事项入口仍能编辑和关联输入�
   await expect(page.locator(".artifact-card")).toHaveCount(0);
   await nav.getByRole("button", { name: /^事项/ }).click();
   await page
-    .locator(".matter-collection")
+    .locator(".task-workbench")
     .getByRole("button")
     .filter({ hasText: title })
     .click();
@@ -349,7 +349,7 @@ test("内容库快捷入口与主导航打开同一固定目录；全局输入�
     .locator(".application-tile")
     .filter({ hasText: /^(资料|内容)/ });
   await expect(shortcut).toHaveCount(1);
-  await expect(shortcut.locator("strong")).toHaveText("资料");
+  await expect(shortcut.locator("strong")).toHaveText("资料内置");
   await shortcut.click();
   await expect(page.locator(".library-collection")).toBeVisible();
   await expect(page.getByRole("tablist", { name: "已打开的应用" })).toHaveCount(0);

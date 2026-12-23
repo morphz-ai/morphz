@@ -57,8 +57,7 @@ test("桌面视觉与真实集合操作：检索、筛选、布局、侧边栏�
   ];
   for (const [title, body] of docs) {
     await projects();
-    await page.getByLabel("其他内容创作", { exact: true }).click();
-    await page.getByRole("button", { name: "手动写文档", exact: true }).click();
+    await page.getByRole("button", { name: "直接写文档", exact: true }).click();
     await page.getByLabel("新对象标题", { exact: true }).fill(title);
     await page.getByLabel("新文档正文").fill(body);
     await page.getByRole("button", { name: "创建", exact: true }).click();

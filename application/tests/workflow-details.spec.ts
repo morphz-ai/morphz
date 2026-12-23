@@ -82,7 +82,7 @@ test("选区批注使用同一输入但不发送 Agent；对象交流可以切�
   });
   await page
     .getByRole("toolbar", { name: "选中文本操作" })
-    .getByRole("button", { name: "批注", exact: true })
+    .getByRole("button", { name: "添加笔记", exact: true })
     .click();
   await expect(
     page.locator(".annotation-mode").getByText("保存为批注", { exact: true }),

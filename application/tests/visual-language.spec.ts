@@ -38,11 +38,9 @@ test("常用操作用图标与短标签区分正文，完整语义及未发送�
   await expect(
     page.getByRole("button", { name: "导入资料", exact: true }),
   ).toHaveCount(0);
-  await page.getByLabel("其他内容创作", { exact: true }).click();
   await expect(
-    page.getByRole("button", { name: "手动写文档", exact: true }),
-  ).toHaveText("手动写文档");
-  await page.keyboard.press("Escape");
+    page.getByRole("button", { name: "直接写文档", exact: true }),
+  ).toBeVisible();
   await seedLibraryArtifact(page, "统一视觉规则回归", {
     kind: "document",
     markdown: "## 明确层级\n\n正文、辅助信息与操作不应混为一谈。",

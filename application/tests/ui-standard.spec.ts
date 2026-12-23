@@ -130,17 +130,17 @@ test("搜索是快速打开面板：焦点、键盘、选区恢复与小窗口�
   expect(bounds.y + bounds.height).toBeLessThan(540);
   await page.screenshot({ path: "test-results/quick-search-760.png" });
   await page.keyboard.press("Escape");
-  // This menu now belongs to the content catalog, not the open document.
+  // Direct-write button belongs to the content catalog, not the open document.
   await openLibrary(page);
-  await page.getByLabel("其他内容创作", { exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "直接写文档", exact: true }),
+  ).toBeVisible();
   await expect(
     page.getByRole("button", { name: "资料导入与来源", exact: true }),
   ).toHaveCount(0);
   await expect(
     page.getByRole("button", { name: "打开文件", exact: true }),
   ).toHaveCount(0);
-  await page.keyboard.press("Escape");
-  await expect(page.getByLabel("其他内容创作", { exact: true })).toBeFocused();
 });
 
 test("文档在主画布创作；退出、切换工作空间和刷新保留各自草稿", async ({
@@ -148,8 +148,7 @@ test("文档在主画布创作；退出、切换工作空间和刷新保留各�
 }) => {
   await page.goto("/");
   await openLibrary(page);
-  await page.getByLabel("其他内容创作", { exact: true }).click();
-  await page.getByRole("button", { name: "手动写文档", exact: true }).click();
+  await page.getByRole("button", { name: "直接写文档", exact: true }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(
     page.getByRole("region", { name: "新建文档编辑区" }),
@@ -157,9 +156,8 @@ test("文档在主画布创作；退出、切换工作空间和刷新保留各�
   await page.getByLabel("新对象标题", { exact: true }).fill("尚未创建的草稿");
   await page.getByLabel("新文档正文").fill("离开画布也不能丢掉这段文字。");
   await page.getByRole("button", { name: "取消", exact: true }).click();
-  await page.getByLabel("其他内容创作", { exact: true }).click();
-  await page.getByRole("button", { name: "手动写文档", exact: true }).click();
-  await expect(page.getByLabel("新文档正文")).toHaveValue(
+  await page.getByRole("button", { name: "直接写文档", exact: true }).click();
+  await expect(page.getByLabel("新文档正文")).toContainText(
     "离开画布也不能丢掉这段文字。",
   );
   await page
@@ -172,12 +170,11 @@ test("文档在主画布创作；退出、切换工作空间和刷新保留各�
   await openWorkspaceDesk(page);
   await page.reload();
   await openLibrary(page);
-  await page.getByLabel("其他内容创作", { exact: true }).click();
-  await page.getByRole("button", { name: "手动写文档", exact: true }).click();
+  await page.getByRole("button", { name: "直接写文档", exact: true }).click();
   await expect(page.getByLabel("新对象标题", { exact: true })).toHaveValue(
     "尚未创建的草稿",
   );
-  await expect(page.getByLabel("新文档正文")).toHaveValue(
+  await expect(page.getByLabel("新文档正文")).toContainText(
     "离开画布也不能丢掉这段文字。",
   );
   await page.getByRole("button", { name: "创建", exact: true }).click();

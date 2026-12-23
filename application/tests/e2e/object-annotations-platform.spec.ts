@@ -60,7 +60,7 @@ test("原内容界面保存批注并在重开后从 Objects 原件恢复", async
   });
   await page
     .getByRole("toolbar", { name: "选中文本操作" })
-    .getByRole("button", { name: "批注", exact: true })
+    .getByRole("button", { name: "添加笔记", exact: true })
     .click();
   await page.getByLabel("AI 输入内容").fill("这句要保留。");
   await page.getByRole("button", { name: "保存批注", exact: true }).click();

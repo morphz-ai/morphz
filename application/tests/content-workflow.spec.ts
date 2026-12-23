@@ -12,7 +12,7 @@ import {
 const catalog = (page: Page) =>
   page
     .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "内容库", exact: true })
+    .getByRole("button", { name: "资料", exact: true })
     .click();
 
 host(
@@ -69,7 +69,7 @@ host(
     await expect(input).toHaveValue("");
     await input.fill("TEST 为 A 起草报告 " + randomUUID());
     const body = await input.inputValue();
-    await page.locator('input[type="file"][multiple]').setInputFiles({
+    await page.getByLabel("消息附件文件", { exact: true }).setInputFiles({
       name: "draft-a.txt",
       mimeType: "text/plain",
       buffer: Buffer.from("A 的附件"),
@@ -157,8 +157,7 @@ test("手写和继续修改沿用实际内容归属，返回目录保留筛选",
   await catalog(page);
   const scope = page.getByLabel("内容范围", { exact: true });
   await scope.selectOption(projectId);
-  await page.getByLabel("其他内容创作", { exact: true }).click();
-  await page.getByRole("button", { name: "手动写文档", exact: true }).click();
+  await page.getByRole("button", { name: "直接写文档", exact: true }).click();
   const title = "TEST 手写报告 " + randomUUID();
   await page.getByLabel("新对象标题").fill(title);
   await page.getByLabel("新文档正文").fill("同一份报告的第一版。");

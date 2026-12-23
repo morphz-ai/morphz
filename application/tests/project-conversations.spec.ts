@@ -7,6 +7,7 @@ import {
   seedConversationDocument,
 } from "./project-conversation-fixture.js";
 import {
+  hoverProjectHeading,
   openInput,
   openExecutionPanel,
   openExchangeReading,
@@ -45,10 +46,12 @@ test("新建只开草稿：反复点击与刷新不建空会话，首发失败�
     )
       creates++;
   });
+  await hoverProjectHeading(group);
   await create.click();
   await expect(page).toHaveTitle(title + " — Morphz");
   await expect(page.getByLabel("AI 输入内容")).toBeFocused();
   await expect(page.getByLabel("AI 输入内容")).toHaveValue("");
+  await hoverProjectHeading(group);
   await create.dblclick();
   await expect(page.getByLabel("AI 输入内容")).toBeFocused();
   await expect(group.locator(".conversation-choice")).toHaveCount(0);
@@ -57,6 +60,7 @@ test("新建只开草稿：反复点击与刷新不建空会话，首发失败�
   );
   await (await openInput(page)).fill("首条独立消息");
   await expect(group.getByLabel("继续草稿：对话 1")).toBeVisible();
+  await hoverProjectHeading(group);
   await create.click();
   await expect(page.getByLabel("AI 输入内容")).toBeFocused();
   await expect(await openInput(page)).toHaveValue("首条独立消息");
@@ -120,6 +124,7 @@ test("新建只开草稿：反复点击与刷新不建空会话，首发失败�
     await gate;
     await route.continue();
   });
+  await hoverProjectHeading(group);
   await create.dblclick();
   await (await openInput(page)).fill("迟到的首条消息");
   await page.getByLabel("AI 输入内容").press("Enter");
@@ -178,6 +183,7 @@ test("从项目搜索打开其他空间对象后，点击项目或草稿回到�
     exact: true,
   });
   await (await openInput(page)).fill("默认项目草稿，不发送");
+  await hoverProjectHeading(group);
   await group.getByLabel("新建项目对话：" + title, { exact: true }).click();
   await (await openInput(page)).fill("命名会话草稿，不发送");
   const draft = group.getByLabel("继续草稿：对话 1", { exact: true });
@@ -227,6 +233,7 @@ test("未发送草稿不建空会话，可恢复；附件首发丢回执后由�
   const boot = await conversationState(page);
   const group = projectGroup(page);
   await (await openInput(page)).fill("默认会话的未发送草稿");
+  await hoverProjectHeading(group);
   await group.getByLabel("新建项目对话：首发边界验收").click();
   await expect(page.getByLabel("AI 输入内容")).toHaveValue("");
   await page.reload();
@@ -297,6 +304,7 @@ test("未发送草稿不建空会话，可恢复；附件首发丢回执后由�
     page.locator(".composer").getByLabel("消息附件", { exact: true }),
   ).toHaveCount(0);
   expect(sendIds).toHaveLength(1); // No implicit resend to learn the receipt.
+  await hoverProjectHeading(group);
   await group.getByLabel("新建项目对话：首发边界验收").click();
   await expect(page.getByLabel("AI 输入内容")).toHaveValue("");
   await expect(
@@ -349,6 +357,7 @@ test("项目本身选默认会话，子项只列显式 Session；折叠不切换
   await openExchangeReading(page);
   await expect(page.getByRole("log")).toContainText("入口默认消息");
   await box.fill("项目默认草稿");
+  await hoverProjectHeading(group);
   await group.getByLabel("新建项目对话：" + title, { exact: true }).click();
   const child = group.getByLabel("打开对话：对话 1", { exact: true });
   await expect(child).toHaveCount(0);
@@ -502,6 +511,7 @@ test("项目多对话：不切应用，独立草稿、引用和消息，重命�
   await box.fill("默认记录");
   await box.press("Enter");
   await box.fill("默认未发送草稿");
+  await hoverProjectHeading(projectGroup(page));
   await projectGroup(page)
     .getByRole("button", { name: /^新建项目对话：/ })
     .click();
@@ -600,6 +610,7 @@ test("迟到回复与执行记录按独立 Session 归属，默认 Session 不�
   await expect(page.getByRole("log")).toContainText("默认会话的原始输入");
   const inputId = messageHost.deliveries().at(-1)!.inputId;
   let c = "";
+  await hoverProjectHeading(projectGroup(page));
   await projectGroup(page)
     .getByRole("button", { name: /^新建项目对话：/ })
     .click();
@@ -697,6 +708,7 @@ test("对象引用随对话草稿保存，切换不会把选区带到另一条�
     .locator(".artifact-card")
     .filter({ hasText: "跨对话引用原文" })
     .click();
+  await hoverProjectHeading(projectGroup(page));
   await projectGroup(page)
     .getByRole("button", { name: /^新建项目对话：/ })
     .click();

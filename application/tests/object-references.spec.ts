@@ -10,6 +10,7 @@ import {
   mockPlatformConversation,
   test,
 } from "./platform-conversation-fixture.js";
+import { hoverProjectHeading } from "./interaction-helpers.js";
 import type { PlatformHistory } from "../apps/web/src/platform-client.js";
 import type { ReferencePage } from "../packages/core/src/object-reference.js";
 
@@ -166,6 +167,11 @@ test("消息按已提交对象分组，原回复与实时状态分离，取消�
   }
   await page.setViewportSize({ width: 1380, height: 800 });
   await cards.first().click();
+  const projectGroup = page.getByRole("group", {
+    name: "河畔采风 · 新名称的会话",
+    exact: true,
+  });
+  await hoverProjectHeading(projectGroup);
   const menu = page
     .getByRole("button", { name: "项目操作：河畔采风 · 新名称", exact: true })
     .last();
