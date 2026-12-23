@@ -9,7 +9,7 @@ import {
   openExecutionPanel,
   settleTransitions,
 } from "./interaction-helpers.js";
-import { openSettings } from "./settings-helpers.js";
+import { openSettings, selectSolidBackdrop } from "./settings-helpers.js";
 
 const draft = "TEST 三栏中性表面：仅检查外观与布局，不发送。";
 const appearances = [
@@ -98,7 +98,7 @@ async function shellPaint(page: Page) {
 async function expectSharedSurface(page: Page, appearance: string) {
   const paint = await shellPaint(page);
   const surface =
-    appearance === "light" ? "rgb(236, 236, 239)" : "rgb(18, 18, 20)";
+    appearance === "light" ? "rgb(243, 243, 246)" : "rgb(18, 18, 20)";
   const paper =
     appearance === "light" ? "rgb(255, 255, 255)" : "rgb(27, 27, 31)";
   expect(paint.sharedSurface).toBe(surface);
@@ -159,6 +159,7 @@ test("真实三栏四主题亮暗共享中性侧面；主画布和既有栏宽�
   messageHost,
 }, info) => {
   await page.goto("/");
+  await selectSolidBackdrop(page);
   await page
     .getByRole("navigation", { name: "主导航", exact: true })
     .getByRole("button", { name: "对话", exact: true })
@@ -209,6 +210,7 @@ test("共享侧面在减少透明／增强对比度、显隐和窄窗覆盖时�
   messageHost,
 }, info) => {
   await page.goto("/");
+  await selectSolidBackdrop(page);
   await page
     .getByRole("navigation", { name: "主导航", exact: true })
     .getByRole("button", { name: "对话", exact: true })

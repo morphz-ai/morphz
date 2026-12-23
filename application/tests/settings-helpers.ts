@@ -57,3 +57,16 @@ export async function openSettings(page: Page, section?: string) {
   }
   return dialog;
 }
+
+/** Switch Appearance backdrop to solid mode so flat-surface color contracts run against solid mode. */
+export async function selectSolidBackdrop(page: Page) {
+  const dialog = await openSettings(page, "外观");
+  const solid = dialog.getByRole("button", { name: "纯色", exact: true });
+  await expect(solid).toBeVisible();
+  if ((await solid.getAttribute("aria-pressed")) !== "true") {
+    await solid.click();
+    await expect(solid).toHaveAttribute("aria-pressed", "true");
+  }
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+}

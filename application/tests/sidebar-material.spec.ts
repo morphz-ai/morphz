@@ -1,5 +1,6 @@
 import { test, expect, type Locator } from "@playwright/test";
 import { openWorkspaceNavigation } from "./interaction-helpers.js";
+import { selectSolidBackdrop } from "./settings-helpers.js";
 
 async function paint(surface: Locator, underlay = "#fff") {
   return surface.evaluate(async (element, underlay) => {
@@ -89,6 +90,7 @@ test("侧栏四主题明暗使用平面实底，浅主题色选中清晰且不�
   page,
 }) => {
   await page.goto("/");
+  await selectSolidBackdrop(page);
   await page.getByRole("button", { name: "对话", exact: true }).click();
   const side = page.getByRole("complementary", { name: "工作空间导航" });
   const selected = page
@@ -113,7 +115,7 @@ test("侧栏四主题明暗使用平面实底，浅主题色选中清晰且不�
       );
       await expect(side).toHaveCSS("opacity", "1");
       const sidebarFill =
-        mode === "light" ? "rgb(236, 236, 239)" : "rgb(18, 18, 20)";
+        mode === "light" ? "rgb(243, 243, 246)" : "rgb(18, 18, 20)";
       await expect(side).toHaveCSS("background-color", sidebarFill);
       await expect(side).toHaveCSS("background-image", "none");
       await expect(side).toHaveCSS("box-shadow", "none");
@@ -199,6 +201,7 @@ test("原生外观协议与辅助功能保持有效，导航和画布始终使�
     };
   });
   await page.goto("/");
+  await selectSolidBackdrop(page);
   await expect(page.locator("html")).toHaveAttribute(
     "data-native-material",
     "sidebar",

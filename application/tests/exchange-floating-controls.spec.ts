@@ -1,10 +1,12 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { navigateWorkspace, openInput } from "./interaction-helpers.js";
+import { selectSolidBackdrop } from "./settings-helpers.js";
 
 const draft = "TEST 悬浮操作层：保留原草稿，不发送。\n第二行也不改变。";
 
 async function workbench(page: Page) {
   await page.goto("/");
+  await selectSolidBackdrop(page);
   await navigateWorkspace(page, "应用管理");
   const input = await openInput(page);
   const show = page.getByRole("button", {

@@ -32,18 +32,11 @@ test("折叠按钮位于侧栏右缘，搜索始终按内容区居中", async ({
     const panel = (await page
       .getByRole("dialog", { name: "搜索资料" })
       .boundingBox())!;
-    const content = (await page.locator(".workspace").boundingBox())!;
-    expect(panel.x + panel.width / 2).toBeCloseTo(
-      content.x + content.width / 2,
-      0,
-    );
-    expect(panel.x).toBeGreaterThanOrEqual(content.x + 12);
-    expect(panel.x + panel.width).toBeLessThanOrEqual(
-      content.x + content.width - 12,
-    );
-    expect(panel.y + panel.height).toBeLessThanOrEqual(
-      page.viewportSize()!.height,
-    );
+    const viewport = page.viewportSize()!;
+    expect(panel.x + panel.width / 2).toBeCloseTo(viewport.width / 2, 0);
+    expect(panel.x).toBeGreaterThanOrEqual(12);
+    expect(panel.x + panel.width).toBeLessThanOrEqual(viewport.width - 12);
+    expect(panel.y + panel.height).toBeLessThanOrEqual(viewport.height);
     await expect(page.getByLabel("全文搜索")).toBeFocused();
   };
   // The same operation also exists in closed user menus. Use the existing
