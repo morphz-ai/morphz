@@ -150,6 +150,34 @@ impl InputPolicy {
         crate::model_input::inspect_selected_model_inputs(messages, |item| self.resolve(item).1)
     }
 
+    /// A label and the corresponding native image are adjacent parts of
+    /// one user item, even if the enclosing history is regrouped later.
+    pub(super) fn attachment_blocks(self, message: &Message) -> Option<Vec<Value>> {
+        use crate::llm::{BoundAttachment, MODEL_ATTACHMENT_MESSAGE_NAME};
+        if message.name.as_deref() != Some(MODEL_ATTACHMENT_MESSAGE_NAME) {
+            return None;
+        }
+        let items: Vec<BoundAttachment> =
+            serde_json::from_str(&message.content).unwrap_or_default();
+        let mut blocks = Vec::with_capacity(items.len());
+        for item in items {
+            let attachment = &item.attachment;
+            if let Some(label) = item.image_ref.filter(|_| {
+                let (mime, supported) = self.resolve(attachment);
+                supported && mime.starts_with("image/")
+            }) {
+                let text = format!("[{label}]");
+                blocks.push(match self.protocol {
+                    ModelProtocol::GeminiContent => json!({"text":text}),
+                    ModelProtocol::OpenaiResponses => json!({"type":"input_text","text":text}),
+                    _ => json!({"type":"text","text":text}),
+                });
+            }
+            blocks.push(self.encode(attachment));
+        }
+        Some(blocks)
+    }
+
     pub(super) fn encode(self, attachment: &ModelAttachment) -> Value {
         let (mime, supported) = self.resolve(attachment);
         if !supported {

@@ -47,6 +47,32 @@ fn request(client: &ProtocolClient, mime: &str, data: &str) -> Value {
 }
 
 #[test]
+fn only_delivered_pixels_get_bound_labels() {
+    let items = crate::llm::attachment_envelope(&[crate::llm::BoundAttachment {
+        attachment: attachment("image/png", "YQ=="),
+        image_ref: Some("img-ca978112ca1bbdca".into()),
+    }])
+    .unwrap();
+    for protocol in [
+        OpenaiResponses,
+        OpenaiChat,
+        AnthropicMessages,
+        GeminiContent,
+    ] {
+        let enabled = media::InputPolicy::new(protocol, PROXY, ASTRA, Some(&[Image]));
+        let blocks = enabled.attachment_blocks(&items).unwrap();
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0]["text"], "[img-ca978112ca1bbdca]");
+        assert!(blocks[1].to_string().contains("YQ=="));
+        let disabled = media::InputPolicy::new(protocol, PROXY, ASTRA, Some(&[]));
+        let omitted = disabled.attachment_blocks(&items).unwrap();
+        assert_eq!(omitted.len(), 1);
+        assert!(!omitted[0].to_string().contains("img-ca97"));
+        assert!(!omitted[0].to_string().contains("YQ=="));
+    }
+}
+
+#[test]
 fn parallel_gemini_media_cannot_split_a_tool_result_group() {
     let client = route(GeminiContent, PROXY, "gemini", Some(&[Audio]));
     let assistant = Message {
