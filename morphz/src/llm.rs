@@ -660,6 +660,22 @@ pub struct ModelAttachment {
 }
 
 pub fn attachment_message(attachments: Vec<ModelAttachment>) -> Result<Message, serde_json::Error> {
+    attachment_envelope(&attachments)
+}
+
+// Only the Artifact Store can bind an image to its verified content digest.
+// Keep the tool/plugin contract and the decoded byte budget unchanged.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct BoundAttachment {
+    #[serde(flatten)]
+    pub attachment: ModelAttachment,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_ref: Option<String>,
+}
+
+pub(crate) fn attachment_envelope<T: Serialize>(
+    attachments: &[T],
+) -> Result<Message, serde_json::Error> {
     Ok(Message {
         role: "user".to_string(),
         content: serde_json::to_string(&attachments)?,

@@ -92,13 +92,15 @@ def variants(request, slots, codes):
     for position in slots:
         parts = original[position]["content"]
         require(
-            len(parts) == 1 and parts[0]["type"] == "input_image", "mixed image item"
+            [p["type"] for p in parts]
+            in (["input_image"], ["input_text", "input_image"]),
+            "expected one image with an optional adjacent label",
         )
     yield "original", request
     for n in (30, 15, 1):
         q = copy.deepcopy(request)
         image = card(n, codes[n - 1][::-1])
-        q["input"][slots[n - 1]]["content"][0]["image_url"] = (
+        q["input"][slots[n - 1]]["content"][-1]["image_url"] = (
             "data:image/png;base64," + base64.b64encode(image).decode()
         )
         yield f"change_{n}", q

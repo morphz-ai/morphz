@@ -62,6 +62,7 @@ mod encoding;
 mod engine_core;
 mod exec_receipt;
 mod hash_and_recall;
+mod read_receipt;
 mod recall_service;
 mod render;
 mod replay_and_focus;

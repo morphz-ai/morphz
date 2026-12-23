@@ -923,12 +923,18 @@ fn structured_delta_cache_emits_one_user_item_with_multiple_text_blocks() {
                 },
                 first,
             ];
-            for data in ["YQ==", "Yg=="] {
+            for (data, id) in [
+                ("YQ==", "img-ca978112ca1bbdca"),
+                ("Yg==", "img-3e23e8160039594a"),
+            ] {
                 messages.push(
-                    crate::llm::attachment_message(vec![crate::llm::ModelAttachment {
-                        name: "image.png".into(),
-                        media_type: "image/png".into(),
-                        data_base64: data.into(),
+                    crate::llm::attachment_envelope(&[crate::llm::BoundAttachment {
+                        attachment: crate::llm::ModelAttachment {
+                            name: "image.png".into(),
+                            media_type: "image/png".into(),
+                            data_base64: data.into(),
+                        },
+                        image_ref: Some(id.into()),
                     }])
                     .unwrap(),
                 );
@@ -949,35 +955,51 @@ fn structured_delta_cache_emits_one_user_item_with_multiple_text_blocks() {
         let images = media(small.clone(), true, "images");
         assert_eq!(images["input"].as_array().unwrap().len(), 3);
         let blocks = images["input"][2]["content"].as_array().unwrap();
-        assert_eq!(blocks.len(), 4);
-        assert!(blocks[0]["image_url"].as_str().unwrap().ends_with("YQ=="));
-        assert!(blocks[1]["image_url"].as_str().unwrap().ends_with("Yg=="));
-        assert_eq!(blocks[2]["text"], short.parts[1].text);
-        assert_eq!(blocks[3]["text"], receipt);
+        assert_eq!(blocks.len(), 6);
+        assert_eq!(blocks[0]["text"], "[img-ca978112ca1bbdca]");
+        assert!(blocks[1]["image_url"].as_str().unwrap().ends_with("YQ=="));
+        assert_eq!(blocks[2]["text"], "[img-3e23e8160039594a]");
+        assert!(blocks[3]["image_url"].as_str().unwrap().ends_with("Yg=="));
+        assert_eq!(blocks[4]["text"], short.parts[1].text);
+        assert_eq!(blocks[5]["text"], receipt);
         assert_eq!(
             media(small.clone(), false, "images")["input"][2]["content"]
                 .as_array()
                 .unwrap(),
-            &blocks[..3]
+            &blocks[..5]
         );
         client
             .record_prompt_cache_wire_audit("proxied-chatgpt", &images)
             .unwrap();
         let after = media(small.clone(), true, "images");
-        assert_eq!(after["input"].as_array().unwrap().len(), 6);
+        assert_eq!(after["input"].as_array().unwrap().len(), 4);
         assert_eq!(after["input"][1], images["input"][1]);
-        assert_eq!(after["input"][2]["content"][0], blocks[2]);
-        assert_eq!(after["input"][3]["content"][0], blocks[0]);
-        assert_eq!(after["input"][4]["content"][0], blocks[1]);
-        assert_eq!(after["input"][5]["content"][0], blocks[3]);
-        small.name = Some(crate::llm::MODEL_DELTA_TAIL_NAME.into());
         assert_eq!(
-            media(small, true, "unmarked")["input"]
-                .as_array()
-                .unwrap()
-                .len(),
-            6
+            after["input"][2]["content"].as_array().unwrap(),
+            &blocks[..5]
         );
+        assert_eq!(after["input"][3]["content"][0], blocks[5]);
+        small.name = Some(crate::llm::MODEL_DELTA_TAIL_NAME.into());
+        let reuse = media(small.clone(), false, "images");
+        assert_eq!(
+            reuse["input"].as_array().unwrap(),
+            &after["input"].as_array().unwrap()[..3]
+        );
+        // A fresh result between the old Seed and its image keeps the
+        // original message order. A temporary status is never hoisted.
+        let mut with_new = plain.clone();
+        with_new.parts.push(ModelTextPart {
+            text: "new read".into(),
+            cache_boundary_after: true,
+            cache_boundary_candidate_after: true,
+        });
+        small.content = serde_json::to_string(&with_new).unwrap();
+        let fresh_media = media(small, true, "images");
+        assert_eq!(fresh_media["input"][2]["content"][0], blocks[4]);
+        assert_eq!(fresh_media["input"][3]["content"][0]["text"], "new read");
+        assert_eq!(fresh_media["input"][4]["content"][0], blocks[0]);
+        assert_eq!(fresh_media["input"][5]["content"][1], blocks[3]);
+        assert_eq!(fresh_media["input"][6]["content"][0], blocks[5]);
         let cold = at_boundary(long.clone(), "primer");
         assert_eq!(cold["input"].as_array().unwrap().len(), 3);
         assert_eq!(cold["input"][2]["content"][4]["text"], receipt);

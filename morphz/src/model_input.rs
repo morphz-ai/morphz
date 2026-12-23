@@ -20,7 +20,8 @@ mod stage_catalog;
 pub use stage_catalog::MessageAttachmentStagePage;
 
 use crate::llm::{
-    attachment_message, Message, ModelAttachment, ModelInputLimits, MODEL_ATTACHMENT_MESSAGE_NAME,
+    attachment_envelope, BoundAttachment, Message, ModelAttachment, ModelInputLimits,
+    MODEL_ATTACHMENT_MESSAGE_NAME,
 };
 use crate::sdk::MessageAttachmentInput;
 
@@ -1914,6 +1915,23 @@ async fn content_blob_is_unreferenced(_path: &Path) -> Result<bool, ModelInputEr
     Ok(false)
 }
 
+/// Short visual join key only. Authorization, deduplication and integrity
+/// checks always use the original Event, attachment ID and full digest.
+/// Byte-identical images intentionally share a label, including after rebase.
+pub(crate) fn image_ref(digest: &str) -> Option<String> {
+    (digest.len() == 64 && digest.bytes().all(|c| c.is_ascii_hexdigit()))
+        .then(|| format!("img-{}", digest[..16].to_ascii_lowercase()))
+}
+
+pub(crate) fn attachment_image_ref(item: &Value) -> Option<String> {
+    item["media_type"]
+        .as_str()?
+        .get(..6)?
+        .eq_ignore_ascii_case("image/")
+        .then_some(())?;
+    image_ref(item["sha256"].as_str()?)
+}
+
 pub async fn attachment_message_from_metadata(
     configured_root: impl AsRef<Path>,
     items: &[Value],
@@ -1937,13 +1955,16 @@ pub async fn attachment_message_from_metadata(
     let mut attachments = Vec::with_capacity(items.len());
     for item in items {
         let loaded = read_stored_attachment_from_root(&root, item).await?;
-        attachments.push(ModelAttachment {
-            name: loaded.name,
-            media_type: loaded.media_type,
-            data_base64: base64::engine::general_purpose::STANDARD.encode(loaded.data),
+        attachments.push(BoundAttachment {
+            image_ref: attachment_image_ref(item),
+            attachment: ModelAttachment {
+                name: loaded.name,
+                media_type: loaded.media_type,
+                data_base64: base64::engine::general_purpose::STANDARD.encode(loaded.data),
+            },
         });
     }
-    Ok(Some(attachment_message(attachments)?))
+    Ok(Some(attachment_envelope(&attachments)?))
 }
 
 /// A verified attachment loaded from the Runtime-owned Artifact Store.
@@ -2127,6 +2148,9 @@ pub fn public_attachment_references(items: &[Value], source_event_id: &str) -> V
                 "sha256": item.get("sha256"),
                 "source_event_id": source_event_id,
             });
+            if let Some(label) = attachment_image_ref(item) {
+                reference["image_ref"] = Value::String(label);
+            }
             if let Some(uri) = attachment_uri(source_event_id, attachment_id) {
                 reference["uri"] = Value::String(uri);
             }
@@ -2606,6 +2630,13 @@ mod tests {
 
         let references = public_attachment_references(&metadata, "output-1");
         assert_eq!(references[0]["source_event_id"], "output-1");
+        let expected = format!("img-{}", &format!("{:x}", Sha256::digest(&bytes))[..16]);
+        assert_eq!(references[0]["image_ref"], expected);
+        assert_eq!(
+            public_attachment_references(&metadata, "other")[0]["image_ref"],
+            expected
+        );
+        assert!(image_ref("short").is_none());
         assert!(references[0].get("storage_path").is_none());
         assert!(references[0].get("data_base64").is_none());
 
@@ -2617,6 +2648,8 @@ mod tests {
         .await
         .unwrap()
         .unwrap();
+        let bound: Vec<BoundAttachment> = serde_json::from_str(&message.content).unwrap();
+        assert_eq!(bound[0].image_ref.as_deref(), Some(expected.as_str()));
         let attachments = crate::llm::model_attachments(&message).unwrap();
         assert_eq!(attachments.len(), 1);
         assert_eq!(attachments[0].media_type, "image/png");
@@ -2687,6 +2720,7 @@ mod tests {
 
     #[test]
     fn final_request_usage_is_aggregated_across_attachment_messages() {
+        use crate::llm::attachment_message;
         let first = attachment_message(vec![ModelAttachment {
             name: "one.png".to_string(),
             media_type: "image/png".to_string(),

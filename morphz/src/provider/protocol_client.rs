@@ -418,36 +418,37 @@ impl ProtocolClient {
         request
     }
 
-    // A history that starts at retirement has not necessarily sent a
-    // two-item seed yet. Our GPT control recovered the closed Mind item
-    // after one such write, but lost Inbox hits on the following user turn
-    // if *every* retirement folded in the receipt. Consult only bounded
-    // physical dispatch history. A dry token count cannot prime it.
-    fn first_retirement_boundary(&self, messages: &[Message], request: &mut Value) -> Option<()> {
+    // A closed Mind and the retained pixels of a split Seed must keep
+    // the same boundary on continuations. Only the *first* retirement
+    // may also need its temporary receipt to establish that boundary.
+    fn layout_seed_boundary(&self, messages: &[Message], request: &mut Value) -> Option<()> {
         use crate::llm::{MODEL_ATTACHMENT_MESSAGE_NAME, MODEL_RETIRED_SEED_NAME};
-        let [system, seed, rest @ ..] = messages else {
+        let [system, snapshot, rest @ ..] = messages else {
             return None;
         };
-        if system.role != "system" || seed.name.as_deref() != Some(MODEL_RETIRED_SEED_NAME) {
+        if system.role != "system" || !crate::llm::is_delta_envelope(snapshot) {
             return None;
         }
-        // The orchestrator only marks a verified rebase without new deltas.
-        // Retained images may split its receipt off into a final fragment.
-        let seed = crate::llm::segmented_model_text(seed)?;
+        let retired = snapshot.name.as_deref() == Some(MODEL_RETIRED_SEED_NAME);
+        let image_count = rest
+            .iter()
+            .take_while(|m| m.name.as_deref() == Some(MODEL_ATTACHMENT_MESSAGE_NAME))
+            .count();
+        if !retired && image_count == 0 {
+            return None;
+        }
+        let seed = crate::llm::segmented_model_text(snapshot)?;
         if !seed.mind_prefix || !seed.has_split_seed() {
             return None;
         }
-        let images = match rest {
-            [images @ .., last]
-                if last.name.as_deref() == Some(MODEL_RETIRED_SEED_NAME) && !images.is_empty() =>
-            {
-                images
-            }
-            _ => rest,
-        };
-        if images
-            .iter()
-            .any(|m| m.name.as_deref() != Some(MODEL_ATTACHMENT_MESSAGE_NAME))
+        // Interleave splits immediately after the corresponding observation.
+        // Only a fragment consisting exclusively of closed Seed parts can
+        // precede retained Seed images. Never hoist a new Delta's pixels.
+        if image_count > 0
+            && seed
+                .parts
+                .iter()
+                .any(|p| !p.cache_boundary_after || p.cache_boundary_candidate_after)
         {
             return None;
         }
@@ -469,67 +470,57 @@ impl ProtocolClient {
             || (blocks.len() == 1
                 && head["text"].as_str()?.len() < blocks[0]["text"].as_str()?.len())
             || suffix.is_empty()
-            || suffix.iter().any(|item| item["role"] != "user")
         {
             return None;
         }
-        for image in suffix.get(..images.len())? {
-            let content = image["content"].as_array()?;
-            if content.is_empty() || content.iter().any(|b| b["type"] != "input_image") {
+        for image in suffix.get(..image_count)? {
+            let mut parts = image["content"].as_array()?.as_slice();
+            if image["role"] != "user" || parts.is_empty() {
                 return None;
             }
-        }
-        match &suffix[images.len()..] {
-            [] if rest.len() == images.len() => (),
-            [tail] => {
-                let [receipt] = tail["content"].as_array()?.as_slice() else {
+            while let Some((part, tail)) = parts.split_first() {
+                parts = if part["type"] == "input_image" {
+                    tail
+                } else if part["type"] == "input_text" && tail.first()?["type"] == "input_image" {
+                    &tail[1..]
+                } else {
                     return None;
                 };
-                if receipt["type"] != "input_text"
-                    || !receipt["text"]
-                        .as_str()?
-                        .starts_with("\n(current-response-annotations ")
-                {
-                    return None;
-                }
             }
-            _ => return None,
         }
-        let system_digest = super::errors_and_cache::sha256_json(system);
-        let digest = super::errors_and_cache::sha256_json(mind);
-        if self
-            .prompt_cache_wire_audits
-            .lock()
-            .ok()?
-            .histories
-            .get(key)
-            .is_some_and(|seen| {
-                seen.iter().any(|previous| {
+        let receipt_only = match &suffix[image_count..] {
+            [tail] if retired && tail["role"] == "user" => {
+                matches!(tail["content"].as_array()?.as_slice(), [receipt]
+                    if receipt["type"] == "input_text" && receipt["text"].as_str()?
+                        .starts_with("\n(current-response-annotations "))
+            }
+            _ => false,
+        };
+        // Consult only actual bounded wire history. Repeated dry counts
+        // cannot prime the cache. Preserve every later status as its own item.
+        let fold_receipt = receipt_only
+            && {
+                let system_digest = super::errors_and_cache::sha256_json(system);
+                let digest = super::errors_and_cache::sha256_json(mind);
+                !self.prompt_cache_wire_audits.lock().ok()?.histories.get(key)
+                .is_some_and(|seen| seen.iter().any(|previous| {
                     matches!(previous.input_items.as_slice(), [sys, head, rest]
-                    if sys.digest == system_digest && head.digest == digest && rest.kind == "user")
-                })
-            })
-        {
+                        if sys.digest == system_digest && head.digest == digest && rest.kind == "user")
+                }))
+            };
+        if image_count == 0 && !fold_receipt {
             return None;
         }
-        // On the first write only, lead the volatile item with the retained
-        // images. A new image item, or an image after the history text,
-        // prevented the preceding Mind item from being reused in GPT probes.
-        // Keep image order, text order and the final receipt. Never change
-        // the logical seed or any later append-only observation.
         let input = request.get_mut("input")?.as_array_mut()?;
         let mut content = Vec::new();
-        for index in (3..3 + images.len())
-            .chain([2])
-            .chain(3 + images.len()..input.len())
-        {
-            content.append(
-                input[index]["content"]
-                    .as_array_mut()
-                    .expect("checked content blocks"),
-            );
+        for mut image in input.drain(3..3 + image_count) {
+            content.append(image["content"].as_array_mut().expect("checked image"));
         }
-        input.truncate(3);
+        content.append(input[2]["content"].as_array_mut().expect("checked history"));
+        if fold_receipt {
+            content.append(input[3]["content"].as_array_mut().expect("checked receipt"));
+            input.truncate(3);
+        }
         input[2]["content"] = Value::Array(content);
         Some(())
     }
@@ -675,7 +666,7 @@ impl ProtocolClient {
         if self.protocol_for_model(model) == ModelProtocol::OpenaiResponses
             && self.prompt_cache_wire_mode(model) == PromptCacheWireMode::ImplicitContentBoundaries
         {
-            self.first_retirement_boundary(messages, &mut request);
+            self.layout_seed_boundary(messages, &mut request);
         }
         request
     }
