@@ -366,7 +366,7 @@ pub(in crate::provider) fn build_openai_responses_request(
                 && segmented.mind_prefix
                 && crate::llm::is_delta_envelope(message)
                 && segmented.has_split_seed()
-                // An already two-part seed keeps its existing rebase policy.
+                // Two-part seeds already have the same boundaries below.
                 && segmented.parts.get(2).is_some_and(|p| {
                     p.cache_boundary_after && !p.cache_boundary_candidate_after
                 })
@@ -425,28 +425,17 @@ pub(in crate::provider) fn build_openai_responses_request(
                 // on every earlier item boundary. Never put a new fact inside
                 // a previously closed item, even when returning to dialogue.
                 let split_tail = crate::llm::is_delta_envelope(message);
-                let split_seed = split_tail && segmented.has_split_seed();
-                // A rebase has no append-only history yet. Keep the receipt
-                // as its own content block in the volatile item, preserving
-                // the older complete Mind item. On continuation keep the
-                // evaluation separate, so the growing Inbox stays reusable.
-                let join_receipt = split_seed
-                    && message.name.as_deref() == Some(crate::llm::MODEL_RETIRED_SEED_NAME)
-                    && segmented.parts.len() == 3
-                    && segmented.parts[0].text.len() >= segmented.parts[1].text.len()
-                    && segmented.parts[2]
-                        .text
-                        .starts_with("\n(current-response-annotations ");
+                // Split even a short Inbox from its expiring receipt. Only
+                // the client with actual dispatch history may combine them
+                // once to establish an independent Mind boundary.
                 let mut content = Vec::new();
                 let mut tail = false;
-                for (index, part) in segmented.parts.into_iter().enumerate() {
+                for part in segmented.parts {
                     if part.text.is_empty() {
                         continue;
                     }
                     let start_tail = split_tail && !tail && !part.cache_boundary_after;
-                    if (split_tail && !tail && !join_receipt || split_seed && index == 1)
-                        && !content.is_empty()
-                    {
+                    if split_tail && !tail && !content.is_empty() {
                         input.push(json!({"role": message.role, "content": content}));
                         content.clear();
                     }

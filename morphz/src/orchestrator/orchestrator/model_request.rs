@@ -1652,7 +1652,7 @@ impl Orchestrator {
             return;
         }
         let counter_source = local_counter_source(&measurement.source);
-        let mut next = DurablePromptUsageAnchor {
+        let next = DurablePromptUsageAnchor {
             calibration_shape: measurement.calibration_shape,
             actual_input_tokens,
             growth: 0,
@@ -1667,18 +1667,10 @@ impl Orchestrator {
             measurement.model.clone(),
             counter_source,
         );
-        match self.prompt_usage_anchors.entry(key) {
-            dashmap::mapref::entry::Entry::Occupied(mut entry) => {
-                let prior = entry.get();
-                if prior.calibration_shape == next.calibration_shape {
-                    next.growth = actual_input_tokens.saturating_sub(prior.actual_input_tokens);
-                }
-                entry.insert(next);
-            }
-            dashmap::mapref::entry::Entry::Vacant(entry) => {
-                entry.insert(next);
-            }
-        }
+        self.prompt_usage_anchors
+            .entry(key)
+            .or_default()
+            .record(next);
     }
 
     pub(in crate::orchestrator::orchestrator) async fn restore_prompt_usage_anchor(
@@ -1695,10 +1687,9 @@ impl Orchestrator {
             model.to_string(),
             counter_source.to_string(),
         );
-        if let Some(anchor) = self.prompt_usage_anchors.get(&key) {
-            // Keep one bounded slot per scope. A different shape must not
-            // start a history scan on each successive media read.
-            return Ok((anchor.calibration_shape == calibration_shape).then(|| anchor.clone()));
+        if let Some(recent) = self.prompt_usage_anchors.get(&key) {
+            // A never-seen shape must not start another history scan.
+            return Ok(recent.matching(calibration_shape).cloned());
         }
 
         let events = self
@@ -1711,7 +1702,7 @@ impl Orchestrator {
                 ..Default::default()
             })
             .await?;
-        let anchor = events.into_iter().rev().find_map(|event| {
+        let mut anchors = events.into_iter().rev().filter_map(|event| {
             let event_model = event
                 .payload
                 .get("prompt_measurement_model")
@@ -1747,10 +1738,17 @@ impl Orchestrator {
                 attempt_id: event.payload.get("attempt_id")?.as_str()?.to_string(),
             })
         });
-        if let Some(anchor) = anchor.as_ref() {
-            self.prompt_usage_anchors.insert(key, anchor.clone());
+        let Some(latest) = anchors.next() else {
+            return Ok(None);
+        };
+        let mut recent = metrics_and_admission::RecentPromptUsage::default();
+        if let Some(previous) = anchors.next() {
+            recent.record(previous);
         }
-        Ok(anchor.filter(|anchor| anchor.calibration_shape == calibration_shape))
+        recent.record(latest);
+        // A completion racing the read is more recent than the snapshot.
+        let resident = self.prompt_usage_anchors.entry(key).or_insert(recent);
+        Ok(resident.matching(calibration_shape).cloned())
     }
 
     /// Measures the complete candidate work request with the current protocol client's declared

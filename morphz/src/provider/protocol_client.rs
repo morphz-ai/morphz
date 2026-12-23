@@ -407,10 +407,8 @@ impl ProtocolClient {
         );
         if self.protocol_for_model(model) == ModelProtocol::OpenaiResponses
             && self.prompt_cache_wire_mode(model) == PromptCacheWireMode::ImplicitContentBoundaries
-            && matches!(messages, [system, seed] if system.role == "system"
-                && seed.name.as_deref() == Some(crate::llm::MODEL_RETIRED_SEED_NAME))
         {
-            self.first_retirement_boundary(&mut request);
+            self.first_retirement_boundary(messages, &mut request);
         }
         if self.protocol_for_model(model) == ModelProtocol::AnthropicMessages {
             if let Some(thinking) = self
@@ -430,29 +428,79 @@ impl ProtocolClient {
     // after one such write, but lost Inbox hits on the following user turn
     // if *every* retirement folded in the receipt. Consult only bounded
     // physical dispatch history. A dry token count cannot prime it.
-    fn first_retirement_boundary(&self, request: &mut Value) -> Option<()> {
+    fn first_retirement_boundary(&self, messages: &[Message], request: &mut Value) -> Option<()> {
+        use crate::llm::{MODEL_ATTACHMENT_MESSAGE_NAME, MODEL_RETIRED_SEED_NAME};
+        let [system, seed, rest @ ..] = messages else {
+            return None;
+        };
+        if system.role != "system" || seed.name.as_deref() != Some(MODEL_RETIRED_SEED_NAME) {
+            return None;
+        }
+        // The orchestrator only marks a verified rebase without new deltas.
+        // Retained images may split its receipt off into a final fragment.
+        let seed = crate::llm::segmented_model_text(seed)?;
+        if !seed.mind_prefix || !seed.has_split_seed() {
+            return None;
+        }
+        let images = match rest {
+            [images @ .., last]
+                if last.name.as_deref() == Some(MODEL_RETIRED_SEED_NAME) && !images.is_empty() =>
+            {
+                images
+            }
+            _ => rest,
+        };
+        if images
+            .iter()
+            .any(|m| m.name.as_deref() != Some(MODEL_ATTACHMENT_MESSAGE_NAME))
+        {
+            return None;
+        }
         let key = request.get("prompt_cache_key")?.as_str()?;
-        let items = request.get("input")?.as_array()?;
-        let [system, mind, history, tail] = items.as_slice() else {
+        let [system, mind, history, suffix @ ..] = request.get("input")?.as_array()?.as_slice()
+        else {
             return None;
         };
+        let [head] = mind["content"].as_array()?.as_slice() else {
+            return None;
+        };
+        let blocks = history["content"].as_array()?;
         if system["role"] != "system"
-            || [mind, history, tail].iter().any(|i| i["role"] != "user")
-            || mind["content"].as_array()?.len() != 1
-            || history["content"].as_array()?.len() < 2
+            || mind["role"] != "user"
+            || history["role"] != "user"
+            || head["type"] != "input_text"
+            || blocks.is_empty()
+            || blocks.iter().any(|b| b["type"] != "input_text")
+            || (blocks.len() == 1
+                && head["text"].as_str()?.len() < blocks[0]["text"].as_str()?.len())
+            || suffix.is_empty()
+            || suffix.iter().any(|item| item["role"] != "user")
         {
             return None;
         }
-        let [receipt] = tail["content"].as_array()?.as_slice() else {
-            return None;
-        };
-        if receipt["type"] != "input_text"
-            || !receipt["text"]
-                .as_str()?
-                .starts_with("\n(current-response-annotations ")
-        {
-            return None;
+        for image in suffix.get(..images.len())? {
+            let content = image["content"].as_array()?;
+            if content.is_empty() || content.iter().any(|b| b["type"] != "input_image") {
+                return None;
+            }
         }
+        match &suffix[images.len()..] {
+            [] if rest.len() == images.len() => (),
+            [tail] => {
+                let [receipt] = tail["content"].as_array()?.as_slice() else {
+                    return None;
+                };
+                if receipt["type"] != "input_text"
+                    || !receipt["text"]
+                        .as_str()?
+                        .starts_with("\n(current-response-annotations ")
+                {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+        let system_digest = super::errors_and_cache::sha256_json(system);
         let digest = super::errors_and_cache::sha256_json(mind);
         if self
             .prompt_cache_wire_audits
@@ -462,17 +510,32 @@ impl ProtocolClient {
             .get(key)
             .is_some_and(|seen| {
                 seen.iter().any(|previous| {
-                    matches!(previous.input_items.as_slice(), [_, head, rest]
-                    if head.digest == digest && rest.kind == "user")
+                    matches!(previous.input_items.as_slice(), [sys, head, rest]
+                    if sys.digest == system_digest && head.digest == digest && rest.kind == "user")
                 })
             })
         {
             return None;
         }
-        let receipt = receipt.clone();
+        // On the first write only, lead the volatile item with the retained
+        // images. A new image item, or an image after the history text,
+        // prevented the preceding Mind item from being reused in GPT probes.
+        // Keep image order, text order and the final receipt. Never change
+        // the logical seed or any later append-only observation.
         let input = request.get_mut("input")?.as_array_mut()?;
-        input[2]["content"].as_array_mut()?.push(receipt);
-        input.pop();
+        let mut content = Vec::new();
+        for index in (3..3 + images.len())
+            .chain([2])
+            .chain(3 + images.len()..input.len())
+        {
+            content.append(
+                input[index]["content"]
+                    .as_array_mut()
+                    .expect("checked content blocks"),
+            );
+        }
+        input.truncate(3);
+        input[2]["content"] = Value::Array(content);
         Some(())
     }
 

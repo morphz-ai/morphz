@@ -192,6 +192,38 @@ pub(in crate::orchestrator::orchestrator) struct DurablePromptUsageAnchor {
     pub(in crate::orchestrator::orchestrator) attempt_id: String,
 }
 
+/// One preceding measurement can be a different thread's text-only view.
+/// Keep a two-request window, not an unbounded map keyed by media shapes.
+/// A run of new shapes expires old samples even if a shape never recurs.
+#[derive(Debug, Default)]
+pub(super) struct RecentPromptUsage {
+    last: Option<DurablePromptUsageAnchor>,
+    previous: Option<DurablePromptUsageAnchor>,
+}
+
+impl RecentPromptUsage {
+    pub(super) fn matching(&self, shape: Option<u64>) -> Option<&DurablePromptUsageAnchor> {
+        self.last
+            .as_ref()
+            .filter(|a| a.calibration_shape == shape)
+            .or_else(|| {
+                // Unknown shapes are never portable across another request.
+                self.previous
+                    .as_ref()
+                    .filter(|a| shape.is_some() && a.calibration_shape == shape)
+            })
+    }
+
+    pub(super) fn record(&mut self, mut next: DurablePromptUsageAnchor) {
+        if let Some(prior) = self.matching(next.calibration_shape) {
+            next.growth = next
+                .actual_input_tokens
+                .saturating_sub(prior.actual_input_tokens);
+        }
+        self.previous = self.last.replace(next);
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(in crate::orchestrator::orchestrator) struct RuntimeFailureIncident {
     pub(in crate::orchestrator::orchestrator) id: String,

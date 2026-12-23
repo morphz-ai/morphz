@@ -257,7 +257,7 @@ pub struct Orchestrator {
     /// process restart; the key prevents one Context, Session or model from
     /// calibrating another.
     pub(in crate::orchestrator::orchestrator) prompt_usage_anchors:
-        DashMap<(String, String, String, String), DurablePromptUsageAnchor>,
+        DashMap<(String, String, String, String), metrics_and_admission::RecentPromptUsage>,
     pub(in crate::orchestrator::orchestrator) model_provider_metrics: Arc<ModelProviderMetrics>,
     /// Shared outage gate for one physical Provider endpoint/model. Adapter
     /// retries are request-local; this circuit prevents many independent

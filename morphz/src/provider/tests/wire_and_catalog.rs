@@ -852,15 +852,11 @@ fn structured_delta_cache_emits_one_user_item_with_multiple_text_blocks() {
         long.content = serde_json::to_string(&long_seed).unwrap();
         assert_eq!(send(long.clone())["input"].as_array().unwrap().len(), 3);
         long.name = Some(crate::llm::MODEL_RETIRED_SEED_NAME.into());
-        let reset = send(long.clone());
-        assert_eq!(reset["input"].as_array().unwrap().len(), 2);
-        assert_eq!(reset["input"][0], fresh["input"][0]);
-        assert_eq!(
-            reset["input"][1]["content"][0],
-            fresh["input"][1]["content"][0]
-        );
-        assert_eq!(reset["input"][1]["content"][1]["text"], receipt);
-        assert_eq!(reset["prompt_cache_key"], fresh["prompt_cache_key"]);
+        // No system / no Mind marker: never join a receipt based on
+        // text length alone.
+        assert_eq!(send(long.clone())["input"].as_array().unwrap().len(), 3);
+        let mut short = long_seed.clone();
+        short.mind_prefix = true;
         long_seed.parts[1].text = "more volatile than stable".repeat(5);
         long.content = serde_json::to_string(&long_seed).unwrap();
         assert_eq!(send(long.clone())["input"].as_array().unwrap().len(), 3);
@@ -896,6 +892,92 @@ fn structured_delta_cache_emits_one_user_item_with_multiple_text_blocks() {
                 .unwrap();
             client.request_for_model("proxied-chatgpt", &prepared, &[])
         };
+        let mut small = long.clone();
+        small.content = serde_json::to_string(&short).unwrap();
+        let initial = at_boundary(small.clone(), "short");
+        assert_eq!(initial["input"].as_array().unwrap().len(), 3);
+        assert_eq!(initial["input"][2]["content"][1]["text"], receipt);
+        client
+            .record_prompt_cache_wire_audit("proxied-chatgpt", &initial)
+            .unwrap();
+        let short_warm = at_boundary(small.clone(), "short");
+        assert_eq!(short_warm["input"].as_array().unwrap().len(), 4);
+        assert_eq!(short_warm["input"][3]["content"][0]["text"], receipt);
+        let mut plain = short.clone();
+        let annotation = plain.parts.pop().unwrap();
+        small.content = serde_json::to_string(&plain).unwrap();
+        assert_eq!(
+            at_boundary(small.clone(), "short")["input"]
+                .as_array()
+                .unwrap(),
+            &short_warm["input"].as_array().unwrap()[..3]
+        );
+        let media = |first: Message, with_receipt: bool, system: &str| {
+            let mut messages = vec![
+                Message {
+                    role: "system".into(),
+                    content: system.into(),
+                    name: None,
+                    tool_call_id: None,
+                    tool_calls: None,
+                },
+                first,
+            ];
+            for data in ["YQ==", "Yg=="] {
+                messages.push(
+                    crate::llm::attachment_message(vec![crate::llm::ModelAttachment {
+                        name: "image.png".into(),
+                        media_type: "image/png".into(),
+                        data_base64: data.into(),
+                    }])
+                    .unwrap(),
+                );
+            }
+            if with_receipt {
+                let mut tail = plain.clone();
+                tail.parts = vec![annotation.clone()];
+                tail.mind_prefix = false;
+                let mut message = segmented_text_message("user", tail).unwrap();
+                message.name = Some(crate::llm::MODEL_RETIRED_SEED_NAME.into());
+                messages.push(message);
+            }
+            let prepared = client
+                .prepare_prompt_cache_messages("proxied-chatgpt", messages, &[], None, false)
+                .unwrap();
+            client.request_for_model("proxied-chatgpt", &prepared, &[])
+        };
+        let images = media(small.clone(), true, "images");
+        assert_eq!(images["input"].as_array().unwrap().len(), 3);
+        let blocks = images["input"][2]["content"].as_array().unwrap();
+        assert_eq!(blocks.len(), 4);
+        assert!(blocks[0]["image_url"].as_str().unwrap().ends_with("YQ=="));
+        assert!(blocks[1]["image_url"].as_str().unwrap().ends_with("Yg=="));
+        assert_eq!(blocks[2]["text"], short.parts[1].text);
+        assert_eq!(blocks[3]["text"], receipt);
+        assert_eq!(
+            media(small.clone(), false, "images")["input"][2]["content"]
+                .as_array()
+                .unwrap(),
+            &blocks[..3]
+        );
+        client
+            .record_prompt_cache_wire_audit("proxied-chatgpt", &images)
+            .unwrap();
+        let after = media(small.clone(), true, "images");
+        assert_eq!(after["input"].as_array().unwrap().len(), 6);
+        assert_eq!(after["input"][1], images["input"][1]);
+        assert_eq!(after["input"][2]["content"][0], blocks[2]);
+        assert_eq!(after["input"][3]["content"][0], blocks[0]);
+        assert_eq!(after["input"][4]["content"][0], blocks[1]);
+        assert_eq!(after["input"][5]["content"][0], blocks[3]);
+        small.name = Some(crate::llm::MODEL_DELTA_TAIL_NAME.into());
+        assert_eq!(
+            media(small, true, "unmarked")["input"]
+                .as_array()
+                .unwrap()
+                .len(),
+            6
+        );
         let cold = at_boundary(long.clone(), "primer");
         assert_eq!(cold["input"].as_array().unwrap().len(), 3);
         assert_eq!(cold["input"][2]["content"][4]["text"], receipt);

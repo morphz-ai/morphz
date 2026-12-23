@@ -87,18 +87,18 @@ impl Orchestrator {
                 count.model.clone(),
                 local_counter_source(&count.source),
             );
-            let anchor = self.prompt_usage_anchors.get(&key)?;
-            (anchor.actual_input_tokens > 0 && anchor.calibration_shape == count.calibration_shape)
-                .then(|| {
-                    let shortfall = if count.accuracy == PromptTokenAccuracy::Exact
-                        || count.calibration_shape.is_none()
-                    {
-                        0
-                    } else {
-                        anchor.prediction_shortfall
-                    };
-                    (anchor.actual_input_tokens, anchor.growth, shortfall)
-                })
+            let recent = self.prompt_usage_anchors.get(&key)?;
+            let anchor = recent.matching(count.calibration_shape)?;
+            (anchor.actual_input_tokens > 0).then(|| {
+                let shortfall = if count.accuracy == PromptTokenAccuracy::Exact
+                    || count.calibration_shape.is_none()
+                {
+                    0
+                } else {
+                    anchor.prediction_shortfall
+                };
+                (anchor.actual_input_tokens, anchor.growth, shortfall)
+            })
         });
         warning_due(pressure, recent)
     }
@@ -204,6 +204,37 @@ mod tests {
         assert!(!warning_due(&delta, Some((last, 0, 0))));
         assert!(warning_due(&delta, Some((last, 0, last - 202_766))));
         assert!(!warning_due(&p, Some((210_000, 6_000, 13_596))));
+    }
+
+    #[test]
+    fn alternating_media_can_defer_a_warning_but_not_a_capacity_spike() {
+        // A 221,231-token image view was followed by a 214,323-token text
+        // view. Returning to the image view cannot use the text correction.
+        let anchor = |shape, actual, local| DurablePromptUsageAnchor {
+            calibration_shape: Some(shape),
+            actual_input_tokens: actual,
+            growth: 0,
+            prediction_shortfall: 0,
+            local_base_estimate_tokens: local,
+            counter_source: "provider".into(),
+            attempt_id: "test".into(),
+        };
+        let mut recent = metrics_and_admission::RecentPromptUsage::default();
+        recent.record(anchor(1, 218_242, 212_081));
+        recent.record(anchor(1, 221_231, 215_180));
+        recent.record(anchor(2, 214_323, 208_229));
+        let a = recent.matching(Some(1)).unwrap();
+        let estimated = apply_prompt_estimate_delta(
+            a.actual_input_tokens,
+            212_446,
+            a.local_base_estimate_tokens,
+        );
+        assert_eq!(estimated, 218_497);
+        let forecast = Some((a.actual_input_tokens, a.growth, a.prediction_shortfall));
+        assert!(warning_due(&pressure(estimated), None));
+        assert!(!warning_due(&pressure(estimated), forecast));
+        assert!(warning_due(&pressure(228_000), forecast));
+        assert!(recent.matching(Some(3)).is_none());
     }
 
     #[tokio::test]

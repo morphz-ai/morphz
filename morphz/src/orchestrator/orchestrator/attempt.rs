@@ -2664,7 +2664,8 @@ impl Orchestrator {
                     retired_by_trigger(e, context.state.version, &context.state.retired)
                 }) {
                     delta_reason = DeltaReason::Retired;
-                    if split_state && receipt_tail.is_some() && continuation.structured_deltas.is_empty() {
+                    if split_state && (receipt_tail.is_some() || !retained_images.is_empty())
+                        && continuation.structured_deltas.is_empty() {
                         snapshot.name = Some(crate::llm::MODEL_RETIRED_SEED_NAME.into());
                     }
                 }

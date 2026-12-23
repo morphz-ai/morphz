@@ -2298,6 +2298,53 @@ async fn media_shape_fences_persisted_and_resident_usage_anchors() {
     assert_eq!(retained.actual_input_tokens, 530);
     assert_eq!(orchestrator.prompt_usage_anchors.len(), 1);
 
+    // A text request in a peer thread cannot erase an immediately
+    // preceding image measurement. Never transfer calibration between shapes.
+    for (shape, input, preceding) in [(456, 640, 123), (123, 540, 456), (789, 820, 123)] {
+        let mut usage = ModelReasoningSummaryAccumulator::default();
+        usage.usage.input_tokens = Some(input);
+        orchestrator
+            .remember_prompt_usage_anchor(
+                "c",
+                "s",
+                "alternate",
+                Some(&PromptTokenCount {
+                    source: "provider".into(),
+                    model: "m".into(),
+                    tokens: 520,
+                    base_estimate_tokens: 500,
+                    accuracy: PromptTokenAccuracy::HeuristicEstimate,
+                    calibration_shape: Some(shape),
+                    calibration_key: None,
+                }),
+                &Arc::new(Mutex::new(usage)),
+            )
+            .await;
+        let anchor = orchestrator
+            .restore_prompt_usage_anchor("c", "s", "m", "provider", Some(preceding))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(anchor.calibration_shape, Some(preceding));
+        assert!(orchestrator
+            .restore_prompt_usage_anchor("c", "s", "m", "provider", None)
+            .await
+            .unwrap()
+            .is_none());
+    }
+    let same = orchestrator
+        .restore_prompt_usage_anchor("c", "s", "m", "provider", Some(123))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((same.actual_input_tokens, same.growth), (540, 10));
+    assert!(orchestrator
+        .restore_prompt_usage_anchor("c", "s", "m", "provider", Some(456))
+        .await
+        .unwrap()
+        .is_none());
+    assert_eq!(orchestrator.prompt_usage_anchors.len(), 1);
+
     let view = orchestrator
         .context_engine
         .build_context_encoding("c", "s", &HashSet::new())
