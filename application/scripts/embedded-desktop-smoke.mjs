@@ -1,5 +1,4 @@
 import { _electron, expect } from "@playwright/test";
-import { openWorkspaceDesk } from "../tests/interaction-helpers.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, readFileSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -247,8 +246,7 @@ try {
     },
   );
   assert.equal(imported.ok, true, JSON.stringify(imported));
-  await openWorkspaceDesk(page);
-  await page.getByRole("button", { name: "查看项目内容", exact: true }).click();
+  await page.getByRole("tab", { name: "资料", exact: true }).click();
   await page.locator(".artifact-card").filter({ hasText: "reader" }).click();
   const reader = page.locator(".reading-app:visible");
   await expect(reader.locator(".pdf-text-layer")).toContainText("DESIGN NOTES");

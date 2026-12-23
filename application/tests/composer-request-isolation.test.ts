@@ -171,6 +171,29 @@ test(
       await expect(target(native)).toContainText("Desktop 验收节点");
       await expect(target(web)).toContainText("Web 验收节点");
 
+      const initialWebSettings = await openSettings(web, "输入");
+      const initialNativeSettings = await openSettings(native, "输入");
+      for (const settings of [initialWebSettings, initialNativeSettings]) {
+        for (const name of ["模型与思考档位", "执行节点"])
+          await expect(
+            settings.getByRole("switch", { name, exact: true }),
+          ).not.toBeChecked();
+        await expect(
+          settings.getByRole("switch", { name: "默认审批方式", exact: true }),
+        ).toBeChecked();
+      }
+      await initialWebSettings
+        .getByRole("switch", { name: "默认审批方式", exact: true })
+        .click();
+      for (const settings of [initialWebSettings, initialNativeSettings]) {
+        await expect(
+          settings.getByRole("switch", { name: "默认审批方式", exact: true }),
+        ).not.toBeChecked();
+        await settings
+          .getByRole("button", { name: "关闭设置", exact: true })
+          .click();
+      }
+
       await openComposerSettings(web);
       await onlyOnce(web).click();
       await model(web).selectOption("fixture-web");

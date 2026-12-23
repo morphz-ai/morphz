@@ -1123,7 +1123,7 @@ test(
             const detail = executionSnapshotSchema.parse(
               await f.client.call(
                 "execution.snapshot",
-                { ...scope, threadId, inputId },
+                { ...scope, inputId },
                 f.options,
               ),
             );

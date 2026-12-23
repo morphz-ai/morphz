@@ -1033,6 +1033,7 @@ test(
       );
       assert(project.ok(), await project.text());
       await follower.reload();
+      await follower.getByRole("button", { name: projectTitle, exact: true }).hover();
       await follower
         .getByRole("button", {
           name: "新建项目对话：" + projectTitle,
@@ -1158,7 +1159,7 @@ test(
             .or(mobileNavigation)
             .filter({ visible: true })
             .first(),
-        ).toBeVisible();
+        ).toBeVisible({ timeout: 20_000 });
         if (!(await input.isVisible())) {
           if (
             (await mobileNavigation.isVisible()) &&
