@@ -4,7 +4,11 @@ import {
   expect,
   conversationClient,
 } from "./project-conversation-fixture.js";
-import {openInput, openWorkspaceDesk } from "./interaction-helpers.js";
+import {
+  enableExperimentalApps,
+  openInput,
+  openWorkspaceDesk,
+} from "./interaction-helpers.js";
 import {
   browserApplication,
   readerApplication,
@@ -52,6 +56,7 @@ async function drag(
 }
 async function prepare(page: Page) {
   await page.goto("/");
+  await enableExperimentalApps(page);
   await openWorkspaceDesk(page);
   await expect(
     page.getByRole("list", { name: "应用列表", exact: true }),

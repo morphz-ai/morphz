@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRequire } from "node:module";
 import {
+  enableExperimentalApps,
   openInput,
   openExchangeReading,
   openWorkspaceDesk,
@@ -19,6 +20,7 @@ test("认知应用的交流面板悬浮，不改变画布尺寸；固定和收�
   page,
 }) => {
   await page.goto("/");
+  await enableExperimentalApps(page);
   await openWorkspaceDesk(page);
   await page
     .getByRole("button", { name: "剧本工作室 1.0.0", exact: true })

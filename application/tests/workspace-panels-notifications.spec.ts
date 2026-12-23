@@ -3,7 +3,11 @@ import { randomUUID } from "node:crypto";
 import { profileActualTransportFixture } from "./profile-actual-transport-fixture.js";
 import type { ReadingSection } from "../packages/core/src/reader.js";
 import { openLibrary } from "./application-helpers.js";
-import {openInput, openWorkspaceDesk } from "./interaction-helpers.js";
+import {
+  enableExperimentalApps,
+  openInput,
+  openWorkspaceDesk,
+} from "./interaction-helpers.js";
 
 // Real Runtime Profile, five SQL stores, Host, SSE and mounted production UI.
 // These tests never submit input or invoke a language model.
@@ -105,6 +109,7 @@ test("Reader真实外部标注通知重读打开面板，不换正文DOM、选�
   )) as { entityId: string };
   const createdDocument = { contentId: importedReading.entityId };
   await page.goto(fixture.origin);
+  await enableExperimentalApps(page);
   await openWorkspaceDesk(page);
   await page
     .getByRole("region", { name: "应用", exact: true })
@@ -203,6 +208,7 @@ test("Browser已打开收藏列表消费真实外部提交，不导航或发起�
   page,
 }) => {
   await page.goto(fixture.origin);
+  await enableExperimentalApps(page);
   await openWorkspaceDesk(page);
   await page
     .getByRole("region", { name: "应用", exact: true })

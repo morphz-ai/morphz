@@ -7,6 +7,7 @@ import {
   conversationClient,
 } from "./project-conversation-fixture.js";
 import {
+  enableExperimentalApps,
   openAppShortcutMenuItem,
   openInput,
   openWorkspaceDesk,
@@ -274,6 +275,7 @@ test("默认4个核心应用（对话与项目可展开）与无图钉交互、�
   await expect(triggers).toHaveCount(4);
 
   // Desk management grid "…" menu also supports pinning without persistent thumbtacks.
+  await enableExperimentalApps(page);
   await openWorkspaceDesk(page);
   const manageReaderBtn = page.getByRole("button", {
     name: "管理阅读快捷入口",
@@ -809,6 +811,7 @@ test("左侧栏临时运行区支持关闭与拖拽固定；隐藏或清空侧�
   await page.addInitScript(() => {
     (window as any).__morphzKeepAliveProbe = 1;
   });
+  await enableExperimentalApps(page);
   await openWorkspaceDesk(page);
 
   const nav = page.getByRole("navigation", { name: "主导航", exact: true });

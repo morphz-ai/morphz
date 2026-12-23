@@ -3,7 +3,10 @@ import { expect, test } from "@playwright/test";
 import { PlatformClient } from "../apps/web/src/platform-client.js";
 import { HttpApplicationClient } from "../packages/core/src/http-application-client.js";
 import { emptyScriptDraft } from "../packages/core/src/script-studio.js";
-import { openWorkspaceDesk } from "./interaction-helpers.js";
+import {
+  enableExperimentalApps,
+  openWorkspaceDesk,
+} from "./interaction-helpers.js";
 
 test("快速切换剧本条目按序保存定位：真实 CAS 不冲突，最后选择及未保存正文刷新后保留", async ({
   page,
@@ -42,6 +45,7 @@ test("快速切换剧本条目按序保存定位：真实 CAS 不冲突，最后
     });
   }
   await page.goto("/");
+  await enableExperimentalApps(page);
   await openWorkspaceDesk(page);
   // The shared center may restore an immersive app from a preceding case.
   // Return through the real shell action before opening another application.

@@ -2,6 +2,7 @@ import { mkdirSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
+import { enableExperimentalApps } from "./interaction-helpers.js";
 import {
   test,
   expect,
@@ -48,6 +49,7 @@ test("M4 资料 ↔ 写作 ↔ 项目 双向联动、单一事实源与响应式
   await page.emulateMedia({ colorScheme: "dark" });
   await page.setViewportSize({ width: 1280, height: 820 });
   await page.goto("/");
+  await enableExperimentalApps(page);
 
   const client = await conversationClient(page);
   const spaces = await client.ensurePersonalSpaces();

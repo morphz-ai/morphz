@@ -3,10 +3,15 @@ import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { PlatformClient } from "../apps/web/src/platform-client.js";
 import { HttpApplicationClient } from "../packages/core/src/http-application-client.js";
-import {settleTransitions, openWorkspaceDesk } from "./interaction-helpers.js";
+import {
+  enableExperimentalApps,
+  settleTransitions,
+  openWorkspaceDesk,
+} from "./interaction-helpers.js";
 
 async function openTestBook(page: Page, paragraphs = 80) {
   await page.goto("/");
+  await enableExperimentalApps(page);
   await openWorkspaceDesk(page);
   await page
     .getByRole("region", { name: "应用", exact: true })

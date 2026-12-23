@@ -5,6 +5,7 @@ import {
   test,
 } from "./platform-conversation-fixture.js";
 import {
+  enableExperimentalApps,
   navigateWorkspace,
   openInput,
   settleTransitions,
@@ -43,6 +44,7 @@ for (const appearance of ["亮色", "暗色"])
           sent++;
       });
       await page.goto("/");
+      await enableExperimentalApps(page);
       await navigateWorkspace(page, "对话");
       const settings = await openSettings(page, "外观");
       await settings
@@ -61,7 +63,7 @@ for (const appearance of ["亮色", "暗色"])
       await expect(remove).toHaveCount(0);
       const tools = (await page.locator(".composer-action-bar").boundingBox())!;
       for (const [label, application] of [
-        ["起草文档", "内容库"],
+        ["起草文档", "资料"],
         ["构思剧本", "剧本工作室"],
         ["新建事项", "事项"],
       ] as const) {

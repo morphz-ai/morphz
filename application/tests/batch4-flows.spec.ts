@@ -15,7 +15,10 @@ import { conversationRuntimeSchema } from "../packages/core/src/conversation.js"
 import { openLibrary } from "./application-helpers.js";
 import { humanTask, seedLibraryArtifact } from "./artifact-fixtures.js";
 import { mockPlatformConversation, test } from "./platform-conversation-fixture.js";
-import { openWorkspaceDesk } from "./interaction-helpers.js";
+import {
+  enableExperimentalApps,
+  openWorkspaceDesk,
+} from "./interaction-helpers.js";
 
 if (process.env.MORPHZ_TEST_BROWSER_EXECUTABLE) {
   test.use({
@@ -27,6 +30,7 @@ if (process.env.MORPHZ_TEST_BROWSER_EXECUTABLE) {
 
 async function openReaderLibrary(page: Page) {
   await page.goto("/");
+  await enableExperimentalApps(page);
   await openWorkspaceDesk(page);
   await page
     .getByRole("region", { name: "应用", exact: true })
@@ -41,6 +45,7 @@ async function openReaderLibrary(page: Page) {
 
 async function openScriptStudio(page: Page) {
   await page.goto("/");
+  await enableExperimentalApps(page);
   await openWorkspaceDesk(page);
   await page
     .getByRole("region", { name: "应用", exact: true })

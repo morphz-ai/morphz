@@ -2,7 +2,10 @@ import { test, expect, type Page } from "@playwright/test";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { openApplicationLauncher } from "./application-helpers.js";
-import { openWorkspaceNavigation } from "./interaction-helpers.js";
+import {
+  enableExperimentalApps,
+  openWorkspaceNavigation,
+} from "./interaction-helpers.js";
 
 const shotDir = process.env.CAPTURE_REVIEW_SHOTS || "";
 async function shot(page: Page, name: string) {
@@ -230,6 +233,7 @@ test("项目主页、极简顶栏、悬浮收起、独立上下文与剧本工�
   await expect(page.locator(".composer-reopen")).toBeVisible();
 
   // 6. 在工作台打开剧本工作室并手动新建剧本，关联进共享项目再跳回验证
+  await enableExperimentalApps(page);
   await openApplicationLauncher(page);
   await page
     .getByRole("region", { name: "应用", exact: true })

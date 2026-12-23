@@ -1,6 +1,10 @@
 import { expect, test, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
-import { openInput, openWorkspaceDesk } from "./interaction-helpers.js";
+import {
+  enableExperimentalApps,
+  openInput,
+  openWorkspaceDesk,
+} from "./interaction-helpers.js";
 import { PlatformClient } from "../apps/web/src/platform-client.js";
 import { httpFixtureClient } from "./http-fixture-client.js";
 
@@ -146,6 +150,7 @@ test("工作台不显示冗余内容库入口，再次点击工作台回到首�
   await source.createProject(projectTitle, randomUUID(), projectId);
 
   await page.goto("/");
+  await enableExperimentalApps(page);
   await openWorkspaceDesk(page);
 
   // Workbench strip must not contain a duplicate "查看内容库" teleport button.

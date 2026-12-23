@@ -10,6 +10,7 @@ import {
   conversationClient,
 } from "./project-conversation-fixture.js";
 import {
+  enableExperimentalApps,
   openAppShortcutMenuItem,
   openInput,
   openWorkspaceDesk,
@@ -26,6 +27,7 @@ const draft = "TEST 应用图标验证：原工作面草稿保留，不发送。
 
 async function openWorkbench(page: Page) {
   await page.goto("/");
+  await enableExperimentalApps(page);
   await openWorkspaceDesk(page);
   await expect(
     page.getByRole("list", { name: "应用列表", exact: true }),

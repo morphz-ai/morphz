@@ -1,5 +1,8 @@
 import { expect, test, type Page } from "@playwright/test";
-import { openWorkspaceDesk } from "./interaction-helpers.js";
+import {
+  enableExperimentalApps,
+  openWorkspaceDesk,
+} from "./interaction-helpers.js";
 
 async function checkRightRegion(page: Page, selector: string) {
   await expect(page.locator(selector)).toBeVisible();
@@ -39,6 +42,7 @@ test("浏览器拖动矩形避开左右独立开关，停靠与覆盖模式均�
   page,
 }) => {
   await page.goto("/");
+  await enableExperimentalApps(page);
   await openWorkspaceDesk(page);
   await page.getByRole("button", { name: "浏览器 1.0.0", exact: true }).click();
   // Launch is asynchronous. Measure the active toolbar, not the still-visible
@@ -160,6 +164,7 @@ test("全视口透明层和未占满的应用标签不吞掉顶部标题栏拖�
 
   await assertNoFixedNoDragOverHeader();
 
+  await enableExperimentalApps(page);
   await openWorkspaceDesk(page);
   const staleClosers = page.locator(
     '.sidebar-running-list button[aria-label^="关闭应用 "]',
