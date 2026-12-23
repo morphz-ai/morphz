@@ -176,7 +176,7 @@ test("查看右栏活动不是固定：未固定交流点击画布收起，执�
   await openExecutionPanel(page);
   const panel = page.locator(".primary-panel");
   const reading = page.locator(".exchange-panel > .conversation");
-  const outside = page.getByRole("heading", { name: "应用", exact: true });
+  const outside = page.getByRole("heading", { name: "应用管理", exact: true });
   for (const details of [false, true]) {
     if (details)
       await f.panel.locator('[data-thread-id="TEST-ui-thread"]').click();

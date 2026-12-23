@@ -84,7 +84,7 @@ test("对话常驻输入：失焦与 Escape 不隐藏，快捷键聚焦，其他
   }
   await input.fill("增长测试。\n".repeat(18));
   expect((await input.boundingBox())!.height).toBeGreaterThan(60);
-  await navigateWorkspace(page, "工作台");
+  await navigateWorkspace(page, "应用管理");
   await openInput(page);
   await expect(input).toHaveValue("工作台独立草稿");
 });

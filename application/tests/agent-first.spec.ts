@@ -278,7 +278,7 @@ test("关联跟随当前视图和事项，只作用于新输入，不切换持�
     }
     savedInputs.push(recorded);
   };
-  for (const label of ["对话", "事项", "工作台"] as const) {
+  for (const label of ["对话", "事项", "应用管理"] as const) {
     await navigateWorkspace(page, label === "事项" ? /^事项/ : label);
     await openInput(page);
     await expect(

@@ -2,7 +2,7 @@ import { expect, type Page } from "@playwright/test";
 import { navigateWorkspace } from "./interaction-helpers.js";
 
 export async function openApplicationLauncher(page: Page) {
-  await navigateWorkspace(page, "工作台");
+  await navigateWorkspace(page, "应用管理");
   await expect(page.locator(".application-launcher")).toBeVisible();
 }
 

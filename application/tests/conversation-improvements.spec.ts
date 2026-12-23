@@ -357,7 +357,7 @@ test("右上角查找无关闭叉号：外部单击关闭但不穿透，内部�
   await expect(trigger).toBeFocused();
   await openWorkspaceDesk(page);
   await expect(
-    page.getByRole("heading", { name: "应用", exact: true }),
+    page.getByRole("heading", { name: "应用管理", exact: true }),
   ).toBeVisible();
   const draft = await openInput(page);
   await draft.fill("TEST 工作页未发送草稿");
@@ -382,7 +382,7 @@ test("右上角查找无关闭叉号：外部单击关闭但不穿透，内部�
   await expect(records).toHaveAttribute("aria-pressed", "true");
   await expect(draft).toHaveValue("TEST 工作页未发送草稿");
   // Protecting the search interaction must not disable ordinary auto-hide.
-  await page.getByRole("heading", { name: "应用", exact: true }).click();
+  await page.getByRole("heading", { name: "应用管理", exact: true }).click();
   await expect(page.locator(".conversation")).not.toBeVisible();
   await openInput(page);
   await expect(records).toHaveAttribute("aria-pressed", "true");

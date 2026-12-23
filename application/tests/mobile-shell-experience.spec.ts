@@ -165,7 +165,7 @@ test.describe("移动端全新浏览与交互体验", () => {
     });
     await menuTrigger.tap();
     await expect(sidebar).toBeVisible();
-    for (const label of ["对话", "事项", "内容库", "项目"]) {
+    for (const label of ["对话", "事项", "资料", "项目"]) {
       await expect(
         sidebar
           .getByRole("navigation", { name: "主导航" })

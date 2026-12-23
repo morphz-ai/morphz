@@ -37,7 +37,7 @@ test("收起入口跟随真实形状的运行、并行、等待、重试、审�
   await openWorkspaceDesk(page);
   const input = await openInput(page);
   await input.fill("TEST 原草稿仍在，不要发送");
-  await page.getByRole("heading", { name: "应用", exact: true }).click();
+  await page.getByRole("heading", { name: "应用管理", exact: true }).click();
   const entry = page.locator(".composer-reopen");
   await expect(input).toHaveCount(0);
   await expect(entry).toHaveAttribute("data-state", "idle");

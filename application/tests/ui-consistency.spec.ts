@@ -312,7 +312,7 @@ for (const appearance of ["light", "dark"] as const) {
     }, appearance);
     for (const width of [1380, 760, 380, 320]) {
       await page.setViewportSize({ width, height: width > 760 ? 920 : 540 });
-      for (const label of ["对话", "事项", "内容库", "工作台", "项目"]) {
+      for (const label of ["对话", "事项", "资料", "应用管理", "项目"]) {
         await navigateWorkspace(page, new RegExp(`^${label}(?: |$)`));
         if (width <= 560) {
           await expect(mobileMenuTrigger(page)).toHaveAttribute(
@@ -492,11 +492,11 @@ test("个人菜单保留真实身份操作与客户端功能；外部关闭和�
   ).toHaveCount(1);
   await page
     .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "内容库", exact: true })
+    .getByRole("button", { name: "资料", exact: true })
     .click();
   await expect(menu).toBeHidden();
   await expect(
-    page.getByRole("heading", { name: "内容库", exact: true }),
+    page.getByRole("heading", { name: "资料", exact: true }),
   ).toBeVisible();
   await trigger.press("Enter");
   await expect(

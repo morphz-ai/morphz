@@ -272,7 +272,7 @@ test("分隔条可键盘调整，图标导航仍可辨认并打开项目、搜�
   expect(
     Math.abs(logoBounds.x + logoBounds.width / 2 - railCenter),
   ).toBeLessThanOrEqual(1);
-  for (const name of ["对话", /^事项(?: \d+)?$/, "内容库", "项目"]) {
+  for (const name of ["对话", /^事项(?: \d+)?$/, "资料", "项目"]) {
     const button = nav.getByRole("button", { name, exact: true });
     await expect(button).toBeInViewport();
     const icon = button.locator("svg");
@@ -350,7 +350,7 @@ test("分隔条可键盘调整，图标导航仍可辨认并打开项目、搜�
   await page.keyboard.press("Escape");
   await expect(search.trigger).toBeFocused();
 
-  for (const name of ["事项", "内容库"]) {
+  for (const name of ["事项", "资料"]) {
     const button = nav.getByRole("button", {
       name: name === "事项" ? /^事项(?: \d+)?$/ : name,
       exact: true,

@@ -568,7 +568,7 @@ test("同端模型选择跨页面和会话保留，切换页面不提交设置�
   // Navigate before the debounce: changing page must not discard the choice.
   await page.keyboard.press("Escape");
   const nav = page.getByRole("navigation", { name: "主导航" });
-  for (const name of ["事项 0", "资料", "工作台", "对话"]) {
+  for (const name of ["事项 0", "资料", "应用管理", "对话"]) {
     await navigateWorkspace(page, name);
     await openInput(page);
     const settings = await openComposerSettings(page);

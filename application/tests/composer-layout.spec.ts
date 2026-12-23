@@ -291,7 +291,7 @@ test("输入按钮悬停不移动命中区域；键盘、减少动态和弹窗�
   ).toBeFocused();
   await page.keyboard.press("ArrowDown");
   await expect(
-    media.getByRole("button", { name: "起草文档，内容库", exact: true }),
+    media.getByRole("button", { name: "起草文档，资料", exact: true }),
   ).toBeFocused();
   await page.keyboard.press("ArrowDown");
   await expect(capture).toBeFocused();
@@ -339,7 +339,7 @@ test("应用悬浮 Dock 在入口悬停或键盘聚焦时显示，不增加占�
   const finish = await preserveReadOnlyState(page);
   const composer = page.locator(".composer");
   const tools = page.locator(".application-dock-slot");
-  const title = page.getByRole("heading", { name: "应用", exact: true });
+  const title = page.getByRole("heading", { name: "应用管理", exact: true });
   const canvas = page.getByRole("main", { name: "主工作区", exact: true });
   const composerBounds = (await composer.boundingBox())!;
   const canvasBounds = (await canvas.boundingBox())!;
@@ -457,18 +457,18 @@ test.describe("触控输入工具", () => {
   }) => {
     await page.goto("/");
     const finish = await preserveReadOnlyState(page);
-    for (const name of ["对话", "工作台"]) {
+    for (const name of ["对话", "应用管理"]) {
       await navigateWorkspace(page, name);
-      if (name === "工作台") {
+      if (name === "应用管理") {
         const contents = page.getByRole("button", {
-          name: /^查看(?:内容库|项目内容)$/,
+          name: /^查看(?:资料|内容库|项目内容)$/,
           exact: true,
         });
         if (await contents.isVisible()) await contents.click();
       }
       const input = await openInput(page);
       await input.fill("TEST 触控输入草稿，不发送");
-      if (name === "工作台") await composerAction(page, "固定输入框");
+      if (name === "应用管理") await composerAction(page, "固定输入框");
       const row = page.locator(".composer-action-bar");
       const add = row.getByRole("button", {
         name: "新建或添加",
@@ -520,7 +520,7 @@ test.describe("触控输入工具", () => {
         name: "交流面板操作",
         exact: true,
       });
-      if (name === "工作台") {
+      if (name === "应用管理") {
         await expect(controls).toHaveAttribute("data-compact", "true");
         const direct = controls.locator(":scope > button");
         await expect(direct).toHaveCount(3);

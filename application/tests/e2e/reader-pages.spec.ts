@@ -128,7 +128,7 @@ test("内容库打开 EPUB 必须约束在画布内，不能把正文和导航�
   const title = await importLongBook(page, "epub");
   await page
     .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "内容库", exact: true })
+    .getByRole("button", { name: "资料", exact: true })
     .click();
   await page
     .getByRole("button", { name: `打开内容：${title}`, exact: true })

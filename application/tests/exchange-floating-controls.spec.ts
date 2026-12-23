@@ -5,7 +5,7 @@ const draft = "TEST 悬浮操作层：保留原草稿，不发送。\n第二行�
 
 async function workbench(page: Page) {
   await page.goto("/");
-  await navigateWorkspace(page, "工作台");
+  await navigateWorkspace(page, "应用管理");
   const input = await openInput(page);
   const show = page.getByRole("button", {
     name: "查看交流记录",
@@ -788,7 +788,7 @@ test("窄宽与 CSS 200% 下悬浮两组不碰撞，更多菜单和 Launcher 持
       await expect(
         menu.getByRole("button", { name: "固定输入框", exact: true }),
       ).toBeFocused();
-      await page.getByRole("heading", { name: "应用", exact: true }).hover();
+      await page.getByRole("heading", { name: "应用管理", exact: true }).hover();
       await expect(menu).toBeVisible();
       await expect(input).toHaveAttribute("data-floating-mount", "original");
       await expect(input).toHaveValue(draft);

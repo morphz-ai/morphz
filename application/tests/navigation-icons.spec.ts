@@ -10,7 +10,7 @@ import { openSettings } from "./settings-helpers.js";
 const entries = [
   { kind: "dialogue", name: "对话", toolbar: "对话工具栏" },
   { kind: "inbox", name: /^事项 \d+$/, toolbar: "事项工具栏" },
-  { kind: "content", name: "内容库", toolbar: "内容库工具栏" },
+  { kind: "content", name: "资料", toolbar: "资料工具栏" },
   { kind: "projects", name: "项目", toolbar: "项目工具栏" },
 ] as const;
 

@@ -461,7 +461,7 @@ test("当前对象的提示与展开的局部交流一致，不用别处回复�
   const fixture = await setup(page, artifactId);
   await page
     .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "内容库", exact: true })
+    .getByRole("button", { name: "资料", exact: true })
     .click();
   await page.locator(".artifact-card").filter({ hasText: title }).click();
   await openExchangeReading(page);

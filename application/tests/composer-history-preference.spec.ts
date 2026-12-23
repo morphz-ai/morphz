@@ -203,7 +203,7 @@ test("消息按钮记住选择：选中跟随输入固定和显隐，取消后�
     page.getByRole("button", { name: /^(取消)?固定交流记录$/ }),
   ).toHaveCount(0);
   await input.focus();
-  await page.getByRole("heading", { name: "应用", exact: true }).click();
+  await page.getByRole("heading", { name: "应用管理", exact: true }).click();
   await expect(panel).toHaveAttribute("data-interaction", "recent");
   await expect(input).toHaveValue(draft);
   await expect(reading).toBeVisible();
@@ -217,12 +217,12 @@ test("消息按钮记住选择：选中跟随输入固定和显隐，取消后�
   await expect(input).toHaveValue(draft);
   await composerAction(page, "收起交流记录");
   await input.focus();
-  await page.getByRole("heading", { name: "应用", exact: true }).click();
+  await page.getByRole("heading", { name: "应用管理", exact: true }).click();
   await expectInputOnly(page);
   await expect(input).toHaveValue(draft);
   await composerAction(page, "取消固定输入框");
   await input.focus();
-  await page.getByRole("heading", { name: "应用", exact: true }).click();
+  await page.getByRole("heading", { name: "应用管理", exact: true }).click();
   await expect(panel).toHaveAttribute("data-interaction", "hidden");
   await openInput(page);
   await expectInputOnly(page);
