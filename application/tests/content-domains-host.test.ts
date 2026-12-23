@@ -788,12 +788,19 @@ test("普通聊天的 Agent 凭 Runtime 原始输入和 Platform 成员资格访
     } as unknown as RuntimeBridge;
     const bound = domains.bindRuntime(runtime);
     try {
-      assert.deepEqual(await platformAgentScope!(route), {
+      const resolvedInputScope = (await platformAgentScope!(route)) as Record<
+        string,
+        unknown
+      >;
+      assert.equal(typeof resolvedInputScope.checkChannelOutbound, "function");
+      const { checkChannelOutbound: _check, ...restInputScope } =
+        resolvedInputScope;
+      assert.deepEqual(restInputScope, {
         projectId: "platform-only-project",
         platform: true,
         platformSource: "input",
         inputId: "chat-input",
-        access: { principalId: "morphz-service", actantId: "morphz-agent" },
+        access: { principalId: "local-owner", actantId: "local-human" },
       });
       const document = await bound.authority.withInvocation(
         route,
@@ -1722,7 +1729,7 @@ test("Host 用 Platform 事项准入验证后台 Agent，不从旧 workspace 猜
       projectId: "task-agent-project",
       platform: true,
       platformSource: "task-run",
-      access: { principalId: "morphz-service", actantId: "morphz-agent" },
+      access: { principalId: "local-owner", actantId: "local-human" },
     });
     await bound.authority.withInvocation(route, async (actor, scope) => {
       assert.deepEqual(scope, {

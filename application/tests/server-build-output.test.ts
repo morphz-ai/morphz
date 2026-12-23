@@ -190,6 +190,6 @@ test("production build prunes only after successful TypeScript server emit", () 
   ) as { scripts: { build: string } };
   assert.equal(
     packageJson.scripts.build,
-    "npm run typecheck && vite build && tsc -p tsconfig.server.json && node scripts/prune-server-build.mjs",
+    "npm run typecheck && tsc -p packages/cognitive-app-sdk/tsconfig.build.json && vite build && tsc -p tsconfig.server.json && node scripts/prune-server-build.mjs && node scripts/pack-bundled-apps.mjs",
   );
 });

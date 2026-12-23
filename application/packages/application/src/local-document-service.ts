@@ -274,11 +274,13 @@ export class LocalDocumentService {
     let reboundVia: LocalRebindMethod | undefined;
 
     // L1: cross-platform OS object identity (survives same-volume moves + edits).
+    // Never auto-rebind a detached row: on Linux an unlinked file's inode can
+    // be immediately recycled for a brand-new unrelated file.
     if (snap.fsIdentityKey) {
       const hit = this.store.findByFsIdentity(scope, snap.fsIdentityKey);
-      if (hit) {
+      if (hit && !hit.detached) {
         matched = hit;
-        if (hit.normalizedPath !== normPath || hit.detached) {
+        if (hit.normalizedPath !== normPath) {
           reboundVia = "fs-id";
         }
       }

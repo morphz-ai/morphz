@@ -838,20 +838,28 @@ function appConsumerViolations({ source, symbols }: Parsed): Violation[] {
           else connected.add(name);
         }
         if (name === "draft" || name === "surfaceDraft") {
-          // The surface model owns the raw draft. The host consumes its
-          // projection with conversation-scoped quotes, never the raw record.
-          const binding =
-            isObjectBindingPattern(declaration.name) &&
-            declaration.name.elements.length === 1
-              ? declaration.name.elements[0]
-              : undefined;
+          // The surface model owns the raw draft. The host consumes `{ draft }`
+          // (optionally alongside unaliased `surfaceDraft` for updateDraft
+          // base comparison per 355d5e5fa), never aliases or extra fields.
+          const elements = isObjectBindingPattern(declaration.name)
+            ? declaration.name.elements
+            : [];
+          const names = elements.map((el) =>
+            !el.propertyName &&
+            !el.dotDotDotToken &&
+            !el.initializer &&
+            el.name &&
+            isIdentifier(el.name)
+              ? el.name.text
+              : null,
+          );
+          const allowed =
+            (elements.length === 1 && names[0] === "draft") ||
+            (elements.length === 2 &&
+              names[0] === "surfaceDraft" &&
+              names[1] === "draft");
           if (
-            name !== "draft" ||
-            !binding?.name ||
-            binding.propertyName ||
-            binding.dotDotDotToken ||
-            binding.initializer ||
-            !isIdentifier(binding.name) ||
+            !allowed ||
             !initializer ||
             !called(initializer, "readWorkSurfaceDraft") ||
             initializer.arguments[0]?.getText(source) !== "workSurface"
@@ -859,7 +867,7 @@ function appConsumerViolations({ source, symbols }: Parsed): Violation[] {
             report(
               declaration,
               "derived-state",
-              "Only { draft } may come from readWorkSurfaceDraft(workSurface, ...)",
+              "Only { draft } or { surfaceDraft, draft } may come from readWorkSurfaceDraft(workSurface, ...)",
             );
           else consumesDraft = true;
         }
@@ -1499,7 +1507,10 @@ test("invalid App fixtures cannot reintroduce a second derivation or copied scop
     ],
     [
       "raw-draft-leak",
-      validApp.replace("const { draft }", "const { surfaceDraft, draft }"),
+      validApp.replace(
+        "const { draft }",
+        "const { surfaceDraft, draft, raw }",
+      ),
       "derived-state",
     ],
     [

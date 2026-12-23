@@ -236,6 +236,18 @@ const optionalTests = [
     "MORPHZ_DELEGATED_SEARCH_RUNTIME_E2E",
   ],
   [
+    "agent-delegated-search-runtime.test.ts",
+    "actual Runtime: search help reports only currently enabled sources",
+    "runtime",
+    "MORPHZ_DELEGATED_SEARCH_RUNTIME_E2E",
+  ],
+  [
+    "channel-outbound-real-runtime.test.ts",
+    "WX-FIX-1220 Suite B: 真实 Rust morphz 二进制（Desktop trusted-gateway 模式）+ 真实 Unix IPC + 合成中文 PDF 全链路实证",
+    "runtime",
+    "MORPHZ_CHANNEL_OUTBOUND_RUNTIME_E2E",
+  ],
+  [
     "agent-reader-import-runtime.test.ts",
     "actual Runtime: a personal Desktop input discovers and reads an authorized project publication",
     "runtime",

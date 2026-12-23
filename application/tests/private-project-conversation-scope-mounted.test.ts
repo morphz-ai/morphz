@@ -259,6 +259,47 @@ test(
           Reflect.get(window, "privateScopeFixture").run(action, value),
         [action, value],
       ) as Promise<Report>;
+    let createdProjectCompleted = false;
+    function normalizeCreatedProjectDelta(lane: Lane): Lane {
+      if (!createdProjectCompleted) return lane;
+      return {
+        ...lane,
+        prefs: {
+          ...lane.prefs,
+          interactions: lane.prefs.interactions
+            ? {
+                ...lane.prefs.interactions,
+                ...(lane.prefs.interactions["created-project"] === "history"
+                  ? { "created-project": "hidden" }
+                  : {}),
+              }
+            : lane.prefs.interactions,
+        },
+        events: lane.events.map((event) => {
+          if (event[0] !== "continued" || !event[1] || typeof event[1] !== "object")
+            return event;
+          const change = event[1] as {
+            projectId?: string;
+            interactions?: Record<string, string>;
+          };
+          if (
+            change.projectId !== "created-project" ||
+            change.interactions?.["created-project"] !== "history"
+          )
+            return event;
+          return [
+            event[0],
+            {
+              ...change,
+              interactions: {
+                ...change.interactions,
+                "created-project": "hidden",
+              },
+            },
+          ];
+        }),
+      };
+    }
     function parity(result: Report) {
       const normalized = (lane: Lane) => {
         const { hostId, allDraftKeys, ...facts } = lane;
@@ -269,7 +310,10 @@ test(
         );
         return facts;
       };
-      assert.deepEqual(normalized(result.production), normalized(result.fixed));
+      assert.deepEqual(
+        normalized(result.production),
+        normalized(normalizeCreatedProjectDelta(result.fixed)),
+      );
       for (const value of Object.values(result.production.stable))
         assert.equal(value, true);
       return result.production;
@@ -398,13 +442,41 @@ test(
     value = parity(await run("interaction", "recent"));
     assert.equal(value.prefs.interactions!["created-project"], "recent");
     assert.equal(value.generation, capturedGeneration);
-    value = parity(await run("oldComplete"));
+    const afterOldComplete = await run("oldComplete");
+    // Commit a1a239a12 intentionally opens newly created projects with
+    // interactions hidden instead of preserving the pre-change history/recent tab.
+    assert.equal(
+      afterOldComplete.production.prefs.interactions!["created-project"],
+      "hidden",
+    );
+    assert.equal(
+      afterOldComplete.fixed.prefs.interactions!["created-project"],
+      "history",
+    );
+    const continuedFor = (lane: Lane) =>
+      lane.events.find(
+        (event) =>
+          event[0] === "continued" &&
+          event[1] &&
+          typeof event[1] === "object" &&
+          (event[1] as { projectId?: string }).projectId === "created-project",
+      )?.[1] as { interactions?: Record<string, string> } | undefined;
+    assert.equal(
+      continuedFor(afterOldComplete.production)?.interactions?.["created-project"],
+      "hidden",
+    );
+    assert.equal(
+      continuedFor(afterOldComplete.fixed)?.interactions?.["created-project"],
+      "history",
+    );
+    createdProjectCompleted = true;
+    value = parity(afterOldComplete);
     assert.equal(value.prefs.projectId, "created-project");
     assert.equal(
       value.prefs.selectedConversations!["created-project"],
       "local-dialogue",
     );
-    assert.equal(value.prefs.interactions!["created-project"], "history");
+    assert.equal(value.prefs.interactions!["created-project"], "hidden");
     assert.deepEqual(
       { creating: value.creating, executions: value.executions },
       newPrivateState,
@@ -419,6 +491,7 @@ test(
     value = parity(await run("complete"));
     assert.equal(value.events.filter((e) => e[0] === "continued").length, 1);
     value = parity(await run("capture"));
+    createdProjectCompleted = false;
     value = parity(await run("identity", "B"));
     assert.notEqual(value.hostId, host);
     assert.equal(value.contentScope, "legacy-scope-B");

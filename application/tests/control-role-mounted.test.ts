@@ -150,7 +150,10 @@ test(
       });
       assert.ok(!Array.isArray(result) && "output" in result);
       const css = result.output.filter(
-        (file) => file.type === "asset" && file.fileName.endsWith(".css"),
+        (file) =>
+          file.type === "asset" &&
+          file.fileName.endsWith(".css") &&
+          !file.fileName.startsWith("assets/katex-"),
       );
       assert.equal(css.length, 1);
       const output = css[0]!;
@@ -353,7 +356,11 @@ test(
           const addressPart = part(await record("browser"), "网站地址");
           assert.equal(
             addressPart.style["font-size"],
-            configuration.coarse ? "16px" : "12px",
+            configuration.coarse
+              ? "16px"
+              : configuration.outside
+                ? "12px"
+                : "13px",
             "feature Browser recipe follows coarse common16",
           );
           if (migration) {

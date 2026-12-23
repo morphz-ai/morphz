@@ -85,6 +85,7 @@ function createFakeDom() {
     isConnected: false,
     contentWindow,
     hasAttribute: () => false,
+    setAttribute(_name: string, _value: string) {},
     addEventListener(type: string, fn: () => void) {
       let set = iframeListeners.get(type);
       if (!set) {

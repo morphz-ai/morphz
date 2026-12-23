@@ -14311,6 +14311,15 @@ button.needs-input::before,
   line-height: 13px;
 }
 @media (pointer: coarse) {
+.app .icon-button.discussion-source-mark[data-size="icon-xs"] {
+    --ui-control-size: 44px;
+  }
+.app .comment-discussion button[data-size="icon-sm"] {
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
+    min-height: 44px;
+  }
 .app [data-discussion-marked] {
     padding-inline-end: 56px;
     min-block-size: calc(44px + var(--ui-space-1, 4px));

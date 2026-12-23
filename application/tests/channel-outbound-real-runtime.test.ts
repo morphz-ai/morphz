@@ -2087,10 +2087,13 @@ test(
       assert.equal(wrongShaResp.code, "forbidden", JSON.stringify(wrongShaResp));
 
       // 5f: UI-origin input in WeChat conversation with syncUiReplies = false -> intentional forbidden
+      const freshAcc5f = (await session.listChannelAccounts({})).accounts.find(
+        (a) => a.accountId === wxAcc.accountId,
+      )!;
       await session.updateChannelAccount({
         commandId: randomUUID(),
         accountId: wxAcc.accountId,
-        expectedRevision: wxAcc.revision,
+        expectedRevision: freshAcc5f.revision,
         syncUiReplies: false,
       });
       const uiInputId = `in_wx_ui_${randomUUID().slice(0, 8)}`;
@@ -2147,10 +2150,13 @@ test(
       assert.equal(uiNoSyncResp.code, "forbidden", JSON.stringify(uiNoSyncResp));
 
       // 5g: Multi-input batched delivery covering 2 distinct inputIds MUST NOT cross-attach
+      const freshAcc5g = (await session.listChannelAccounts({})).accounts.find(
+        (a) => a.accountId === wxAcc.accountId,
+      )!;
       await session.updateChannelAccount({
         commandId: randomUUID(),
         accountId: wxAcc.accountId,
-        expectedRevision: wxAcc.revision + 1,
+        expectedRevision: freshAcc5g.revision,
         syncUiReplies: true,
       });
       const mixBefore = runtimeMock.receivedInputs.length;
@@ -2258,7 +2264,10 @@ test(
 
 test(
   "WX-FIX-1220 Suite B: 真实 Rust morphz 二进制（Desktop trusted-gateway 模式）+ 真实 Unix IPC + 合成中文 PDF 全链路实证",
-  { timeout: 90_000 },
+  {
+    skip: process.env.MORPHZ_CHANNEL_OUTBOUND_RUNTIME_E2E !== "1",
+    timeout: 90_000,
+  },
   async () => {
     const desktopBin = resolve("../.morphz/desktop-runtime/morphz");
     const { runtimeBinaryPath } = (await import(
@@ -3064,10 +3073,13 @@ test(
       assert.equal(nonWxInv.code, "forbidden");
 
       // 6. 微信会话内关闭 syncUiReplies 后，端内 UI 输入的 list/describe/invoke 也同步拒绝；重开后恢复可见
+      const freshAccB5f = (await session.listChannelAccounts({})).accounts.find(
+        (a) => a.accountId === wxAcc.accountId,
+      )!;
       await session.updateChannelAccount({
         commandId: randomUUID(),
         accountId: wxAcc.accountId,
-        expectedRevision: wxAcc.revision,
+        expectedRevision: freshAccB5f.revision,
         syncUiReplies: false,
       });
       const uiInputId = `in_joint_ui_${randomUUID().slice(0, 8)}`;
@@ -3121,10 +3133,13 @@ test(
       assert.equal(uiDescOff.ok, false);
       assert.equal(uiDescOff.code, "forbidden");
 
+      const freshAccB5g = (await session.listChannelAccounts({})).accounts.find(
+        (a) => a.accountId === wxAcc.accountId,
+      )!;
       await session.updateChannelAccount({
         commandId: randomUUID(),
         accountId: wxAcc.accountId,
-        expectedRevision: wxAcc.revision + 1,
+        expectedRevision: freshAccB5g.revision,
         syncUiReplies: true,
       });
       const uiListOn = await callLocalHostToolsIpc(manifest.endpoint, manifest.token, {

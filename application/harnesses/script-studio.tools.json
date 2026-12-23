@@ -1159,9 +1159,10 @@
               "waitSeconds": {
                 "default": 120,
                 "type": "integer",
-                "minimum": 1,
+                "minimum": 0,
                 "maximum": 150
-              }
+              },
+              "notifyOnComplete": { "type": "boolean" }
             },
             "required": ["action", "prompt"],
             "additionalProperties": false

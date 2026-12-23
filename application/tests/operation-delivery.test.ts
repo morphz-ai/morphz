@@ -594,7 +594,7 @@ test("actual retained dispatcher and identical error constructor qualify operati
       },
       true,
     );
-    assert.deepEqual(calls, [[project.title, "command", "command"]]);
+    assert.deepEqual(calls, [[project.title, "command", "command", {}]]);
     assert.deepEqual(receipt, {
       commandId: "command",
       entityId: "command",
