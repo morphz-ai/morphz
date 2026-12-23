@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   conversationClient,
   expect,
@@ -7,7 +9,8 @@ import {
 } from "./project-conversation-fixture.js";
 
 const REVIEW_SHOT_DIR =
-  "/Users/shafreeck/.gemini/antigravity/brain/4f420df9-3f7c-4819-bafd-9791c980bba6/screenshots";
+  process.env.MORPHZ_TEST_SCREENSHOTS ||
+  join(tmpdir(), "morphz-test-screenshots");
 
 async function maybeReviewShot(
   page: import("@playwright/test").Page,

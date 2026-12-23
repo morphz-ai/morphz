@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import { HttpApplicationClient } from "../packages/core/src/http-application-client.js";
 import { PlatformClient } from "../apps/web/src/platform-client.js";
@@ -708,7 +710,8 @@ test("事项页快速新建输入框不被三个指派按钮挤窄（分栏桌�
 
   if (process.env.MORPHZ_SAVE_REVIEW_SHOTS === "1") {
     const shotDir =
-      "/Users/shafreeck/.gemini/antigravity/brain/4f420df9-3f7c-4819-bafd-9791c980bba6/screenshots";
+      process.env.MORPHZ_TEST_SCREENSHOTS ||
+      join(tmpdir(), "morphz-test-screenshots");
     mkdirSync(shotDir, { recursive: true });
     await page.screenshot({ path: `${shotDir}/tasks-quick-compose-fixed.png` });
   }
@@ -800,7 +803,8 @@ test("事项支持静默无抓手拖拽排序、Esc 取消、键盘 Alt+方向�
 
     if (options?.saveShot && process.env.MORPHZ_SAVE_REVIEW_SHOTS === "1") {
       const shotDir =
-        "/Users/shafreeck/.gemini/antigravity/brain/4f420df9-3f7c-4819-bafd-9791c980bba6/screenshots";
+        process.env.MORPHZ_TEST_SCREENSHOTS ||
+        join(tmpdir(), "morphz-test-screenshots");
       mkdirSync(shotDir, { recursive: true });
       await page.screenshot({ path: `${shotDir}/tasks-drag-active.png` });
     }

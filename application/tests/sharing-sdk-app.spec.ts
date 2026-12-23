@@ -1,5 +1,5 @@
 import { test, expect, type Page, type FrameLocator } from "@playwright/test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { packCognitiveAppDir } from "../apps/cli/src/app-commands.js";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -20,7 +20,9 @@ const PACKAGE_PATH = resolve(
   "apps/sharing-sdk-app/dist/io.morphz.sharing.morphzapp.json",
 );
 const SCREENSHOT_DIR =
-  "/Users/shafreeck/.gemini/antigravity/brain/4f420df9-3f7c-4819-bafd-9791c980bba6/screenshots";
+  process.env.MORPHZ_TEST_SCREENSHOTS ||
+  join(tmpdir(), "morphz-test-screenshots");
+mkdirSync(SCREENSHOT_DIR, { recursive: true });
 
 const SECRET_OWNER_MESSAGE = "OWNER_PRIVATE_TRANSCRIPT_SECRET_948271";
 

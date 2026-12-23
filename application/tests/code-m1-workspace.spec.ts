@@ -38,7 +38,8 @@ function git(cwd: string, ...args: string[]) {
 }
 
 const ARTIFACT_SCREENSHOTS_DIR =
-  "/Users/shafreeck/.gemini/antigravity/brain/4f420df9-3f7c-4819-bafd-9791c980bba6/screenshots";
+  process.env.MORPHZ_TEST_SCREENSHOTS ||
+  join(tmpdir(), "morphz-test-screenshots");
 
 test("Code M1 左栏目录、右栏工作区单槽、分屏 Diff/轻编辑与隐藏零 I/O 全链路验收", async ({
   page,

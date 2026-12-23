@@ -1,8 +1,13 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { mkdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { openInput } from "./interaction-helpers.js";
 
 const SCREENSHOT_DIR =
-  "/Users/shafreeck/.gemini/antigravity/brain/4f420df9-3f7c-4819-bafd-9791c980bba6/screenshots";
+  process.env.MORPHZ_TEST_SCREENSHOTS ||
+  join(tmpdir(), "morphz-test-screenshots");
+mkdirSync(SCREENSHOT_DIR, { recursive: true });
 
 async function dragFromTo(
   page: Page,

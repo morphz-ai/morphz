@@ -1,7 +1,8 @@
 import { test, expect, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { join, resolve } from "node:path";
 import { createAppServer } from "../apps/service/src/http.js";
@@ -346,8 +347,12 @@ test("归档阻断时明确列出具体事项标题、执行/周期状态与上�
   await expect(alert).toContainText("系统不会自动取消");
 
   if (process.env.MORPHZ_SAVE_REVIEW_SHOTS === "1") {
+    const shotDir =
+      process.env.MORPHZ_TEST_SCREENSHOTS ||
+      join(tmpdir(), "morphz-test-screenshots");
+    mkdirSync(shotDir, { recursive: true });
     await page.screenshot({
-      path: "/Users/shafreeck/.gemini/antigravity/brain/4f420df9-3f7c-4819-bafd-9791c980bba6/screenshots/project-archive-blockers.png",
+      path: join(shotDir, "project-archive-blockers.png"),
     });
   }
 

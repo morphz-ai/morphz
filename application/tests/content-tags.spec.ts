@@ -1,9 +1,12 @@
 import { mkdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { test, expect, conversationClient } from "./project-conversation-fixture.js";
 
 const SHOT_DIR =
-  "/Users/shafreeck/.gemini/antigravity/brain/ac23889d-e8e3-41f1-850c-57640a6538ad/scratch/content-tags-shots";
+  process.env.MORPHZ_TEST_SCREENSHOTS ||
+  join(tmpdir(), "morphz-content-tags-shots");
 
 test("资料标签：多标签增删、复用、按标签筛选、排序不变式、详情页编辑、空闲静默与亮暗色/390px", async ({
   page,

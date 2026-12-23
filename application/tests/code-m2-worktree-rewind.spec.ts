@@ -53,7 +53,8 @@ function git(cwd: string, ...args: string[]) {
 }
 
 const ARTIFACT_SCREENSHOTS_DIR =
-  "/Users/shafreeck/.gemini/antigravity/brain/4f420df9-3f7c-4819-bafd-9791c980bba6/screenshots";
+  process.env.MORPHZ_TEST_SCREENSHOTS ||
+  join(tmpdir(), "morphz-test-screenshots");
 
 test("Code M2 跨项目树、Worktree 创建/强删、Turn Diff、快照回滚/撤销与并发冲突分叉 E2E 验收", async ({
   page,

@@ -1,3 +1,6 @@
+import { mkdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { openSettings } from "./settings-helpers.js";
 import { test, expect, type Page } from "@playwright/test";
 import { openInput } from "./interaction-helpers.js";
@@ -1314,7 +1317,9 @@ test("选择模型子页：复选框保持 16x16 单行对齐、警告提示条�
   expect(metrics.footerBottomGap).toBeLessThanOrEqual(28);
 
   const shotDir =
-    "/Users/shafreeck/.gemini/antigravity/brain/ac23889d-e8e3-41f1-850c-57640a6538ad/scratch/model-picker-fix";
+    process.env.MORPHZ_TEST_SCREENSHOTS ||
+    join(tmpdir(), "morphz-model-picker-shots");
+  mkdirSync(shotDir, { recursive: true });
   await page.screenshot({ path: `${shotDir}/light.png` });
   await page.emulateMedia({ colorScheme: "dark" });
   await page.waitForTimeout(100);
