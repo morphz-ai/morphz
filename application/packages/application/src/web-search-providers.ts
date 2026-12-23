@@ -191,12 +191,7 @@ export function createWebSearch(fetcher: typeof fetch = fetch, now = Date.now) {
   ): Promise<WebSearchReply> => {
     if (!webSearchApiKeySchema.safeParse(apiKey).success)
       return webSearchPage(provider, "credentials_unavailable");
-    if (
-      provider === "deepseek"
-        ? Array.from(query).length > 128
-        : provider === "firecrawl" && query.length > 500
-    )
-      return webSearchPage(provider, "invalid_query");
+    if (!query.trim()) return webSearchPage(provider, "invalid_query");
     const scope = createHmac("sha256", scopeSecret)
       .update(provider + "\0" + apiKey)
       .digest("hex");
@@ -243,6 +238,8 @@ export function createWebSearch(fetcher: typeof fetch = fetch, now = Date.now) {
               : undefined;
           throw new UpstreamFailure("rate_limited", delay);
         }
+        if (response.status === 400 || response.status === 422)
+          throw new UpstreamFailure("invalid_query");
         if (response.status === 401 || response.status === 403)
           throw new UpstreamFailure("auth_failed");
         if (response.status === 402)

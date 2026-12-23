@@ -175,10 +175,11 @@ test("Firecrawl and DeepSeek send only the keyed web-search request and normaliz
     let calls = 0;
     const key = `fixture-fake-${source}-credential`;
     const query = "故宫 开放时间";
-    const expected =
+    const expectedQueries = [query, "中".repeat(501)];
+    const expectedFor = (currentQuery: string) =>
       source === "firecrawl"
         ? {
-            query,
+            query: currentQuery,
             limit: 2,
             sources: [{ type: "web" }],
             enrichment: false,
@@ -186,9 +187,9 @@ test("Firecrawl and DeepSeek send only the keyed web-search request and normaliz
             highlights: false,
             timeout: 10_000,
           }
-        : { query, count: 2, need_content: false };
+        : { query: currentQuery, count: 2, need_content: false };
     const fetcher: typeof fetch = async (url, init) => {
-      calls++;
+      const currentQuery = expectedQueries[calls++];
       assert.equal(url, urls[source]);
       assert.equal(init?.redirect, "error");
       assert.equal(init?.credentials, "omit");
@@ -196,7 +197,10 @@ test("Firecrawl and DeepSeek send only the keyed web-search request and normaliz
       assert.equal(headers.get("authorization"), `Bearer ${key}`);
       assert.equal(headers.get("x-api-key"), null);
       assert.equal(headers.get("cookie"), null);
-      assert.deepEqual(JSON.parse(init!.body as string), expected);
+      assert.deepEqual(
+        JSON.parse(init!.body as string),
+        expectedFor(currentQuery!),
+      );
       const hit = {
         url: "https://www.dpm.org.cn/Visit.html",
         title: "故宫博物院",
@@ -241,10 +245,15 @@ test("Firecrawl and DeepSeek send only the keyed web-search request and normaliz
       "credentials_unavailable",
     );
     assert.equal(
-      (await search(source, key, "中".repeat(501), 2)).status,
+      (await search(source, key, "   ", 2)).status,
       "invalid_query",
     );
     assert.equal(calls, 1);
+    assert.equal(
+      (await search(source, key, "中".repeat(501), 2)).status,
+      "ok",
+    );
+    assert.equal(calls, 2);
   }
 });
 
@@ -305,6 +314,30 @@ test("HTTP auth and billing failures never downgrade; cooldown stays isolated by
   clock += 60_000;
   await search("deepseek", limitedKey, "query", 2);
   assert.equal(calls, 6);
+});
+
+test("upstream HTTP 400 and 422 map to invalid_query without leaking body or cooling down", async () => {
+  for (const status of [400, 422] as const) {
+    let calls = 0;
+    const secret = `fixture-upstream-secret-${status}`;
+    const key = "fixture-valid-key";
+    const search = createWebSearch(async () => {
+      calls++;
+      if (calls === 1) return new Response(secret, { status });
+      return Response.json({ results: [] });
+    });
+    const failed = await search("deepseek", key, "query", 2);
+    assert.deepEqual(failed, {
+      protocol: 1,
+      source: "host:deepseek",
+      status: "invalid_query",
+      hits: [],
+    });
+    assert.equal(JSON.stringify(failed).includes(secret), false);
+    const next = await search("deepseek", key, "query", 2);
+    assert.equal(next.status, "ok");
+    assert.equal(calls, 2);
+  }
 });
 
 test("JSON adapters reject false empty results, large bodies, and echoed credentials", async () => {
