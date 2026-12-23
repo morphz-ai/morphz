@@ -1,5 +1,9 @@
 import { test, expect } from "../project-conversation-fixture.js";
-import { openInput, openWorkspaceDesk } from "../interaction-helpers.js";
+import {
+  enableExperimentalApps,
+  openInput,
+  openWorkspaceDesk,
+} from "../interaction-helpers.js";
 import { selectScriptOption } from "../script-studio-ui-helpers.js";
 import { randomUUID } from "node:crypto";
 
@@ -14,6 +18,7 @@ test("正式剧本工作室保存资料说明、保留旧字段并从同一原�
       modelInputs.push(path);
   });
   await page.goto("/");
+  await enableExperimentalApps(page);
   await openWorkspaceDesk(page);
   await page
     .getByRole("region", { name: "应用", exact: true })
@@ -67,6 +72,7 @@ test("正式剧本工作室保存资料说明、保留旧字段并从同一原�
   expect(overview.metadataRevision).toBe(2);
 
   await page.reload();
+  await enableExperimentalApps(page);
   await openWorkspaceDesk(page);
   await page
     .getByRole("region", { name: "应用", exact: true })

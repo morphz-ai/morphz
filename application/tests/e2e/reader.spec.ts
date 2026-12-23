@@ -14,7 +14,11 @@ import {
   readerSourceSpanAtPoint,
   readerViewport,
 } from "../../apps/web/src/reader-dom.js";
-import { openExchangeReading, openWorkspaceDesk } from "../interaction-helpers.js";
+import {
+  enableExperimentalApps,
+  openExchangeReading,
+  openWorkspaceDesk,
+} from "../interaction-helpers.js";
 
 const platform = (page: Page) =>
   PlatformClient.connect(new HttpApplicationClient(new URL(page.url()).origin));
@@ -112,6 +116,7 @@ async function setup(page: Page) {
   const bootstrap = await page.request.get("/api/platform/bootstrap");
   expect(bootstrap.ok()).toBe(true);
   expect((await bootstrap.json()).capabilities.runtime).toBe(false);
+  await enableExperimentalApps(page);
   await openWorkspaceDesk(page);
   await page
     .getByRole("region", { name: "应用", exact: true })

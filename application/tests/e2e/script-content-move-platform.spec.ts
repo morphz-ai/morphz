@@ -1,4 +1,7 @@
-import { openWorkspaceDesk } from "../interaction-helpers.js";
+import {
+  enableExperimentalApps,
+  openWorkspaceDesk,
+} from "../interaction-helpers.js";
 import { test, expect } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import {
@@ -12,6 +15,7 @@ test("剧本设置项目沿 Platform 目录移动同一应用原件，刷新后�
   const title = `TEST 剧本归属 ${randomUUID().slice(0, 8)}`;
   const projectTitle = `TEST 剧本项目 ${randomUUID().slice(0, 8)}`;
   await page.goto("/");
+  await enableExperimentalApps(page);
   await openWorkspaceDesk(page);
   await page
     .getByRole("region", { name: "应用", exact: true })

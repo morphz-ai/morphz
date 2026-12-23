@@ -11,7 +11,11 @@ import { readFileSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
-import { openInput, openWorkspaceDesk } from "../interaction-helpers.js";
+import {
+  enableExperimentalApps,
+  openInput,
+  openWorkspaceDesk,
+} from "../interaction-helpers.js";
 import { selectScriptOption } from "../script-studio-ui-helpers.js";
 import {
   assertCompactDialogHeader,
@@ -472,6 +476,7 @@ async function setup(page: Page) {
   const client = await platform(page);
   // This suite must never submit a real model request.
   expect(client.boot.capabilities.runtime).toBe(false);
+  await enableExperimentalApps(page);
   await openWorkspaceDesk(page);
   const exit = button(page, "返回工作空间");
   if (await exit.isVisible()) await exit.click();

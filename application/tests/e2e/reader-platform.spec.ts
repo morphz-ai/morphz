@@ -1,9 +1,13 @@
-import { openWorkspaceDesk } from "../interaction-helpers.js";
+import {
+  enableExperimentalApps,
+  openWorkspaceDesk,
+} from "../interaction-helpers.js";
 import { test, expect, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 
 async function openReader(page: Page, title: string) {
+  await enableExperimentalApps(page);
   await openWorkspaceDesk(page);
   await page
     .getByRole("region", { name: "应用", exact: true })
@@ -205,6 +209,7 @@ test("正式界面导入书籍并打开，PDF 原件按授权范围读取", asyn
   expect(response.headers()["content-type"]).toBe("application/pdf");
   expect(Buffer.from(await response.body())).toEqual(pdf.subarray(0, 128));
   await page.reload();
+  await enableExperimentalApps(page);
   await openWorkspaceDesk(page);
   await page
     .getByRole("region", { name: "应用", exact: true })

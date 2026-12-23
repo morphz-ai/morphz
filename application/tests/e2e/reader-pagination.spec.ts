@@ -29,7 +29,11 @@ import type {
   ReadingSection,
   ReaderCommand,
 } from "../../packages/core/src/reader.js";
-import { openInput, openWorkspaceDesk } from "../interaction-helpers.js";
+import {
+  enableExperimentalApps,
+  openInput,
+  openWorkspaceDesk,
+} from "../interaction-helpers.js";
 
 const text = (page: Page) => page.locator(".reading-app:visible .reader-text");
 const marksPanel = (page: Page) =>
@@ -149,6 +153,7 @@ async function allMarks(page: Page, artifactId: string) {
   return marks;
 }
 async function openReader(page: Page, title: string) {
+  await enableExperimentalApps(page);
   await openWorkspaceDesk(page);
   const exit = page.getByRole("button", { name: "返回工作空间", exact: true });
   if (await exit.isVisible()) await exit.click();
