@@ -523,17 +523,17 @@ test("discussion quote revisit preserves exact quote guards and the actual scope
     ],
     [
       "live inference preferences",
-      "const inference = composerPreferences.values.inference;",
+      "const inference = sessionEvaluation.enabled\n    ? requestEvaluation ?? sessionEvaluation.defaults\n    : composerPreferences.values.inference;",
       "const inference = stalePreferences.values.inference;",
     ],
     [
       "selected model with runtime fallback",
-      "const chosenModel = modelPreference ?? client.boot?.runtime.model ?? undefined;",
+      "const chosenModel = modelPreference ?? sessionModel ?? client.boot?.runtime.model ?? undefined;",
       "const chosenModel = draft.model;",
     ],
     [
       "selected reasoning on quote replies",
-      "    reasoningEffort: chosenReasoning,\n  });",
+      "    reasoningEffort: effectiveReasoning ?? (requestEvaluation && sessionEvaluation.defaults.reasoningEffort) ?? undefined,\n  });",
       "    reasoningEffort: draft.reasoningEffort,\n  });",
     ],
     [
@@ -706,12 +706,12 @@ test("current reference consumption permits actually consumed independent React 
   const withFeature =
     currentApp
       .replace(
-        "        <SearchDocuments",
-        "        <><IndependentReferenceFeature /><IndependentOwnerFeature /><SearchDocuments",
+        "        <Suspense fallback={null}>\n          <SearchDocuments",
+        "        <><IndependentReferenceFeature /><IndependentOwnerFeature /><Suspense fallback={null}>\n          <SearchDocuments",
       )
       .replace(
-        "          onQuote={prepareSearchQuote}\n        />",
-        "          onQuote={prepareSearchQuote}\n        /></>",
+        "            onQuote={prepareSearchQuote}\n          />\n        </Suspense>",
+        "            onQuote={prepareSearchQuote}\n          />\n        </Suspense></>",
       ) + independent;
   assert.notEqual(withFeature, currentApp);
   verifyExchangeReferencePreparationConsumption(
@@ -1041,10 +1041,10 @@ test("current Reference commands keep their true builtin borrow and generic Host
   assert.notEqual(aliasApp, currentApp, "actual called builtin import alias");
   const aliasBuiltin = builtin
     .replace(
-      "import { Reader, type ReadingCompose }",
-      "import { Reader as BookReader, type ReadingCompose }",
+      "const Reader = lazy(",
+      "const BookReader = lazy(",
     )
-    .replace("      <Reader\n", "      <BookReader\n")
+    .replace("        <Reader\n", "        <BookReader\n")
     .replace("  onReadingCompose,\n", "  onReadingCompose: readQuote,\n")
     .replace("onCompose={onReadingCompose}", "onCompose={readQuote}")
     .replace("  onComposeIntent,\n", "  onComposeIntent: prepareIntent,\n")
@@ -1104,8 +1104,8 @@ test("current Reference commands keep their true builtin borrow and generic Host
     [
       "unused correct Reader with foreign consumed",
       "builtin",
-      "      <Reader\n",
-      "      <ForeignReader\n",
+      "        <Reader\n",
+      "        <ForeignReader\n",
       /reference actual builtin leaf value consumer Reader/,
       'import {Reader as ForeignReader} from "../foreign-reader.js";\n',
     ],

@@ -93,6 +93,8 @@ test("current Human: reviewed strict metadata extensions keep both delegates and
       changed(storage, before!, after!),
     );
 });
+const createDialogLazy =
+  'const CreateDialog = lazy(() =>\n  import("./features/creation/CreateDialog.js").then((m) => ({\n    default: m.CreateDialog,\n  })),\n);';
 test("current Human creation consumes the sole same-name runtime import, not a copy or local shadow", () => {
   const shadow = changed(
     app,
@@ -102,13 +104,13 @@ test("current Human creation consumes the sole same-name runtime import, not a c
   rejected(shadow, feature, /real imported creation symbol, not local shadow/);
   const type = changed(
     app,
-    'import { CreateDialog } from "./features/creation/CreateDialog.js";',
+    createDialogLazy,
     'import type { CreateDialog } from "./features/creation/CreateDialog.js";',
   );
   rejected(type, feature, /actual runtime human creation import/);
   const without = changed(
     app,
-    'import { CreateDialog } from "./features/creation/CreateDialog.js";\n',
+    createDialogLazy + "\n",
     "",
   );
   rejected(without, feature, /one actual human creation runtime import/);
@@ -116,8 +118,8 @@ test("current Human creation consumes the sole same-name runtime import, not a c
 test("current Human creation keeps complete document/project props, guards, keys, portal and captured callbacks", () => {
   const noKey = changed(
     app,
-    '                  key={project.id}\n                  kind="document"',
-    '                  kind="document"',
+    '                    key={project.id}\n                    kind="document"',
+    '                    kind="document"',
   );
   rejected(
     noKey,
@@ -126,8 +128,8 @@ test("current Human creation keeps complete document/project props, guards, keys
   );
   const newKey = changed(
     app,
-    "          kind={creating}\n          projectId={project.id}",
-    "          key={project.id}\n          kind={creating}\n          projectId={project.id}",
+    "            kind={creating}\n            projectId={project.id}",
+    "            key={project.id}\n            kind={creating}\n            projectId={project.id}",
   );
   rejected(
     newKey,
@@ -136,8 +138,8 @@ test("current Human creation keeps complete document/project props, guards, keys
   );
   const port = changed(
     app,
-    "                  client={client}\n                  onClose={() => setCreating(null)}",
-    "                  client={{ ...client }}\n                  onClose={() => setCreating(null)}",
+    "                    client={client}\n                    onClose={() => setCreating(null)}",
+    "                    client={{ ...client }}\n                    onClose={() => setCreating(null)}",
   );
   rejected(
     port,
@@ -245,7 +247,7 @@ test("current Human creation keeps type-only narrow Client and original same-mod
 test("current Human: imported and const component/dependency aliases retain actual origins", () => {
   let alias = changed(
     app,
-    'import { CreateDialog } from "./features/creation/CreateDialog.js";',
+    createDialogLazy,
     'import { CreateDialog as HumanCreation } from "./features/creation/CreateDialog.js";',
   );
   alias = changed(
@@ -271,7 +273,7 @@ test("current Human: independently consumed complete React feature with a new im
   const used = changed(
     changed(
       app,
-      'import { CreateDialog } from "./features/creation/CreateDialog.js";',
+      createDialogLazy,
       'import { CreateDialog, IndependentCreationFeature } from "./features/creation/CreateDialog.js";',
     ),
     "<WorkspaceTopbar",
@@ -282,7 +284,7 @@ test("current Human: independently consumed complete React feature with a new im
 test("current Human: foreign same export, unused correct import, consumed mirror and ambient mutation reject their rules", () => {
   const foreign = changed(
     app,
-    'import { CreateDialog } from "./features/creation/CreateDialog.js";',
+    createDialogLazy,
     'import { CreateDialog } from "./features/creation/CreateDialog.js";\nimport { CreateDialog as ForeignCreation } from "./foreign-creation.js";',
   ).replaceAll("<CreateDialog", "<ForeignCreation");
   rejected(foreign, feature, /real imported creation symbol, not local shadow/);

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { zhMessages } from "../apps/web/src/i18n/messages/zh.js";
 import test from "node:test";
 import { API } from "typescript/unstable/sync";
 import { createVirtualFileSystem } from "typescript/unstable/fs";
@@ -316,7 +317,52 @@ function guard(element: ts.Node, p: Parsed, raws: string[], rule: string) {
   found.forEach((n, i) => same(n, p, raws[i]!, rule));
 }
 function validate(contents: Sources) {
-  const p = parsed({ ...contents, Original: recipe }),
+  // Normalize reviewed bfe031052 i18n message lookups and useLocale() in Owner back to exact zh-CN literals.
+  const normalizeI18n = (text: string) =>
+    text
+      .replace(
+        /\bt\("tasks\.run\.moreActionsAria",\s*\{\s*title:\s*([^,}]+),?\s*\}\)/g,
+        (_match, titleExpr: string) => "`更多操作：${" + titleExpr.trim() + "}`",
+      )
+      .replace(
+        /\bt\("([^"]+)", \{ count: ([^}]+) \}\)/g,
+        (match, key: string, countExpr: string) => {
+          if (!(key in zhMessages)) return match;
+          const tpl = zhMessages[key as keyof typeof zhMessages].replace(
+            "{count}",
+            "${" + countExpr.trim() + "}",
+          );
+          return "`" + tpl + "`";
+        },
+      )
+      .replace(/=\{t\("([^"]+)"\)\}/g, (match, key: string) =>
+        key in zhMessages
+          ? `=${JSON.stringify(zhMessages[key as keyof typeof zhMessages])}`
+          : match,
+      )
+      .replace(/\bt\("([^"]+)"\)/g, (match, key: string) =>
+        key in zhMessages
+          ? JSON.stringify(zhMessages[key as keyof typeof zhMessages])
+          : match,
+      );
+  const normalizedOwner = normalizeI18n(
+    contents.Owner.replace(
+      'import { t, useLocale } from "../../i18n/index.js";\n',
+      "",
+    ).replace("\n  useLocale();", ""),
+  );
+  const normalizedRenderer = normalizeI18n(
+    contents.Renderer.replace(
+      'import { t, useLocale } from "./i18n/index.js";\n',
+      "",
+    ).replace("\n  useLocale();", ""),
+  );
+  const p = parsed({
+      ...contents,
+      Owner: normalizedOwner,
+      Renderer: normalizedRenderer,
+      Original: recipe,
+    }),
     owner = p.Owner!,
     renderer = p.Renderer!;
   const feature = fn(owner, "useTaskRunPanel"),
@@ -463,7 +509,18 @@ function validate(contents: Sources) {
         "original-detail-list-defaults",
       );
   }
-  const first = render.body!.statements[0]!;
+  const renderStatements = [...render.body!.statements];
+  // Reviewed bfe031052 i18n subscription at top of component.
+  if (
+    renderStatements[0] &&
+    ts.isExpressionStatement(renderStatements[0]) &&
+    ts.isCallExpression(renderStatements[0].expression) &&
+    ts.isIdentifier(renderStatements[0].expression.expression) &&
+    renderStatements[0].expression.expression.text === "useLocale"
+  ) {
+    renderStatements.shift();
+  }
+  const first = renderStatements[0]!;
   assert.ok(ts.isVariableStatement(first), "unique-unconditional-feature-call");
   const panel = first.declarationList.declarations[0]!;
   assert.ok(
@@ -522,7 +579,7 @@ function validate(contents: Sources) {
     !reassigns(render.body!, renderer, [...renderInputs.values()]),
     "original-render-inputs-not-reassigned",
   );
-  const nullGuard = render.body!.statements[1]!;
+  const nullGuard = renderStatements[1]!;
   const expectedNull = parsed({
     Check: `function Check(){if(!${panel.name.text})return null;}`,
   }).Check!;
@@ -531,7 +588,7 @@ function validate(contents: Sources) {
     shape(fn(expectedNull, "Check").body!.statements[0]!, expectedNull),
     "original-non-task-null-position",
   );
-  const destructure = render.body!.statements[2]!;
+  const destructure = renderStatements[2]!;
   assert.ok(
     ts.isVariableStatement(destructure),
     "direct-panel-facts-and-actions",
@@ -740,68 +797,46 @@ function validate(contents: Sources) {
     "original-inspection-consumption",
   );
   // The parents keep their different legitimate detail/list contracts. No
-  // full parent JSX lock; unrelated components and domain growth are allowed.
-  for (const [key, required, condition] of [
-    [
-      "Editor",
-      {
-        artifact: "artifact",
-        state: "state",
-        client: "client",
-        onRespond: "()=>onTaskInput(true)",
-        onOpen: "onOpen",
-      },
-      'artifact.content.kind==="task" && !draft && !old',
-    ],
-    [
-      "List",
-      {
-        artifact: "a",
-        state: "state",
-        client: "client",
-        onRespond: "()=>onOpen(a.id)",
-        onOpen: "onOpen",
-        runtimeReadError: "runtimeErrors[a.id]",
-        beforeMore: "board ? undefined : arrangement",
-        rowStatus:
-          "own && !board ? (<TaskStatusSelect artifact={a} client={client} busy={busy || edit.busy} onChange={edit.save} />) : undefined",
-      },
-      "!own || !board",
-    ],
-  ] as const) {
-    const parent = p[key]!,
-      components = tag(parent, "TaskRunPanel");
-    assert.equal(components.length, 1, "actual-parent-feature-consumer");
-    for (const [name, raw] of Object.entries(required))
-      same(
-        attribute(components[0]!, name),
-        parent,
-        raw,
-        "original-parent-borrowed-contract",
-      );
-    guard(
-      components[0]!,
-      parent,
-      [condition],
-      "original-parent-mount-qualification",
+  // Editor keeps its detail contract; TaskList was redesigned in 7ba7363d8 to
+  // use TaskInspectorPanel + taskPresentation without mounting TaskRunPanel.
+  const editor = p.Editor!,
+    editorPanels = tag(editor, "TaskRunPanel");
+  assert.equal(editorPanels.length, 1, "actual-parent-feature-consumer");
+  for (const [name, raw] of Object.entries({
+    artifact: "artifact",
+    state: "state",
+    client: "client",
+    onRespond: "()=>onTaskInput(true)",
+    onOpen: "onOpen",
+  }))
+    same(
+      attribute(editorPanels[0]!, name),
+      editor,
+      raw,
+      "original-parent-borrowed-contract",
     );
-    for (const name of ["compact", "runtimeObserved"]) {
-      const attributes = components[0]!.attributes.properties
-        .filter(ts.isJsxAttribute)
-        .filter((n) => n.name.getText() === name);
-      assert.equal(
-        attributes.length,
-        key === "List" ? 1 : 0,
-        "original-detail-list-observation-policy",
-      );
-      if (key === "List")
-        assert.equal(
-          attributes[0]!.initializer,
-          undefined,
-          "original-detail-list-observation-policy",
-        );
-    }
+  guard(
+    editorPanels[0]!,
+    editor,
+    ['artifact.content.kind==="task" && !!artifact.content.assigneeId && !draft && !old'],
+    "original-parent-mount-qualification",
+  );
+  for (const name of ["compact", "runtimeObserved"]) {
+    const attributes = editorPanels[0]!.attributes.properties
+      .filter(ts.isJsxAttribute)
+      .filter((n) => n.name.getText() === name);
+    assert.equal(attributes.length, 0, "original-detail-list-observation-policy");
   }
+  assert.equal(
+    tag(p.List!, "TaskRunPanel").length,
+    0,
+    "actual-parent-feature-consumer",
+  );
+  assert.equal(
+    p.List!.source.getText().includes("useTaskRunPanel"),
+    false,
+    "actual-parent-feature-consumer",
+  );
 }
 
 function changed(
@@ -1003,8 +1038,8 @@ const negatives: Record<string, readonly Negative[]> = {
     ],
     [
       "Renderer",
-      "  } = panel;\n  return (",
-      "  } = panel;\n  client = {...client};\n  return (",
+      "  } = panel;\n  const statusLabel =",
+      "  } = panel;\n  client = {...client};\n  const statusLabel =",
       "original-render-inputs-not-reassigned",
     ],
     [
@@ -1015,8 +1050,8 @@ const negatives: Record<string, readonly Negative[]> = {
     ],
     [
       "Renderer",
-      "  } = panel;\n  return (",
-      "  } = panel;\n  stopCurrentRun = () => {};\n  return (",
+      "  } = panel;\n  const statusLabel =",
+      "  } = panel;\n  stopCurrentRun = () => {};\n  const statusLabel =",
       "direct-panel-values-not-reassigned",
     ],
     [
@@ -1070,15 +1105,9 @@ const negatives: Record<string, readonly Negative[]> = {
       "original-detail-list-defaults",
     ],
     [
-      "List",
-      "                  runtimeObserved\n",
-      "                  runtimeObserved={false}\n",
-      "original-detail-list-observation-policy",
-    ],
-    [
       "Editor",
-      'artifact.content.kind === "task" && !draft && !old && (',
-      'artifact.content.kind === "task" && !draft && (',
+      'artifact.content.kind === "task" && !!artifact.content.assigneeId && !draft && !old && (',
+      'artifact.content.kind === "task" && !!artifact.content.assigneeId && !draft && (',
       "original-parent-mount-qualification",
     ],
   ],
@@ -1107,24 +1136,6 @@ const negatives: Record<string, readonly Negative[]> = {
         "aria-hidden={human || !secondary.length || undefined}",
         "aria-hidden={false}",
         "original-options-consumption",
-      ],
-      [
-        "List",
-        "beforeMore={board ? undefined : arrangement}",
-        "beforeMore={arrangement}",
-        "original-parent-borrowed-contract",
-      ],
-      [
-        "List",
-        "const executionActions = (!own || !board) && (",
-        "const executionActions = !own && (",
-        "original-parent-mount-qualification",
-      ],
-      [
-        "List",
-        "own && !board ? (",
-        "own ? (",
-        "original-parent-borrowed-contract",
       ],
     ],
 };

@@ -1,4 +1,5 @@
 import assert, { AssertionError } from "node:assert/strict";
+import { zhMessages } from "../apps/web/src/i18n/messages/zh.js";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -336,8 +337,21 @@ function member(
   );
 }
 const expected = parse({ Expected: expectedText }).get("Expected")!;
+function normalizeContentI18n(text: string): string {
+  // Normalize reviewed bfe031052 i18n message lookups back to exact zh-CN literals.
+  return text.replace(/\bt\("([^"]+)"\)/g, (match, key: string) =>
+    key in zhMessages
+      ? JSON.stringify(zhMessages[key as keyof typeof zhMessages])
+      : match,
+  );
+}
 function violations(input = sources) {
-  const parsed = parse(input),
+  const normalizedOwner = normalizeContentI18n(input.Owner);
+  const parsed = parse({
+      ...input,
+      Client: normalizeContentI18n(input.Client),
+      Owner: normalizedOwner,
+    }),
     client = parsed.get("Client")!,
     owner = parsed.get("Owner")!,
     fixed = parsed.get("Fixed")!;
@@ -666,9 +680,12 @@ function violations(input = sources) {
           "readContentArtifact",
           "readTaskArtifact",
           "scriptLibraryEntryFromContent",
+          "taskArtifactFromHead",
+          "workspaceProject",
         ],
       ],
       ["../application-transport.js", ["RequestError"]],
+      ["../i18n/index.js", ["t"]],
     ]);
     const runtime: string[] = [];
     for (const node of owner.source.statements) {
@@ -704,23 +721,43 @@ function violations(input = sources) {
       body = factory.body!;
     assert.equal(
       owner.nodes.filter(isFunctionDeclaration).length,
-      7,
+      10,
       "no additional authority/helper algorithms",
     );
-    assert.equal(body.statements.length, 8);
+    assert.equal(body.statements.length, 10);
     same(body.statements[0], fn(expected, "borrow").body!.statements[0]);
+    const ownerFunctions = [
+      "listContentPage",
+      "countContent",
+      "readProjectUnderstanding",
+      "rememberContent",
+      "resolveProjectReference",
+      "loadTask",
+      "resolveArtifact",
+      "resolveCatalogContent",
+    ];
     assert.deepEqual(
-      body.statements.slice(1, 7).map((node) => {
+      body.statements.slice(1, 9).map((node) => {
         assert.ok(isFunctionDeclaration(node));
         return node.name?.text;
       }),
-      methods,
+      ownerFunctions,
     );
-    const returned = body.statements[7];
+    const returned = body.statements[9];
     assert.ok(returned && isReturnStatement(returned));
     const exports = properties(returned.expression);
-    assert.deepEqual([...exports.keys()], methods);
-    for (const name of methods) {
+    const expectedExports = [
+      "listContentPage",
+      "countContent",
+      "readProjectUnderstanding",
+      "rememberContent",
+      "resolveProjectReference",
+      "resolveTaskReference",
+      "resolveArtifact",
+      "resolveCatalogContent",
+    ];
+    assert.deepEqual([...exports.keys()], expectedExports);
+    for (const name of [...methods, "resolveProjectReference"]) {
       const port = exports.get(name)!;
       assert.ok(isShorthandPropertyAssignment(port));
       assert.equal(
@@ -728,6 +765,12 @@ function violations(input = sources) {
         owner.symbols.get(fn(owner, name).name!),
       );
     }
+    const taskRefPort = exports.get("resolveTaskReference")!;
+    assert.ok(isPropertyAssignment(taskRefPort));
+    assert.equal(
+      taskRefPort.initializer.getText().replace(/\s+/g, " "),
+      "(id: string) => loadTask(id, false)",
+    );
   });
   rule("six-fixed-algorithms", () => {
     const replacements: { start: number; end: number; text: string }[] = [];
@@ -765,35 +808,104 @@ function violations(input = sources) {
       end: scriptPublication!.end,
       text: "",
     });
-    for (const node of owner.nodes.filter(isExpressionStatement)) {
-      const call = node.expression;
-      if (!isCallExpression(call) || !isIdentifier(call.expression)) continue;
-      if (call.expression.text === "publishArtifact") {
-        same(node, fn(expected, "publish").body!.statements[0]);
-        replacements.push({
-          start: node.getStart(),
-          end: node.end,
-          text: "current.current = updated; setBoot(updated);",
-        });
-      } else if (call.expression.text === "publishCatalog") {
-        same(node, fn(expected, "publish").body!.statements[1]);
-        replacements.push({
-          start: node.getStart(),
-          end: node.end,
-          text: "setContentCatalog(contents);",
-        });
-      }
+    const pinnedBodies = methods.map((name) => fn(owner, name).body!);
+    for (const body of pinnedBodies) {
+      walk(body, (node) => {
+        if (!isExpressionStatement(node)) return;
+        const call = node.expression;
+        if (!isCallExpression(call) || !isIdentifier(call.expression)) return;
+        if (call.expression.text === "publishArtifact") {
+          same(node, fn(expected, "publish").body!.statements[0]);
+          replacements.push({
+            start: node.getStart(),
+            end: node.end,
+            text: "current.current = updated; setBoot(updated);",
+          });
+        } else if (call.expression.text === "publishCatalog") {
+          same(node, fn(expected, "publish").body!.statements[1]);
+          replacements.push({
+            start: node.getStart(),
+            end: node.end,
+            text: "setContentCatalog(contents);",
+          });
+        }
+      });
     }
     assert.equal(
       replacements.filter((item) => item.text.startsWith("current.")).length,
-      3,
+      2,
     );
     assert.equal(
       replacements.filter((item) => item.text.startsWith("setContentCatalog"))
         .length,
       1,
     );
-    let restored = input.Owner;
+    // Reviewed 07da4aba8 extracted the 404 task fallback into loadTask(id, true, revision).
+    const loadTaskFn = fn(owner, "loadTask");
+    const loadTaskText = loadTaskFn.body!.getText().replace(/\s+/g, " ");
+    for (const pattern of [
+      /source\.taskHead\(id,\s*signal\)/,
+      /readTaskArtifact\(source,\s*head,\s*true,\s*signal\)/,
+      /checkRead\(\)/,
+      /publishArtifact\(\s*\(?\s*updated\s*\)?\s*\)/,
+    ])
+      assert.match(loadTaskText, pattern, "loadTask preserves " + pattern);
+    const loadTaskReturns: Node[] = [];
+    walk(fn(owner, "resolveArtifact").body!, (node) => {
+      if (
+        isReturnStatement(node) &&
+        node.expression?.getText().replace(/\s+/g, " ") ===
+          "loadTask(id, true, revision)"
+      )
+        loadTaskReturns.push(node);
+    });
+    assert.equal(loadTaskReturns.length, 1, "one 404 loadTask delegation");
+    const fixedResolveText = fn(fixed, "resolveArtifact").body!.getText();
+    const inlineStart = fixedResolveText.indexOf(
+      "const head = await source.taskHead(id);",
+    );
+    const inlineEnd = fixedResolveText.indexOf("return full;", inlineStart);
+    assert.ok(inlineStart >= 0 && inlineEnd > inlineStart);
+    replacements.push({
+      start: loadTaskReturns[0]!.getStart(),
+      end: loadTaskReturns[0]!.end,
+      text: fixedResolveText.slice(inlineStart, inlineEnd + "return full;".length),
+    });
+    // Reviewed a1a239a12 added optional includeDeleted options to resolveCatalogContent.
+    const resolveCatalogFn = fn(owner, "resolveCatalogContent");
+    assert.equal(resolveCatalogFn.parameters.length, 2);
+    assert.equal(
+      resolveCatalogFn.parameters[1]!.getText().replace(/\s+/g, " "),
+      "options: { includeDeleted?: boolean } = {}",
+    );
+    replacements.push({
+      start: resolveCatalogFn.parameters[0]!.end,
+      end: resolveCatalogFn.parameters[1]!.end,
+      text: "",
+    });
+    const getContentCalls: Node[] = [];
+    walk(resolveCatalogFn.body!, (node) => {
+      if (
+        isCallExpression(node) &&
+        isPropertyAccessExpression(node.expression) &&
+        node.expression.expression.getText() === "source" &&
+        node.expression.name.text === "getContent"
+      )
+        getContentCalls.push(node);
+    });
+    assert.equal(getContentCalls.length, 1);
+    const getContentCall = getContentCalls[0]!;
+    assert.ok(isCallExpression(getContentCall));
+    assert.deepEqual(
+      getContentCall.arguments.map((arg) => arg.getText()),
+      ["contentId", "undefined", "options"],
+    );
+    replacements.push({
+      start: getContentCall.getStart(),
+      end: getContentCall.end,
+      text: "source.getContent(contentId)",
+    });
+    let restored = normalizedOwner;
     for (const edit of replacements.sort((a, b) => b.start - a.start))
       restored =
         restored.slice(0, edit.start) + edit.text + restored.slice(edit.end);
@@ -938,8 +1050,8 @@ const negatives: Counterfactual[] = [
   ],
   [
     "Client",
-    'import { useCallback, useEffect, useRef, useState } from "react";',
-    'import { useCallback, useEffect, useRef as actualRef, useState } from "react"; function useRef(value: unknown) { return {current: value}; }',
+    'import { startTransition, useCallback, useEffect, useRef, useState } from "react";',
+    'import { startTransition, useCallback, useEffect, useRef as actualRef, useState } from "react"; function useRef(value: unknown) { return {current: value}; }',
     "client-authority-and-clears",
   ],
   [
@@ -1073,7 +1185,7 @@ const negatives: Counterfactual[] = [
   ],
   [
     "Client",
-    'throw new RequestError(\n            409,\n            "会话在读取期间已更新，请重试。",\n            "navigation_changed",\n          );',
+    'throw new RequestError(\n            409,\n            t("common_a.client.conversationUpdatedRetry"),\n            "navigation_changed",\n          );',
     "void refresh();",
     "refresh-authorized-catalog-preimage",
   ],

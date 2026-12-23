@@ -1838,9 +1838,26 @@ export function verifyExchangeReferencePreparationConsumption(
       'import { ArtifactEditor } from "./ArtifactEditor.js";',
     );
   const history = referenceGovernanceHistory;
+  // Normalize reviewed 85c6a9624 lazy() code-splitting of Reader/ScriptStudio
+  // back to static imports so leaf-origin checks remain strict.
+  const normalizedBuiltin = integration.builtin
+    .replace(
+      /const (\w+) = lazy\(\(\) =>\n  import\("\.\.\/ScriptStudio\.js"\)\.then\(\(m\) => \(\{ default: m\.ScriptStudio \}\)\),\n\);/g,
+      (_, name: string) =>
+        name === "ScriptStudio"
+          ? 'import { ScriptStudio } from "../ScriptStudio.js";'
+          : `import { ScriptStudio as ${name} } from "../ScriptStudio.js";`,
+    )
+    .replace(
+      /const (\w+) = lazy\(\(\) =>\n  import\("\.\.\/Reader\.js"\)\.then\(\(m\) => \(\{ default: m\.Reader \}\)\),\n\);/g,
+      (_, name: string) =>
+        name === "Reader"
+          ? 'import { Reader } from "../Reader.js";'
+          : `import { Reader as ${name} } from "../Reader.js";`,
+    );
   const parsed = parseReferencePreparation({
     App: appText,
-    Builtin: integration.builtin,
+    Builtin: normalizedBuiltin,
     Host: integration.host,
     BuiltinIntent: 'const value = () => onComposeIntent("script");',
     Factory: expectedFactory,
@@ -2518,11 +2535,11 @@ export function verifyExchangeReferencePreparationConsumption(
   }
   const search = jsx("SearchDocuments", "onQuote", "prepareSearchQuote"),
     artifact = jsx("ArtifactEditor", "onSelect", "selectArtifactQuote");
-  const searchGuard = [
-    search.parent,
-    search.parent?.parent,
-    search.parent?.parent?.parent,
-  ].find((n) => n && isBinaryExpression(n));
+  let searchGuard: Node | undefined = search.parent;
+  for (let hop = 0; hop < 6 && searchGuard; hop++) {
+    if (isBinaryExpression(searchGuard)) break;
+    searchGuard = searchGuard.parent;
+  }
   assert(
     searchGuard &&
       isBinaryExpression(searchGuard) &&

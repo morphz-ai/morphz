@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { zhMessages } from "../apps/web/src/i18n/messages/zh.js";
 import { API } from "typescript/unstable/sync";
 import { createVirtualFileSystem } from "typescript/unstable/fs";
 import {
@@ -229,8 +230,27 @@ function imports(parsed: Parsed, path: string) {
   });
   return result;
 }
+function normalizeControlI18n(text: string): string {
+  // Normalize reviewed bfe031052 i18n calls back to exact zh-CN literals while
+  // keeping dependency/role/event checks intact.
+  return text
+    .replace(/\n  useLocale\(\);/g, "")
+    .replace(/=\{t\("([^"]+)"\)\}/g, (match, key: string) =>
+      key in zhMessages
+        ? `=${JSON.stringify(zhMessages[key as keyof typeof zhMessages])}`
+        : match,
+    )
+    .replace(/\bt\("([^"]+)"\)/g, (match, key: string) =>
+      key in zhMessages
+        ? JSON.stringify(zhMessages[key as keyof typeof zhMessages])
+        : match,
+    );
+}
 function ownership(contents: Record<keyof typeof paths, string>): string[] {
-  const parsed = parse(contents);
+  const normalizedContents = Object.fromEntries(
+    Object.entries(contents).map(([k, v]) => [k, normalizeControlI18n(v)]),
+  ) as Record<keyof typeof paths, string>;
+  const parsed = parse(normalizedContents);
   const problems: string[] = [];
   const check = (valid: boolean, name: string) => {
     if (!valid) problems.push(name);
@@ -238,8 +258,8 @@ function ownership(contents: Record<keyof typeof paths, string>): string[] {
   const allowed = {
     registry: new Set(["lucide-react"]),
     primitive: new Set(["../design/control-icons.js"]),
-    sidebar: new Set(["./ui/IconButton.js"]),
-    tools: new Set(["./ui/IconButton.js"]),
+    sidebar: new Set(["./ui/IconButton.js", "./i18n/index.js"]),
+    tools: new Set(["./ui/IconButton.js", "./i18n/index.js"]),
     exchange: new Set([
       "react",
       "./design/control-icons.js",
@@ -247,6 +267,7 @@ function ownership(contents: Record<keyof typeof paths, string>): string[] {
       "./ComposerOptions.js",
       "./ComposerToolButtons.js",
       "./ExchangeResizeHandle.js",
+      "./i18n/index.js",
     ]),
   };
   const typeAllowed = {
@@ -673,7 +694,11 @@ test("consumer gate rejects bypasses, roles, key/props drift and compact menu re
   reject("exchange", changed(contents.exchange, "ref={hide}", "ref={tools}"));
   reject(
     "exchange",
-    changed(contents.exchange, 'label="更多交流选项"', 'label="更多输入选项"'),
+    changed(
+      contents.exchange,
+      'label={t("conversation.exchange.moreOptions")}',
+      'label="更多输入选项"',
+    ),
   );
   reject(
     "exchange",

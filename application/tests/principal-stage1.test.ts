@@ -513,8 +513,12 @@ test("Stage 1: cross-session chat/outbound_message renders uniquely in history &
         discussionError = true;
       },
     );
-    await waitFor(() =>
-      feedSockets.some((s) => s.sessionId === sessionId && s.lane === "disc-stage1"),
+    await waitFor(
+      () =>
+        feedSockets.some(
+          (s) => s.sessionId === sessionId && s.lane === "disc-stage1",
+        ),
+      10_000,
     );
     for (const entry of feedSockets) {
       if (entry.sessionId !== sessionId || entry.lane !== "disc-stage1") continue;

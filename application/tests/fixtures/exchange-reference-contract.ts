@@ -110,7 +110,7 @@ export function verifyFixedReference(source: string) {
       "fixed Git 39cf13cf declaration " + name,
     );
   }
-  return declarations;
+  return { ...declarations, openTextQuote };
 }
 
 // Historical API retained for historical peers and original counterfactuals.

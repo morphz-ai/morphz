@@ -1,6 +1,7 @@
 import test, { default as nodeTest } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { zhMessages } from "../apps/web/src/i18n/messages/zh.js";
 import {
   historicalWorkspaceDraftApp,
   historicalDraftPrivateInverse,
@@ -1284,10 +1285,22 @@ function currentDraftOwnership(
   appText: string,
   privateText: string,
 ): string[] {
+  // Normalize reviewed bfe031052 i18n message lookups inside Owner back to exact zh-CN literals.
+  const normalizedOwner = ownerText
+    .replace('import { t } from "../i18n/index.js";\n', "")
+    .replace(/\bt\("([^"]+)"\)/g, (match, key: string) =>
+      key in zhMessages
+        ? JSON.stringify(zhMessages[key as keyof typeof zhMessages])
+        : match,
+    );
+  const normalizedPrivate = privateText.replace(
+    't("common_host.conversation.messageSubmitting")',
+    JSON.stringify(zhMessages["common_host.conversation.messageSubmitting"]),
+  );
   const parsed = parseCurrentDraft({
-    "Owner.ts": ownerText,
+    "Owner.ts": normalizedOwner,
     "App.tsx": appText,
-    "Private.ts": privateText,
+    "Private.ts": normalizedPrivate,
   });
   const owner = parsed.get("Owner.ts")!,
     app = parsed.get("App.tsx")!,
@@ -2163,8 +2176,8 @@ function registerCurrentDraftCounterfactuals() {
     rejected(
       changed(
         owner,
-        '      onNotice("草稿恢复失败，保存的原文仍在，请重试。");\n    }',
-        '      onNotice("草稿恢复失败，保存的原文仍在，请重试。");\n    }\n    onRestored(saved.conversation);',
+        '      onNotice(t("conversation.draft.restoreFailed"));\n    }',
+        '      onNotice(t("conversation.draft.restoreFailed"));\n    }\n    onRestored(saved.conversation);',
       ),
       app,
       "partial-writes-then-publication-navigation-inside-catch-boundary",

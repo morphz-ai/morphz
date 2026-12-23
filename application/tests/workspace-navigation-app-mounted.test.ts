@@ -133,6 +133,7 @@ import {
 } from '/src/StartupButterflyStage.tsx';
 const isColdStartErrorCode=()=>false;
 import {Button, Input} from '/src/components/ui/index.ts';
+import {t, useLocale} from '/src/i18n/index.ts';
 import {NavigationHostLifetime, NavigationOriginLifetime, useWorkspaceNavigationHost, useWorkspaceNavigationOrigin} from '/src/host/use-workspace-navigation-host.ts';
 import {isNavigationPreferenceChange, mergeNavigationPreferences} from '/src/host/use-workspace-navigation.ts';
 import {CreateDialog} from '/src/features/creation/CreateDialog.tsx';

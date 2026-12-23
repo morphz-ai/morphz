@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { zhMessages } from "../apps/web/src/i18n/messages/zh.js";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -183,13 +184,42 @@ function inside(node: Node): Node[] {
   walk(node);
   return nodes;
 }
-function parse(contents: Record<string, string>) {
+function normalizeThreadI18n(text: string): string {
+  // Normalize reviewed bfe031052 i18n lookups back to exact zh-CN literals
+  // without altering immutable baseline algorithm or recipe hashes.
+  let out = text.replace(
+    /getLocale\(\)\s*===\s*"en"\s*\?\s*formatShortDate\(date,\s*\{\s*year:\s*"numeric",\s*month:\s*"short",\s*day:\s*"numeric",\s*\}\)\s*:\s*t\("execution\.activity\.dateLabel",\s*\{\s*year:\s*date\.getFullYear\(\),\s*month:\s*date\.getMonth\(\)\s*\+\s*1,\s*day:\s*date\.getDate\(\),\s*\}\)/g,
+    "`${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日`",
+  );
+  out = out.replace(
+    /t\(\s*"execution\.activity\.atLeastActiveCount",\s*\{\s*count:\s*activeCount\s*\}\s*,?\s*\)/g,
+    "`至少 ${activeCount} 项进行中`",
+  );
+  out = out.replace(
+    /t\(\s*"execution\.activity\.activeCount",\s*\{\s*count:\s*activeCount\s*\}\s*,?\s*\)/g,
+    "`${activeCount} 项进行中`",
+  );
+  out = out.replace(
+    /t\(\s*"conversation\.message\.viewExecutionTitle",\s*\{\s*label:\s*workStatus\.label\s*\}\s*,?\s*\)/g,
+    'workStatus.label + " · 查看这条消息的执行记录"',
+  );
+  out = out.replace(/\bt\("([^"]+)"\)/g, (match, key: string) =>
+    key in zhMessages
+      ? JSON.stringify(zhMessages[key as keyof typeof zhMessages])
+      : match,
+  );
+  return out;
+}
+function parse(contents: Record<string, string>, normalize = true) {
   const cwd = "/thread-collection-contract",
     config = cwd + "/tsconfig.json";
   const files = Object.fromEntries(
     Object.entries(contents).map(([key, value]) => [
       cwd + "/" + key + ".tsx",
-      value,
+      normalize &&
+      (key === "Owner" || key === "Conversation" || key === "Sidebar")
+        ? normalizeThreadI18n(value)
+        : value,
     ]),
   );
   files[config] = JSON.stringify({
@@ -549,6 +579,8 @@ function pureOwner(parsed: Parsed) {
           "../../../packages/core/src/conversation.js",
           "../../../packages/core/src/model.js",
           "./execution-wait-label.js",
+          "./i18n/index.js",
+          "./i18n/format.js",
         ].includes(node.moduleSpecifier.text) &&
         clause &&
         !clause.name &&
@@ -562,7 +594,13 @@ function pureOwner(parsed: Parsed) {
           (isStringLiteral(node.moduleSpecifier) &&
           node.moduleSpecifier.text === "./execution-wait-label.js"
             ? ["executionWaitLabel"]
-            : ["activeExecutionThreads", "inConversation"]
+            : isStringLiteral(node.moduleSpecifier) &&
+                node.moduleSpecifier.text === "./i18n/index.js"
+              ? ["getLocale", "t"]
+              : isStringLiteral(node.moduleSpecifier) &&
+                  node.moduleSpecifier.text === "./i18n/format.js"
+                ? ["formatShortDate", "formatTime"]
+                : ["activeExecutionThreads", "inConversation"]
           ).includes((entry.propertyName ?? entry.name).text),
       ),
       "pure-owner-dependencies",
@@ -790,12 +828,36 @@ function validate(contents: Sources) {
     isArrowFunction(inputBlock.parent!),
     "input-original-timeline-phase",
   );
-  const renderItem = inside(inputBlock.parent!.parameters[0]!)
+  const mapParam = inputBlock.parent!.parameters[0]!;
+  let renderItem = inside(mapParam)
     .filter(isBindingElement)
     .find(
       (node) =>
         node.name && isIdentifier(node.name) && node.name.text === "item",
     );
+  if (!renderItem && isIdentifier(mapParam.name)) {
+    const paramSymbol = conversation.symbols.get(mapParam.name);
+    for (const stmt of inside(inputBlock).filter(isVariableStatement)) {
+      if (stmt.parent !== inputBlock) continue;
+      for (const decl of stmt.declarationList.declarations) {
+        if (
+          decl.initializer &&
+          isIdentifier(decl.initializer) &&
+          conversation.symbols.get(decl.initializer) === paramSymbol
+        ) {
+          const match = inside(decl.name)
+            .filter(isBindingElement)
+            .find(
+              (node) =>
+                node.name &&
+                isIdentifier(node.name) &&
+                node.name.text === "item",
+            );
+          if (match) renderItem = match;
+        }
+      }
+    }
+  }
   assert.ok(
     renderItem && renderItem.propertyName?.getText() === "input",
     "input-original-timeline-phase",
@@ -1139,13 +1201,17 @@ test("overview roots, active descendants, date/read ordering and bounded quality
   rejected(
     changed(
       "Owner",
-      'const activitySummary = !activityAvailable\n    ? "工作状态待核对"',
-      'const activitySummary = !activityAvailable\n    ? "当前没有正在处理的工作"',
+      'const activitySummary = !activityAvailable\n    ? t("execution.activity.workStatusUnverified")',
+      'const activitySummary = !activityAvailable\n    ? t("execution.sidebar.quietConfirmed")',
     ),
     "overview-bounded-quality-summary",
   );
   rejected(
-    changed("Owner", "至少 ${activeCount} 项进行中", "${activeCount} 项进行中"),
+    changed(
+      "Owner",
+      't("execution.activity.atLeastActiveCount", { count: activeCount })',
+      't("execution.activity.activeCount", { count: activeCount })',
+    ),
     "overview-bounded-quality-summary",
   );
   rejected(
@@ -1211,7 +1277,7 @@ test("same-domain roots, actual scope/revision and date algorithms reject legal 
       "executionActivityTime",
     ],
     ["Number.NEGATIVE_INFINITY", "0", "timestampRank"],
-    ['? "时间待核对"', '? "今天"', "executionActivityDateGroups"],
+    ['? t("execution.activity.timeUnverified")', '? t("execution.activity.today")', "executionActivityDateGroups"],
     [
       'if (thread.controlState === "paused")',
       'if (thread.phase === "running")',
@@ -1392,8 +1458,8 @@ test("original background marker, status/provenance click, collection rows and e
   rejected(
     changed(
       "Sidebar",
-      'activityComplete\n                ? "当前没有正在处理的工作"',
-      'true\n                ? "当前没有正在处理的工作"',
+      'activityComplete\n                ? t("execution.sidebar.quietConfirmed")',
+      'true\n                ? t("execution.sidebar.quietConfirmed")',
     ),
     "overview-quiet-quality-DOM",
   );
@@ -1508,7 +1574,7 @@ test("core typed ports reject unrelated source and local fake types at the exact
 test("true core type-import aliases and local process data parameters remain pure and borrowed", () => {
   // Locate and rename the real type binding; adding another imported type or
   // formatting its declaration across lines must not invalidate this fixture.
-  const parsedOwner = parse({ Owner: sources.Owner }).get("Owner")!;
+  const parsedOwner = parse({ Owner: sources.Owner }, false).get("Owner")!;
   const scopeImports = parsedOwner.source.statements
     .filter(isImportDeclaration)
     .flatMap((declaration) => {
