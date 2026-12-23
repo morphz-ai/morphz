@@ -21,6 +21,7 @@ import {
   isVariableStatement,
   SyntaxKind,
 } from "typescript/unstable/ast";
+import { zhMessages } from "../apps/web/src/i18n/messages/zh.js";
 import {
   parseReaderSources,
   readerFunction,
@@ -62,7 +63,14 @@ function replaceOnce(source: string, before: string, after: string) {
   return source.replace(before, after);
 }
 function validate(input = sources) {
-  const parsed = parseReaderSources(input),
+  const normalizeOwnerI18n = (text: string) =>
+    text.replace(
+      /t\("(common_data\.(?:appNotReady|task\.(?:identityChanged|responsesIdentityChanged)))"\)/g,
+      (match, key: keyof typeof zhMessages) =>
+        key in zhMessages ? JSON.stringify(zhMessages[key]) : match,
+    );
+  const normalizedOwner = normalizeOwnerI18n(input.Owner);
+  const parsed = parseReaderSources({ ...input, Owner: normalizedOwner }),
     client = parsed.get("Client")!,
     owner = parsed.get("Owner")!,
     fixed = parsed.get("Fixed")!;
@@ -114,12 +122,13 @@ function validate(input = sources) {
     [
       'import { taskRuntimeSchema } from "../../../../packages/core/src/task-runtime.js";',
       'import { taskRuntimeResponseStillCurrent } from "../task-runtime-projection.js";',
+      'import { t } from "../i18n/index.js";',
     ],
-    "only existing schema and pure projection dependencies",
+    "only existing schema, pure projection and i18n dependencies",
   );
   assert.equal(
     owner.source.statements.length,
-    7,
+    8,
     "no top-level I/O, state, subscription or effect",
   );
   const imported = readerImport(

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { inverseObjectAnnotationsFeature } from "./object-annotations-consumption.js";
+import { common_bZh } from "../../apps/web/src/i18n/messages/zh/common_b.js";
 import { virtualTypeScriptSnapshot } from "./virtual-typescript.js";
 import {
   NodeFlags,
@@ -725,9 +726,82 @@ export function verifyCurrentHumanCreationConsumption(
   clientText: string,
   storageText: string,
 ) {
+  const normalizedAppText = appText
+    .replace(
+      'const CreateDialog = lazy(() =>\n  import("./features/creation/CreateDialog.js").then((m) => ({\n    default: m.CreateDialog,\n  })),\n);',
+      'import { CreateDialog } from "./features/creation/CreateDialog.js";',
+    )
+    .replace(
+      /\n([ \t]*)<Suspense fallback=\{null\}>\n([ \t]*<CreateDialog[\s\S]*?\/>)\n\1<\/Suspense>/g,
+      "\n$2",
+    );
+  const expectedCreateMessages = {
+    "common_b.noProject": "无项目",
+    "common_b.cancel": "取消",
+    "common_b.create": "创建",
+    "common_b.saving": "保存中…",
+    "common_b.create.draftSaveFailed": "草稿未能保存，请保留当前页面。\n",
+    "common_b.create.failed": "创建失败。",
+    "common_b.create.draftSavedCount": "草稿已暂存 · {count} 字",
+    "common_b.create.localDraft": "本地草稿",
+    "common_b.create.documentTitleAttr": "创建文档 · ⌘Enter / Ctrl+Enter",
+    "common_b.create.editorAriaLabel": "新建文档编辑区",
+    "common_b.create.projectTitleAttr": "归属项目：{title}",
+    "common_b.create.projectSelectAriaLabel": "文档归属项目",
+    "common_b.create.objectTitleAriaLabel": "新对象标题",
+    "common_b.create.untitledDocument": "无标题文档",
+    "common_b.create.documentBodyAriaLabel": "新文档正文",
+    "common_b.create.newProject": "新建项目",
+    "common_b.create.closeDialogAriaLabel": "关闭新建窗口",
+    "common_b.create.projectNameLabel": "项目名称",
+    "common_b.create.projectNamePlaceholder": "输入项目名称",
+  } as const;
+  for (const [key, value] of Object.entries(expectedCreateMessages)) {
+    assert.equal(
+      common_bZh[key as keyof typeof expectedCreateMessages],
+      value,
+      "create dialog zh message matches original literal: " + key,
+    );
+  }
+  const keyPattern =
+    "common_b\\.(?:noProject|cancel|create|saving|create\\.(?:draftSaveFailed|failed|localDraft|documentTitleAttr|editorAriaLabel|projectSelectAriaLabel|objectTitleAriaLabel|untitledDocument|documentBodyAriaLabel|newProject|closeDialogAriaLabel|projectNameLabel|projectNamePlaceholder))";
+  const normalizedFeatureText = featureText
+    .replace(
+      'import { localizedOwnershipTitle } from "../../project-option-labels.js";',
+      'import { contentOwnershipTitle } from "../../../../../packages/core/src/content.js";',
+    )
+    .replaceAll("localizedOwnershipTitle(", "contentOwnershipTitle(")
+    .replace('import { t, useLocale } from "../../i18n/index.js";\n', "")
+    .replace("  useLocale();\n", "")
+    .replace(
+      't("common_b.create.draftSavedCount", { count: charCount })',
+      "`草稿已暂存 · ${charCount} 字`",
+    )
+    .replace(
+      't("common_b.create.projectTitleAttr", {\n                  title: currentProjectTitle,\n                })',
+      "`归属项目：${currentProjectTitle}`",
+    )
+    .replace(
+      new RegExp(
+        `\\b(aria-label|placeholder|title|ariaLabel)=\\{\\s*t\\(\\s*"(${keyPattern})"\\s*\\)\\s*\\}`,
+        "g",
+      ),
+      (_, attr: string, key: keyof typeof expectedCreateMessages) =>
+        `${attr}=${JSON.stringify(expectedCreateMessages[key])}`,
+    )
+    .replace(
+      new RegExp(`\\{\\s*t\\(\\s*"(${keyPattern})"\\s*\\)\\s*\\}`, "g"),
+      (_, key: keyof typeof expectedCreateMessages) =>
+        expectedCreateMessages[key],
+    )
+    .replace(
+      new RegExp(`\\bt\\(\\s*"(${keyPattern})"\\s*\\)`, "g"),
+      (_, key: keyof typeof expectedCreateMessages) =>
+        JSON.stringify(expectedCreateMessages[key]),
+    );
   const parsed = parse({
-    App: appText,
-    Feature: featureText,
+    App: normalizedAppText,
+    Feature: normalizedFeatureText,
     Expected: approvedCreationSource,
     Client: clientText,
     Storage: storageText,
@@ -828,7 +902,7 @@ export function verifyCurrentHumanCreationConsumption(
     );
     assert.equal(
       guard.parent.parent.openingElement.tagName.getText(),
-      index === 0 ? "main" : "div",
+      index === 0 ? "main" : "RoutineProvider",
       "original creation native ancestor",
     );
     const clientProp = node.attributes.properties

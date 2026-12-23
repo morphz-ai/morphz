@@ -2311,22 +2311,24 @@ export function Conversation({
                       </Button>
                     )}
                   </article>
-                  <ApprovalList
-                    entries={approvals}
-                    client={client}
-                    available={
-                      !!(
-                        client.online &&
-                        runtime.connected &&
-                        runtime.attention?.available
-                      )
-                    }
-                    getOnInspect={
-                      item && onInspect
-                        ? () => () => onInspect(item.id)
-                        : undefined
-                    }
-                  />
+                  {approvals.length > 0 && (
+                    <ApprovalList
+                      entries={approvals}
+                      client={client}
+                      available={
+                        !!(
+                          client.online &&
+                          runtime.connected &&
+                          runtime.attention?.available
+                        )
+                      }
+                      getOnInspect={
+                        item && onInspect
+                          ? () => () => onInspect(item.id)
+                          : undefined
+                      }
+                    />
+                  )}
                   {item &&
                     waiting &&
                     !runtime.activity?.threads.some(

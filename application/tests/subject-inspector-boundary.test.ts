@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { zhMessages } from "../apps/web/src/i18n/messages/zh.js";
 import {
   historicalSubjectApp,
   objectGovernanceHistory,
@@ -514,7 +515,15 @@ function ownership(contents = sources, historical = false) {
         );
         if (node.importClause.phaseModifier === SyntaxKind.TypeKeyword)
           assert.ok(typePaths.has(node.moduleSpecifier.text));
-        else {
+        else if (
+          !historical &&
+          node.moduleSpecifier.text === "../i18n/index.js"
+        ) {
+          const runtime = usedMembers(node)
+            .filter((item) => !item.isTypeOnly)
+            .map((item) => (item.propertyName ?? item.name).text);
+          assert.deepEqual(runtime, ["t"]);
+        } else {
           assert.equal(node.moduleSpecifier.text, "react");
           const runtime = usedMembers(node)
             .filter((item) => !item.isTypeOnly)
@@ -822,6 +831,14 @@ function ownership(contents = sources, historical = false) {
       "no second local memory effect",
     );
   });
+  const normalizeOwnerPresentationI18n = (body: Node | undefined) => {
+    if (!body || historical) return body;
+    return body.getText().replace(
+      /t\("(common_host\.inspector\.(?:publishedSummary|annotations|morphzInfo))"\)/g,
+      (match, key: keyof typeof zhMessages) =>
+        key in zhMessages ? JSON.stringify(zhMessages[key]) : match,
+    );
+  };
   rule("pure-projections-and-artifact-narrowing-witness", () => {
     for (const [name, old] of Object.entries({
       subjectInspectorView: "view",
@@ -831,7 +848,15 @@ function ownership(contents = sources, historical = false) {
         ? "presentation"
         : "unifiedPresentation",
     }))
-      same(fn(owner, name).body, fn(expected, old).body);
+      if (!historical && name === "subjectInspectorPresentation") {
+        const normalizedBody = fn(
+          parse({
+            Normalized: `function subjectInspectorPresentation() ${normalizeOwnerPresentationI18n(fn(owner, name).body)}`,
+          }).get("Normalized")!,
+          "subjectInspectorPresentation",
+        ).body;
+        same(normalizedBody, fn(expected, old).body);
+      } else same(fn(owner, name).body, fn(expected, old).body);
     assert.equal(
       variable(app, historical ? "subjectView" : "requestedSubject", workspace).initializer,
       oneCall(app, "subjectInspectorView"),
@@ -1376,8 +1401,8 @@ test("subject inspector gate rejects actual binding, mirror and side-effect coun
       ...sources,
       App: changed(
         sources.App,
-        "const { draft } = readWorkSurfaceDraft(",
-        "const { draft } = foreignRead(",
+        "const { surfaceDraft, draft } = readWorkSurfaceDraft(",
+        "const { surfaceDraft, draft } = foreignRead(",
       ),
     }).includes("synchronous-command-ports-original-captures-and-focus-in-app"),
   );

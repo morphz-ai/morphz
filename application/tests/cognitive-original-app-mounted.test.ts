@@ -125,7 +125,7 @@ test(
         assert.ok(draftBytes.length > 0, "actual original scoped draft exists");
         await openWorkspaceDesk(page);
         await page
-          .getByRole("button", { name: "管理应用", exact: true })
+          .getByRole("button", { name: "接入应用", exact: true })
           .click();
         const dialog = page.getByRole("dialog", {
           name: "管理应用",
@@ -159,7 +159,7 @@ test(
         await dialog.waitFor({ state: "detached" });
         assert.equal(
           await page.evaluate(() => document.activeElement?.textContent),
-          "管理应用",
+          "接入应用",
           "the real entry regains focus without navigating or sending",
         );
         assert.deepEqual(errors, []);

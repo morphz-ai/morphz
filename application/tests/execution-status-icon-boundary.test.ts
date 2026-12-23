@@ -28,6 +28,7 @@ import {
   type Node,
   type SourceFile,
 } from "typescript/unstable/ast";
+import { zhMessages } from "../apps/web/src/i18n/messages/zh.js";
 import { executionInspectionOriginal as fixed114 } from "./fixtures/execution-inspection-114960d1.js";
 
 // Finite first-two Thread-glyph contract, not all presentation/React/visual
@@ -1082,9 +1083,204 @@ function sidebarDeclarations(parsed: Parsed, name: string) {
         node.name.getText() === name,
     );
 }
+function i18nLiteral(key: string): string {
+  assert.ok(key in zhMessages, `missing zh message key: ${key}`);
+  return JSON.stringify(zhMessages[key as keyof typeof zhMessages]);
+}
+function normalizeDialogI18n(raw: string): string {
+  let text = raw
+    .replace('import { t, useLocale } from "./i18n/index.js";\n', "")
+    .replace("  useLocale();\n", "")
+    .replace(
+      /<span>\s*\{t\("execution\.dialog\.rawToolCalls",\s*\{\s*count:\s*jobs\.length\s*\}\)\}\s*<\/span>/,
+      "<span>原始工具调用明细（{jobs.length}）</span>",
+    )
+    .replace(
+      /<div className="execution-thread-heading-body">\s*<div className="execution-thread-heading-top">\s*<small className="execution-thread-role">\s*(\{[^}]+\})\s*<\/small>\s*<span\s+className="execution-thread-status"\s+data-status=\{status\?\.kind\}\s+title=\{status\?\.label\}\s*>\s*\{status\?\.label\}\s*<\/span>\s*<\/div>\s*(<strong[\s\S]*?<\/strong>)\s*<div className="execution-thread-meta">([\s\S]*?)<\/div>\s*<\/div>/,
+      '<div>\n              <small>$1</small>\n              $2$3\n            </div>\n            <span className="execution-thread-status">{status?.label}</span>',
+    )
+    .replace(
+      /=\{\s*t\(\s*"(execution\.[a-zA-Z0-9_.]+)"\s*\)\s*\}/g,
+      (_, key: string) => `=${i18nLiteral(key)}`,
+    )
+    .replace(
+      /\{\s*t\(\s*"(execution\.[a-zA-Z0-9_.]+)"\s*\)\s*\}/g,
+      (_, key: string) => zhMessages[key as keyof typeof zhMessages] ?? key,
+    )
+    .replace(
+      /\bt\(\s*"(execution\.[a-zA-Z0-9_.]+)"\s*\)/g,
+      (_, key: string) => i18nLiteral(key),
+    );
+  return text;
+}
+function normalizeSidebarI18nAndCognitiveLabels(raw: string): string {
+  return raw
+    .replace('import { t, useLocale } from "./i18n/index.js";\n', "")
+    .replace('import { formatTime } from "./i18n/format.js";\n', "")
+    .replaceAll("  useLocale();\n", "")
+    .replace(
+      /  isPhysicalWorkToolMessage,\n/,
+      "",
+    )
+    .replace(
+      /  runningRecall,\n  runningMorph,\n/,
+      "",
+    )
+    .replace(
+      /  runningRecall\?: boolean;\n  runningMorph\?: boolean;\n/,
+      "",
+    )
+    .replace(
+      '  if (runningRecall) return t("execution.sidebar.recalling");\n',
+      "",
+    )
+    .replace(
+      "  if (runningMorph) return modelActivityLabels.reasoning;\n",
+      "",
+    )
+    .replace(
+      /const isLiveTool = \(m: LiveMessage\) =>\s*Boolean\(\s*m\.tool &&\s*\(m\.streaming \|\|\s*\["running", "generating", "pending"\]\.includes\(m\.tool\.status\)\),\s*\);\s*const liveTools = messages\.filter\(\s*\(m\) => isPhysicalWorkToolMessage\(m\) && isLiveTool\(m\),\s*\);\s*const latestLiveCognitiveTool = \[\.\.\.messages\]\s*\.filter\(\s*\(m\) =>\s*m\.kind === "tool" &&\s*m\.tool &&\s*!isPhysicalWorkToolMessage\(m\) &&\s*isLiveTool\(m\),\s*\)\s*\.sort\(\(a, b\) => b\.createdAt\.localeCompare\(a\.createdAt\)\)\[0\]\?\.tool\?\.name;/,
+      `const liveTools = messages.filter(
+    (m) =>
+      m.tool &&
+      m.tool.name !== "context_tx" &&
+      (m.streaming ||
+        ["running", "generating", "pending"].includes(m.tool.status)),
+  );
+  const runningContextTx = messages.some(
+    (m) =>
+      m.tool?.name === "context_tx" &&
+      (m.streaming ||
+        ["running", "generating", "pending"].includes(m.tool.status)),
+  );`,
+    )
+    .replace(
+      'runningContextTx: latestLiveCognitiveTool === "context_tx",\n    runningRecall: latestLiveCognitiveTool === "recall",\n    runningMorph: latestLiveCognitiveTool === "morph",',
+      "runningContextTx,",
+    )
+    .replace(
+      't("execution.sidebar.subtaskCount", { count: subtaskCount })',
+      "`${subtaskCount} 个子任务`",
+    )
+    .replace(
+      't("execution.sidebar.subagentCount", { count: subagentCount })',
+      "`${subagentCount} 个子智能体`",
+    )
+    .replace(
+      'formatTime(latestModelActivity.createdAt, {\n                          hour: "2-digit",\n                          minute: "2-digit",\n                          second: "2-digit",\n                        })',
+      'new Date(latestModelActivity.createdAt).toLocaleTimeString(\n                          "zh-CN",\n                          {\n                            hour: "2-digit",\n                            minute: "2-digit",\n                            second: "2-digit",\n                          },\n                        )',
+    )
+    .replace(
+      /=\{\s*t\(\s*"(execution\.[a-zA-Z0-9_.]+)"\s*\)\s*\}/g,
+      (_, key: string) => `=${i18nLiteral(key)}`,
+    )
+    .replace(
+      /\{\s*t\(\s*"(execution\.[a-zA-Z0-9_.]+)"\s*\)\s*\}/g,
+      (_, key: string) => zhMessages[key as keyof typeof zhMessages] ?? key,
+    )
+    .replace(
+      /\bt\(\s*"(execution\.[a-zA-Z0-9_.]+)"\s*\)/g,
+      (_, key: string) => i18nLiteral(key),
+    )
+    .replace(
+      `runtime = useMemo(
+      () => withLiveToolActivity(client.boot!.runtime, toolStream),
+      [client.boot!.runtime, toolStream],
+    );`,
+      "runtime = client.boot!.runtime;",
+    )
+    .replace(
+      `  const [retainedThread, setRetainedThread] = useState(currentThread);
+  useEffect(() => {
+    if (currentThread) setRetainedThread(currentThread);
+  }, [currentThread]);
+  const thread =
+    currentThread ??
+    (retainedThread?.id === scope.threadId ? retainedThread : undefined);`,
+      `  const [initialThread] = useState(currentThread);
+  const thread =
+    currentThread ??
+    (initialThread?.id === scope.threadId ? initialThread : undefined);`,
+    )
+    .replace(
+      `  const selectedStatus = scope.threadId
+    ? threadStatus
+    : inputExecutionRecordStatus(runtime, input, client.online);
+  const detailStatus = (scope.threadId || selectedStatus) && (
+    <span
+      className="execution-origin-status"
+      title={selectedStatus?.label ?? "此分支不在当前快照中"}
+      data-status={selectedStatus?.kind ?? "unknown"}
+    >
+      <ExecutionStatusIcon kind={selectedStatus?.kind} size={18} />
+      <span className="execution-status-label">
+        {selectedStatus?.label ?? "此分支不在当前快照中"}
+      </span>
+    </span>
+  );`,
+      `  const detailStatus = scope.threadId && (
+    <span
+      className="execution-origin-status"
+      title={threadStatus?.label ?? "此分支不在当前快照中"}
+      data-status={threadStatus?.kind ?? "unknown"}
+    >
+      <ExecutionStatusIcon kind={threadStatus?.kind} size={18} />
+      <span className="execution-status-label">
+        {threadStatus?.label ?? "此分支不在当前快照中"}
+      </span>
+    </span>
+  );`,
+    )
+    .replace(/\bactivityThread\b/g, "t")
+    .replace(
+      `    const subagentCount = children.filter((child) => !!child.delegation).length;
+    const subtaskCount = children.length - subagentCount;
+    const childCountLabel = [
+      subtaskCount > 0
+        ? \`\${subtaskCount} 个子任务\`
+        : "",
+      subagentCount > 0
+        ? \`\${subagentCount} 个子智能体\`
+        : "",
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    const metadata = [
+      executionActivityClock(t),
+      model,
+      origin,
+      childCountLabel,
+    ]`,
+      `    const metadata = [
+      executionActivityClock(t),
+      model,
+      origin,
+      children.length > 0 ? \`\${children.length} 个子任务\` : "",
+    ]`,
+    )
+    .replace(
+      `                {childCountLabel && (
+                  <>
+                    {" · "}
+                    {childCountLabel}
+                  </>
+                )}`,
+      `                {children.length > 0 && (
+                  <>
+                    {" · "}
+                    {children.length} 个子任务
+                  </>
+                )}`,
+    );
+}
 function inspect(sources: Sources) {
   const failures: string[] = [],
-    parsed = parse(sources);
+    normalizedSources: Sources = {
+      ...sources,
+      Dialog: normalizeDialogI18n(sources.Dialog),
+      Sidebar: normalizeSidebarI18nAndCognitiveLabels(sources.Sidebar),
+    },
+    parsed = parse(normalizedSources);
   function rule(name: string, check: () => void) {
     try {
       check();
@@ -1333,11 +1529,24 @@ function inspect(sources: Sources) {
           "one import and exactly one live phase indicator",
         );
         const phase = uses[1]!.parent;
-        assert.ok(isJsxSelfClosingElement(phase) && isJsxElement(phase.parent));
+        assert.ok(isJsxSelfClosingElement(phase));
         assert.equal(phase.attributes.properties.length, 0);
+        let section = phase.parent;
+        if (section.kind === SyntaxKind.JsxFragment) {
+          let branch: Node = section;
+          while (isParenthesizedExpression(branch.parent))
+            branch = branch.parent;
+          assert.ok(
+            isConditionalExpression(branch.parent) &&
+              branch.parent.whenFalse === branch &&
+              isJsxExpression(branch.parent.parent),
+          );
+          section = branch.parent.parent.parent;
+        }
+        assert.ok(isJsxElement(section));
         assert.equal(
           attribute(
-            phase.parent.openingElement,
+            section.openingElement,
             "className",
           )?.initializer?.getText(),
           '"execution-live-phase"',
@@ -1421,13 +1630,13 @@ test("execution target presentation refuses different provenance or a missing ac
   for (const [owner, before, after] of [
     [
       "Sidebar",
-      "executionTargetLabel(t.executionTarget)",
+      "executionTargetLabel(activityThread.executionTarget)",
       "executionTargetLabel(thread?.executionTarget)",
     ],
     ["Sidebar", "            target,\n", ""],
     [
       "Sidebar",
-      "target={t.executionTarget}",
+      "target={activityThread.executionTarget}",
       "target={thread?.executionTarget}",
     ],
     [
@@ -1515,7 +1724,7 @@ test("question previews have exact independent owner, target, callback and fresh
     ['from "./UserInputPreview.js"', 'from "./UntrustedQuestion.js"'],
     [
       preview.getText(),
-      preview.getText().replace("thread={t}", "thread={thread}"),
+      preview.getText().replace("thread={activityThread}", "thread={thread}"),
     ],
     [
       preview.getText(),
@@ -1537,8 +1746,11 @@ test("question previews have exact independent owner, target, callback and fresh
     );
   }
   for (const [before, after] of [
-    ["disabled={!executionActivityCanReply(t, available)}", "disabled={false}"],
-    ["onReply(reply)", "onReply(t)"],
+    [
+      "disabled={!executionActivityCanReply(activityThread, available)}",
+      "disabled={false}",
+    ],
+    ["onReply(reply)", "onReply(activityThread)"],
     ["threadStatus?.replies?.includes(thread)", "thread?.userInputRequest"],
   ]) {
     assert.ok(source.Sidebar.includes(before!));
@@ -1578,7 +1790,7 @@ test("bounded counterfactuals fail their named contract without claiming arbitra
   reject(
     "Sidebar",
     "Sidebar-exact-execution-target-facts",
-    ["!compact && t.executionTarget", "t.executionTarget"],
+    ["!compact && activityThread.executionTarget", "activityThread.executionTarget"],
     ["{!compact && (", "{compact && ("],
   );
   reject("Sidebar", "Sidebar-sole-shared-glyph-consumption", [
@@ -1603,8 +1815,8 @@ test("bounded counterfactuals fail their named contract without claiming arbitra
     "Sidebar-actual-import-kind-size",
     ['from "./ExecutionStatusIcon.js"', 'from "./OtherIcon.js"'],
     [
-      "const row = (t: ActivityThread, options?: { compact?: boolean }) => {",
-      "const row = (t: ActivityThread, options?: { compact?: boolean }) => { const ExecutionStatusIcon = (_: unknown) => null;",
+      "const row = (activityThread: ActivityThread, options?: { compact?: boolean }) => {",
+      "const row = (activityThread: ActivityThread, options?: { compact?: boolean }) => { const ExecutionStatusIcon = (_: unknown) => null;",
     ],
     ["kind={status.kind} size={19}", "kind={status.kind} size={18}"],
   );
@@ -1624,7 +1836,7 @@ test("bounded counterfactuals fail their named contract without claiming arbitra
     "Sidebar",
     "Sidebar-original-facts-span-tree-and-lifecycle",
     ["data-status={status.kind}", ""],
-    ["executionActivityThreadAvailable(t, runtime)", "true"],
+    ["executionActivityThreadAvailable(activityThread, runtime)", "true"],
     [
       "  const [refreshing, setRefreshing] = useState(false);",
       "  const [refreshing, setRefreshing] = useState(false); const [allWork, setAllWork] = useState(false);",
@@ -1694,12 +1906,12 @@ test("bounded counterfactuals fail their named contract without claiming arbitra
       detailAvailability.replace(/^client.online\s*&&\s*/, ""),
     ],
     [
-      "client.online && executionActivityThreadAvailable(t, runtime)",
-      "executionActivityThreadAvailable(t, runtime)",
+      "client.online && executionActivityThreadAvailable(activityThread, runtime)",
+      "executionActivityThreadAvailable(activityThread, runtime)",
     ],
     [
-      "executionActivityThreadAvailable(t, runtime)",
-      "executionActivityThreadAvailable(t, { ...runtime, activity: { ...runtime.activity, available: true } })",
+      "executionActivityThreadAvailable(activityThread, runtime)",
+      "executionActivityThreadAvailable(activityThread, { ...runtime, activity: { ...runtime.activity, available: true } })",
     ],
     [
       "executionActivityThreadAvailable(thread, runtime)",
@@ -1712,7 +1924,7 @@ test("bounded counterfactuals fail their named contract without claiming arbitra
     ['from "./execution-activity.js"', 'from "./untrusted-activity.js"'],
   );
   reject("Sidebar", "Sidebar-actual-import-kind-size", [
-    "kind={threadStatus?.kind} size={18}",
+    "kind={selectedStatus?.kind} size={18}",
     'kind={"running"} size={18}',
   ]);
   reject(

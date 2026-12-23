@@ -12,6 +12,7 @@ import {
 } from "./fixtures/mounted-app-fixture.js";
 import { chromium, type Browser, type Page } from "@playwright/test";
 import { waitForFixtureReadySignal } from "./fixtures/fixture-ready-signal.js";
+import { openInput } from "./interaction-helpers.js";
 
 async function report(page: Page): Promise<any> {
   await page.evaluate(
@@ -575,6 +576,14 @@ test(
               .preferences.projectId === "project-B",
         );
         assert.equal(await picker().count(), 0);
+        const navigated = await report(page);
+        assert.deepEqual(navigated.drafts, before.drafts);
+        assert.deepEqual(selectionIo(navigated), []);
+        await openInput(page);
+        await page
+          .getByRole("textbox", { name: "AI 输入内容", exact: true })
+          .waitFor();
+        assert.equal(await picker().count(), 0);
         const after = await report(page);
         assert.deepEqual(after.drafts, before.drafts);
         assert.equal(after.textarea.value, "项目 B 原草稿");
@@ -800,7 +809,7 @@ test(
         async () => {
           const before = await load(mode);
           await page
-            .getByRole("tab", { name: "作者界面", exact: true })
+            .locator('[role="tabpanel"][aria-label="作者界面"]')
             .waitFor();
           assert.equal(
             before.preferences.applications.desk,
@@ -831,7 +840,7 @@ test(
               before.text.includes("尚未通过"),
           );
           await page
-            .getByRole("button", { name: "应用启动台", exact: true })
+            .getByRole("button", { name: "返回应用管理", exact: true })
             .click();
           const after = await report(page);
           assert.deepEqual(after.drafts, before.drafts);
@@ -839,7 +848,7 @@ test(
           assert.deepEqual(selectionIo(after), []);
           assert.equal(
             await page
-              .getByRole("tab", { name: "作者界面", exact: true })
+              .locator('[role="tabpanel"][aria-label="作者界面"]')
               .count(),
             1,
           );

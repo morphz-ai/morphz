@@ -152,6 +152,7 @@ const bridge = {
         });
       case "app-views.list":
       case "apps.list":
+      case "tasks.list":
       case "tasks.counts":
       case "content.counts":
       case "content.deliveries":
@@ -191,6 +192,32 @@ const bridge = {
         return ok({ mode: "all", revision: 0, unread: 0, items: [] });
       case "projects.understanding":
         return ok(null);
+      case "projects.overview": {
+        const target =
+          projects.find((item) => item.id === p.projectId) ?? projects[3]!;
+        return ok({
+          project: {
+            ...target,
+            ownerPrincipalId: boot.principalId,
+            memberPrincipalIds: [boot.principalId],
+          },
+          understanding: null,
+          taskCounts: {
+            total: 0,
+            open: 0,
+            active: 0,
+            waiting: 0,
+            reviewReady: 0,
+            completed: 0,
+          },
+          focusTasks: [],
+          recentConversations: [],
+          appLinks: [],
+          recentContent: [],
+          contentTotal: 0,
+          appLinkTotal: 0,
+        });
+      }
       case "profile.read":
         return ok({
           human: {
