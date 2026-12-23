@@ -70,6 +70,11 @@ const CollaboratorsWorkspace = lazy(() =>
     default: m.CollaboratorsWorkspace,
   })),
 );
+const KeychainWorkspace = lazy(() =>
+  import("../features/keychain/KeychainWorkspace.js").then((m) => ({
+    default: m.KeychainWorkspace,
+  })),
+);
 const Reader = lazy(() =>
   import("../Reader.js").then((m) => ({ default: m.Reader })),
 );
@@ -290,6 +295,14 @@ export function createBuiltinApplicationAdapters({
         }}
         onOpenTask={onOpenTask}
         onOpenTasks={onOpenTasks}
+        onNotice={onNotice}
+      />
+    ) : view === "keychain" ? (
+      <KeychainWorkspace
+        key={JSON.stringify([client.boot?.centerId, client.boot?.principalId])}
+        client={client}
+        active={activeView}
+        toolbarTarget={toolbarTarget}
         onNotice={onNotice}
       />
     ) : view === "writing" ? (

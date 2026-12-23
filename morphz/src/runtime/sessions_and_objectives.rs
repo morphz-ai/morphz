@@ -1564,6 +1564,7 @@ impl MorphzRuntime {
             serde_json::from_value::<crate::approval::ApprovalAction>(record.action.clone())?;
         let requested =
             serde_json::from_value::<crate::approval::CapabilityDelta>(record.requested.clone())?;
+        let secret_request = crate::approval::secret_request_from_job(&action, &job.request);
         let lease_offer = self
             .approval_lease_offer(&record, &job, &action, &requested)
             .await;
@@ -1582,6 +1583,7 @@ impl MorphzRuntime {
                 action,
                 requested,
                 justification: record.justification,
+                secret_request,
                 lease_offer,
             },
             requested_at: record.created_at,

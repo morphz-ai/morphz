@@ -80,6 +80,13 @@ const EMBLEM_SPECS: Record<ApplicationIdentity, EmblemSpec> = {
     shadow: "#6e1c4a",
     accent: "#b84380",
   },
+  keychain: {
+    field: ["#d9a441", "#9b6b1f"],
+    meshA: "#ffe59c",
+    meshB: "#d97a3a",
+    shadow: "#6e420b",
+    accent: "#a86d16",
+  },
   browser: {
     field: ["#4790e8", "#2b5cb8"],
     meshA: "#79dcff",
@@ -467,6 +474,40 @@ function renderForeground(
             strokeWidth="3.2"
           />
           <circle cx="65.5" cy="44" r="4" fill="#ffffff" fillOpacity="0.96" />
+        </>
+      );
+    case "keychain":
+      return (
+        <>
+          <g transform="rotate(-38 64 64)" filter={lift}>
+            <circle
+              cx="44"
+              cy="64"
+              r="21"
+              fill={glassFront}
+              stroke="#ffffff"
+              strokeOpacity="0.86"
+              strokeWidth="1.4"
+            />
+            <circle
+              cx="44"
+              cy="64"
+              r="8.5"
+              fill={spec.shadow}
+              fillOpacity="0.46"
+              stroke="#ffffff"
+              strokeOpacity="0.58"
+              strokeWidth="1.2"
+            />
+            <path
+              d="M62 58H101C103.5 58 105.5 60 105.5 62.5V65.5C105.5 68 103.5 70 101 70H95V78.5C95 80.5 93.4 82 91.5 82H86.5C84.6 82 83 80.5 83 78.5V70H76V75.5C76 77.2 74.6 78.5 73 78.5H68.5C66.8 78.5 65.5 77.2 65.5 75.5V70H62Z"
+              fill={glassBack}
+              stroke="#ffffff"
+              strokeOpacity="0.82"
+              strokeWidth="1.2"
+            />
+          </g>
+          <circle cx="48" cy="70" r="3" fill="#ffffff" fillOpacity="0.92" />
         </>
       );
     case "browser":

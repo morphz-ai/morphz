@@ -28,7 +28,7 @@ const BACKEND_OPERATION_IDLE: u8 = 0;
 const BACKEND_OPERATION_IN_FLIGHT: u8 = 1;
 const BACKEND_OPERATION_STALLED: u8 = 2;
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SecretScopeKind {
     Runtime,
@@ -96,6 +96,15 @@ pub struct SecretUseContext<'a> {
     pub session_id: Option<&'a str>,
     pub objective_id: Option<&'a str>,
     pub target_id: Option<&'a str>,
+}
+
+/// Result of checking secret availability using metadata only (never reads plaintext values).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SecretAvailability {
+    Managed(ManagedSecret),
+    BootstrapEnv,
+    OutOfScope { scope_kind: SecretScopeKind },
+    Missing,
 }
 
 /// A backend's logical value version, captured atomically with disclosure.
@@ -918,6 +927,33 @@ impl SecretStore {
         Ok(self.catalog_path.is_some() && std::env::var_os(name).is_some())
     }
 
+    /// Checks secret presence and scope authorization from metadata only; never reads values.
+    pub fn check_availability(
+        &self,
+        name: &str,
+        usage: SecretUseContext<'_>,
+    ) -> Result<SecretAvailability, String> {
+        validate_name(name)?;
+        let entry = self
+            .catalog
+            .read()
+            .map_err(|_| "Secret metadata catalog lock is poisoned".to_string())?
+            .get(name)
+            .cloned();
+        if let Some(entry) = entry {
+            return match authorize_entry(&entry, usage) {
+                Ok(()) => Ok(SecretAvailability::Managed(entry)),
+                Err(_) => Ok(SecretAvailability::OutOfScope {
+                    scope_kind: entry.scope_kind,
+                }),
+            };
+        }
+        if self.catalog_path.is_some() && std::env::var_os(name).is_some() {
+            return Ok(SecretAvailability::BootstrapEnv);
+        }
+        Ok(SecretAvailability::Missing)
+    }
+
     /// Capture a credential before an asynchronous refresh. Local bootstrap
     /// aliases keep their existing first-publication behavior, but only while
     /// both the environment value and absence of managed metadata are unchanged.
@@ -1355,6 +1391,10 @@ fn validate_env_file_value(value: &str) -> Result<(), String> {
         return Err("Morphz .env backend does not accept multiline credentials".to_string());
     }
     Ok(())
+}
+
+pub fn validate_secret_name(name: &str) -> Result<(), String> {
+    validate_name(name)
 }
 
 fn validate_name(name: &str) -> Result<(), String> {
@@ -2304,6 +2344,79 @@ mod tests {
                 .unwrap()
                 .as_deref(),
             Some("sk-test-123")
+        );
+    }
+
+    #[test]
+    fn check_availability_verifies_managed_out_of_scope_and_missing_without_reading_values() {
+        struct PanicOnGetBackend;
+        impl SecretValueBackend for PanicOnGetBackend {
+            fn backend_id(&self) -> &'static str {
+                "panic_on_get"
+            }
+            fn storage_kind(&self) -> &'static str {
+                "mock"
+            }
+            fn put(&self, _locator: &str, _value: &str) -> Result<(), String> {
+                Ok(())
+            }
+            fn get(&self, _locator: &str) -> Result<Option<String>, String> {
+                panic!("check_availability must never read secret plaintext values");
+            }
+            fn delete(&self, _locator: &str) -> Result<bool, String> {
+                Ok(true)
+            }
+        }
+
+        let directory = tempfile::tempdir().unwrap();
+        let catalog = directory.path().join("managed-secrets.json");
+        let store = SecretStore::new(&catalog, Arc::new(PanicOnGetBackend)).unwrap();
+        store
+            .put(
+                "KEYCHAIN_TEST_SCOPED",
+                "super-secret-value-never-read",
+                SecretScopeKind::Session,
+                Some("sess-1".to_string()),
+            )
+            .unwrap();
+
+        match store
+            .check_availability(
+                "KEYCHAIN_TEST_SCOPED",
+                SecretUseContext {
+                    session_id: Some("sess-1"),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        {
+            SecretAvailability::Managed(meta) => {
+                assert_eq!(meta.name, "KEYCHAIN_TEST_SCOPED");
+                assert_eq!(meta.scope_kind, SecretScopeKind::Session);
+            }
+            other => panic!("expected Managed, got {other:?}"),
+        }
+
+        assert_eq!(
+            store
+                .check_availability(
+                    "KEYCHAIN_TEST_SCOPED",
+                    SecretUseContext {
+                        session_id: Some("sess-other"),
+                        ..Default::default()
+                    },
+                )
+                .unwrap(),
+            SecretAvailability::OutOfScope {
+                scope_kind: SecretScopeKind::Session
+            }
+        );
+
+        assert_eq!(
+            store
+                .check_availability("KEYCHAIN_TEST_MISSING", SecretUseContext::default())
+                .unwrap(),
+            SecretAvailability::Missing
         );
     }
 }

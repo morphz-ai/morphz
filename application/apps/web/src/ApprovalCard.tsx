@@ -4,6 +4,7 @@ import {
   batchableFileApprovalPaths,
   emptyApprovalDelta,
   groupBatchableApprovals,
+  isSecretInputApproval,
   reusableApprovalScopes,
   computerApproval,
   type ExecutionApprovalControl,
@@ -11,6 +12,7 @@ import {
   type ExecutionScope,
   type ExecutionSnapshot,
 } from "../../../packages/core/src/execution.js";
+import { SecretInputApprovalCard } from "./features/keychain/SecretInputApprovalCard.js";
 import { ComposerOptions } from "./ComposerOptions.js";
 import { ApprovalInteraction } from "./ApprovalInteraction.js";
 import type { WorkspaceClient } from "./client.js";
@@ -39,6 +41,7 @@ function getToolLabels(): Record<string, string> {
     list_skills: t("common.approval.tool.listSkills"),
     exec: t("common.approval.tool.exec"),
     transfer_artifact: t("common.approval.tool.transferArtifact"),
+    request_secret: "安全输入密钥",
   };
 }
 
@@ -55,6 +58,12 @@ export function formatApprovalOperation(
   if (action.kind === "tool_operation" && typeof action.tool === "string") {
     const operation = String(action.operation ?? "");
     const target = action.target ? String(action.target) : "";
+    if (action.tool === "request_secret" && operation === "provide_secret") {
+      return {
+        label: "请求密钥",
+        text: target ? `安全输入密钥 · ${target}` : "安全输入密钥",
+      };
+    }
     const mapped =
       operation === "execute_on_remote_target" ||
       operation === "read_file" ||
@@ -537,6 +546,18 @@ export function ApprovalCard({
     };
   }, [identity]);
   if (approval.status !== "pending_human") return null;
+  if (isSecretInputApproval(approval)) {
+    return (
+      <SecretInputApprovalCard
+        entry={{ scope, approval }}
+        client={client}
+        available={available}
+        origin={origin}
+        onInspect={onInspect}
+        onRecheckNotice={onRecheckNotice}
+      />
+    );
+  }
   const previouslySubmitted = client.approvalSubmitted(
     approval.request.approval_id,
     approval.fingerprint,

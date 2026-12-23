@@ -73,6 +73,13 @@ export const applicationIdentities = {
     foreground: ["#ffffff", "#eef5ff"],
     symbol: ["#b84380", "#ffc2df"],
   },
+  keychain: {
+    id: "morphz.keychain",
+    view: "keychain",
+    field: ["#d9a441", "#9b6b1f"],
+    foreground: ["#ffffff", "#fff8e8"],
+    symbol: ["#8c5b14", "#ffe49e"],
+  },
   browser: {
     id: "morphz.browser",
     view: "browser",

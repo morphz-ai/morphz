@@ -690,6 +690,7 @@ impl EdgeApprovalCoordinator {
                 action: escalation.requirement.action.clone(),
                 requested: escalation.requirement.requested.clone(),
                 justification: escalation.requirement.justification.clone(),
+                secret_request: None,
                 lease_offer: lease_offer.clone(),
             };
             let mut decision = None;

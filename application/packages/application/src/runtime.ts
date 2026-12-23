@@ -315,6 +315,7 @@ import type { ConversationStream } from "../../../packages/core/src/live-convers
 import { readRequestNote } from "./monitor-request-note.js";
 import { inspectRuntimeConnection } from "./runtime-connection.js";
 import { RuntimeModelSettings } from "./model-settings.js";
+import { RuntimeKeychainService } from "./keychain-service.js";
 import { harnessReadinessError } from "../../core/src/applications.js";
 import {
   runtimeHttpInputEvidenceReader,
@@ -5137,6 +5138,14 @@ export class RuntimeBridge {
       (Boolean(this.host.allowCloudOwnerModelSettings) ||
         Boolean(this.config.operatorToken)),
     (model) => this.syncObservedModel(model),
+  );
+  readonly keychain = new RuntimeKeychainService(
+    () => this.config,
+    (...args) => this.fetchRuntime(...args),
+    () =>
+      !this.isTeamWorkspace &&
+      (Boolean(this.host.allowCloudOwnerModelSettings) ||
+        Boolean(this.config.operatorToken)),
   );
   private syncObservedModel(model?: string | null) {
     const next = model?.trim();

@@ -8,6 +8,7 @@ import {
   FileText,
   Film,
   Globe,
+  KeyRound,
   Layers2,
   SquareTerminal,
   Users,
@@ -91,6 +92,7 @@ export function ApplicationImage({
     routines: Zap,
     cognition: Brain,
     collaborators: Users,
+    key: KeyRound,
   }[app.icon];
   return <Icon aria-hidden />;
 }

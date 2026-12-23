@@ -1026,6 +1026,63 @@ export function createAppServer(
           "请在本机 Morphz 中管理模型；远端或多人工作空间请联系管理员。",
         );
       if (
+        (url.pathname === "/api/keychain" ||
+          url.pathname.startsWith("/api/keychain/")) &&
+        !(options.allowCloudOwnerModelSettings && options.cloudProxyAuth)
+      )
+        throw new DomainError(
+          "forbidden",
+          "仅工作空间所有者可管理钥匙串。",
+        );
+      if (
+        req.method === "GET" &&
+        (url.pathname === "/api/keychain" ||
+          url.pathname === "/api/keychain/scope-options" ||
+          url.pathname === "/api/keychain/inspect") &&
+        options.allowCloudOwnerModelSettings &&
+        options.cloudProxyAuth
+      ) {
+        const controller = new AbortController();
+        const abort = () => {
+          if (!res.writableEnded) controller.abort();
+        };
+        req.on("aborted", abort);
+        res.on("close", abort);
+        try {
+          const queryParams = Object.fromEntries(url.searchParams.entries());
+          const result =
+            url.pathname === "/api/keychain"
+              ? await business.keychainRead(
+                  {
+                    ...queryParams,
+                    ...(queryParams.limit !== undefined
+                      ? { limit: Number(queryParams.limit) }
+                      : {}),
+                  },
+                  controller.signal,
+                )
+              : url.pathname === "/api/keychain/scope-options"
+                ? await business.keychainScopeOptions(
+                    {
+                      ...queryParams,
+                      ...(queryParams.limit !== undefined
+                        ? { limit: Number(queryParams.limit) }
+                        : {}),
+                    },
+                    controller.signal,
+                  )
+                : await business.keychainInspect(
+                    queryParams,
+                    controller.signal,
+                  );
+          if (!controller.signal.aborted) json(res, 200, result);
+        } finally {
+          req.off("aborted", abort);
+          res.off("close", abort);
+        }
+        return;
+      }
+      if (
         req.method === "GET" &&
         url.pathname === "/api/model-settings/read" &&
         options.allowCloudOwnerModelSettings &&
@@ -4401,6 +4458,46 @@ export function createAppServer(
               ),
             );
           json(res, 200, { disconnected: true });
+          return;
+        }
+        if (
+          [
+            "/api/keychain/secrets",
+            "/api/keychain/import",
+            "/api/keychain/delete",
+            "/api/keychain/fulfill-request",
+          ].includes(url.pathname) &&
+          options.allowCloudOwnerModelSettings &&
+          options.cloudProxyAuth
+        ) {
+          if (req.headers["content-type"] !== "application/json") {
+            json(res, 415, { message: "需要 JSON 请求。" });
+            return;
+          }
+          const controller = new AbortController();
+          const abort = () => {
+            if (!res.writableEnded) controller.abort();
+          };
+          req.on("aborted", abort);
+          res.on("close", abort);
+          try {
+            const payload = await jsonBody(req, 64 * 1024);
+            const result =
+              url.pathname === "/api/keychain/secrets"
+                ? await business.keychainPut(payload, controller.signal)
+                : url.pathname === "/api/keychain/import"
+                  ? await business.keychainImport(payload, controller.signal)
+                  : url.pathname === "/api/keychain/delete"
+                    ? await business.keychainDelete(payload, controller.signal)
+                    : await business.keychainFulfillSecretRequest(
+                        payload,
+                        controller.signal,
+                      );
+            if (!controller.signal.aborted) json(res, 200, result);
+          } finally {
+            req.off("aborted", abort);
+            res.off("close", abort);
+          }
           return;
         }
         if (

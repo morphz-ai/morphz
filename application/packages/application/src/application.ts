@@ -74,6 +74,7 @@ import {
   cognitionApplication,
   codeApplication,
   collaboratorsApplication,
+  keychainApplication,
   terminalApplication,
   objectsApplication,
   readerApplication,
@@ -81,6 +82,11 @@ import {
   writingApplication,
 } from "../../../packages/core/src/applications.js";
 import { OAuthSessionManager } from "./cognitive-app-oauth-session.js";
+import { isSecretInputApproval, secretInputAlias } from "../../core/src/execution.js";
+import {
+  keychainFulfillSecretRequestInputSchema,
+  keychainFulfillSecretRequestResponseSchema,
+} from "../../core/src/keychain.js";
 import {
   DomainError,
   commandSchema,
@@ -1394,6 +1400,9 @@ export class ApplicationSession {
       this.access.actantId === localAccess.actantId
     );
   }
+  private canManageKeychain() {
+    return this.canManageModelSettings();
+  }
   private canChooseRequestApproval() {
     const runtime = this.options.runtime;
     return (
@@ -1426,6 +1435,7 @@ export class ApplicationSession {
         localFiles: !!this.options.localFiles,
         browserBookmarks: !!this.options.bookmarkDomain,
         modelSettings: this.canManageModelSettings(),
+        keychain: this.canManageKeychain(),
         sessionEvaluationSettings: this.canManageModelSettings() && !this.runtime().teamIdentity,
         ...(this.options.webSearch ? { webSearchSettings: true } : {}),
         requestApprovalSettings: this.canChooseRequestApproval(),
@@ -2000,6 +2010,132 @@ export class ApplicationSession {
     return write
       ? settings.apply(raw, signal, () => this.active())
       : settings.read(signal, () => this.active());
+  }
+  private requireKeychainAccess() {
+    this.active();
+    if (!this.canManageKeychain()) {
+      throw new DomainError(
+        "forbidden",
+        "仅工作空间所有者可管理钥匙串。",
+      );
+    }
+    return this.runtime().keychain;
+  }
+  async keychainRead(raw: unknown, signal: AbortSignal) {
+    return this.requireKeychainAccess().read(raw, signal, () => this.active());
+  }
+  async keychainScopeOptions(raw: unknown, signal: AbortSignal) {
+    return this.requireKeychainAccess().scopeOptions(raw, signal, () => this.active());
+  }
+  async keychainInspect(raw: unknown, signal: AbortSignal) {
+    return this.requireKeychainAccess().inspect(raw, signal, () => this.active());
+  }
+  async keychainPut(raw: unknown, signal: AbortSignal) {
+    return this.requireKeychainAccess().put(raw, signal, () => this.active());
+  }
+  async keychainImport(raw: unknown, signal: AbortSignal) {
+    return this.requireKeychainAccess().importSecret(raw, signal, () => this.active());
+  }
+  async keychainDelete(raw: unknown, signal: AbortSignal) {
+    return this.requireKeychainAccess().deleteSecret(raw, signal, () => this.active());
+  }
+  async keychainFulfillSecretRequest(raw: unknown, signal: AbortSignal) {
+    const keychain = this.requireKeychainAccess();
+    const input = keychainFulfillSecretRequestInputSchema.parse(raw);
+    const check = await this.executionApproval({
+      scope: input.scope,
+      approvalId: input.approvalId,
+    });
+    if (check.status !== "pending" || !check.approval) {
+      throw new DomainError("conflict", "该密钥输入请求已处理或已过期，请刷新后核对。");
+    }
+    const approval = check.approval;
+    if (approval.fingerprint !== input.fingerprint) {
+      throw new DomainError("conflict", "该密钥输入请求内容已变化，请重新查看后再确认。");
+    }
+    if (!isSecretInputApproval(approval)) {
+      throw new DomainError("invalid", "该审批请求不是受信任的密钥输入请求。");
+    }
+    const expectedAlias = secretInputAlias(approval);
+    if (!expectedAlias || expectedAlias !== input.name) {
+      throw new DomainError("forbidden", "提交的密钥别名与智能体请求的别名不一致。");
+    }
+
+    let secret;
+    if (input.mode === "provide") {
+      const scopeKind = input.scopeKind!;
+      let scopeId: string | undefined;
+      if (scopeKind === "runtime") {
+        scopeId = undefined;
+      } else if (scopeKind === "session") {
+        scopeId = input.scopeId ?? approval.request.session_id;
+      } else if (scopeKind === "context") {
+        scopeId = input.scopeId ?? approval.request.context_id;
+      } else if (scopeKind === "execution_target") {
+        scopeId = input.scopeId ?? approval.request.secret_request?.target_id;
+        if (!scopeId) {
+          throw new DomainError("invalid", "请选择要绑定的执行节点。");
+        }
+      } else if (scopeKind === "objective") {
+        scopeId = input.scopeId;
+        if (!scopeId) {
+          throw new DomainError("invalid", "请选择要绑定的目标。");
+        }
+      }
+      secret = await keychain.put(
+        {
+          name: input.name,
+          value: input.value!,
+          scopeKind,
+          ...(scopeId !== undefined ? { scopeId } : {}),
+          ...(input.valueBackend !== undefined
+            ? { valueBackend: input.valueBackend }
+            : {}),
+        },
+        signal,
+        () => this.active(),
+      );
+    } else {
+      const inspected = await keychain.inspect(
+        { name: input.name },
+        signal,
+        () => this.active(),
+      );
+      if (!inspected.exists || !inspected.secret) {
+        throw new DomainError("invalid", "钥匙串中未找到该密钥，请先输入密钥值。");
+      }
+      const existing = inspected.secret;
+      const scopeMatches =
+        existing.scope_kind === "runtime" ||
+        (existing.scope_kind === "context" &&
+          existing.scope_id === approval.request.context_id) ||
+        (existing.scope_kind === "session" &&
+          existing.scope_id === approval.request.session_id) ||
+        (existing.scope_kind === "execution_target" &&
+          !!approval.request.secret_request?.target_id &&
+          existing.scope_id === approval.request.secret_request.target_id);
+      if (!scopeMatches) {
+        throw new DomainError(
+          "invalid",
+          "钥匙串中已有同名密钥，但其作用域未覆盖当前会话或项目；请改选「输入新值并覆盖保存」并选择合适范围。",
+        );
+      }
+      secret = existing;
+    }
+
+    await this.executionControl({
+      scope: input.scope,
+      action: {
+        type: "allow-once",
+        approvalId: input.approvalId,
+        fingerprint: input.fingerprint,
+      },
+    });
+    return keychainFulfillSecretRequestResponseSchema.parse({
+      status: "fulfilled",
+      approvalId: input.approvalId,
+      secret,
+    });
   }
   async listBookmarks(raw: unknown) {
     this.active();
@@ -4356,7 +4492,9 @@ export class ApplicationSession {
                     op.application.version === monitorApplication.version) ||
                   (op.application.id === routineApplication.id && op.application.version === routineApplication.version) ||
                   (op.application.id === cognitionApplication.id &&
-                    op.application.version === cognitionApplication.version)
+                    op.application.version === cognitionApplication.version) ||
+                  (op.application.id === keychainApplication.id &&
+                    op.application.version === keychainApplication.version)
                 )
           ? await this.document(async (domain, actor) => {
               const manifest = [
@@ -10016,6 +10154,20 @@ export function invokeApplication(
       return session.modelSettings(undefined, signal);
     case "model-settings.update":
       return session.modelSettings(params, signal, true);
+    case "keychain.read":
+      return session.keychainRead(params, signal);
+    case "keychain.scope-options":
+      return session.keychainScopeOptions(params, signal);
+    case "keychain.inspect":
+      return session.keychainInspect(params, signal);
+    case "keychain.put":
+      return session.keychainPut(params, signal);
+    case "keychain.import":
+      return session.keychainImport(params, signal);
+    case "keychain.delete":
+      return session.keychainDelete(params, signal);
+    case "keychain.fulfill-secret-request":
+      return session.keychainFulfillSecretRequest(params, signal);
     case "composer-preferences.read":
       return session.readComposerPreferences();
     case "composer-preferences.update":

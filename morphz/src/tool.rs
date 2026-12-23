@@ -36,7 +36,7 @@ pub(in crate::tool) use crate::scheduler::{
     SchedulerKernel, SpawnSupervisedGroupCommand,
 };
 pub(in crate::tool) use crate::timer::{TimerDisposition, TimerEngine};
-#[cfg(any(windows, test))]
+#[cfg(test)]
 pub(in crate::tool) use base64::Engine as _;
 pub(in crate::tool) use dashmap::DashMap;
 pub(in crate::tool) use glob::Pattern;
@@ -235,7 +235,7 @@ pub use self::schedule_tx::ScheduleTxTool;
 pub(crate) use self::schedule_tx::{model_thread_receipt, scheduled_occurrence_root};
 pub use self::tasks_and_discovery::{
     CheckTaskAfterTool, DelegateTool, KillTaskTool, ListSecretsTool, ListSkillsTool, ListTasksTool,
-    TaskStatusTool, WaitTaskTool,
+    RequestSecretTool, TaskStatusTool, WaitTaskTool,
 };
 pub use self::thread_scheduler::ThreadScheduler;
 

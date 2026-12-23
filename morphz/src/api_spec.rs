@@ -1137,6 +1137,7 @@ fn build_validated_examples() -> BTreeMap<&'static str, Value> {
                 },
                 requested: CapabilityDelta::default(),
                 justification: "Run cargo check in workspace".to_string(),
+                secret_request: None,
                 thread_id: "thr_01j9".to_string(),
                 target_id: "local".to_string(),
                 objective_id: None,

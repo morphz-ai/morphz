@@ -1334,6 +1334,7 @@ impl PermissionBroker {
                 action,
                 requested,
                 justification,
+                secret_request: None,
                 lease_offer: None,
             })
             .await?;
@@ -1546,6 +1547,7 @@ mod tests {
                 ..CapabilityDelta::default()
             },
             justification: "create a project".to_string(),
+            secret_request: None,
             lease_offer: Some(CapabilityLeaseOffer {
                 principal_id: "principal-default".to_string(),
                 agent_id: "agent-default".to_string(),

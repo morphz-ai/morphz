@@ -69,6 +69,8 @@ pub struct SessionApprovalView {
     pub action: ApprovalAction,
     pub requested: CapabilityDelta,
     pub justification: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_request: Option<crate::approval::SecretRequestMetadata>,
     pub thread_id: String,
     pub target_id: String,
     pub objective_id: Option<String>,
@@ -209,6 +211,7 @@ impl MorphzRuntime {
                 }
             }
         }
+        let secret_request = crate::approval::secret_request_from_job(&action, &job.request);
         Ok(SessionApprovalView {
             id: record.id,
             revision: record.revision,
@@ -216,6 +219,7 @@ impl MorphzRuntime {
             action,
             requested,
             justification: record.justification,
+            secret_request,
             thread_id: job.thread_id,
             target_id: job.target_id,
             objective_id,
@@ -237,6 +241,7 @@ impl MorphzRuntime {
         requested: &CapabilityDelta,
     ) -> Option<CapabilityLeaseOffer> {
         if !record.status.is_pending()
+            || crate::approval::is_request_secret_action(action)
             || !self.inner.config.edge_execution.capability_leases_enabled
         {
             return None;

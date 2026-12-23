@@ -2463,6 +2463,13 @@ export class ChannelRouter {
               continue;
             }
             if (
+              live.action.kind === "tool_operation" &&
+              live.action.tool === "request_secret"
+            ) {
+              changed += 1;
+              continue;
+            }
+            if (
               live.revision !== item.expectedRevision ||
               computeChannelApprovalFingerprint(live) !== item.fingerprint
             ) {
@@ -3193,15 +3200,7 @@ export class ChannelRouter {
               ? this.inputReplyMeta.get(approval.inputId)
               : undefined;
             if (
-              this.options.approvalChallenges &&
               approval.approvalId &&
-              this.isPersonalOwnerWeChatDm(
-                liveAccount,
-                ownerAccess,
-                liveAccount.ownerPeerId,
-                "dm",
-                false,
-              ) &&
               typeof this.options.runtime.readChannelSessionApproval === "function"
             ) {
               const view = await this.options.runtime
@@ -3214,55 +3213,97 @@ export class ChannelRouter {
               if (view) {
                 if (view.status !== "pending_human") return;
                 if (
-                  this.options.approvalChallenges.hasActiveChannelApprovalChallengeForApproval(
-                    liveAccount.accountId,
-                    view.id,
-                  )
+                  view.action.kind === "tool_operation" &&
+                  view.action.tool === "request_secret" &&
+                  view.action.operation === "provide_secret"
                 ) {
+                  const alias =
+                    typeof view.action.target === "string" && view.action.target.trim()
+                      ? view.action.target.trim()
+                      : "";
+                  const warningText = alias
+                    ? `智能体正在请求安全输入密钥「${alias}」。请勿在聊天窗口发送明文密钥，请前往 Morphz 桌面端或网页端的审批卡片或「钥匙串」中安全填写。`
+                    : "智能体正在请求安全输入密钥。请勿在聊天窗口发送明文密钥，请前往 Morphz 桌面端或网页端的审批卡片或「钥匙串」中安全填写。";
+                  await this.options.supervisor
+                    .deliverOutbound({
+                      delivery_id: `appr_${randomUUID().slice(0, 12)}`,
+                      channel: liveAccount.channel,
+                      external_account_id: liveAccount.externalAccountId,
+                      peer_id: liveAccount.ownerPeerId,
+                      chat_kind: "dm",
+                      mode: "proactive_text",
+                      text: warningText,
+                      ...(liveAccount.channel === "wechat"
+                        ? { keep_reply_context: true }
+                        : {}),
+                      ...(cachedMeta?.replyTurnId
+                        ? { reply_to_message_id: cachedMeta.replyTurnId }
+                        : {}),
+                    })
+                    .catch(() => {});
                   return;
                 }
-                const batchKey = `${liveAccount.accountId}:${approval.sessionId}`;
-                const item: ChannelApprovalChallengeItem = {
-                  approvalId: view.id,
-                  expectedRevision: view.revision,
-                  fingerprint: computeChannelApprovalFingerprint(view),
-                  summary: formatChannelApprovalItemSummary(view),
-                  canAllowPrincipal: view.available_scopes.includes("principal"),
-                  isAppInteraction: isComputerUseAppInteractionApproval(view),
-                };
-                let batch = this.pendingApprovalBatches.get(batchKey);
-                if (!batch) {
-                  batch = {
-                    accountId: liveAccount.accountId,
-                    conversationId: liveAccount.conversationId,
-                    sessionId: approval.sessionId,
-                    ownerAccess,
-                    replyTurnId: cachedMeta?.replyTurnId ?? null,
-                    items: [],
-                    timer: null,
-                  };
-                  this.pendingApprovalBatches.set(batchKey, batch);
-                }
                 if (
-                  !batch.items.some((existing) => existing.approvalId === item.approvalId)
+                  this.options.approvalChallenges &&
+                  this.isPersonalOwnerWeChatDm(
+                    liveAccount,
+                    ownerAccess,
+                    liveAccount.ownerPeerId,
+                    "dm",
+                    false,
+                  )
                 ) {
-                  batch.items.push(item);
-                }
-                if (cachedMeta?.replyTurnId && !batch.replyTurnId) {
-                  batch.replyTurnId = cachedMeta.replyTurnId;
-                }
-                if (batch.items.length >= MAX_APPROVAL_BATCH_ITEMS) {
-                  if (batch.timer) clearTimeout(batch.timer);
-                  batch.timer = null;
-                  void this.flushPendingApprovalBatch(batchKey);
-                } else if (!batch.timer) {
-                  const delayMs =
-                    this.options.approvalCoalesceMs ?? DEFAULT_APPROVAL_COALESCE_MS;
-                  batch.timer = setTimeout(() => {
+                  if (
+                    this.options.approvalChallenges.hasActiveChannelApprovalChallengeForApproval(
+                      liveAccount.accountId,
+                      view.id,
+                    )
+                  ) {
+                    return;
+                  }
+                  const batchKey = `${liveAccount.accountId}:${approval.sessionId}`;
+                  const item: ChannelApprovalChallengeItem = {
+                    approvalId: view.id,
+                    expectedRevision: view.revision,
+                    fingerprint: computeChannelApprovalFingerprint(view),
+                    summary: formatChannelApprovalItemSummary(view),
+                    canAllowPrincipal: view.available_scopes.includes("principal"),
+                    isAppInteraction: isComputerUseAppInteractionApproval(view),
+                  };
+                  let batch = this.pendingApprovalBatches.get(batchKey);
+                  if (!batch) {
+                    batch = {
+                      accountId: liveAccount.accountId,
+                      conversationId: liveAccount.conversationId,
+                      sessionId: approval.sessionId,
+                      ownerAccess,
+                      replyTurnId: cachedMeta?.replyTurnId ?? null,
+                      items: [],
+                      timer: null,
+                    };
+                    this.pendingApprovalBatches.set(batchKey, batch);
+                  }
+                  if (
+                    !batch.items.some((existing) => existing.approvalId === item.approvalId)
+                  ) {
+                    batch.items.push(item);
+                  }
+                  if (cachedMeta?.replyTurnId && !batch.replyTurnId) {
+                    batch.replyTurnId = cachedMeta.replyTurnId;
+                  }
+                  if (batch.items.length >= MAX_APPROVAL_BATCH_ITEMS) {
+                    if (batch.timer) clearTimeout(batch.timer);
+                    batch.timer = null;
                     void this.flushPendingApprovalBatch(batchKey);
-                  }, delayMs);
+                  } else if (!batch.timer) {
+                    const delayMs =
+                      this.options.approvalCoalesceMs ?? DEFAULT_APPROVAL_COALESCE_MS;
+                    batch.timer = setTimeout(() => {
+                      void this.flushPendingApprovalBatch(batchKey);
+                    }, delayMs);
+                  }
+                  return;
                 }
-                return;
               }
             }
             const effectiveApproval = await this.options.ownerApproval?.(

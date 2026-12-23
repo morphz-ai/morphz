@@ -1473,6 +1473,7 @@ impl Orchestrator {
         });
         let requirement_result = if crate::browser_edge::is_browser_program(&target.id, tool.name())
             || crate::browser_use::browser_edge_action(&target.id, tool.name())
+            || tool.name() == crate::approval::REQUEST_SECRET_TOOL_NAME
         {
             tool.approval_requirement(&invocation.tool_arguments)
         } else if full_access {
@@ -1569,7 +1570,9 @@ impl Orchestrator {
             return Ok(PreparedPhysicalExecution::Rejected(output));
         }
         let mut lease_grant = None;
-        if artifact_transfer.is_none() {
+        if artifact_transfer.is_none()
+            && tool.name() != crate::approval::REQUEST_SECRET_TOOL_NAME
+        {
             if let (Some(current_requirement), Some(services), Some(principal_id)) = (
                 requirement.as_ref(),
                 self.durable_approvals.as_ref(),
@@ -1776,7 +1779,8 @@ impl Orchestrator {
                     &requirement,
                     CapabilityLeaseOfferScope {
                         initiating_principal_id: route.initiating_principal_id.as_deref(),
-                        allow_lease: artifact_transfer.is_none(),
+                        allow_lease: artifact_transfer.is_none()
+                            && tool.name() != crate::approval::REQUEST_SECRET_TOOL_NAME,
                         agent_id,
                         thread: &thread,
                         objective_scope_id: objective_scope_id.as_deref(),
@@ -1798,7 +1802,11 @@ impl Orchestrator {
                     action: action.clone(),
                     requested: requested.clone(),
                     justification: requirement.justification.clone(),
-                    pending_status: services.broker.pending_approval_status(),
+                    pending_status: if tool.name() == crate::approval::REQUEST_SECRET_TOOL_NAME {
+                        ApprovalStatus::PendingHuman
+                    } else {
+                        services.broker.pending_approval_status()
+                    },
                 };
                 let request_event = restore_approval_request_event(
                     self.store.as_ref(),
@@ -1841,6 +1849,10 @@ impl Orchestrator {
                 }
 
                 if approval.status.is_pending() {
+                    let secret_request = crate::approval::secret_request_from_job(
+                        &requirement.action,
+                        &job.request,
+                    );
                     let review_request = ApprovalRequest {
                         approval_id: approval.id.clone(),
                         context_id: context_id.to_string(),
@@ -1854,6 +1866,7 @@ impl Orchestrator {
                         action: requirement.action.clone(),
                         requested: requirement.requested.clone(),
                         justification: requirement.justification.clone(),
+                        secret_request,
                         lease_offer: lease_offer.clone(),
                     };
                     let mut decision = None;

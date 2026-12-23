@@ -61,6 +61,7 @@ import {
   cognitionApplication,
   codeApplication,
   collaboratorsApplication,
+  keychainApplication,
   scriptStudioApplication,
   writingApplication,
   readerApplication,
@@ -1060,6 +1061,11 @@ export function applicationFor(
     version === collaboratorsApplication.version
   )
     return collaboratorsApplication;
+  if (
+    applicationId === keychainApplication.id &&
+    version === keychainApplication.version
+  )
+    return keychainApplication;
   if (
     applicationId === readerApplication.id &&
     version === readerApplication.version

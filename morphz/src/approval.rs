@@ -484,6 +484,114 @@ pub fn reusable_capabilities_cover(granted: &[String], required: &[String]) -> b
         .all(|capability| granted.iter().any(|candidate| candidate == capability))
 }
 
+pub const REQUEST_SECRET_TOOL_NAME: &str = "request_secret";
+pub const REQUEST_SECRET_OPERATION: &str = "provide_secret";
+
+/// Non-sensitive, immutable metadata derived from a `request_secret` Job.
+/// Never include mutable state (like whether the secret currently exists) here,
+/// or approval fingerprints will drift once the user saves the secret.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct SecretRequestMetadata {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggested_scope: Option<crate::secret_store::SecretScopeKind>,
+    #[serde(default)]
+    pub replace_existing: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_id: Option<String>,
+}
+
+pub fn is_request_secret_action(action: &ApprovalAction) -> bool {
+    matches!(
+        action,
+        ApprovalAction::ToolOperation {
+            tool,
+            operation,
+            ..
+        } if tool == REQUEST_SECRET_TOOL_NAME && operation == REQUEST_SECRET_OPERATION
+    )
+}
+
+pub fn secret_request_from_job(
+    action: &ApprovalAction,
+    job_request: &serde_json::Value,
+) -> Option<SecretRequestMetadata> {
+    if !is_request_secret_action(action) {
+        return None;
+    }
+    let fallback_name = match action {
+        ApprovalAction::ToolOperation {
+            target: Some(path), ..
+        } => path
+            .to_str()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(ToString::to_string),
+        _ => None,
+    };
+    let parsed_args = match job_request.get("arguments") {
+        Some(serde_json::Value::Object(map)) => Some(serde_json::Value::Object(map.clone())),
+        Some(serde_json::Value::String(raw)) => {
+            serde_json::from_str::<serde_json::Value>(raw).ok()
+        }
+        _ => job_request.is_object().then(|| job_request.clone()),
+    };
+    let args = parsed_args.as_ref().and_then(serde_json::Value::as_object);
+    let name = args
+        .and_then(|map| map.get("name"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|value| crate::secret_store::validate_secret_name(value).is_ok())
+        .map(ToString::to_string)
+        .or_else(|| {
+            fallback_name
+                .filter(|value| crate::secret_store::validate_secret_name(value).is_ok())
+        })?;
+    let label = args
+        .and_then(|map| map.get("label"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.chars().take(120).collect::<String>());
+    let kind = args
+        .and_then(|map| map.get("kind"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|value| {
+            matches!(
+                *value,
+                "api_key" | "password" | "token" | "private_key" | "other"
+            )
+        })
+        .map(ToString::to_string);
+    let suggested_scope = args
+        .and_then(|map| map.get("suggested_scope"))
+        .cloned()
+        .and_then(|value| serde_json::from_value::<crate::secret_store::SecretScopeKind>(value).ok());
+    let replace_existing = args
+        .and_then(|map| map.get("replace_existing"))
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let target_id = args
+        .and_then(|map| map.get("target"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(ToString::to_string);
+    Some(SecretRequestMetadata {
+        name,
+        label,
+        kind,
+        suggested_scope,
+        replace_existing,
+        target_id,
+    })
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApprovalRequest {
     pub approval_id: String,
@@ -503,6 +611,9 @@ pub struct ApprovalRequest {
     pub action: ApprovalAction,
     pub requested: CapabilityDelta,
     pub justification: String,
+    /// Non-sensitive metadata when this approval asks the Human to supply a secret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_request: Option<SecretRequestMetadata>,
     /// Explicit reusable authority proposed by Runtime. Its presence is only
     /// an offer; `AllowOnce` never creates a lease.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1708,6 +1819,7 @@ mod tests {
                 ..CapabilityDelta::default()
             },
             justification: "use agtk_1234567890 for current task".to_string(),
+            secret_request: None,
             lease_offer: None,
         };
 
@@ -1993,6 +2105,7 @@ mod tests {
                     ..CapabilityDelta::default()
                 },
                 justification: "deployment requires network".to_string(),
+                secret_request: None,
                 lease_offer: None,
             })
             .await
@@ -2036,6 +2149,7 @@ mod tests {
                 },
                 requested: CapabilityDelta::default(),
                 justification: "test".to_string(),
+                secret_request: None,
                 lease_offer: None,
             })
             .await
@@ -2234,6 +2348,7 @@ mod tests {
                 ..CapabilityDelta::default()
             },
             justification: "test".to_string(),
+            secret_request: None,
             lease_offer: None,
         }
     }

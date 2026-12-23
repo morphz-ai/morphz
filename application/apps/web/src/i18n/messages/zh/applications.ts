@@ -152,6 +152,7 @@ export const applicationsZh = {
     "applications.builtin.routines.title": "日常",
     "applications.builtin.cognition.title": "认知",
     "applications.builtin.collaborators.title": "协作",
+    "applications.builtin.keychain.title": "钥匙串",
     "applications.builtin.reader.title": "阅读",
     "applications.builtin.scriptStudio.title": "剧本工作室",
 

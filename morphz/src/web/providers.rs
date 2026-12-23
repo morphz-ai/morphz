@@ -24,21 +24,38 @@ pub(super) async fn handle_list_managed_secrets(
     if !matches!(collection, "secrets" | "imports" | "backends" | "usage")
         || (collection == "imports" && query.backend.as_deref().is_none_or(str::is_empty))
         || (collection != "imports" && query.backend.is_some())
+        || (collection != "secrets" && query.name.is_some())
         || (collection == "usage" && query.cursor.is_some())
     {
         return error_response(StatusCode::BAD_REQUEST, "invalid Secret collection scope");
     }
+    let exact_name = match query.name.as_deref() {
+        Some(name) => {
+            let trimmed = name.trim();
+            if let Err(error) = crate::secret_store::validate_secret_name(trimmed) {
+                return error_response(StatusCode::BAD_REQUEST, error);
+            }
+            Some(trimmed.to_string())
+        }
+        None => None,
+    };
     let sdk = state.sdk.clone();
     match tokio::task::spawn_blocking(move || -> crate::sdk::SdkResult<serde_json::Value> {
         let collection=query.collection.as_deref().unwrap_or("secrets");
         let mut response=json!({"collection":collection,"secrets":[],"backends":[],"import_candidates":[],"recent_usage":[],"default_value_backend":sdk.secret_backend_id(),"has_more":false,"next_cursor":null});
         match collection {
             "secrets"=>{
-                let page=sdk.list_managed_secrets(query.cursor.as_deref(),limit)?;
-                response["secrets"]=json!(page.items);response["has_more"]=json!(page.has_more);response["next_cursor"]=json!(page.next_cursor);
-                if query.cursor.is_none() {
-                    let backends=sdk.secret_backend_descriptors(None,50)?;
-                    response["backends"]=json!(backends.items);response["backends_has_more"]=json!(backends.has_more);response["backends_next_cursor"]=json!(backends.next_cursor);
+                if let Some(name) = exact_name.as_deref() {
+                    if let Some(secret) = sdk.managed_secret_metadata(name)? {
+                        response["secrets"] = json!([secret]);
+                    }
+                } else {
+                    let page=sdk.list_managed_secrets(query.cursor.as_deref(),limit)?;
+                    response["secrets"]=json!(page.items);response["has_more"]=json!(page.has_more);response["next_cursor"]=json!(page.next_cursor);
+                    if query.cursor.is_none() {
+                        let backends=sdk.secret_backend_descriptors(None,50)?;
+                        response["backends"]=json!(backends.items);response["backends_has_more"]=json!(backends.has_more);response["backends_next_cursor"]=json!(backends.next_cursor);
+                    }
                 }
             }
             "backends"=>{
