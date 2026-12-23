@@ -18,6 +18,7 @@ import type { LiveMessage } from "../packages/core/src/live-conversation.js";
 import type { Workspace } from "../packages/core/src/model.js";
 import type { ExecutionActivity } from "../packages/core/src/conversation.js";
 import { getLocale, setLocale } from "../apps/web/src/i18n/index.js";
+import "../apps/web/src/i18n/messages/index.js";
 
 // These static-markup assertions cover content, not CSS or browser geometry.
 // Keep the real component; only make its stylesheet inert in this Node import.

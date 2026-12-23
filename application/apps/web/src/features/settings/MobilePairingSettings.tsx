@@ -20,7 +20,7 @@ import type {
 } from "../../desktop.js";
 import { QrCodeSvg } from "../../channels/QrCodeSvg.js";
 import { Badge, Button, Select, Switch } from "../../components/ui/index.js";
-import { t } from "../../i18n/index.js";
+import { t, translate } from "../../i18n/index.js";
 import {
   SettingsGroup,
   SettingsInlineBanner,
@@ -58,7 +58,9 @@ export function MobilePairingSettings({
   const [collaborators, setCollaborators] = useState<
     { id: string; name: string; kind: string }[]
   >([]);
-  const [currentDisplayName, setCurrentDisplayName] = useState<string>("我");
+  const [currentDisplayName, setCurrentDisplayName] = useState<string>(
+    () => t("settings.mobile.defaultSelfName"),
+  );
   const [selectedCollaboratorId, setSelectedCollaboratorId] = useState<string>("");
   const [pairingMode, setPairingMode] = useState<PairingMode>("web");
   const [nativePairing, setNativePairing] =
@@ -100,7 +102,9 @@ export function MobilePairingSettings({
       const snap = await bridge.listDevices();
       setDevices(snap.devices);
       setCollaborators(snap.collaborators);
-      setCurrentDisplayName(snap.currentDisplayName || "我");
+      setCurrentDisplayName(
+        snap.currentDisplayName || t("settings.mobile.defaultSelfName"),
+      );
     } catch {
       // Keep UI usable while local host warms up.
     }
@@ -144,7 +148,9 @@ export function MobilePairingSettings({
       } catch (cause) {
         if (seq !== requestSeqRef.current) return;
         setError(
-          cause instanceof Error ? cause.message : "生成配对二维码失败。",
+          cause instanceof Error
+            ? cause.message
+            : t("settings.mobile.generateQrFailed"),
         );
       } finally {
         if (seq === requestSeqRef.current) {
@@ -180,7 +186,9 @@ export function MobilePairingSettings({
       .catch((cause) => {
         if (alive) {
           setError(
-            cause instanceof Error ? cause.message : "无法读取手机连接状态。",
+            cause instanceof Error
+              ? cause.message
+              : t("settings.mobile.readStateFailed"),
           );
         }
       });
@@ -287,7 +295,9 @@ export function MobilePairingSettings({
       setState(latest);
     } catch (cause) {
       setError(
-        cause instanceof Error ? cause.message : "关闭局域网访问失败。",
+        cause instanceof Error
+          ? cause.message
+          : t("settings.mobile.disableLanFailed"),
       );
     } finally {
       setBusy(false);
@@ -324,7 +334,9 @@ export function MobilePairingSettings({
       }
     } catch (cause) {
       setError(
-        cause instanceof Error ? cause.message : "切换局域网浏览器访问失败。",
+        cause instanceof Error
+          ? cause.message
+          : t("settings.mobile.toggleWebFailed"),
       );
     } finally {
       setBusy(false);
@@ -351,7 +363,9 @@ export function MobilePairingSettings({
       }
     } catch (cause) {
       setError(
-        cause instanceof Error ? cause.message : "切换手机 App 连接失败。",
+        cause instanceof Error
+          ? cause.message
+          : t("settings.mobile.toggleNativeFailed"),
       );
     } finally {
       setBusy(false);
@@ -370,7 +384,9 @@ export function MobilePairingSettings({
       }
     } catch (cause) {
       setError(
-        cause instanceof Error ? cause.message : "更新监听地址失败。",
+        cause instanceof Error
+          ? cause.message
+          : t("settings.mobile.updateHostFailed"),
       );
     } finally {
       setBusy(false);
@@ -389,7 +405,9 @@ export function MobilePairingSettings({
       }
     } catch (cause) {
       setError(
-        cause instanceof Error ? cause.message : "刷新局域网地址失败。",
+        cause instanceof Error
+          ? cause.message
+          : t("settings.mobile.refreshHostsFailed"),
       );
     } finally {
       setBusy(false);
@@ -412,7 +430,7 @@ export function MobilePairingSettings({
       setCopied(true);
       setTimeout(() => setCopied(false), 1800);
     } catch {
-      setError("复制配对链接失败，请直接扫码。");
+      setError(t("settings.mobile.copyLinkFailed"));
     }
   }
 
@@ -424,7 +442,11 @@ export function MobilePairingSettings({
       await bridge.revokeDevice(tokenId);
       await loadDevices();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "断开设备失败。");
+      setError(
+        cause instanceof Error
+          ? cause.message
+          : t("settings.mobile.revokeFailed"),
+      );
     } finally {
       setBusy(false);
     }
@@ -436,15 +458,15 @@ export function MobilePairingSettings({
       aria-label={t("settings.dialog.panelAria.mobile")}
     >
       <SettingsPageHeader
-        title="手机访问"
-        description="在同一 Wi-Fi 下用手机扫码连接本机智能体，无需额外软件。"
+        title={t("settings.mobile.title")}
+        description={t("settings.mobile.desc")}
         scope="device"
         actions={
           anyEnabled ? (
             <div className="flex items-center gap-2">
               <Badge variant="success">
                 <span className="inline-block size-1.5 rounded-full bg-current mr-1.5" />
-                局域网访问已开启
+                {t("settings.mobile.lanEnabled")}
               </Badge>
               <Button
                 type="button"
@@ -453,7 +475,7 @@ export function MobilePairingSettings({
                 disabled={busy}
                 onClick={() => void handleDisableAll()}
               >
-                关闭访问
+                {t("settings.mobile.disableAccess")}
               </Button>
             </div>
           ) : undefined
@@ -462,7 +484,7 @@ export function MobilePairingSettings({
 
       <SettingsGroup
         id="settings-card-mobile-pairing"
-        title="扫码连接"
+        title={t("settings.mobile.cardTitle")}
         scope="device"
       >
         {!anyEnabled ? (
@@ -472,10 +494,10 @@ export function MobilePairingSettings({
             </div>
             <div className="flex flex-col gap-1.5 max-w-sm">
               <div className="text-base font-semibold text-[var(--studio-ink)]">
-                在手机上使用 Morphz
+                {t("settings.mobile.emptyTitle")}
               </div>
               <p className="text-xs leading-relaxed text-[var(--studio-ink-secondary)]">
-                默认关闭以保持本机回环安全。开启后即可用手机浏览器免装 App 扫码直连，或使用 Morphz App 加密配对。
+                {t("settings.mobile.emptyDesc")}
               </p>
             </div>
             <Button
@@ -490,7 +512,7 @@ export function MobilePairingSettings({
               ) : (
                 <Smartphone className="size-4 mr-1.5" />
               )}
-              开启并显示二维码
+              {t("settings.mobile.enableAndShowQr")}
             </Button>
           </div>
         ) : (
@@ -498,7 +520,7 @@ export function MobilePairingSettings({
             {/* Mode Switcher */}
             <div className="flex justify-center">
               <SettingsSegmented<PairingMode>
-                ariaLabel="扫码连接方式"
+                ariaLabel={t("settings.mobile.modeAria")}
                 value={pairingMode}
                 disabled={busy}
                 onChange={(next) => void handleModeSwitch(next)}
@@ -508,7 +530,7 @@ export function MobilePairingSettings({
                     label: (
                       <span className="inline-flex items-center gap-1.5">
                         <Globe className="size-3.5" aria-hidden="true" />
-                        手机浏览器（免装 App）
+                        {t("settings.mobile.modeWeb")}
                       </span>
                     ),
                     disabled: state?.webAvailable === false,
@@ -518,7 +540,7 @@ export function MobilePairingSettings({
                     label: (
                       <span className="inline-flex items-center gap-1.5">
                         <Smartphone className="size-3.5" aria-hidden="true" />
-                        Morphz App
+                        {t("settings.mobile.modeNative")}
                       </span>
                     ),
                   },
@@ -536,7 +558,7 @@ export function MobilePairingSettings({
                   />
                   <div className="flex flex-col gap-1">
                     <div className="text-sm font-semibold text-[var(--studio-ink)]">
-                      已连接
+                      {t("settings.mobile.connected")}
                     </div>
                     <div className="text-xs text-[var(--studio-ink-secondary)] break-all">
                       {pairedNotice.deviceName}
@@ -549,7 +571,7 @@ export function MobilePairingSettings({
                     disabled={qrLoading}
                     onClick={() => void generatePairing(pairingMode)}
                   >
-                    再连一台设备
+                    {t("settings.mobile.pairAnother")}
                   </Button>
                 </div>
               ) : (
@@ -565,15 +587,15 @@ export function MobilePairingSettings({
                         size={200}
                         label={
                           pairingMode === "web"
-                            ? "Morphz 手机浏览器二维码"
-                            : "Morphz 手机 App 配对二维码"
+                            ? t("settings.mobile.webQrLabel")
+                            : t("settings.mobile.nativeQrLabel")
                         }
                       />
                     </div>
                   ) : (
                     <div className="flex flex-col items-center gap-2 text-xs text-neutral-500">
                       <Loader2 className="size-5 animate-spin" />
-                      <span>正在生成二维码…</span>
+                      <span>{t("settings.mobile.generatingQr")}</span>
                     </div>
                   )}
 
@@ -594,7 +616,7 @@ export function MobilePairingSettings({
                         onClick={() => void generatePairing(pairingMode)}
                       >
                         <RefreshCw className="size-3.5 mr-1.5" />
-                        二维码已过期 · 点击刷新
+                        {t("settings.mobile.qrExpiredRefresh")}
                       </Button>
                     </div>
                   )}
@@ -606,8 +628,8 @@ export function MobilePairingSettings({
                 <div className="flex flex-col items-center gap-2 text-center">
                   <div className="text-sm font-medium text-[var(--studio-ink)]">
                     {pairingMode === "web"
-                      ? "用手机系统相机扫码直接打开"
-                      : "打开 Morphz App 扫一扫连接"}
+                      ? t("settings.mobile.webScanHint")
+                      : t("settings.mobile.nativeScanHint")}
                   </div>
                   <div className="flex flex-wrap items-center justify-center gap-1.5">
                     {qrDisplayUrl && (
@@ -628,7 +650,9 @@ export function MobilePairingSettings({
                           ) : (
                             <Copy className="size-3 mr-1" />
                           )}
-                          {copied ? "已复制" : "复制链接"}
+                          {copied
+                            ? t("settings.mobile.copied")
+                            : t("settings.mobile.copyLink")}
                         </Button>
                         <span className="text-[11px] tabular-nums text-[var(--studio-ink-tertiary)] px-1">
                           {remainingSeconds}s
@@ -638,8 +662,8 @@ export function MobilePairingSettings({
                           size="icon-sm"
                           variant="ghost"
                           disabled={qrLoading}
-                          aria-label="刷新二维码"
-                          title="刷新二维码"
+                          aria-label={t("settings.mobile.refreshQr")}
+                          title={t("settings.mobile.refreshQr")}
                           onClick={() => void generatePairing(pairingMode)}
                         >
                           <RefreshCw
@@ -659,15 +683,17 @@ export function MobilePairingSettings({
                 <div className="flex flex-wrap items-center gap-3">
                   <div className="flex items-center gap-2">
                     <span className="text-xs text-[var(--studio-ink-secondary)]">
-                      局域网地址
+                      {t("settings.mobile.lanAddress")}
                     </span>
                     <Select
-                      aria-label="局域网地址"
+                      aria-label={t("settings.mobile.lanAddress")}
                       value={state?.preferredHost ?? ""}
                       disabled={busy}
                       onChange={(event) => void handleHostChange(event.target.value)}
                     >
-                      <option value="">自动推荐</option>
+                      <option value="">
+                        {t("settings.mobile.autoRecommended")}
+                      </option>
                       {(state?.hosts ?? []).map((host) => (
                         <option key={host.address} value={host.address}>
                           {host.label} ({host.address})
@@ -680,8 +706,8 @@ export function MobilePairingSettings({
                       variant="ghost"
                       disabled={busy}
                       onClick={() => void handleRefreshHosts()}
-                      aria-label="刷新局域网地址"
-                      title="刷新局域网地址"
+                      aria-label={t("settings.mobile.refreshLanAddresses")}
+                      title={t("settings.mobile.refreshLanAddresses")}
                     >
                       <RefreshCw className="size-3.5" />
                     </Button>
@@ -690,20 +716,26 @@ export function MobilePairingSettings({
                   {collaborators.length > 0 && (
                     <div className="flex items-center gap-2">
                       <span className="text-xs text-[var(--studio-ink-secondary)]">
-                        连接身份
+                        {t("settings.mobile.connectIdentity")}
                       </span>
                       <Select
-                        aria-label="连接身份"
+                        aria-label={t("settings.mobile.connectIdentity")}
                         value={selectedCollaboratorId}
                         disabled={busy}
                         onChange={(event) =>
                           void handleCollaboratorChange(event.target.value)
                         }
                       >
-                        <option value="">当前本人（{currentDisplayName}）</option>
+                        <option value="">
+                          {t("settings.mobile.currentSelfOption", {
+                            name: currentDisplayName,
+                          })}
+                        </option>
                         {collaborators.map((c) => (
                           <option key={c.id} value={c.id}>
-                            协作者 · {c.name}
+                            {t("settings.mobile.collaboratorOption", {
+                              name: c.name,
+                            })}
                           </option>
                         ))}
                       </Select>
@@ -718,7 +750,7 @@ export function MobilePairingSettings({
                   aria-expanded={advancedOpen}
                   onClick={() => setAdvancedOpen((prev) => !prev)}
                 >
-                  高级选项
+                  {t("settings.mobile.advancedOptions")}
                   <ChevronDown
                     className={`size-3.5 ml-1 transition-transform ${
                       advancedOpen ? "rotate-180" : ""
@@ -731,15 +763,17 @@ export function MobilePairingSettings({
                 <div className="rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface-muted)]/40 divide-y divide-[var(--studio-border)]">
                   <SettingsRow
                     as="label"
-                    label="局域网浏览器（HTTP）"
+                    label={t("settings.mobile.webSwitchLabel")}
                     description={
                       state?.webRunning && state.webUrl
-                        ? `监听中 · ${state.webUrl}`
-                        : "免装 App，仅限受信任的家庭或办公内网"
+                        ? t("settings.mobile.listeningOn", {
+                            url: state.webUrl,
+                          })
+                        : t("settings.mobile.webSwitchDesc")
                     }
                     control={
                       <Switch
-                        aria-label="局域网浏览器（HTTP）"
+                        aria-label={t("settings.mobile.webSwitchLabel")}
                         checked={webEnabled}
                         disabled={busy || state?.webAvailable === false}
                         onChange={(event) =>
@@ -750,15 +784,17 @@ export function MobilePairingSettings({
                   />
                   <SettingsRow
                     as="label"
-                    label="手机 App（HTTPS）"
+                    label={t("settings.mobile.nativeSwitchLabel")}
                     description={
                       state?.running && state.serverUrl
-                        ? `监听中 · ${state.serverUrl}`
-                        : "供 Morphz 原生手机端使用，自签证书指纹校验"
+                        ? t("settings.mobile.listeningOn", {
+                            url: state.serverUrl,
+                          })
+                        : t("settings.mobile.nativeSwitchDesc")
                     }
                     control={
                       <Switch
-                        aria-label="手机 App（HTTPS）"
+                        aria-label={t("settings.mobile.nativeSwitchLabel")}
                         checked={nativeEnabled}
                         disabled={busy || state?.available === false}
                         onChange={(event) =>
@@ -769,8 +805,8 @@ export function MobilePairingSettings({
                   />
                   {nativeEnabled && (
                     <SettingsRow
-                      label="SHA-256 证书指纹"
-                      description="App 二维码内嵌指纹，严格校验后建立加密连接"
+                      label={t("settings.mobile.certFingerprintLabel")}
+                      description={t("settings.mobile.certFingerprintDesc")}
                       control={
                         <div className="flex items-center gap-1.5 text-xs text-[var(--studio-ink-secondary)] font-mono">
                           <ShieldCheck className="size-3.5 text-emerald-600 dark:text-emerald-400" />
@@ -782,7 +818,7 @@ export function MobilePairingSettings({
                     />
                   )}
                   <div className="px-4 py-3 text-[11px] leading-relaxed text-[var(--studio-ink-tertiary)]">
-                    二维码不含长期令牌，120 秒内仅限单次兑换。浏览器兑换后自动换取 AES-256-GCM 加密的 HttpOnly 会话 Cookie，App 兑换后签发独立设备令牌；任一设备均可在下方随时断开。
+                    {t("settings.mobile.securityFootnote")}
                   </div>
                 </div>
               )}
@@ -800,7 +836,9 @@ export function MobilePairingSettings({
       </SettingsGroup>
 
       <SettingsGroup
-        title={`已连接的手机（${activeDevices.length}）`}
+        title={t("settings.mobile.connectedDevicesTitle", {
+          count: activeDevices.length,
+        })}
         actions={
           <Button
             type="button"
@@ -809,19 +847,22 @@ export function MobilePairingSettings({
             onClick={() => void loadDevices()}
           >
             <RefreshCw className="size-3.5 mr-1" />
-            刷新
+            {t("settings.mobile.refresh")}
           </Button>
         }
       >
         {activeDevices.length === 0 ? (
           <div className="settings-row-embed py-4 text-xs text-[var(--studio-ink-tertiary)]">
-            暂无已连接的手机设备。
+            {t("settings.mobile.noDevices")}
           </div>
         ) : (
           <div className="divide-y divide-[var(--studio-border)]">
             {activeDevices.map((dev) => {
               const isWeb =
-                dev.kind === "web" || dev.name.startsWith("手机网页 · ");
+                dev.kind === "web" ||
+                dev.name.startsWith(
+                  translate("zh-CN", "settings.mobile.webDevicePrefix"),
+                );
               return (
                 <div
                   key={dev.tokenId}
@@ -841,16 +882,22 @@ export function MobilePairingSettings({
                           {dev.name}
                         </span>
                         <Badge variant="default">
-                          {isWeb ? "浏览器" : "App"}
+                          {isWeb
+                            ? t("settings.mobile.badgeWeb")
+                            : t("settings.mobile.badgeNative")}
                         </Badge>
                       </div>
                       <div className="text-xs text-[var(--studio-ink-tertiary)] font-mono truncate">
                         {dev.tokenPrefix}…
                         {dev.collaboratorName
-                          ? ` · 协作者 ${dev.collaboratorName}`
+                          ? t("settings.mobile.metaCollaborator", {
+                              name: dev.collaboratorName,
+                            })
                           : ""}
                         {dev.lastUsedAt
-                          ? ` · 最近活跃 ${formatTime(dev.lastUsedAt)}`
+                          ? t("settings.mobile.metaLastUsed", {
+                              time: formatTime(dev.lastUsedAt),
+                            })
                           : ""}
                       </div>
                     </div>
@@ -861,10 +908,12 @@ export function MobilePairingSettings({
                     variant="ghost"
                     disabled={busy}
                     onClick={() => void handleRevoke(dev.tokenId)}
-                    aria-label={`断开 ${dev.name}`}
+                    aria-label={t("settings.mobile.disconnectAria", {
+                      name: dev.name,
+                    })}
                   >
                     <Trash2 className="size-3.5 text-destructive mr-1" />
-                    断开
+                    {t("settings.mobile.disconnect")}
                   </Button>
                 </div>
               );

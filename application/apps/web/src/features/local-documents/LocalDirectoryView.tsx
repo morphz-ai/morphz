@@ -333,13 +333,13 @@ export function LocalDirectoryView({
           return (
             <div key={entry.path}>
               <Button
-                unstyled
+                variant="ghost"
                 type="button"
                 role="treeitem"
                 aria-selected={isSelected}
                 aria-expanded={isDir ? isExpanded : undefined}
                 className={
-                  "flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-xs transition-colors " +
+                  "flex h-auto w-full items-center justify-start gap-1.5 rounded-md px-2 py-1.5 text-left text-xs font-normal transition-colors " +
                   (isSelected
                     ? "bg-hover font-medium text-ink"
                     : "text-ink-secondary hover:bg-hover hover:text-ink")

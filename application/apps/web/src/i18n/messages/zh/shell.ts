@@ -48,6 +48,9 @@ export const shellZh = {
     "shell.auth.loggingIn": "登录中…",
     "shell.auth.login": "登录",
     "shell.auth.logoutFailed": "退出登录失败，请稍后重试。",
+    "shell.auth.pairingRequiredTitle": "需要扫码连接",
+    "shell.auth.pairingRequiredBody":
+      "请在电脑端 Morphz 的「设置 → 设备 → 连接手机」生成浏览器二维码并扫码登录。",
 
     // Sidebar mode & navigation (App.tsx)
     "shell.sidebar.modeMenu": "侧栏显示模式",

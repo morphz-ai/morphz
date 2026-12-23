@@ -56,6 +56,9 @@ export const shellEn: Readonly<Record<keyof typeof shellZh, string>> = {
     "shell.auth.loggingIn": "Signing in…",
     "shell.auth.login": "Sign in",
     "shell.auth.logoutFailed": "Failed to sign out. Please try again later.",
+    "shell.auth.pairingRequiredTitle": "QR code pairing required",
+    "shell.auth.pairingRequiredBody":
+      "Open Settings → Devices → Connect mobile on desktop Morphz to generate a browser QR code and scan to sign in.",
 
     // Sidebar mode & navigation (App.tsx)
     "shell.sidebar.modeMenu": "Sidebar display mode",

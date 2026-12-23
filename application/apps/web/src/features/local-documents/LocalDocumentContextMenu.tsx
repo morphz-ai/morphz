@@ -1,4 +1,4 @@
-import { t, getLocale } from "../../i18n/index.js";
+import { t, getLocale, DEFAULT_LOCALE } from "../../i18n/index.js";
 
 export type DesktopPlatform = "darwin" | "win32" | "linux";
 
@@ -18,7 +18,7 @@ export function currentMenuLocale(): string {
   try {
     return getLocale();
   } catch {
-    return "zh-CN";
+    return DEFAULT_LOCALE;
   }
 }
 

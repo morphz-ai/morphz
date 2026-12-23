@@ -333,9 +333,9 @@ export function LocalLibrarySection({
               title={record.lastKnownPath}
             >
               <Button
-                unstyled
+                variant="ghost"
                 type="button"
-                className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                className="flex h-auto min-w-0 flex-1 items-center justify-start gap-2 p-0 text-left font-normal hover:bg-transparent"
                 onClick={() => onOpen(record.localDocId)}
               >
                 <Icon

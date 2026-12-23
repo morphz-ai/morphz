@@ -241,9 +241,10 @@ test("PlatformStore PostgreSQL directRead 绕过事务仅发单次查询，覆�
     const item = await store.content(alice, "c_1");
     assert.equal(item.content_id, "c_1");
     assert.equal(connectCount, 0);
-    assert.equal(calls.length, 1);
+    assert.equal(calls.length, 2);
     assert.match(calls[0]!.sql, /"tenant_test"\."content_entries"/);
     assert.match(calls[0]!.sql, /\$3/);
+    assert.match(calls[1]!.sql, /"tenant_test"\."content_tags"/);
 
     calls.length = 0;
     const byObj = await store.contentByAppObject(alice, {
@@ -252,7 +253,9 @@ test("PlatformStore PostgreSQL directRead 绕过事务仅发单次查询，覆�
     });
     assert.equal(byObj.app_object_id, "doc_1");
     assert.equal(connectCount, 0);
-    assert.equal(calls.length, 1);
+    assert.equal(calls.length, 2);
+    assert.match(calls[0]!.sql, /"tenant_test"\."content_entries"/);
+    assert.match(calls[1]!.sql, /"tenant_test"\."content_tags"/);
 
     calls.length = 0;
     const singleAvatar = await store.readProfileAvatar(alice, "human");

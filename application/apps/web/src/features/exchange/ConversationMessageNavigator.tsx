@@ -144,7 +144,12 @@ export function ConversationMessageNavigator({
 
   useEffect(() => {
     if (!visible) return;
-    measureCurrent();
+    const frame = window.requestAnimationFrame(() => {
+      measureCurrent();
+    });
+    return () => {
+      window.cancelAnimationFrame(frame);
+    };
   }, [visible, hostEl, contentVersion, measureCurrent]);
 
   useEffect(() => {

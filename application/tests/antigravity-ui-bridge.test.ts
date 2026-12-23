@@ -637,6 +637,7 @@ test("discoverMorphzUrl covers center/dev dirs, filters dead PIDs, picks latest 
     mkdirSync(devCenterDir, { recursive: true });
 
     let discoverCalls = 0;
+    let wroteDelayedConfig = false;
     const origPollDirs = [devCenterDir];
     await runBridgeLoop({
       env: {
@@ -647,25 +648,28 @@ test("discoverMorphzUrl covers center/dev dirs, filters dead PIDs, picks latest 
       dataDirs: origPollDirs,
       waitSeconds: 0,
       maxPolls: 2,
-      retryBackoffMs: 10,
+      retryBackoffMs: 120,
       fetchImpl: async (input: string, init?: RequestInit) => {
         discoverCalls += 1;
-        return globalThis.fetch(input, init);
+        const res = await globalThis.fetch(input, init);
+        // Write local-api.json only after poll #1's LS check finishes and
+        // its synchronous missing-URL check throws into backoff.
+        if (!wroteDelayedConfig && discoverCalls === 1) {
+          wroteDelayedConfig = true;
+          setTimeout(() => {
+            writeFileSync(
+              join(devCenterDir, "local-api.json"),
+              JSON.stringify({
+                url: `http://127.0.0.1:${s2Addr.port}`,
+                pid: process.pid,
+                startedAt: "2026-12-18T05:00:00.000Z",
+              }),
+            );
+          }, 30);
+        }
+        return res;
       },
-      // Write local-api.json right after the first missing-url backoff via custom alive hook
-      isProcessAlive: (() => {
-        setTimeout(() => {
-          writeFileSync(
-            join(devCenterDir, "local-api.json"),
-            JSON.stringify({
-              url: `http://127.0.0.1:${s2Addr.port}`,
-              pid: process.pid,
-              startedAt: "2026-12-18T05:00:00.000Z",
-            }),
-          );
-        }, 2);
-        return (pid: number) => pid === process.pid;
-      })(),
+      isProcessAlive: (pid: number) => pid === process.pid,
     });
     assert.equal(server2Polls, 1);
     assert.ok(discoverCalls >= 2);

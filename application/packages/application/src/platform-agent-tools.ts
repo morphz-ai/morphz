@@ -313,7 +313,7 @@ export class PlatformAgentTools {
   }
 
   readResource(route: HostInvocation, scope: ToolScope, read: NativeRead) {
-    if (scope.sharedMember || scope.access.principalId.startsWith("shmem_")) {
+    if (scope.sharedMember || scope.access?.principalId?.startsWith("shmem_")) {
       throw new DomainError("forbidden", "共享成员无权读取宿主资料原件。");
     }
     return readResource(this.domain, route, scope, read);

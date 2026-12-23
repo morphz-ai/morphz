@@ -480,7 +480,11 @@ function imported(
     if (lazyBindings.size > 0) {
       for (const node of parsed.source.statements) {
         if (node.kind !== SyntaxKind.VariableStatement) continue;
-        const declList = (node as Node & { declarationList: { flags: number; declarations: readonly Node[] } }).declarationList;
+        const declList = (
+          node as unknown as {
+            declarationList: { flags: number; declarations: readonly Node[] };
+          }
+        ).declarationList;
         if (!(declList.flags & NodeFlags.Const)) continue;
         for (const decl of declList.declarations) {
           if (

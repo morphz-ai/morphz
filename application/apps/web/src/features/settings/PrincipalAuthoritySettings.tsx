@@ -8,6 +8,7 @@ import {
 } from "../../application-transport.js";
 import { invalidateDirectoriesListCache } from "../../AgentDirectories.js";
 import { Badge, Button } from "../../components/ui/index.js";
+import { t } from "../../i18n/index.js";
 import {
   SettingsGroup,
   SettingsInlineBanner,
@@ -55,29 +56,41 @@ type PrincipalAuthoritySnapshot = {
 
 function formatCapabilities(lease: CapabilityLeaseItem): string {
   const labels = lease.capabilities.map((cap) => {
-    if (cap === "filesystem.read") return "读取文件";
-    if (cap === "filesystem.write") return "写入文件";
-    if (cap === "network") return "联网访问";
-    if (cap === "secret_env") return "环境变量";
-    if (cap === "exec") return "执行命令";
-    if (cap.startsWith("computer_use:app_interaction:")) return "桌面应用操作";
-    if (cap.startsWith("computer_use:observe:")) return "屏幕查看";
-    if (cap.startsWith("computer_use:")) return "电脑操作";
+    if (cap === "filesystem.read") return t("settings.authority.cap.read");
+    if (cap === "filesystem.write") return t("settings.authority.cap.write");
+    if (cap === "network") return t("settings.authority.cap.network");
+    if (cap === "secret_env") return t("settings.authority.cap.secretEnv");
+    if (cap === "exec") return t("settings.authority.cap.exec");
+    if (cap.startsWith("computer_use:app_interaction:"))
+      return t("settings.authority.cap.computerApp");
+    if (cap.startsWith("computer_use:observe:"))
+      return t("settings.authority.cap.computerObserve");
+    if (cap.startsWith("computer_use:"))
+      return t("settings.authority.cap.computer");
     return cap;
   });
-  return Array.from(new Set(labels)).join("、") || "通用能力";
+  return (
+    Array.from(new Set(labels)).join(t("settings.authority.cap.separator")) ||
+    t("settings.authority.cap.general")
+  );
 }
 
 function formatExpiry(iso: string): string {
   const ms = Date.parse(iso);
-  if (!Number.isFinite(ms)) return "限时有效";
+  if (!Number.isFinite(ms)) return t("settings.authority.expiry.limited");
   const remaining = ms - Date.now();
-  if (remaining <= 0) return "已到期";
+  if (remaining <= 0) return t("settings.authority.expiry.expired");
   const mins = Math.round(remaining / 60000);
-  if (mins < 60) return `约 ${mins} 分钟后到期`;
+  if (mins < 60) {
+    return t("settings.authority.expiry.minutes", { count: mins });
+  }
   const hours = Math.round(mins / 60);
-  if (hours < 48) return `约 ${hours} 小时后到期`;
-  return `约 ${Math.round(hours / 24)} 天后到期`;
+  if (hours < 48) {
+    return t("settings.authority.expiry.hours", { count: hours });
+  }
+  return t("settings.authority.expiry.days", {
+    count: Math.round(hours / 24),
+  });
 }
 
 export function PrincipalAuthoritySettings({
@@ -123,7 +136,11 @@ export function PrincipalAuthoritySettings({
       setNextLeaseCursor(next.nextLeaseCursor);
     } catch (err) {
       if (aliveRef.current) {
-        setError(err instanceof Error ? err.message : "读取权限设置失败，请重试。");
+        setError(
+          err instanceof Error
+            ? err.message
+            : t("settings.authority.loadFailed"),
+        );
       }
     } finally {
       if (aliveRef.current) setLoading(false);
@@ -175,10 +192,14 @@ export function PrincipalAuthoritySettings({
             }
           : prev,
       );
-      setNotice("默认审批策略已更新，桌面端与微信本人私聊将统一生效。");
+      setNotice(t("settings.authority.policyUpdated"));
     } catch (err) {
       if (aliveRef.current) {
-        setError(err instanceof Error ? err.message : "更新审批策略失败，请重试。");
+        setError(
+          err instanceof Error
+            ? err.message
+            : t("settings.authority.policyUpdateFailed"),
+        );
       }
       void load();
     } finally {
@@ -192,15 +213,21 @@ export function PrincipalAuthoritySettings({
     setNotice("");
     try {
       const picker = window.morphzDesktop?.directories?.choosePrincipal;
-      if (!picker) throw new Error("当前环境不支持添加本机目录，请在 Morphz 桌面端操作。");
+      if (!picker) throw new Error(t("settings.authority.pickerUnsupported"));
       const added = await picker();
       if (!added || added.length === 0) return;
       invalidateDirectoriesListCache();
-      setNotice(`已添加 ${added.length} 个全局读写目录。`);
+      setNotice(
+        t("settings.authority.dirAdded", { count: added.length }),
+      );
       await load();
     } catch (err) {
       if (aliveRef.current) {
-        setError(err instanceof Error ? err.message : "添加全局读写目录失败。");
+        setError(
+          err instanceof Error
+            ? err.message
+            : t("settings.authority.dirAddFailed"),
+        );
       }
     } finally {
       if (aliveRef.current) setBusyKey(null);
@@ -220,10 +247,16 @@ export function PrincipalAuthoritySettings({
       invalidateDirectoriesListCache();
       if (!aliveRef.current) return;
       setSnapshot((prev) => (prev ? { ...prev, directories: updated } : prev));
-      setNotice(`已移除全局读写目录「${grant.name}」，并撤销相关活跃写入权限。`);
+      setNotice(
+        t("settings.authority.dirRemoved", { name: grant.name }),
+      );
     } catch (err) {
       if (aliveRef.current) {
-        setError(err instanceof Error ? err.message : "移除目录失败，请重试。");
+        setError(
+          err instanceof Error
+            ? err.message
+            : t("settings.authority.dirRemoveFailed"),
+        );
       }
     } finally {
       if (aliveRef.current) setBusyKey(null);
@@ -253,7 +286,11 @@ export function PrincipalAuthoritySettings({
       setNextLeaseCursor(page.nextCursor);
     } catch (err) {
       if (aliveRef.current) {
-        setError(err instanceof Error ? err.message : "加载更多租约失败。");
+        setError(
+          err instanceof Error
+            ? err.message
+            : t("settings.authority.loadMoreFailed"),
+        );
       }
     } finally {
       if (aliveRef.current) setLoadingMore(false);
@@ -272,10 +309,14 @@ export function PrincipalAuthoritySettings({
       );
       if (!aliveRef.current) return;
       setLeases((prev) => prev.filter((item) => item.id !== lease.id));
-      setNotice("已撤销该项持久授权。");
+      setNotice(t("settings.authority.leaseRevoked"));
     } catch (err) {
       if (aliveRef.current) {
-        setError(err instanceof Error ? err.message : "撤销租约失败，请重试。");
+        setError(
+          err instanceof Error
+            ? err.message
+            : t("settings.authority.leaseRevokeFailed"),
+        );
       }
     } finally {
       if (aliveRef.current) setBusyKey(null);
@@ -294,14 +335,21 @@ export function PrincipalAuthoritySettings({
       )) as { revokedCount?: number; hasMore?: boolean };
       if (!aliveRef.current) return;
       setNotice(
-        `已撤销 ${res.revokedCount ?? 0} 条持久授权${
-          res.hasMore ? "，仍有剩余可再次点击清理。" : "。"
-        }`,
+        t("settings.authority.leasesRevokedAll", {
+          count: res.revokedCount ?? 0,
+          suffix: res.hasMore
+            ? t("settings.authority.leasesRevokedAllMore")
+            : t("settings.authority.leasesRevokedAllDone"),
+        }),
       );
       await load();
     } catch (err) {
       if (aliveRef.current) {
-        setError(err instanceof Error ? err.message : "批量撤销失败，请重试。");
+        setError(
+          err instanceof Error
+            ? err.message
+            : t("settings.authority.leasesRevokeAllFailed"),
+        );
       }
     } finally {
       if (aliveRef.current) setBusyKey(null);
@@ -315,8 +363,8 @@ export function PrincipalAuthoritySettings({
   return (
     <div className="settings-stack">
       <SettingsPageHeader
-        title="权限"
-        description="桌面端与微信本人私聊共用以下默认审批方式、全局目录与持久授权。"
+        title={t("settings.authority.title")}
+        description={t("settings.authority.desc")}
         scope="account"
         actions={
           <Button
@@ -327,7 +375,7 @@ export function PrincipalAuthoritySettings({
             onClick={() => void load()}
           >
             <RefreshCw size={14} className={loading ? "animate-spin" : ""} aria-hidden="true" />
-            <span>刷新</span>
+            <span>{t("settings.authority.refresh")}</span>
           </Button>
         }
       />
@@ -345,26 +393,37 @@ export function PrincipalAuthoritySettings({
 
       <SettingsGroup
         id="settings-card-authority-policy"
-        title="默认审批策略"
-        description="修改后，你在桌面端与微信本人私聊发起的对话统一按此策略执行，不影响他人协作成员或受邀访客。"
+        title={t("settings.authority.policyGroupTitle")}
+        description={t("settings.authority.policyGroupDesc")}
       >
         <SettingsRow
           label={
             <span className="inline-flex items-center gap-2">
-              <span>审批方式</span>
-              <Badge variant="outline">桌面与微信同步</Badge>
+              <span>{t("settings.authority.policyLabel")}</span>
+              <Badge variant="outline">
+                {t("settings.authority.policySyncBadge")}
+              </Badge>
             </span>
           }
-          description="普通审批在需要时发起确认；完全访问直接执行本人已授权范围内的操作。"
+          description={t("settings.authority.policyDesc")}
           control={
             <SettingsSegmented<ApprovalMode>
-              ariaLabel="默认审批方式"
+              ariaLabel={t("settings.authority.policyAria")}
               value={snapshot?.approvalMode ?? "request_approval"}
               disabled={!snapshot?.canManage || busyKey !== null}
               options={[
-                { value: "request_approval", label: "普通审批" },
-                { value: "auto_review", label: "自动审查" },
-                { value: "full_access", label: "完全访问" },
+                {
+                  value: "request_approval",
+                  label: t("settings.authority.mode.requestApproval"),
+                },
+                {
+                  value: "auto_review",
+                  label: t("settings.authority.mode.autoReview"),
+                },
+                {
+                  value: "full_access",
+                  label: t("settings.authority.mode.fullAccess"),
+                },
               ]}
               onChange={(next) => void updatePolicy(next)}
             />
@@ -374,8 +433,8 @@ export function PrincipalAuthoritySettings({
 
       <SettingsGroup
         id="settings-card-authority-directories"
-        title="全局读写目录"
-        description="授权后，你在桌面端或微信本人私聊发起的本机对话都可直接读写这些目录（最多 8 个），无需在每个对话里重复添加。"
+        title={t("settings.authority.dirGroupTitle")}
+        description={t("settings.authority.dirGroupDesc")}
         actions={
           desktopPickerAvailable && snapshot?.canManage ? (
             <Button
@@ -386,7 +445,7 @@ export function PrincipalAuthoritySettings({
               onClick={() => void addPrincipalDirectory()}
             >
               <FolderPlus size={14} aria-hidden="true" />
-              <span>添加目录</span>
+              <span>{t("settings.authority.addDir")}</span>
             </Button>
           ) : undefined
         }
@@ -407,21 +466,27 @@ export function PrincipalAuthoritySettings({
                     onClick={() => void revokeDirectory(dir)}
                   >
                     <Trash2 size={14} aria-hidden="true" />
-                    <span>移除</span>
+                    <span>{t("settings.authority.removeDir")}</span>
                   </Button>
                 ) : (
-                  <Badge variant="outline">读写</Badge>
+                  <Badge variant="outline">
+                    {t("settings.authority.readWriteBadge")}
+                  </Badge>
                 )
               }
             />
           ))
         ) : (
           <SettingsRow
-            label={loading ? "正在读取…" : "尚未添加全局读写目录"}
+            label={
+              loading
+                ? t("settings.authority.loading")
+                : t("settings.authority.noDirsTitle")
+            }
             description={
               desktopPickerAvailable
-                ? "点击右上角「添加目录」授权常用工作目录，微信与桌面端都可直接使用。"
-                : "请在 Morphz 桌面端添加或管理本机全局目录。"
+                ? t("settings.authority.noDirsDescDesktop")
+                : t("settings.authority.noDirsDescWeb")
             }
           />
         )}
@@ -429,8 +494,8 @@ export function PrincipalAuthoritySettings({
 
       <SettingsGroup
         id="settings-card-authority-leases"
-        title="持久授权"
-        description="通过审批中的「全局允许」或微信「全局同意」授出的跨会话持久授权，可在此随时查看或撤销。"
+        title={t("settings.authority.leaseGroupTitle")}
+        description={t("settings.authority.leaseGroupDesc")}
         actions={
           snapshot?.canManage && leases.length > 0 ? (
             <Button
@@ -440,15 +505,15 @@ export function PrincipalAuthoritySettings({
               disabled={busyKey !== null}
               onClick={() => void revokeAllLeases()}
             >
-              <span>撤销全部</span>
+              <span>{t("settings.authority.revokeAll")}</span>
             </Button>
           ) : undefined
         }
       >
         {snapshot && !snapshot.leasesSupported ? (
           <SettingsRow
-            label="当前 Runtime 暂不支持列出持久授权"
-            description="升级本机 Runtime 后可在此查看并逐项撤销持久授权。"
+            label={t("settings.authority.leasesUnsupportedTitle")}
+            description={t("settings.authority.leasesUnsupportedDesc")}
           />
         ) : leases.length > 0 ? (
           <>
@@ -461,7 +526,10 @@ export function PrincipalAuthoritySettings({
                     <span>{formatCapabilities(lease)}</span>
                   </span>
                 }
-                description={`执行节点：${lease.targetId} · ${formatExpiry(lease.expiresAt)}`}
+                description={t("settings.authority.leaseMeta", {
+                  targetId: lease.targetId,
+                  expiry: formatExpiry(lease.expiresAt),
+                })}
                 control={
                   snapshot?.canManage ? (
                     <Button
@@ -471,7 +539,7 @@ export function PrincipalAuthoritySettings({
                       disabled={busyKey !== null}
                       onClick={() => void revokeLease(lease)}
                     >
-                      撤销
+                      {t("settings.authority.revoke")}
                     </Button>
                   ) : null
                 }
@@ -479,7 +547,7 @@ export function PrincipalAuthoritySettings({
             ))}
             {hasMoreLeases && (
               <SettingsRow
-                label="还有更多有效授权租约"
+                label={t("settings.authority.moreLeasesTitle")}
                 control={
                   <Button
                     type="button"
@@ -488,7 +556,9 @@ export function PrincipalAuthoritySettings({
                     disabled={loadingMore}
                     onClick={() => void loadMoreLeases()}
                   >
-                    {loadingMore ? "加载中…" : "加载更多"}
+                    {loadingMore
+                      ? t("settings.authority.loadingMore")
+                      : t("settings.authority.loadMore")}
                   </Button>
                 }
               />
@@ -496,8 +566,12 @@ export function PrincipalAuthoritySettings({
           </>
         ) : (
           <SettingsRow
-            label={loading ? "正在读取…" : "暂无活跃的持久授权"}
-            description="当你在审批提示中选择「全局允许」或微信回复「全局同意」后，会显示在这里。"
+            label={
+              loading
+                ? t("settings.authority.loading")
+                : t("settings.authority.noLeasesTitle")
+            }
+            description={t("settings.authority.noLeasesDesc")}
           />
         )}
       </SettingsGroup>

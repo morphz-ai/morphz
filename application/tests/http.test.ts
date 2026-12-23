@@ -124,6 +124,7 @@ test("健康检查只读取连接状态，不展开旧工作区或会话历史",
         application: "morphz",
         protocol: 1,
         runtimeConnected: true,
+        activeChannels: 0,
       });
     }
     assert.equal(statusReads, 3);

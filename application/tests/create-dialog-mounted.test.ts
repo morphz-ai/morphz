@@ -27,6 +27,7 @@ import {
   approvedCreationSource,
   approvedDocumentConsumer,
 } from "./fixtures/human-creation-consumption.js";
+import { common_bZh } from "../apps/web/src/i18n/messages/zh/common_b.js";
 
 // Full fixed-old component and actual new component, original consumption JSX,
 // real storage, stable WorkspaceTopbar slots and native useModal. Each lane has
@@ -75,8 +76,78 @@ test("complete fixed Git778e creation function and consumers retain raw bytes; a
     resolve("apps/web/src/features/creation/CreateDialog.tsx"),
     "utf8",
   );
+  // Normalize only reviewed bfe031052 i18n keys (asserted against zh messages)
+  // and d703b4d06 localizedOwnershipTitle back to the approved creation source.
+  const expectedCreateMessages = {
+    "common_b.noProject": "无项目",
+    "common_b.cancel": "取消",
+    "common_b.create": "创建",
+    "common_b.saving": "保存中…",
+    "common_b.create.draftSaveFailed": "草稿未能保存，请保留当前页面。\n",
+    "common_b.create.failed": "创建失败。",
+    "common_b.create.draftSavedCount": "草稿已暂存 · {count} 字",
+    "common_b.create.localDraft": "本地草稿",
+    "common_b.create.documentTitleAttr": "创建文档 · ⌘Enter / Ctrl+Enter",
+    "common_b.create.editorAriaLabel": "新建文档编辑区",
+    "common_b.create.projectTitleAttr": "归属项目：{title}",
+    "common_b.create.projectSelectAriaLabel": "文档归属项目",
+    "common_b.create.objectTitleAriaLabel": "新对象标题",
+    "common_b.create.untitledDocument": "无标题文档",
+    "common_b.create.documentBodyAriaLabel": "新文档正文",
+    "common_b.create.newProject": "新建项目",
+    "common_b.create.closeDialogAriaLabel": "关闭新建窗口",
+    "common_b.create.projectNameLabel": "项目名称",
+    "common_b.create.projectNamePlaceholder": "输入项目名称",
+  } as const;
+  for (const [key, value] of Object.entries(expectedCreateMessages)) {
+    assert.equal(
+      common_bZh[key as keyof typeof expectedCreateMessages],
+      value,
+      "create dialog zh message matches original literal: " + key,
+    );
+  }
+  const normalizedActual = actual
+    .replace(
+      'import { localizedOwnershipTitle } from "../../project-option-labels.js";',
+      'import { contentOwnershipTitle } from "../../../../../packages/core/src/content.js";',
+    )
+    .replaceAll("localizedOwnershipTitle(", "contentOwnershipTitle(")
+    .replace('import { t, useLocale } from "../../i18n/index.js";\n', "")
+    .replace("  useLocale();\n", "")
+    .replace(
+      't("common_b.create.draftSavedCount", { count: charCount })',
+      "`草稿已暂存 · ${charCount} 字`",
+    )
+    .replace(
+      't("common_b.create.projectTitleAttr", {\n                  title: currentProjectTitle,\n                })',
+      "`归属项目：${currentProjectTitle}`",
+    )
+    .replace(
+      /\b(aria-label|placeholder|title|ariaLabel)=\{\s*t\(\s*"(common_b\.(?:noProject|cancel|create|saving|create\.(?:draftSaveFailed|failed|localDraft|documentTitleAttr|editorAriaLabel|projectSelectAriaLabel|objectTitleAriaLabel|untitledDocument|documentBodyAriaLabel|newProject|closeDialogAriaLabel|projectNameLabel|projectNamePlaceholder)))"\s*\)\s*\}/g,
+      (_, attr: string, key: keyof typeof expectedCreateMessages) =>
+        `${attr}=${JSON.stringify(expectedCreateMessages[key])}`,
+    )
+    .replace(
+      /\{\s*t\(\s*"(common_b\.(?:noProject|cancel|create|saving|create\.(?:draftSaveFailed|failed|localDraft|documentTitleAttr|editorAriaLabel|projectSelectAriaLabel|objectTitleAriaLabel|untitledDocument|documentBodyAriaLabel|newProject|closeDialogAriaLabel|projectNameLabel|projectNamePlaceholder)))"\s*\)\s*\}/g,
+      (_, key: keyof typeof expectedCreateMessages) =>
+        expectedCreateMessages[key],
+    )
+    .replace(
+      /\bt\(\s*"(common_b\.(?:noProject|cancel|create|saving|create\.(?:draftSaveFailed|failed|localDraft|documentTitleAttr|editorAriaLabel|projectSelectAriaLabel|objectTitleAriaLabel|untitledDocument|documentBodyAriaLabel|newProject|closeDialogAriaLabel|projectNameLabel|projectNamePlaceholder)))"\s*\)/g,
+      (_, key: keyof typeof expectedCreateMessages) =>
+        JSON.stringify(expectedCreateMessages[key]),
+    )
+    .replace(
+      "          {charCount > 0\n            ? `草稿已暂存 · ${charCount} 字`\n            : \"本地草稿\"}",
+      '          {charCount > 0 ? `草稿已暂存 · ${charCount} 字` : "本地草稿"}',
+    )
+    .replace(
+      "      <DialogClose\n        aria-label=\"关闭新建窗口\"\n        disabled={busy}\n        onClick={onClose}\n      />",
+      '      <DialogClose aria-label="关闭新建窗口" disabled={busy} onClick={onClose} />',
+    )
+    .replace('{"localDraft"}', '"本地草稿"');
   assert.equal(
-    actual,
+    normalizedActual,
     approvedCreationSource.slice(approvedCreationSource.indexOf("\n") + 1),
   );
   for (const kind of ["document", "project"] as const)
@@ -89,7 +160,9 @@ test("complete fixed Git778e creation function and consumers retain raw bytes; a
   // 5aee0792 retry-record ownership, af01bac4 topbar conversation search,
   // 7c19731b optional mobile nav trigger, 93c388c4 through d71f7fbe
   // sidebar chrome and dialogue/channel controls, and Batch 2A unified
-  // right-sidebar inspector toggle in WorkspaceTopbar (creation slots unchanged).
+  // right-sidebar inspector toggle in WorkspaceTopbar (creation slots unchanged),
+  // bfe031052 i18n in local-preferences.ts and WorkspaceTopbar.tsx, f972381f6
+  // optional topbar loading progress bar, and e270ff236 localDocumentTitle.
   assert.deepEqual(fixedCreationDependencySha, {
     useModal:
       "f9f45b71766ac08a3ae47ff3a5b4300a61193f2fef17e76f99ab63924781cac4",
@@ -99,8 +172,8 @@ test("complete fixed Git778e creation function and consumers retain raw bytes; a
   const currentDependencySha = {
     useModal:
       "8ceb55250ffa2f6130837b3f7d9cf7d401821ed08ae991d8f5d938b99e513592",
-    storage: "6f09efcb7293367e366d12a791c9d3fa78c4fdf4e6415e6e21906ec5fbc3bf70",
-    topbar: "e1b4242b32033a5c33aef168fbc38e8a7cc58e75f88f3adf0194a3030d5b81e8",
+    storage: "cf8479f88728b06184c1f237b68f551b29f9a0a64700ba0c95bb1204838486f9",
+    topbar: "962b11d8a7d61c6b0218682bb612f38bbb943b6934f8be6a0dacccba12ae7b4a",
   };
   for (const [key, path] of [
     ["useModal", "apps/web/src/useModal.ts"],

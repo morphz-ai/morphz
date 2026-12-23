@@ -1338,7 +1338,7 @@ export class AgentTools {
       envelope.invocation,
       read.ref.source === "host:morphz-objects",
     );
-    if (scope.sharedMember || scope.access.principalId.startsWith("shmem_"))
+    if (scope.sharedMember || scope.access?.principalId?.startsWith("shmem_"))
       throw new DomainError("forbidden", "共享成员无权读取宿主资料原件。");
     return source.readResource(envelope.invocation, scope, read);
   }
@@ -1422,10 +1422,10 @@ export class AgentTools {
       );
     const args = envelope.arguments;
     const isCollaborator = Boolean(
-      scope.collaborator || scope.access.principalId.startsWith("collab_"),
+      scope.collaborator || scope.access?.principalId?.startsWith("collab_"),
     );
     const isSharedMember = Boolean(
-      scope.sharedMember || scope.access.principalId.startsWith("shmem_"),
+      scope.sharedMember || scope.access?.principalId?.startsWith("shmem_"),
     );
     if (isSharedMember && args.action !== "operations") {
       throw new DomainError(

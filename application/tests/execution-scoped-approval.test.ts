@@ -102,7 +102,7 @@ test("computer authority requires the exact offer and receipt; one-time, observe
       computerApproval(row),
       interaction ? "app_interaction" : "observe",
     );
-    assert.deepEqual(reusableApprovalScopes(row), ["thread"]);
+    assert.deepEqual(reusableApprovalScopes(row), ["thread", "principal"]);
     const writes: unknown[] = [];
     let receipt = "thread";
     const controls = new ExecutionControls(
@@ -319,7 +319,7 @@ test("waiting for the Human does not consume the offered lifetime or alter its f
   current.request.lease_offer!.objective_id = "original-goal";
   current = approvalSchema.parse(current);
   const fingerprint = approvalFingerprint(current);
-  assert.deepEqual(reusableApprovalScopes(current), ["objective", "session"]);
+  assert.deepEqual(reusableApprovalScopes(current), ["objective", "session", "principal"]);
   let reads = 0;
   let writes = 0;
   const controls = new ExecutionControls(
@@ -359,7 +359,7 @@ test("waiting for the Human does not consume the offered lifetime or alter its f
 test("no offer cannot become Full Access; Thread or nearby goal does not prove Objective supervision", () => {
   const current = approval();
   current.request.lease_offer!.scope = "thread";
-  assert.deepEqual(reusableApprovalScopes(current), ["session"]);
+  assert.deepEqual(reusableApprovalScopes(current), ["session", "principal"]);
   for (const type of ["allow-all", "full-access", "allow-thread"])
     assert.equal(
       executionControlSchema.safeParse({

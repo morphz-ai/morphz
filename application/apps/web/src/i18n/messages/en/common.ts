@@ -119,6 +119,9 @@ export const commonEn: Readonly<Record<keyof typeof commonZh, string>> = {
     "common.agentDirectories.addConversationButton": "Add directory",
     "common.agentDirectories.loadingProject": "Loading project default directories…",
     "common.agentDirectories.loadingConversation": "Loading directory permissions for this chat…",
+    "common.agentDirectories.principalGrantTitle": "Global directory: {path}",
+    "common.agentDirectories.principalTag": "Global",
+    "common.agentDirectories.principalShort": "{name} · Global",
 
     // ApprovalCard.tsx
     "common.approval.tool.read": "Read file",

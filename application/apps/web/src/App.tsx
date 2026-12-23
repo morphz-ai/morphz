@@ -1485,10 +1485,9 @@ function WorkspaceLogin({
     return (
       <main className="connection-screen">
         <BrandMark />
-        <h1>需要扫码连接</h1>
+        <h1>{t("shell.auth.pairingRequiredTitle")}</h1>
         <p className="connection-status">
-          {client.error ||
-            "请在电脑端 Morphz 的「设置 → 设备 → 连接手机」生成浏览器二维码并扫码登录。"}
+          {client.error || t("shell.auth.pairingRequiredBody")}
         </p>
         <div className="flex flex-wrap items-center justify-center gap-2">
           <Button

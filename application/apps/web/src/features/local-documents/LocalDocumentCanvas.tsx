@@ -805,9 +805,10 @@ export function LocalDocumentCanvas({
           </Badge>
         )}
         <Button
-          unstyled
+          variant="ghost"
+          size="sm"
           type="button"
-          className="hidden min-w-0 truncate text-xs text-ink-tertiary hover:text-ink-secondary md:inline"
+          className="hidden h-auto min-w-0 truncate px-1 py-0 text-xs font-normal text-ink-tertiary hover:bg-transparent hover:text-ink-secondary md:inline"
           title={doc.lastKnownPath}
           onClick={() => void handleCopyPath()}
           onContextMenu={(e) => {
@@ -1445,10 +1446,13 @@ export function LocalDocumentCanvas({
       <Dialog
         open={Boolean(conflict)}
         onClose={() => setConflict(null)}
+        aria-labelledby="local-doc-conflict-title"
         size="lg"
       >
         <DialogHeader>
-          <DialogTitle>{t("localDocs.conflict.title")}</DialogTitle>
+          <DialogTitle id="local-doc-conflict-title">
+            {t("localDocs.conflict.title")}
+          </DialogTitle>
           <DialogDescription>
             {t("localDocs.conflict.description")}
           </DialogDescription>
@@ -1526,10 +1530,13 @@ export function LocalDocumentCanvas({
       <Dialog
         open={tagDialogOpen}
         onClose={() => setTagDialogOpen(false)}
+        aria-labelledby="local-doc-tags-title"
         size="sm"
       >
         <DialogHeader>
-          <DialogTitle>{t("library.tags.dialogTitle")}</DialogTitle>
+          <DialogTitle id="local-doc-tags-title">
+            {t("library.tags.dialogTitle")}
+          </DialogTitle>
           <DialogClose onClick={() => setTagDialogOpen(false)} />
         </DialogHeader>
         <DialogBody className="space-y-3">
@@ -1566,8 +1573,10 @@ export function LocalDocumentCanvas({
                 <Badge key={tag} variant="outline" className="gap-1">
                   <span>{tag}</span>
                   <Button
-                    unstyled
+                    variant="ghost"
+                    size="icon"
                     type="button"
+                    className="h-3.5 w-3.5 p-0"
                     aria-label={t("library.tags.removeTagAria", { tag })}
                     onClick={() =>
                       setTagDraft((prev) => prev.filter((item) => item !== tag))
@@ -1586,10 +1595,11 @@ export function LocalDocumentCanvas({
             <div className="flex flex-wrap gap-1.5">
               {filteredTagSuggestions.map((s) => (
                 <Button
-                  unstyled
+                  variant="outline"
+                  size="sm"
                   key={s}
                   type="button"
-                  className="rounded-full border border-border px-2 py-0.5 text-xs text-ink-secondary hover:bg-hover"
+                  className="h-auto rounded-full px-2 py-0.5 text-xs font-normal text-ink-secondary"
                   onClick={() => addDraftTag(s)}
                 >
                   + {s}

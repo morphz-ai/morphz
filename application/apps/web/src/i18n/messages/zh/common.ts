@@ -117,6 +117,9 @@ export const commonZh = {
     "common.agentDirectories.addConversationButton": "添加读写目录",
     "common.agentDirectories.loadingProject": "正在读取项目默认目录…",
     "common.agentDirectories.loadingConversation": "正在读取此对话的目录权限…",
+    "common.agentDirectories.principalGrantTitle": "全局目录：{path}",
+    "common.agentDirectories.principalTag": "全局",
+    "common.agentDirectories.principalShort": "{name} · 全局",
 
     // ApprovalCard.tsx
     "common.approval.tool.read": "读取文件",
