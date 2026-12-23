@@ -98,6 +98,7 @@ const ConnectionDetails = lazy(() =>
   })),
 );
 import type { SettingsSection } from "./SettingsDialog.js";
+import { visibleProfileMenuTrigger } from "./profile-menu-focus.js";
 const SettingsDialog = lazy(() =>
   import("./SettingsDialog.js").then((m) => ({ default: m.SettingsDialog })),
 );
@@ -1660,6 +1661,19 @@ function WorkspaceApp({
     [leftSidebar.compact, locale, prefer, prefs.sidebar],
   );
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const settingsOriginRef = useRef<HTMLElement | null>(null);
+  const openSettingsSection = useCallback((section: SettingsSection) => {
+    const active = document.activeElement;
+    if (
+      active instanceof HTMLElement &&
+      active !== document.body &&
+      active !== document.documentElement
+    ) {
+      settingsOriginRef.current = active;
+    }
+    setMobileNavOpen(false);
+    setSettingsSection(section);
+  }, []);
   useEffect(() => {
     if (typeof window === "undefined" || !window.matchMedia) return;
     const mq = window.matchMedia("(max-width: 560px)");
@@ -1689,8 +1703,7 @@ function WorkspaceApp({
     });
     const offMenuCheck = updater.onMenuCheck(() => {
       if (!active) return;
-      setMobileNavOpen(false);
-      setSettingsSection("system");
+      openSettingsSection("system");
     });
     return () => {
       active = false;
@@ -4021,7 +4034,18 @@ function WorkspaceApp({
         e.key === ","
       ) {
         e.preventDefault();
-        setSettingsSection((current) => current ?? "general");
+        setSettingsSection((current) => {
+          if (current) return current;
+          const active = document.activeElement;
+          if (
+            active instanceof HTMLElement &&
+            active !== document.body &&
+            active !== document.documentElement
+          ) {
+            settingsOriginRef.current = active;
+          }
+          return "general";
+        });
         return;
       }
       if (
@@ -5579,8 +5603,7 @@ function WorkspaceApp({
     avatarAnimated: (profile.snapshot?.human.avatar.media?.frames ?? 1) > 1,
     allowMotion: prefs.motion !== "reduce",
     onProfile: () => {
-      setMobileNavOpen(false);
-      setSettingsSection("profile");
+      openSettingsSection("profile");
     },
     status: connectionLabel,
     connected,
@@ -5590,16 +5613,14 @@ function WorkspaceApp({
       setSearchOpen(true);
     },
     onAppearance: () => {
-      setMobileNavOpen(false);
-      setSettingsSection("appearance");
+      openSettingsSection("appearance");
     },
     onNotifications: () => {
       setMobileNavOpen(false);
       setNotificationsOpen(true);
     },
     onSettings: () => {
-      setMobileNavOpen(false);
-      setSettingsSection("general");
+      openSettingsSection("general");
     },
     onCloudWorkspace:
       typeof window !== "undefined" &&
@@ -5611,8 +5632,7 @@ function WorkspaceApp({
               setCloudLoginOpen(true);
             }
           : () => {
-              setMobileNavOpen(false);
-              setSettingsSection("cloud");
+              openSettingsSection("cloud");
             }
         : undefined,
     cloudActionKind:
@@ -6805,8 +6825,7 @@ function WorkspaceApp({
         <DesktopCloudMenu
           state={cloudState}
           onOpenSettings={() => {
-            setMobileNavOpen(false);
-            setSettingsSection("cloud");
+            openSettingsSection("cloud");
           }}
           onOpenLocalUpload={() => {
             setMobileNavOpen(false);
@@ -6827,8 +6846,7 @@ function WorkspaceApp({
               "",
           })}
           onClick={() => {
-            setMobileNavOpen(false);
-            setSettingsSection("system");
+            openSettingsSection("system");
           }}
         >
           <Download size={12} aria-hidden="true" />
@@ -6845,16 +6863,14 @@ function WorkspaceApp({
       <WebCloudAgentMenu
         enabled={Boolean(client.boot?.capabilities.cloudWorkspaceProjection)}
         onOpenSettings={() => {
-          setMobileNavOpen(false);
-          setSettingsSection("cloud");
+          openSettingsSection("cloud");
         }}
       />
       <AppearanceMenu
         prefs={prefs}
         onPreference={prefer}
         onSettings={() => {
-          setMobileNavOpen(false);
-          setSettingsSection("appearance");
+          openSettingsSection("appearance");
         }}
       />
       <Notifications
@@ -6894,8 +6910,7 @@ function WorkspaceApp({
           navigate("inbox");
         }}
         onSettings={() => {
-          setMobileNavOpen(false);
-          setSettingsSection("notifications");
+          openSettingsSection("notifications");
         }}
         open={notificationsOpen}
         onOpenChange={setNotificationsOpen}
@@ -10073,7 +10088,31 @@ function WorkspaceApp({
                 current && purgedIds.includes(current.contentId) ? null : current,
               )
             }
-            onClose={() => setSettingsSection(null)}
+            onClose={() => {
+              const origin = settingsOriginRef.current;
+              settingsOriginRef.current = null;
+              setSettingsSection(null);
+              if (origin) {
+                queueMicrotask(() => {
+                  if (document.querySelector("dialog[open]")) return;
+                  const active = document.activeElement;
+                  if (
+                    active &&
+                    active !== document.body &&
+                    active !== document.documentElement
+                  )
+                    return;
+                  if (!origin.isConnected) return;
+                  const target = origin.getClientRects().length
+                    ? origin
+                    : (origin
+                        .closest("details")
+                        ?.querySelector<HTMLElement>("summary") ??
+                      visibleProfileMenuTrigger(origin));
+                  target?.focus({ preventScroll: true });
+                });
+              }
+            }}
           />
         </Suspense>
       )}
