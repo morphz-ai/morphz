@@ -6,7 +6,7 @@ import {
   expect,
   conversationClient,
 } from "./project-conversation-fixture.js";
-import { openInput } from "./interaction-helpers.js";
+import { hoverProjectHeading, openInput } from "./interaction-helpers.js";
 
 for (const success of [true, false])
   test(`切换会话不闪出旧队列，等待历史时新消息${success ? "发送成功" : "发送失败"}也保留同一气泡`, async ({
@@ -294,8 +294,9 @@ test("未发送草稿不借用上一会话的更早消息游标", async ({ page 
     exact: true,
   });
   await expect(earlier).toBeVisible();
-  await page
-    .getByRole("group", { name: `${title}的会话`, exact: true })
+  const group = page.getByRole("group", { name: `${title}的会话`, exact: true });
+  await hoverProjectHeading(group);
+  await group
     .getByRole("button", { name: `新建项目对话：${title}`, exact: true })
     .click();
   const editor = await openInput(page);

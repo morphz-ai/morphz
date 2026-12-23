@@ -170,6 +170,34 @@ export async function platformMessageFixture(
         }),
       );
     } else if (
+      request.method === "PATCH" &&
+      request.url === "/api/principal/policy"
+    ) {
+      // Personal owner defaults sync.approval=true, which syncs approval mode
+      // changes to the principal policy endpoint without creating a Session.
+      try {
+        let body = "";
+        request.setEncoding("utf8");
+        for await (const chunk of request) {
+          body += chunk;
+          if (body.length > 2048) throw new Error("Oversized policy payload");
+        }
+        const patch = JSON.parse(body);
+        assert.ok(
+          patch &&
+            typeof patch === "object" &&
+            ["inherit", "request_approval", "auto_review", "full_access"].includes(
+              patch.permission_mode,
+            ),
+        );
+      } catch {
+        unexpectedRequests.push(`${request.method} ${request.url}`);
+        response.writeHead(500);
+        response.end(JSON.stringify({ error: "Unexpected Runtime request" }));
+        return;
+      }
+      response.end(JSON.stringify({ supported: true, revision: 1 }));
+    } else if (
       request.method === "POST" &&
       /^\/api\/sessions\/[^/]+\/principal$/.test(request.url ?? "")
     ) {

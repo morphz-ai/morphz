@@ -20,6 +20,7 @@ import {
 } from "./project-conversation-fixture.js";
 import type { platformMessageFixture } from "./platform-message-fixture.js";
 import {
+  hoverProjectHeading,
   openInput,
   openComposerSettings,
   openExecutionPanel,
@@ -211,6 +212,7 @@ test("Desktop目录能力下新命名草稿不查询不存在对话；首发零�
     name: "新建项目对话：" + title,
     exact: true,
   });
+  await hoverProjectHeading(group);
   await create.click();
   const body = "TEST 首发正文逐字保留\n第二行仍是原始输入，不替换成准备说明。";
   await (await openInput(page)).fill(body);
@@ -228,6 +230,7 @@ test("Desktop目录能力下新命名草稿不查询不存在对话；首发零�
     "low",
   );
   await page.keyboard.press("Escape");
+  await hoverProjectHeading(group);
   await create.click();
   await page.reload();
   await expect(await openInput(page)).toHaveValue(body);

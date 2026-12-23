@@ -115,7 +115,7 @@ test("长文保存在现有顶栏，快捷键保存；查看旧版本时明确�
   await page.getByLabel("查看版本", { exact: true }).selectOption("1");
   await expect(page.locator(".document-body")).toContainText("原始版本");
   await page.getByRole("button", { name: "编辑当前版本", exact: true }).click();
-  await expect(page.getByLabel("文档正文", { exact: true })).toHaveValue(
+  await expect(page.getByLabel("文档正文", { exact: true })).toContainText(
     /^修订版本/,
   );
   await page.getByRole("button", { name: "取消编辑", exact: true }).click();

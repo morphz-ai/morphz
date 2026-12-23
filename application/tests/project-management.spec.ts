@@ -8,7 +8,7 @@ import { join, resolve } from "node:path";
 import { createAppServer } from "../apps/service/src/http.js";
 import { HttpApplicationClient } from "../packages/core/src/http-application-client.js";
 import { PlatformClient } from "../apps/web/src/platform-client.js";
-import { openInput } from "./interaction-helpers.js";
+import { hoverProjectHeading, openInput } from "./interaction-helpers.js";
 import { platformRuntimeHostFixture } from "./platform-runtime-host-fixture.js";
 
 function readAccessRevision(directory: string): number {
@@ -69,8 +69,12 @@ async function directory(page: Page) {
     .click();
 }
 async function menu(page: Page, title: string, action: string) {
-  await page
-    .getByRole("group", { name: title + "的会话", exact: true })
+  const projectGroup = page.getByRole("group", {
+    name: title + "的会话",
+    exact: true,
+  });
+  await hoverProjectHeading(projectGroup);
+  await projectGroup
     .getByLabel("项目操作：" + title, { exact: true })
     .click();
   await expect(
@@ -192,6 +196,7 @@ test("未发送草稿可丢弃与恢复，不创建空会话，不丢正文；�
     name: title + "的会话",
     exact: true,
   });
+  await hoverProjectHeading(group);
   await group.getByLabel("新建项目对话：" + title).click();
   await (await openInput(page)).fill("保留这份未发送草稿");
   await group.getByLabel("草稿操作：对话 1").click();

@@ -1,7 +1,7 @@
 import { test, expect } from "@playwright/test";
 import { createHash } from "node:crypto";
 import { disconnectedRuntime } from "../packages/core/src/conversation.js";
-import { openInput } from "./interaction-helpers.js";
+import { hoverProjectHeading, openInput } from "./interaction-helpers.js";
 
 test("无 Runtime 时保存到当前客户端，刷新后仍是未发送消息", async ({
   page,
@@ -42,6 +42,7 @@ test("项目新对话的首条输入本机保存后可重新打开", async ({ pa
   await page.getByLabel("项目名称", { exact: true }).fill(title);
   await page.getByRole("button", { name: "创建", exact: true }).click();
   const group = page.getByRole("group", { name: `${title}的会话` });
+  await hoverProjectHeading(group);
   await group.getByLabel(`新建项目对话：${title}`).click();
   const input = await openInput(page);
   await input.fill("项目新对话的本机首条消息");

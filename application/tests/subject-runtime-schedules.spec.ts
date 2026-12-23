@@ -197,7 +197,9 @@ test("无事项的原生提醒显示实际时间与等待，事项读取失败�
   await section
     .getByRole("button", { name: "刷新定时任务", exact: true })
     .click();
-  await expect(section.getByRole("alert")).toContainText("TEST 事项目录失败");
+  await expect(
+    section.getByRole("alert").filter({ hasText: "TEST 事项目录失败" }),
+  ).toBeVisible();
   await expect(row).toBeVisible();
   await expect(
     section.getByText("暂无其他定时安排", { exact: true }),

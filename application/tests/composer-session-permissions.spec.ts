@@ -25,6 +25,7 @@ import { chooseReasoning } from "./reasoning-helpers.js";
 import { chooseApproval, expectApprovalMode } from "./approval-helpers.js";
 import { supplementExchangeWork } from "./exchange-action-helpers.js";
 import {
+  hoverProjectHeading,
   openInput,
   openComposerSettings,
   openComposerMedia,
@@ -604,8 +605,9 @@ test("命名草稿可选择审批和模型，但选择不请求或创建会话",
   const f = await fixture(page, messageHost);
   const scopes = await seedScopes(page);
   const before = await conversationState(page);
-  await scopes
-    .group(scopes.a)
+  const groupA = scopes.group(scopes.a);
+  await hoverProjectHeading(groupA);
+  await groupA
     .getByRole("button", {
       name: "新建项目对话：" + scopes.a.title,
       exact: true,

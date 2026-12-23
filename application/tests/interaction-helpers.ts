@@ -104,6 +104,13 @@ export async function enableExperimentalApps(page: Page) {
   await expect(settingsDialog).toHaveCount(0);
 }
 
+/** Hover a sidebar project heading so hover-revealed actions become clickable. */
+export async function hoverProjectHeading(group: Locator) {
+  const heading = group.locator(".sidebar-project-heading").first();
+  if ((await heading.count()) > 0) await heading.hover();
+  else await group.hover();
+}
+
 export async function openAppShortcutMenuItem(
   page: Page,
   target: Locator,

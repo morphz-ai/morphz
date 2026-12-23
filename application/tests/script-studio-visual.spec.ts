@@ -218,7 +218,7 @@ for (const appearance of ["light", "dark"])
       }
       await nav.getByRole("button", { name: "概览", exact: true }).click();
       await expect(page.locator(".script-writing-list small")).toHaveText([
-        `全剧大纲 · v1${label ? ` · ${label}` : ""}`,
+        `大纲 · v1${label ? ` · ${label}` : ""}`,
         `分集 · v1${label ? ` · ${label}` : ""}`,
       ]);
       if (status === "draft")

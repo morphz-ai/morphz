@@ -305,7 +305,11 @@ test("定时任务读取 HTTP、Runtime 或确切 run 错误时不宣称暂无�
         .getByRole("button", { name: "刷新定时任务", exact: true })
         .click();
     }
-    await expect(section.getByRole("alert")).toBeVisible();
+    await expect(
+      section
+        .getByRole("alert")
+        .filter({ hasText: /部分定时任务暂时无法读取|请求失败|无法读取|失败/ }),
+    ).toBeVisible();
     await expect(
       section.getByText("暂无其他定时安排", { exact: true }),
     ).toHaveCount(0);
