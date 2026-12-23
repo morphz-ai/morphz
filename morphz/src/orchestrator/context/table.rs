@@ -1,27 +1,9 @@
 //! Lossless model-side representation of consecutive, string-valued table
 //! rows. The read API, durable tool result and Recall still use the original
 //! JSON. A continuation describes the original resource, never the CSV below.
-use super::ContextObservation;
 use serde_json::Value;
 
-pub(super) fn read_page(row: &ContextObservation) -> Option<String> {
-    if row.kind != crate::event::TYPE_TOOL_OUTPUT
-        || row.topic != "chat/tool_output"
-        || row.tool_name.as_deref() != Some("read")
-        || row.tool_status.as_deref() != Some("success")
-        || row.truncated
-        || row.representation != "full"
-        || row.visible_chars != row.total_chars
-        || row.preview.len() > crate::tool::resource_read::PAGE_BUDGET * 2
-        || !row.preview.starts_with('{')
-        || !row.preview.contains("\"rows\":[")
-    {
-        return None;
-    }
-    table_text(&row.preview)
-}
-
-fn table_text(raw: &str) -> Option<String> {
+pub(super) fn table_text(raw: &str) -> Option<String> {
     let mut page: Value = serde_json::from_str(raw).ok()?;
     // Only a canonical resource page. Do not normalize arbitrary JSON,
     // duplicate keys, sparse rows, non-string cells or per-row metadata.

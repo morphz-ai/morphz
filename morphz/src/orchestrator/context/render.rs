@@ -2142,8 +2142,8 @@ pub(in crate::orchestrator::context) fn render_inbox_observation(
             atom(observation.total_chars.to_string()),
         ));
         // Keep offsets and the original event intact. Compact only known
-        // visible table pages or complete foreground execution receipts.
-        let compact = super::table::read_page(observation)
+        // complete read and foreground execution receipts.
+        let compact = super::read_receipt::read_page(observation)
             .or_else(|| super::exec_receipt::completed_exec(observation));
         fields.push(pair(
             "text",
