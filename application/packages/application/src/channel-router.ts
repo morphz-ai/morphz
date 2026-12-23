@@ -72,9 +72,74 @@ import type {
 
 const MAX_ACTIVE_LOGINS = 64;
 const CLAIM_TTL_MS = 15 * 60 * 1000;
-const MAX_INBOUND_ATTACHMENTS = 8;
+const MAX_INBOUND_ATTACHMENTS = 9;
+const DEFAULT_INBOUND_MEDIA_COALESCE_MS = 2000;
+const DEFAULT_INBOUND_MEDIA_MAX_WAIT_MS = 12000;
 const MAX_ENCODED_BYTES = Math.ceil(maxMessageAttachmentBytes / 3) * 4;
 const DEFAULT_RETRY_DELAYS_MS = [2000, 6000, 15000] as const;
+
+function isGenericMediaPlaceholder(text: string): boolean {
+  return /^\[(?:image|图片|file|文件|video|视频|voice|语音)\]$/i.test(
+    text.trim(),
+  );
+}
+
+function disambiguateAttachmentName(
+  name: string,
+  existingNames: Set<string>,
+): string {
+  if (!existingNames.has(name)) {
+    existingNames.add(name);
+    return name;
+  }
+  const dot = name.lastIndexOf(".");
+  const hasExt = dot > 0 && dot < name.length - 1;
+  const stem = hasExt ? name.slice(0, dot) : name;
+  const ext = hasExt ? name.slice(dot) : "";
+  for (let suffix = 2; suffix < 1000; suffix += 1) {
+    const suffixStr = `_${suffix}`;
+    const maxStemLen = Math.max(1, 180 - suffixStr.length - ext.length);
+    const candidate = `${stem.slice(0, maxStemLen)}${suffixStr}${ext}`;
+    if (!existingNames.has(candidate)) {
+      existingNames.add(candidate);
+      return candidate;
+    }
+  }
+  const fallback = `${stem.slice(0, Math.max(1, 180 - 9 - ext.length))}_${randomUUID().slice(0, 8)}${ext}`;
+  existingNames.add(fallback);
+  return fallback;
+}
+
+function buildCoalescedInboundBody(
+  entries: ReadonlyArray<{ quotedPreview: string; rawText: string }>,
+  rejectedCount: number,
+): string {
+  const parts: string[] = [];
+  const seenQuotes = new Set<string>();
+  for (const entry of entries) {
+    const quoted = entry.quotedPreview.trim();
+    if (!quoted || seenQuotes.has(quoted)) continue;
+    seenQuotes.add(quoted);
+    parts.push(`> ${quoted.replace(/\n+/g, "\n> ")}`);
+  }
+  const nonEmptyTexts = entries
+    .map((entry) => entry.rawText.trim())
+    .filter(Boolean);
+  const hasMeaningfulText = nonEmptyTexts.some(
+    (text) => !isGenericMediaPlaceholder(text),
+  );
+  const seenTexts = new Set<string>();
+  for (const text of nonEmptyTexts) {
+    if (hasMeaningfulText && isGenericMediaPlaceholder(text)) continue;
+    if (seenTexts.has(text)) continue;
+    seenTexts.add(text);
+    parts.push(text);
+  }
+  if (rejectedCount > 0) {
+    parts.push(`[通道有 ${rejectedCount} 个附件未能接收]`);
+  }
+  return parts.join("\n\n").slice(0, 30000);
+}
 
 // The gateway's size hint can be absent or stale. Even if a staged file
 // grows while being read, never allocate or read beyond the verified size.
@@ -436,6 +501,57 @@ type PendingApprovalBatch = {
   timer: ReturnType<typeof setTimeout> | null;
 };
 
+type PendingInboundMediaBatch = {
+  batchKey: string;
+  account: ChannelAccountView & {
+    ownerPrincipalId: string;
+    accountRole?: "owner" | "shared_invitee";
+    boundMemberId?: string | null;
+  };
+  ownerAccess: AccessContext;
+  routeAccess: AccessContext;
+  routeProjectId: string;
+  routeConversationId: string;
+  routeMemberId: string | null;
+  isSharedMemberRoute: boolean;
+  chatKind: "dm" | "group";
+  peerId: string;
+  latestPeerName: string | null;
+  latestExternalMessageId: string | null;
+  latestReplyTurnId: string;
+  deliveryIds: string[];
+  textEntries: Array<{ quotedPreview: string; rawText: string }>;
+  attachments: InputAttachment[];
+  attachmentNames: Set<string>;
+  rejectedCount: number;
+  idleTimer: ReturnType<typeof setTimeout> | null;
+  maxWaitTimer: ReturnType<typeof setTimeout> | null;
+  typingPromise: Promise<void> | null;
+};
+
+type InboundTurnSubmission = {
+  account: ChannelAccountView & {
+    ownerPrincipalId: string;
+    accountRole?: "owner" | "shared_invitee";
+    boundMemberId?: string | null;
+  };
+  ownerAccess: AccessContext;
+  routeAccess: AccessContext;
+  routeProjectId: string;
+  routeConversationId: string;
+  routeMemberId: string | null;
+  isSharedMemberRoute: boolean;
+  chatKind: "dm" | "group";
+  peerId: string;
+  latestPeerName: string | null;
+  latestExternalMessageId: string | null;
+  latestReplyTurnId: string;
+  deliveryIds: string[];
+  textEntries: Array<{ quotedPreview: string; rawText: string }>;
+  attachments: InputAttachment[];
+  rejectedCount: number;
+};
+
 export type ChannelRouterOptions = {
   platform: PlatformStore;
   tenantId: string;
@@ -446,6 +562,8 @@ export type ChannelRouterOptions = {
   approvalChallenges?: ChannelApprovalChallengeStore;
   approvalCoalesceMs?: number;
   approvalChallengeTtlMs?: number;
+  inboundMediaCoalesceMs?: number;
+  inboundMediaMaxWaitMs?: number;
   ownerApproval?: (principalId: string) => Promise<unknown>;
   ownerDirectories?: (access: AccessContext) => DirectoryGrant[];
   updateOwnerApproval?: (
@@ -499,6 +617,11 @@ export class ChannelRouter {
     string,
     PendingApprovalBatch
   >();
+  private readonly pendingInboundBatches = new Map<
+    string,
+    PendingInboundMediaBatch
+  >();
+  private readonly inFlightInboundFlushes = new Map<string, Promise<void>>();
   private readonly streamThrottles = new Map<string, StreamThrottleEntry>();
   private readonly completedStreamRoots = new Set<string>();
   private readonly deliveryTextCache = new Map<
@@ -530,6 +653,7 @@ export class ChannelRouter {
     deduplicatedOutbound: 0,
     rejectedAttachments: 0,
     approvalsNotified: 0,
+    coalescedInboundMessages: 0,
   };
 
   constructor(private readonly options: ChannelRouterOptions) {
@@ -651,6 +775,12 @@ export class ChannelRouter {
       if (batch.timer) clearTimeout(batch.timer);
     }
     this.pendingApprovalBatches.clear();
+    for (const batch of this.pendingInboundBatches.values()) {
+      if (batch.idleTimer) clearTimeout(batch.idleTimer);
+      if (batch.maxWaitTimer) clearTimeout(batch.maxWaitTimer);
+    }
+    this.pendingInboundBatches.clear();
+    this.inFlightInboundFlushes.clear();
     for (const entry of this.streamThrottles.values()) {
       if (entry.timer) clearTimeout(entry.timer);
     }
@@ -2201,7 +2331,7 @@ export class ChannelRouter {
         await this.options.platform.checkAndConsumeSharedQuotaInternal({
           tenantId: this.options.tenantId,
           memberId: member.memberId,
-          consume: true,
+          consume: false,
         });
       if (!quota.allowed) {
         await this.options.supervisor
@@ -2277,7 +2407,7 @@ export class ChannelRouter {
           await this.options.platform.checkAndConsumeSharedQuotaInternal({
             tenantId: this.options.tenantId,
             memberId: member.memberId,
-            consume: true,
+            consume: false,
           });
         if (!quota.allowed) {
           await this.options.supervisor
@@ -2756,37 +2886,317 @@ export class ChannelRouter {
     const rejected = incoming.length - attachments.length;
     this.diagnostics.rejectedAttachments += rejected;
 
-    const parts: string[] = [];
-    if (msg.quoted_preview?.trim()) {
-      parts.push(`> ${msg.quoted_preview.trim().replace(/\n+/g, "\n> ")}`);
+    const quotedPreview = msg.quoted_preview?.trim() ?? "";
+    const rawText = msg.text.trim();
+    if (
+      incoming.length === 0 &&
+      !quotedPreview &&
+      !rawText &&
+      rejected === 0
+    ) {
+      return;
     }
-    if (msg.text.trim()) {
-      parts.push(msg.text.trim());
+
+    const batchKey = `${account.accountId}:${routeConversationId}:${msg.peer_id}`;
+    const coalesceMs =
+      this.options.inboundMediaCoalesceMs ?? DEFAULT_INBOUND_MEDIA_COALESCE_MS;
+    const maxWaitMs =
+      this.options.inboundMediaMaxWaitMs ?? DEFAULT_INBOUND_MEDIA_MAX_WAIT_MS;
+    const existingBatch = this.pendingInboundBatches.get(batchKey);
+
+    // Step F: Fast-path for plain text when no media burst buffer is active (or coalescing disabled).
+    if (coalesceMs <= 0 || (incoming.length === 0 && !existingBatch)) {
+      if (
+        account.autoReply &&
+        (TYPING_CHANNELS.has(account.channel) ||
+          STREAMING_CHANNELS.has(account.channel))
+      ) {
+        await this.options.supervisor
+          .deliverOutbound({
+            delivery_id: `typing_${randomUUID().slice(0, 12)}`,
+            channel: account.channel,
+            external_account_id: account.externalAccountId,
+            peer_id: msg.peer_id,
+            chat_kind: "dm",
+            mode: "typing",
+            ...(msg.reply_turn_id
+              ? { reply_to_message_id: msg.reply_turn_id }
+              : {}),
+          })
+          .catch(() => {});
+      }
+      await this.enqueueRouteSubmission(batchKey, () =>
+        this.submitInboundTurn({
+          account,
+          ownerAccess,
+          routeAccess,
+          routeProjectId,
+          routeConversationId,
+          routeMemberId,
+          isSharedMemberRoute,
+          chatKind: msg.chat_kind,
+          peerId: msg.peer_id,
+          latestPeerName: msg.peer_name ?? null,
+          latestExternalMessageId: msg.external_message_id ?? null,
+          latestReplyTurnId: msg.reply_turn_id,
+          deliveryIds: [inbound.deliveryId],
+          textEntries: [{ quotedPreview, rawText }],
+          attachments,
+          rejectedCount: rejected,
+        }),
+      );
+      return;
     }
-    if (rejected) parts.push(`[通道有 ${rejected} 个附件未能接收]`);
-    const body = parts.join("\n\n").slice(0, 30000);
+
+    // Trailing text message while a media burst is buffered: merge & flush immediately.
+    if (incoming.length === 0 && existingBatch) {
+      existingBatch.deliveryIds.push(inbound.deliveryId);
+      existingBatch.textEntries.push({ quotedPreview, rawText });
+      if (msg.external_message_id) {
+        existingBatch.latestExternalMessageId = msg.external_message_id;
+      }
+      if (msg.reply_turn_id) {
+        existingBatch.latestReplyTurnId = msg.reply_turn_id;
+      }
+      if (msg.peer_name) {
+        existingBatch.latestPeerName = msg.peer_name;
+      }
+      this.diagnostics.coalescedInboundMessages += 1;
+      await this.flushPendingInboundBatch(batchKey);
+      return;
+    }
+
+    // Attachment message with coalescing enabled: flush existing batch first on overflow.
+    if (
+      existingBatch &&
+      existingBatch.attachments.length > 0 &&
+      existingBatch.attachments.length + attachments.length >
+        MAX_INBOUND_ATTACHMENTS
+    ) {
+      await this.flushPendingInboundBatch(batchKey);
+    }
+
+    let batch = this.pendingInboundBatches.get(batchKey);
+    if (!batch) {
+      const attachmentNames = new Set<string>();
+      const disambiguated = attachments.map((att) => ({
+        ...att,
+        name: disambiguateAttachmentName(att.name, attachmentNames),
+      }));
+      batch = {
+        batchKey,
+        account,
+        ownerAccess,
+        routeAccess,
+        routeProjectId,
+        routeConversationId,
+        routeMemberId,
+        isSharedMemberRoute,
+        chatKind: msg.chat_kind,
+        peerId: msg.peer_id,
+        latestPeerName: msg.peer_name ?? null,
+        latestExternalMessageId: msg.external_message_id ?? null,
+        latestReplyTurnId: msg.reply_turn_id,
+        deliveryIds: [inbound.deliveryId],
+        textEntries: [{ quotedPreview, rawText }],
+        attachments: disambiguated,
+        attachmentNames,
+        rejectedCount: rejected,
+        idleTimer: null,
+        maxWaitTimer: null,
+        typingPromise: null,
+      };
+      this.scheduleInboundBatchIdleTimer(batch, coalesceMs);
+      if (maxWaitMs > coalesceMs) {
+        batch.maxWaitTimer = setTimeout(() => {
+          void this.flushPendingInboundBatch(batchKey).catch((err) => {
+            this.options.onError?.(err, "flushPendingInboundBatch:maxWait");
+          });
+        }, maxWaitMs);
+        batch.maxWaitTimer.unref?.();
+      }
+      this.pendingInboundBatches.set(batchKey, batch);
+      if (
+        account.autoReply &&
+        (TYPING_CHANNELS.has(account.channel) ||
+          STREAMING_CHANNELS.has(account.channel))
+      ) {
+        batch.typingPromise = this.options.supervisor
+          .deliverOutbound({
+            delivery_id: `typing_${randomUUID().slice(0, 12)}`,
+            channel: account.channel,
+            external_account_id: account.externalAccountId,
+            peer_id: msg.peer_id,
+            chat_kind: "dm",
+            mode: "typing",
+            ...(msg.reply_turn_id
+              ? { reply_to_message_id: msg.reply_turn_id }
+              : {}),
+          })
+          .then(() => {})
+          .catch(() => {});
+      }
+      return;
+    }
+
+    // Merge into existing pending media burst and reset the sliding idle timer.
+    for (const att of attachments) {
+      batch.attachments.push({
+        ...att,
+        name: disambiguateAttachmentName(att.name, batch.attachmentNames),
+      });
+    }
+    batch.deliveryIds.push(inbound.deliveryId);
+    batch.textEntries.push({ quotedPreview, rawText });
+    batch.rejectedCount += rejected;
+    if (msg.external_message_id) {
+      batch.latestExternalMessageId = msg.external_message_id;
+    }
+    if (msg.reply_turn_id) {
+      batch.latestReplyTurnId = msg.reply_turn_id;
+    }
+    if (msg.peer_name) {
+      batch.latestPeerName = msg.peer_name;
+    }
+    this.diagnostics.coalescedInboundMessages += 1;
+    this.scheduleInboundBatchIdleTimer(batch, coalesceMs);
+  }
+
+  private scheduleInboundBatchIdleTimer(
+    batch: PendingInboundMediaBatch,
+    coalesceMs: number,
+  ): void {
+    if (batch.idleTimer) clearTimeout(batch.idleTimer);
+    batch.idleTimer = setTimeout(() => {
+      void this.flushPendingInboundBatch(batch.batchKey).catch((err) => {
+        this.options.onError?.(err, "flushPendingInboundBatch:idle");
+      });
+    }, coalesceMs);
+    batch.idleTimer.unref?.();
+  }
+
+  private enqueueRouteSubmission(
+    batchKey: string,
+    task: () => Promise<void>,
+  ): Promise<void> {
+    const previous = this.inFlightInboundFlushes.get(batchKey) ?? Promise.resolve();
+    const next = previous.catch(() => {}).then(task);
+    this.inFlightInboundFlushes.set(batchKey, next);
+    void next.finally(() => {
+      if (this.inFlightInboundFlushes.get(batchKey) === next) {
+        this.inFlightInboundFlushes.delete(batchKey);
+      }
+    });
+    return next;
+  }
+
+  private async flushPendingInboundBatch(batchKey: string): Promise<void> {
+    const batch = this.pendingInboundBatches.get(batchKey);
+    if (!batch) return;
+    if (batch.idleTimer) {
+      clearTimeout(batch.idleTimer);
+      batch.idleTimer = null;
+    }
+    if (batch.maxWaitTimer) {
+      clearTimeout(batch.maxWaitTimer);
+      batch.maxWaitTimer = null;
+    }
+    this.pendingInboundBatches.delete(batchKey);
+    if (this.stopped) return;
+
+    return this.enqueueRouteSubmission(batchKey, async () => {
+      if (batch.typingPromise) {
+        await batch.typingPromise;
+      }
+      if (this.stopped) return;
+      const liveAccount =
+        await this.options.platform.findActiveChannelAccountByExternal(
+          this.options.tenantId,
+          batch.account.channel,
+          batch.account.externalAccountId,
+        );
+      if (!liveAccount || liveAccount.status === "paused") return;
+      if (!(await this.options.humanIsCurrent(batch.ownerAccess))) return;
+      if (batch.isSharedMemberRoute && batch.routeMemberId) {
+        const member = await this.options.platform.getSharedMemberInternal(
+          this.options.tenantId,
+          batch.routeMemberId,
+        );
+        if (!member || member.status !== "active") return;
+      }
+      await this.submitInboundTurn({
+        account: liveAccount,
+        ownerAccess: batch.ownerAccess,
+        routeAccess: batch.routeAccess,
+        routeProjectId: batch.routeProjectId,
+        routeConversationId: batch.routeConversationId,
+        routeMemberId: batch.routeMemberId,
+        isSharedMemberRoute: batch.isSharedMemberRoute,
+        chatKind: batch.chatKind,
+        peerId: batch.peerId,
+        latestPeerName: batch.latestPeerName,
+        latestExternalMessageId: batch.latestExternalMessageId,
+        latestReplyTurnId: batch.latestReplyTurnId,
+        deliveryIds: batch.deliveryIds,
+        textEntries: batch.textEntries,
+        attachments: batch.attachments,
+        rejectedCount: batch.rejectedCount,
+      });
+    });
+  }
+
+  private async submitInboundTurn(turn: InboundTurnSubmission): Promise<void> {
+    const {
+      account,
+      ownerAccess,
+      routeAccess,
+      routeProjectId,
+      routeConversationId,
+      routeMemberId,
+      isSharedMemberRoute,
+      chatKind,
+      peerId,
+      latestPeerName,
+      latestExternalMessageId,
+      latestReplyTurnId,
+      deliveryIds,
+      textEntries,
+      attachments,
+      rejectedCount,
+    } = turn;
+
+    const body = buildCoalescedInboundBody(textEntries, rejectedCount);
     if (!body && attachments.length === 0) return;
 
-    // Step F: Best-effort typing/thinking notification before submitting to Runtime
-    // so the placeholder bubble is queued strictly ahead of progress/final replies.
-    if (
-      account.autoReply &&
-      (TYPING_CHANNELS.has(account.channel) ||
-        STREAMING_CHANNELS.has(account.channel))
-    ) {
-      await this.options.supervisor
-        .deliverOutbound({
-          delivery_id: `typing_${randomUUID().slice(0, 12)}`,
-          channel: account.channel,
-          external_account_id: account.externalAccountId,
-          peer_id: msg.peer_id,
-          chat_kind: "dm",
-          mode: "typing",
-          ...(msg.reply_turn_id
-            ? { reply_to_message_id: msg.reply_turn_id }
-            : {}),
-        })
-        .catch(() => {});
+    if (isSharedMemberRoute && routeMemberId) {
+      const quota =
+        await this.options.platform.checkAndConsumeSharedQuotaInternal({
+          tenantId: this.options.tenantId,
+          memberId: routeMemberId,
+          consume: true,
+        });
+      if (!quota.allowed) {
+        await this.options.supervisor
+          .deliverOutbound({
+            delivery_id: `shqta_${randomUUID().slice(0, 12)}`,
+            channel: account.channel,
+            external_account_id: account.externalAccountId,
+            peer_id: peerId,
+            chat_kind: "dm",
+            mode: "proactive_text",
+            text:
+              quota.reason === "daily_limit"
+                ? "今日使用次数已达上限，请明天再试。"
+                : quota.reason === "monthly_limit"
+                  ? "本月使用次数已达上限，请联系主人调整。"
+                  : "当前共享访问暂不可用。",
+            ...(latestReplyTurnId
+              ? { reply_to_message_id: latestReplyTurnId }
+              : {}),
+          })
+          .catch(() => {});
+        return;
+      }
     }
 
     // Step G: Submit input into the account's or shared member's dedicated conversation in Runtime.
@@ -2796,8 +3206,8 @@ export class ChannelRouter {
       !isSharedMemberRoute &&
       account.accountRole === "owner" &&
       account.channel === "wechat" &&
-      msg.chat_kind === "dm" &&
-      msg.peer_id === account.ownerPeerId &&
+      chatKind === "dm" &&
+      peerId === account.ownerPeerId &&
       ownerAccess.principalId === localAccess.principalId &&
       ownerAccess.actantId === localAccess.actantId &&
       this.options.runtime.canAuthorizeRequestApproval &&
@@ -2831,7 +3241,7 @@ export class ChannelRouter {
       channelOrigin: {
         channel: account.channel,
         accountId: account.accountId,
-        ...(msg.peer_name ? { peerName: msg.peer_name.slice(0, 180) } : {}),
+        ...(latestPeerName ? { peerName: latestPeerName.slice(0, 180) } : {}),
       },
       createdAt: new Date().toISOString(),
     };
@@ -2842,9 +3252,9 @@ export class ChannelRouter {
     );
     this.inputReplyMeta.set(inputId, {
       accountId: account.accountId,
-      peerId: msg.peer_id,
-      replyToMessageId: msg.external_message_id ?? null,
-      replyTurnId: msg.reply_turn_id,
+      peerId,
+      replyToMessageId: latestExternalMessageId,
+      replyTurnId: latestReplyTurnId,
     });
     while (this.inputReplyMeta.size > 512) {
       const oldest = this.inputReplyMeta.keys().next().value;
@@ -2852,12 +3262,14 @@ export class ChannelRouter {
       this.inputReplyMeta.delete(oldest);
     }
 
-    await this.options.platform.attachInboundDeliveryInputId(
-      this.options.tenantId,
-      inbound.deliveryId,
-      sessionId,
-      inputId,
-    );
+    for (const deliveryId of deliveryIds) {
+      await this.options.platform.attachInboundDeliveryInputId(
+        this.options.tenantId,
+        deliveryId,
+        sessionId,
+        inputId,
+      );
+    }
 
     try {
       await this.options.runtime.as(routeAccess, () =>
@@ -2870,12 +3282,12 @@ export class ChannelRouter {
             delivery_id: `enqerr_${randomUUID().slice(0, 12)}`,
             channel: account.channel,
             external_account_id: account.externalAccountId,
-            peer_id: msg.peer_id,
+            peer_id: peerId,
             chat_kind: "dm",
             mode: "error_notice",
             text: "抱歉，这条消息暂时未能提交处理，请稍后重试。",
-            ...(msg.reply_turn_id
-              ? { reply_to_message_id: msg.reply_turn_id }
+            ...(latestReplyTurnId
+              ? { reply_to_message_id: latestReplyTurnId }
               : {}),
           })
           .catch(() => {});
@@ -3486,6 +3898,13 @@ export class ChannelRouter {
       if (key.startsWith(prefix)) {
         if (batch.timer) clearTimeout(batch.timer);
         this.pendingApprovalBatches.delete(key);
+      }
+    }
+    for (const [key, batch] of this.pendingInboundBatches) {
+      if (key.startsWith(prefix)) {
+        if (batch.idleTimer) clearTimeout(batch.idleTimer);
+        if (batch.maxWaitTimer) clearTimeout(batch.maxWaitTimer);
+        this.pendingInboundBatches.delete(key);
       }
     }
     for (const [key, dispose] of this.runtimeListeners) {

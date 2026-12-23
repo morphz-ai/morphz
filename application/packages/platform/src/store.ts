@@ -24894,7 +24894,7 @@ export class PlatformStore {
           reply_to_message_id: string | null;
           peer_id: string | null;
         }>(
-          "SELECT external_message_id, reply_to_message_id, peer_id FROM channel_deliveries WHERE tenant_id=? AND account_id=? AND direction='inbound' AND runtime_input_id=? LIMIT 1",
+          "SELECT external_message_id, reply_to_message_id, peer_id FROM channel_deliveries WHERE tenant_id=? AND account_id=? AND direction='inbound' AND runtime_input_id=? ORDER BY created_at DESC, delivery_id DESC LIMIT 1",
           [tenantId, accountId, runtimeInputId],
         )
       )[0];

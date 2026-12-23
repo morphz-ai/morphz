@@ -316,6 +316,8 @@ export async function openApplicationDomainsHost(
       externalEndpoint?: ChannelGatewayEndpoint;
       receiptTimeoutMs?: number;
       retryDelaysMs?: readonly number[];
+      inboundMediaCoalesceMs?: number;
+      inboundMediaMaxWaitMs?: number;
       readOwnerApproval?: (centerId: string, principalId: string) => Promise<unknown>;
     };
   } = {},
@@ -2406,6 +2408,8 @@ export async function openApplicationDomainsHost(
           approvalChallenges: workspace,
           receiptTimeoutMs: options.channels?.receiptTimeoutMs,
           retryDelaysMs: options.channels?.retryDelaysMs,
+          inboundMediaCoalesceMs: options.channels?.inboundMediaCoalesceMs,
+          inboundMediaMaxWaitMs: options.channels?.inboundMediaMaxWaitMs,
           ownerApproval: !identity
             ? async (principalId) => {
                 const settings = sharedComposerPreferencesSchema.safeParse(

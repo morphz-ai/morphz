@@ -502,7 +502,7 @@ export const stateSchema = z
           body: z.string().trim().max(30000),
           textQuotes: textQuotesSchema.optional(),
           commentDiscussion: commentDiscussionReferenceSchema.optional(),
-          attachments: z.array(inputAttachmentSchema).max(8).optional(),
+          attachments: z.array(inputAttachmentSchema).max(12).optional(),
           executionFiles: executionFilesSchema.optional(),
           browser: browserReferenceSchema.optional(),
           localFile: localFileReferenceSchema.optional(),
