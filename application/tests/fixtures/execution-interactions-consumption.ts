@@ -163,7 +163,21 @@ export function verifyExecutionInteractionOwner(
   }
   for (const name of executionNames)
     assert.equal(
-      readerFunction(owner, name).getText(),
+      readerFunction(owner, name)
+        .getText()
+        // Normalize reviewed bfe031052 i18n keys and fbce96f69 batched approval branch.
+        .replaceAll(
+          'if (!current.current)\n      throw new Error(t("execution.interactions.notReady"));',
+          'if (!current.current) throw new Error("应用尚未就绪，请稍后重试。");',
+        )
+        .replaceAll(
+          't("execution.interactions.duplicateApproval")',
+          '"本次审批已提交，请核对最新执行状态，不要重复批准。"',
+        )
+        .replace(
+          '    } else if ("items" in command.action) {\n      const keys = command.action.items.map((item) =>\n        JSON.stringify([\n          current.current!.csrfToken,\n          item.approvalId,\n          item.fingerprint,\n        ]),\n      );\n      if (keys.some((key) => approvalSubmissions.current.has(key)))\n        throw new Error("本次审批已提交，请核对最新执行状态，不要重复批准。");\n      for (const key of keys) approvalSubmissions.current.add(key);\n      updateApprovalSubmissions((version) => version + 1);\n',
+          "",
+        ),
       // 009b1826 separates read-only, unattributed execution inspection from
       // action authority. Preserve the original algorithm/hash below; only the
       // two read ports use the reviewed read scope.
@@ -207,6 +221,7 @@ export function verifyExecutionInteractionOwner(
     [
       'import { z } from "zod";',
       'import {\n  executionSnapshotSchema,\n  jobSchema,\n  type ExecutionReadScope,\n  type ExecutionControl,\n} from "../../../../packages/core/src/execution.js";',
+      'import { t } from "../i18n/index.js";',
     ],
     "only original execution schemas at runtime",
   );

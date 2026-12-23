@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { zhMessages } from "../../apps/web/src/i18n/messages/zh.js";
 import {
   NodeFlags,
   SyntaxKind,
@@ -93,7 +94,7 @@ const expected = parseReaderSources({
   function refresh() {
     const instances = await source.appViews(signal);
     const savedInputs = localInputDelivery.readSaved(source.boot);
-    if (!navigationReadStillCurrent(navigation, finalNavigation)) throw new RequestError(409, "目录在读取期间已更新，请重试。", "navigation_changed");
+    if (!navigationReadStillCurrent(navigation, finalNavigation)) throw new RequestError(409, t("common_a.client.directoryUpdatedRetry"), "navigation_changed");
     const savedProjection = historyUnavailable
       ? withSavedInputs(workspace,localInputDelivery.readSaved(source.boot),source.boot,localInputDelivery.sendingInputIds(source.boot))
       : localInputDelivery.confirmAndProject(workspace,source);
@@ -107,7 +108,14 @@ function same(actual: Node, original: Node, rule: string) {
 }
 function normalized(text: string) {
   return parseReaderSources({
-    Value: text.replaceAll("storage()", "localStorage"),
+    Value: text
+      .replaceAll("storage()", "localStorage")
+      // Normalize reviewed bfe031052 i18n message lookups back to exact zh-CN literals.
+      .replace(/\bt\("([^"]+)"\)/g, (match, key: string) =>
+        key in zhMessages
+          ? JSON.stringify(zhMessages[key as keyof typeof zhMessages])
+          : match,
+      ),
   }).get("Value")!;
 }
 export function verifiedDeliveryOriginals() {
@@ -208,6 +216,7 @@ export function verifyLocalInputDeliveryOwner(
   assert.deepEqual(
     runtime,
     [
+      ["../i18n/index.js", "t"],
       ["../../../../packages/core/src/model.js", "operationSchema"],
       [
         "../local-saved-inputs.js",

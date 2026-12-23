@@ -9,6 +9,7 @@ import {
   scheduleOriginal,
   scheduleSourceRecipes,
 } from "./fixtures/subject-schedules-controller.js";
+import { zhMessages } from "../apps/web/src/i18n/messages/zh.js";
 
 // Finite owned lifecycle and actual borrowed consumers. This is neither a
 // whole-renderer/Client snapshot nor a general JavaScript purity theorem.
@@ -177,7 +178,36 @@ function variable(root: ts.Node, name: string) {
   return v;
 }
 function validate(input: Sources) {
-  const { Owner: o, Renderer: r, Old: e } = parse({ ...input, Old: old }),
+  // Normalize reviewed bfe031052 i18n message lookups back to exact zh-CN literals/templates.
+  const normalizedOwner = input.Owner.replace(
+    'import { t } from "../../i18n/index.js";\n',
+    "",
+  )
+    .replaceAll(
+      't("execution.schedule.disconnected")',
+      JSON.stringify(zhMessages["execution.schedule.disconnected"]),
+    )
+    .replaceAll(
+      't("execution.schedule.unavailable")',
+      JSON.stringify(zhMessages["execution.schedule.unavailable"]),
+    )
+    .replaceAll(
+      't("execution.schedule.readFailed", { error: readError })',
+      "`定时任务读取失败：${readError}`",
+    );
+  const normalizedRenderer = input.Renderer.replace(
+    /\bt\("(tasks\.schedules\.[^"]+)"\)/g,
+    (match, key: string) =>
+      key in zhMessages
+        ? JSON.stringify(zhMessages[key as keyof typeof zhMessages])
+        : match,
+  ).replaceAll('{t("tasks.common.retry")}', "重试");
+  const { Owner: o, Renderer: r, Old: e } = parse({
+      ...input,
+      Owner: normalizedOwner,
+      Renderer: normalizedRenderer,
+      Old: old,
+    }),
     owner = fn(o!, "useSubjectSchedules"),
     renderer = fn(r!, "SubjectSchedules"),
     expected = fn(e!, "Original");
@@ -325,7 +355,17 @@ function validate(input: Sources) {
     ],
     "original-seven-primitive-order",
   );
-  const first = renderer.body!.statements[0];
+  const rendererStatements = [...renderer.body!.statements];
+  // Reviewed bfe031052 i18n subscription at top of component.
+  if (
+    rendererStatements[0] &&
+    ts.isExpressionStatement(rendererStatements[0]) &&
+    ts.isCallExpression(rendererStatements[0].expression) &&
+    imported(r!, rendererStatements[0].expression.expression, "./i18n/index.js:useLocale")
+  ) {
+    rendererStatements.shift();
+  }
+  const first = rendererStatements[0];
   assert(
     first &&
       ts.isVariableStatement(first) &&
@@ -535,8 +575,8 @@ test("parse-valid cancellation, publication and functional-refresh counterfactua
   rejects(
     changed(
       "Owner",
-      "if (readError) throw new Error",
-      "if (false) throw new Error",
+      "if (readError)\n          throw new Error",
+      "if (false)\n          throw new Error",
     ),
     "complete-cancelled-atomic-observation",
   );
@@ -613,8 +653,8 @@ test("actual import, direct call and render parameter symbols cannot be replaced
   rejects(
     changed(
       "Renderer",
-      "onClick={refresh}\n          >\n            重试",
-      "onClick={() => refresh()}\n          >\n            重试",
+      'onClick={refresh}\n          >\n            {t("tasks.common.retry")}',
+      'onClick={() => refresh()}\n          >\n            {t("tasks.common.retry")}',
     ),
     "direct-semantic-error-retry",
   );

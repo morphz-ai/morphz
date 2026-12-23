@@ -273,6 +273,18 @@ test("fixed actual Git51f five complete raw algorithms match both oracle and can
       .replace(
         'if ("approvalId" in command.action)',
         'if (\n      command.action.type === "allow-once" ||\n      command.action.type === "deny"\n    )',
+      )
+      .replaceAll(
+        'if (!current.current)\n      throw new Error(t("execution.interactions.notReady"));',
+        'if (!current.current) throw new Error("应用尚未就绪，请稍后重试。");',
+      )
+      .replaceAll(
+        't("execution.interactions.duplicateApproval")',
+        '"本次审批已提交，请核对最新执行状态，不要重复批准。"',
+      )
+      .replace(
+        '    } else if ("items" in command.action) {\n      const keys = command.action.items.map((item) =>\n        JSON.stringify([\n          current.current!.csrfToken,\n          item.approvalId,\n          item.fingerprint,\n        ]),\n      );\n      if (keys.some((key) => approvalSubmissions.current.has(key)))\n        throw new Error("本次审批已提交，请核对最新执行状态，不要重复批准。");\n      for (const key of keys) approvalSubmissions.current.add(key);\n      updateApprovalSubmissions((version) => version + 1);\n',
+        "",
       );
     assert.deepEqual(rawHashes(source), fixedHashes);
   }

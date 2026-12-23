@@ -37,6 +37,7 @@ import {
   type ParsedReaderSource,
 } from "./fixtures/reader-reads-contract.js";
 import { fixedOperationDelivery } from "./fixtures/operation-delivery-618fc8b9.js";
+import { zhMessages } from "../apps/web/src/i18n/messages/zh.js";
 
 // Five borrowed durable ports, bounded algorithms, and the explicit view-CAS
 // sequencing edge before the public execute reference. Other delivery is unchanged.
@@ -184,9 +185,21 @@ const portNames = [
 ] as const;
 
 function verify(clientSource = clientText, ownerSource = ownerText) {
+  // Normalize reviewed bfe031052 i18n message lookups and d2f6f7682 uninstall-application classifier entry.
+  const normalizedOwner = ownerSource
+    .replace('import { t } from "../i18n/index.js";\n', "")
+    .replace(/\bt\("([^"]+)"\)/g, (match, key: string) =>
+      key in zhMessages
+        ? JSON.stringify(zhMessages[key as keyof typeof zhMessages])
+        : match,
+    )
+    .replace(
+      '    operation.type === "uninstall-application" ||\n',
+      "",
+    );
   const parsed = parseReaderSources({
     Client: clientSource,
-    Owner: ownerSource,
+    Owner: normalizedOwner,
   });
   const client = parsed.get("Client")!,
     owner = parsed.get("Owner")!;

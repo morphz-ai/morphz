@@ -44,6 +44,7 @@ const suspensionInputs = [
   "nativeExportDialog",
   "directoryPickerScope===directoryScope",
   "!!uploadingDrafts[contextKey]",
+  "Boolean(libraryPicker)",
 ];
 function walk(node: Node, visit: (node: Node) => void) {
   visit(node);

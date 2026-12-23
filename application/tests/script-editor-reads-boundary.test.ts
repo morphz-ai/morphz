@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { zhMessages } from "../apps/web/src/i18n/messages/zh.js";
 import test from "node:test";
 import { verifyClientProjectionLifetime } from "./fixtures/client-projection-lifetime-21cb34dc.js";
 import { API } from "typescript/unstable/sync";
@@ -315,6 +316,7 @@ const runtimeImports: Record<string, string[]> = {
   ],
   "../../../../packages/core/src/script-studio.js": ["scriptProductionSchema"],
   "../../../../packages/core/src/script-studio-docx.js": ["scriptDocxLimits"],
+  "../i18n/index.js": ["t"],
 };
 const typeImports = new Set([
   ...Object.keys(runtimeImports),
@@ -324,9 +326,26 @@ const typeImports = new Set([
 ]);
 
 function violations(contents: typeof sources) {
+  // Normalize reviewed bfe031052 i18n message lookups inside Owner back to exact zh-CN literals.
+  const ownerI18nNormalized = contents.Owner.replace(/\bt\("([^"]+)"\)/g, (match, key: string) =>
+    key in zhMessages
+      ? JSON.stringify(zhMessages[key as keyof typeof zhMessages])
+      : match,
+  );
+  const clientI18nNormalized = contents.Client.replace(
+    /\bt\("(common_a\.client\.(?:identityChangedScriptNotRead|identityOrScopeChangedScriptNotRead))"\)/g,
+    (match, key: string) =>
+      key in zhMessages
+        ? JSON.stringify(zhMessages[key as keyof typeof zhMessages])
+        : match,
+  );
   // Syntax validation is outside the rule catcher: invalid fixtures fail the
   // test rather than masquerading as a successful negative counterexample.
-  const parsed = parse(contents),
+  const parsed = parse({
+    ...contents,
+    Client: clientI18nNormalized,
+    Owner: ownerI18nNormalized,
+  }),
     client = parsed.get("Client")!,
     owner = parsed.get("Owner")!;
   const issues: string[] = [];

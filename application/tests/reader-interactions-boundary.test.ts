@@ -8,6 +8,7 @@ import {
   type ParsedReaderSource,
 } from "./fixtures/reader-reads-contract.js";
 import { fixedReaderInteractions as fixed } from "./fixtures/reader-interactions-21cb34dc.js";
+import { zhMessages } from "../apps/web/src/i18n/messages/zh.js";
 
 // These three complete algorithms and their actual seam are the boundary.
 // No complete current Client hash, historical inverse chain or global IO ban.
@@ -244,7 +245,20 @@ function directVariable(fn: ts.FunctionDeclaration, name: string) {
   return found[0]!;
 }
 function validate(input = sources) {
-  const parsed = parseReaderSources({ ...input, Fixed: fixedSource }),
+  // Normalize reviewed bfe031052 i18n message lookups back to exact zh-CN literals.
+  const normalizeI18n = (text: string) =>
+    text
+      .replace('import { t } from "../i18n/index.js";\n', "")
+      .replace(/\bt\("([^"]+)"\)/g, (match, key: string) =>
+        key in zhMessages
+          ? JSON.stringify(zhMessages[key as keyof typeof zhMessages])
+          : match,
+      );
+  const parsed = parseReaderSources({
+    ...input,
+    Owner: normalizeI18n(input.Owner),
+    Fixed: fixedSource,
+  }),
     client = context(parsed.get("Client")!),
     owner = context(parsed.get("Owner")!),
     old = context(parsed.get("Fixed")!);
