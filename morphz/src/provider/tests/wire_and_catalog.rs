@@ -994,12 +994,12 @@ fn structured_delta_cache_emits_one_user_item_with_multiple_text_blocks() {
             cache_boundary_candidate_after: true,
         });
         small.content = serde_json::to_string(&with_new).unwrap();
-        let fresh = media(small, true, "images");
-        assert_eq!(fresh["input"][2]["content"][0], blocks[4]);
-        assert_eq!(fresh["input"][3]["content"][0]["text"], "new read");
-        assert_eq!(fresh["input"][4]["content"][0], blocks[0]);
-        assert_eq!(fresh["input"][5]["content"][1], blocks[3]);
-        assert_eq!(fresh["input"][6]["content"][0], blocks[5]);
+        let fresh_media = media(small, true, "images");
+        assert_eq!(fresh_media["input"][2]["content"][0], blocks[4]);
+        assert_eq!(fresh_media["input"][3]["content"][0]["text"], "new read");
+        assert_eq!(fresh_media["input"][4]["content"][0], blocks[0]);
+        assert_eq!(fresh_media["input"][5]["content"][1], blocks[3]);
+        assert_eq!(fresh_media["input"][6]["content"][0], blocks[5]);
         let cold = at_boundary(long.clone(), "primer");
         assert_eq!(cold["input"].as_array().unwrap().len(), 3);
         assert_eq!(cold["input"][2]["content"][4]["text"], receipt);
