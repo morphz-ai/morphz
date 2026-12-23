@@ -2384,7 +2384,9 @@ async fn native_search_uses_one_host_job_with_no_local_workspace_target() {
     // Enabled public sources are projected into the search tool definition on
     // request 0 while the search result itself is not present yet.
     assert!(requests[0].to_string().contains("host:public-fixture"));
-    assert!(!requests[0].to_string().contains("https://example.org/official"));
+    assert!(!requests[0]
+        .to_string()
+        .contains("https://example.org/official"));
     assert!(requests[1].to_string().contains("host:public-fixture"));
     assert!(requests[2]
         .to_string()

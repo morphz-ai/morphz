@@ -24,7 +24,9 @@ export function CreateProjectDialog({
   prepareCreated,
   onNotice,
 }: {
-  client: Pick<WorkspaceClient, "execute">;
+  client: Pick<WorkspaceClient, "execute"> & {
+    boot?: WorkspaceClient["boot"];
+  };
   onClose: () => void;
   onCreated: (projectId: string, contextMode: "shared" | "isolated") => void;
   prepareCreated?: () => (id: string, kind: string) => void;
@@ -45,7 +47,9 @@ export function CreateProjectDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const canPickDirectory =
-    typeof window !== "undefined" && Boolean(window.morphzDesktop?.directories);
+    (client.boot ? Boolean(client.boot.capabilities.agentDirectories) : true) &&
+    typeof window !== "undefined" &&
+    Boolean(window.morphzDesktop?.directories);
 
   async function submit(event: FormEvent) {
     event.preventDefault();

@@ -1,6 +1,10 @@
 // Production Desktop + real Runtime; synthetic books, credentials and provider only.
 import { _electron, expect } from "@playwright/test";
-import { openExchangeReading, openWorkspaceDesk } from "../tests/interaction-helpers.ts";
+import {
+  enableExperimentalApps,
+  openExchangeReading,
+  openWorkspaceDesk,
+} from "../tests/interaction-helpers.ts";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
@@ -255,6 +259,7 @@ try {
       timeout: 20000,
     })
     .toBe(true);
+  await enableExperimentalApps(page);
   await openWorkspaceDesk(page);
   await page
     .getByRole("region", { name: "应用", exact: true })

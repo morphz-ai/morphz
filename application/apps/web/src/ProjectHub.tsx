@@ -277,7 +277,9 @@ export function ProjectHub({
     (activeProject.contextMode ?? project.contextMode ?? "shared") ===
     "isolated";
   const hasDesktopDirectories =
-    typeof window !== "undefined" && Boolean(window.morphzDesktop?.directories);
+    Boolean(client.boot?.capabilities.agentDirectories) &&
+    typeof window !== "undefined" &&
+    Boolean(window.morphzDesktop?.directories);
   const appLinks =
     overview?.project.id === project.id ? overview.appLinks : [];
 

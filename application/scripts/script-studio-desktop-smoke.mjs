@@ -1,5 +1,8 @@
 import { _electron, expect } from "@playwright/test";
-import { openWorkspaceDesk } from "../tests/interaction-helpers.ts";
+import {
+  enableExperimentalApps,
+  openWorkspaceDesk,
+} from "../tests/interaction-helpers.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
@@ -125,6 +128,7 @@ async function currentPage() {
   await expect(page.locator(".app")).toBeVisible();
 }
 async function launchStudio() {
+  await enableExperimentalApps(page);
   await openWorkspaceDesk(page);
   await page
     .getByRole("region", { name: "应用", exact: true })

@@ -384,11 +384,7 @@ const TaskList = lazy(() =>
 );
 import { taskListOptions } from "./task-list.js";
 import { ApplicationHost } from "./ApplicationHost.js";
-const CognitiveOriginalView = lazy(() =>
-  import("./CognitiveOriginalView.js").then((m) => ({
-    default: m.CognitiveOriginalView,
-  })),
-);
+import { CognitiveOriginalView } from "./CognitiveOriginalView.js";
 import {
   useCognitiveOriginal,
   type CognitiveOriginal,

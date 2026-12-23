@@ -1,5 +1,8 @@
 import { _electron, expect } from "@playwright/test";
-import { openWorkspaceDesk } from "../tests/interaction-helpers.ts";
+import {
+  enableExperimentalApps,
+  openWorkspaceDesk,
+} from "../tests/interaction-helpers.ts";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import {
@@ -392,6 +395,7 @@ try {
     { projectId: stored.projectId, data: pdf },
   );
   assert.ok(imported.entityId);
+  await enableExperimentalApps(window);
   await openWorkspaceDesk(window);
   await window
     .getByRole("region", { name: "应用", exact: true })
@@ -443,6 +447,7 @@ try {
   await app.close();
   app = await launch();
   window = await mainWindow(app);
+  await enableExperimentalApps(window);
   await openWorkspaceDesk(window);
   await window
     .getByRole("region", { name: "应用", exact: true })
