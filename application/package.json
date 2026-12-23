@@ -39,7 +39,7 @@
     "mdast-util-gfm-autolink-literal": "2.0.1",
     "mdast-util-to-hast": "13.2.1",
     "mediabunny": "1.66.7",
-    "parse5": "8.0.1",
+    "parse5": "8.1.1",
     "pdfjs-dist": "6.3.289",
     "pg": "^8.23.0",
     "quickjs-emscripten-core": "0.32.0",
@@ -51,7 +51,7 @@
     "remark-gfm": "4.0.1",
     "remark-math": "^6.0.0",
     "remark-parse": "11.0.0",
-    "sanitize-html": "2.18.1",
+    "sanitize-html": "2.18.2",
     "sharp": "0.35.5",
     "tailwind-merge": "^3.7.3",
     "tailwindcss": "^4.2.1",
@@ -78,11 +78,11 @@
     "@vitejs/plugin-react": "6.1.1",
     "electron": "44.9.3",
     "fflate": "0.8.4",
-    "postcss": "8.5.28",
+    "postcss": "8.5.35",
     "prettier": "3.9.6",
     "tsx": "4.23.13",
     "typescript": "7.0.2",
-    "vite": "8.2.4"
+    "vite": "8.4.5"
   },
   "scripts": {
     "dev": "node scripts/dev.mjs",
@@ -158,6 +158,7 @@
     "esbuild@0.28.2": true
   },
   "overrides": {
+    "katex": "$katex",
     "mammoth": {
       "argparse": "2.0.1"
     }

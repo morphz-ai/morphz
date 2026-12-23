@@ -181,8 +181,6 @@ This bundle covers locked production npm dependencies and the Electron package u
 | `clsx 2.1.1` | `MIT` | L036 |
 | `comma-separated-tokens 2.0.3` | `MIT` | L146 |
 | `commander 15.1.0` | `MIT` | L048 |
-| `commander 8.3.0` | `MIT` | L048 |
-| `commander 8.3.0` | `MIT` | L048 |
 | `core-util-is 1.0.3` | `MIT` | L090 |
 | `csstype 3.2.3` | `MIT` | L066 |
 | `d3-array 3.2.5` | `ISC` | L104 |
@@ -211,15 +209,17 @@ This bundle covers locked production npm dependencies and the Electron package u
 | `detect-libc 2.1.2` | `Apache-2.0` | L069 |
 | `devlop 1.1.0` | `MIT` | L013 |
 | `dingbat-to-unicode 1.0.2` | `BSD-2-Clause` | L175 |
-| `dom-serializer 3.1.1` | `MIT` | L101 |
+| `dom-serializer 3.2.0` | `MIT` | L101 |
 | `domelementtype 3.0.0` | `BSD-2-Clause` | L005 |
 | `domhandler 6.0.1` | `BSD-2-Clause` | L005 |
 | `dompurify 3.5.1` | `(MPL-2.0 OR Apache-2.0)` | L021, L044 |
-| `domutils 4.0.2` | `BSD-2-Clause` | L005 |
+| `domutils 4.1.2` | `BSD-2-Clause` | L005 |
 | `duck 0.1.12` | `BSD` | L098 |
 | `electron 44.9.3` | `MIT` | L034 |
 | `enhanced-resolve 5.27.2` | `MIT` | L022 |
 | `entities 8.1.0` | `BSD-2-Clause` | L005 |
+| `entities 9.0.0` | `BSD-2-Clause` | L005 |
+| `entities 9.0.0` | `BSD-2-Clause` | L005 |
 | `escape-string-regexp 4.0.0` | `MIT` | L009 |
 | `escape-string-regexp 5.0.0` | `MIT` | L009 |
 | `estree-util-is-identifier-name 3.0.0` | `MIT` | L007 |
@@ -260,8 +260,6 @@ This bundle covers locked production npm dependencies and the Electron package u
 | `js-yaml 4.3.2` | `MIT` | L121 |
 | `jszip 3.10.2` | `(MIT OR GPL-3.0-or-later)` | L060 |
 | `kapsule 1.16.3` | `MIT` | L131 |
-| `katex 0.16.47` | `MIT` | L142 |
-| `katex 0.16.47` | `MIT` | L142 |
 | `katex 0.19.1` | `MIT` | L142 |
 | `launder 1.7.2` | `MIT` | L130 |
 | `lie 3.3.0` | `MIT` | L002 |
@@ -338,7 +336,7 @@ This bundle covers locked production npm dependencies and the Electron package u
 | `micromark-util-symbol 2.0.1` | `MIT` | L166 |
 | `micromark-util-types 2.0.2` | `MIT` | L166 |
 | `ms 2.1.3` | `MIT` | L162 |
-| `nanoid 3.3.18` | `MIT` | L031 |
+| `nanoid 3.3.20` | `MIT` | L031 |
 | `onnxruntime-common 1.30.0` | `MIT` | L164 |
 | `onnxruntime-web 1.30.0` | `MIT` | L120, L164 |
 | `option 0.2.4` | `BSD-2-Clause` | L098 |
@@ -346,7 +344,7 @@ This bundle covers locked production npm dependencies and the Electron package u
 | `pako 1.0.11` | `(MIT AND Zlib)` | L100 |
 | `parse-entities 4.0.2` | `MIT` | L129 |
 | `parse-srcset 1.0.2` | `MIT` | L091 |
-| `parse5 8.0.1` | `MIT` | L024 |
+| `parse5 8.1.1` | `MIT` | L024 |
 | `path-is-absolute 1.0.1` | `MIT` | L023 |
 | `pdfjs-dist 6.3.289` | `Apache-2.0` | L011, L012, L037, L040, L046, L056, L074, L097, L106, L143, L158 |
 | `pend 1.2.0` | `MIT` | L092 |
@@ -360,7 +358,7 @@ This bundle covers locked production npm dependencies and the Electron package u
 | `pgpass 1.0.5` | `MIT` | L154 |
 | `picocolors 1.1.1` | `ISC` | L179 |
 | `platform 1.3.6` | `MIT` | L073 |
-| `postcss 8.5.28` | `MIT` | L108 |
+| `postcss 8.5.35` | `MIT` | L108 |
 | `postgres-array 2.0.0` | `MIT` | L076 |
 | `postgres-bytea 1.0.1` | `MIT` | L076 |
 | `postgres-date 1.0.7` | `MIT` | L076 |
@@ -396,12 +394,12 @@ This bundle covers locked production npm dependencies and the Electron package u
 | `remark-stringify 11.0.0` | `MIT` | L178 |
 | `rope-sequence 1.3.4` | `MIT` | L096 |
 | `safe-buffer 5.1.2` | `MIT` | L153 |
-| `sanitize-html 2.18.1` | `MIT` | L084 |
+| `sanitize-html 2.18.2` | `MIT` | L084 |
 | `scheduler 0.27.0` | `MIT` | L137 |
-| `semver 7.8.5` | `ISC` | L004 |
+| `semver 7.8.6` | `ISC` | L004 |
 | `setimmediate 1.0.5` | `MIT` | L165 |
 | `sharp 0.35.5` | `Apache-2.0` | L105 |
-| `source-map-js 1.2.2` | `BSD-3-Clause` | L071 |
+| `source-map-js 1.3.0` | `BSD-3-Clause` | L071 |
 | `space-separated-tokens 2.0.2` | `MIT` | L146 |
 | `split2 4.2.0` | `ISC` | L111 |
 | `string_decoder 1.1.1` | `MIT` | L050 |
@@ -533,7 +531,7 @@ SOFTWARE.
 
 ### L004
 
-Applies to: `semver 7.8.5`
+Applies to: `semver 7.8.6`
 
 ~~~~text
 The ISC License
@@ -555,7 +553,7 @@ IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 ### L005
 
-Applies to: `domelementtype 3.0.0`, `domhandler 6.0.1`, `domutils 4.0.2`, `entities 8.1.0`
+Applies to: `domelementtype 3.0.0`, `domhandler 6.0.1`, `domutils 4.1.2`, `entities 8.1.0`, `entities 9.0.0`
 
 ~~~~text
 Copyright (c) Felix Böhm
@@ -1836,7 +1834,7 @@ THE SOFTWARE.
 
 ### L024
 
-Applies to: `parse5 8.0.1`
+Applies to: `parse5 8.1.1`
 
 ~~~~text
 Copyright (c) 2013-2019 Ivan Nikulin (ifaaan@gmail.com, https://github.com/inikulin)
@@ -2229,7 +2227,7 @@ THE SOFTWARE.
 
 ### L031
 
-Applies to: `nanoid 3.3.18`
+Applies to: `nanoid 3.3.20`
 
 ~~~~text
 The MIT License (MIT)
@@ -3950,7 +3948,7 @@ THE SOFTWARE.
 
 ### L048
 
-Applies to: `commander 15.1.0`, `commander 8.3.0`
+Applies to: `commander 15.1.0`
 
 ~~~~text
 (The MIT License)
@@ -5894,7 +5892,7 @@ SOFTWARE.
 
 ### L071
 
-Applies to: `source-map-js 1.2.2`
+Applies to: `source-map-js 1.3.0`
 
 ~~~~text
 Copyright (c) 2009-2011, Mozilla Foundation and contributors
@@ -6789,7 +6787,7 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
 
 ### L084
 
-Applies to: `sanitize-html 2.18.1`
+Applies to: `sanitize-html 2.18.2`
 
 ~~~~text
 Copyright (c) 2013, 2014, 2015 P'unk Avenue LLC
@@ -7555,7 +7553,7 @@ THE SOFTWARE.
 
 ### L101
 
-Applies to: `dom-serializer 3.1.1`
+Applies to: `dom-serializer 3.2.0`
 
 ~~~~text
 Copyright © 2022 The Cheerio contributors
@@ -8060,7 +8058,7 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ### L108
 
-Applies to: `postcss 8.5.28`
+Applies to: `postcss 8.5.35`
 
 ~~~~text
 The MIT License (MIT)
@@ -16075,7 +16073,7 @@ Apache License
 
 ### L142
 
-Applies to: `katex 0.16.47`, `katex 0.19.1`
+Applies to: `katex 0.19.1`
 
 ~~~~text
 The MIT License (MIT)

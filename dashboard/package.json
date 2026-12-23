@@ -27,7 +27,7 @@
   },
   "overrides": {
     "braces": "$braces",
-    "postcss-selector-parser": "7.1.6",
+    "postcss-selector-parser": "7.1.8",
     "minimatch": "$minimatch"
   },
   "devDependencies": {
@@ -47,6 +47,6 @@
     "tailwindcss": "^3.4.19",
     "typescript": "~6.0.2",
     "typescript-eslint": "^8.59.2",
-    "vite": "8.1.6"
+    "vite": "8.4.5"
   }
 }
