@@ -257,9 +257,11 @@ pub(super) async fn isolated_storage_builder_case(test_name: &str, scenario: &st
     drop(command);
     let (result, child_exited, termination) = match child {
         Ok(mut child) => {
-            // The scale fixture runs 100 complete delegations against
-            // one database. Keep the ordinary single-case guard unchanged.
-            let seconds = if scenario == "fork-scaling" { 300 } else { 90 };
+            // scaling() runs 100 sealed + 100 writable 160-frame forks with
+            // audit_mind_projection and 3 rounds of 6 core/parallel benchmarks;
+            // unoptimized CI debug hashing and PG WAL checkpoints exceed 300s.
+            // Keep the ordinary single-case guard unchanged.
+            let seconds = if scenario == "fork-scaling" { 600 } else { 90 };
             let execution =
                 tokio::time::timeout(std::time::Duration::from_secs(seconds), child.wait()).await;
             if let Ok(Ok(status)) = execution {

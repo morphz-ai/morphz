@@ -78,6 +78,7 @@ fn capture_rgb_from_drawable(
     }
     let decoded = unsafe {
         let img = &*img_ptr;
+        #[allow(clippy::unnecessary_cast)]
         let result =
             if !img.data.is_null() && img.width > 0 && img.height > 0 && img.bytes_per_line > 0 {
                 let total_bytes = (img.height as usize).checked_mul(img.bytes_per_line as usize)?;

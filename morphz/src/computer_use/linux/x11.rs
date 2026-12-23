@@ -395,7 +395,9 @@ impl X11Session {
         }
         let (hi, lo, comm) = Self::proc_identity(pid)?;
         let app = self.window_class_app(win).unwrap_or(comm);
+        #[allow(clippy::unnecessary_cast)]
         let key = format_window_key(win as u64, pid, hi, lo);
+        #[allow(clippy::unnecessary_cast)]
         Some(json!({
             "window": key,
             "pid": pid,
@@ -691,6 +693,7 @@ impl X11Session {
             return None;
         }
         let status = unsafe { query(self.dpy, self.root, info) };
+        #[allow(clippy::unnecessary_cast)]
         let idle_ms = unsafe { (*info).idle as u64 };
         unsafe {
             let _ = (self.libs.x_free)(info.cast::<c_void>());

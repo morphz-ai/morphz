@@ -6656,13 +6656,21 @@ where
         1
     );
 
-    let reply = signal_event(
+    let mut reply = signal_event(
         "conformance-session-signal-reply",
         "conformance-context",
         "conformance-signal-target",
         "conformance-context",
         "conformance-session",
         "symmetric reply",
+    );
+    assert!(matches!(
+        store.claim_session_signal(&reply).await.unwrap(),
+        SessionSignalClaim::ForbiddenPrincipal { principal_id } if principal_id == "<missing>"
+    ));
+    reply.payload.insert(
+        "principal_id".to_string(),
+        json!("o9cq80-lk788_j4zgPcOdjWMblvY@im.wechat"),
     );
     assert!(matches!(
         store.claim_session_signal(&reply).await.unwrap(),

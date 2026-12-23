@@ -180,8 +180,12 @@ impl MorphzRuntimeBuilder {
         self
     }
 
+    pub async fn build(self) -> Result<MorphzRuntime, RuntimeError> {
+        Box::pin(self.build_inner()).await
+    }
+
     #[allow(unused_mut)] // Cognitive Coordination rewrites the Mesh participant route when compiled.
-    pub async fn build(mut self) -> Result<MorphzRuntime, RuntimeError> {
+    async fn build_inner(mut self) -> Result<MorphzRuntime, RuntimeError> {
         crate::experimental::require_all_enabled_compiled(&self.config.experimental.enabled)?;
         for descriptor in &self.config.session_io.formats {
             self.session_io.register(descriptor.clone())?;

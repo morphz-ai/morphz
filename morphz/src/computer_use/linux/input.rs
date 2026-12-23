@@ -193,6 +193,7 @@ fn send_combo(x11: &X11Session, mods: &[KeySym], sym: KeySym) -> bool {
     ok
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn dispatch_physical_input(
     x11: &mut X11Session,
     atspi: &AtspiSession,

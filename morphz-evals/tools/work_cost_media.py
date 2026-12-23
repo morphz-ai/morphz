@@ -14,6 +14,7 @@ import os
 import sqlite3
 import struct
 import subprocess
+import sys
 import threading
 import time
 import zlib
@@ -172,6 +173,11 @@ def fixture(binary, code, live, out, history=0, both=False, recall=False):
             Path(temp),
             None if live else respond,
             max_requests=14 + 3 * len(tasks),
+            allow_unsandboxed_exec=(
+                not live
+                and sys.platform == "linux"
+                and not Path("/run/morphz-sandbox/control.sock").exists()
+            ),
         ) as env,
     ):
         meter, ipc, db, api, sid = env

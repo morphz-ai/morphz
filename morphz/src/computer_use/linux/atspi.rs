@@ -442,7 +442,7 @@ impl AtspiSession {
                 }
             }
         }
-        exact.or_else(|| if title_ambiguous { None } else { title_only })
+        exact.or(if title_ambiguous { None } else { title_only })
     }
 
     fn resolve_path(&self, root: &AccRef, path: &str) -> Option<AccRef> {

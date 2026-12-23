@@ -848,6 +848,9 @@ impl PostgresStore {
                 .run_versioned_migration(
                     "20261220_01_principal_policies_and_leases",
                     async {
+                        let mut tx = store.pool.begin().await?;
+                        let add_policies =
+                            !postgres_table_exists(&mut *tx, &schema, "principal_policies").await?;
                         sqlx::query(
                             r#"CREATE TABLE IF NOT EXISTS principal_policies (
                                 agent_id TEXT NOT NULL,
@@ -862,24 +865,36 @@ impl PostgresStore {
                                 FOREIGN KEY (principal_id) REFERENCES principals(id) ON DELETE CASCADE
                             )"#,
                         )
-                        .execute(&store.pool)
+                        .execute(&mut *tx)
                         .await?;
                         sqlx::query(
                             r#"CREATE INDEX IF NOT EXISTS idx_pg_principal_policies_principal
                                ON principal_policies(principal_id, agent_id)"#,
                         )
-                        .execute(&store.pool)
+                        .execute(&mut *tx)
                         .await?;
                         sqlx::query(
                             "ALTER TABLE capability_leases DROP CONSTRAINT IF EXISTS capability_leases_scope_check",
                         )
-                        .execute(&store.pool)
+                        .execute(&mut *tx)
                         .await?;
                         sqlx::query(
                             "ALTER TABLE capability_leases ADD CONSTRAINT capability_leases_scope_check CHECK (scope IN ('thread', 'objective', 'session', 'principal'))",
                         )
-                        .execute(&store.pool)
+                        .execute(&mut *tx)
                         .await?;
+                        if add_policies {
+                            crate::session_io::fence::reconcile_postgres_migration(
+                                &mut tx,
+                                session_io,
+                                &[],
+                                &[],
+                                &["principal_policies"],
+                            )
+                            .await
+                            .map_err(|error| -> StoreError { error.to_string().into() })?;
+                        }
+                        tx.commit().await?;
                         Ok::<(), StoreError>(())
                     },
                 )

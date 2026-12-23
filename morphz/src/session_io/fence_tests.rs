@@ -670,3 +670,93 @@ async fn sqlite_unfenced_batch2_runtime_upgrade_installs_v2_fence_blocking_legac
         2
     );
 }
+
+#[tokio::test]
+#[ignore = "requires a dedicated fresh PostgreSQL test database"]
+async fn postgres_guarded_principal_policy_upgrade_reconciles_and_reopens() {
+    let base_url = std::env::var("MORPHZ_SESSION_IO_FENCE_TEST_POSTGRES_URL")
+        .expect("fresh test database URL");
+    assert!(base_url
+        .rsplit('/')
+        .next()
+        .unwrap()
+        .starts_with("morphz_io_test_fence_"));
+    let schema = format!(
+        "mz_principal_fence_{}_{}",
+        std::process::id(),
+        chrono::Utc::now()
+            .timestamp_nanos_opt()
+            .unwrap()
+            .unsigned_abs()
+    );
+    let mut admin = sqlx::PgConnection::connect(&base_url).await.unwrap();
+    sqlx::query(&format!("CREATE SCHEMA {schema}"))
+        .execute(&mut admin)
+        .await
+        .unwrap();
+    let mut scoped = reqwest::Url::parse(&base_url).unwrap();
+    scoped
+        .query_pairs_mut()
+        .append_pair("options", &format!("-csearch_path={schema}"));
+    let url = scoped.to_string();
+
+    let result = async {
+        let initial = PostgresStore::new(&url, 2).await.unwrap();
+        initial.append(event("before-principal-fence")).await.unwrap();
+        drop(initial);
+
+        let mut raw = sqlx::PgConnection::connect(&url).await.unwrap();
+        sqlx::query("DROP TABLE principal_policies")
+            .execute(&mut raw)
+            .await
+            .unwrap();
+        sqlx::query(
+            "DELETE FROM schema_migrations WHERE version = '20261220_01_principal_policies_and_leases'",
+        )
+        .execute(&mut raw)
+        .await
+        .unwrap();
+        raw.close().await.unwrap();
+
+        let old = install_postgres(&url).await.unwrap();
+        let upgraded = PostgresStore::new_for_runtime(
+            &url,
+            2,
+            Arc::new(crate::observability::Observability::default()),
+            true,
+        )
+        .await
+        .unwrap();
+        upgraded
+            .append(event("after-principal-fence"))
+            .await
+            .unwrap();
+        drop(upgraded);
+
+        let current = postgres_status(&url).await.unwrap();
+        assert_eq!(current.protected_tables, old.protected_tables + 1);
+        assert_eq!(current.min_writer_version, old.min_writer_version);
+        assert!(PostgresStore::new(&url, 2).await.is_err());
+
+        let reopened = PostgresStore::new_for_runtime(
+            &url,
+            2,
+            Arc::new(crate::observability::Observability::default()),
+            true,
+        )
+        .await
+        .unwrap();
+        assert_eq!(reopened.query(QueryFilter::default()).await.unwrap().len(), 2);
+        assert_eq!(
+            install_postgres(&url).await.unwrap().protected_tables,
+            current.protected_tables
+        );
+    }
+    .await;
+
+    let _ = sqlx::query(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE"))
+        .execute(&mut admin)
+        .await;
+    admin.close().await.unwrap();
+    result
+}

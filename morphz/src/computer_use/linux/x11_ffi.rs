@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::OnceLock;
 
 pub(super) type Display = c_void;
+#[allow(clippy::upper_case_acronyms)]
 pub(super) type XID = c_ulong;
 pub(super) type Window = XID;
 pub(super) type Drawable = XID;

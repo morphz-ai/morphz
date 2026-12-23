@@ -701,6 +701,10 @@ impl MorphzRuntime {
     }
 
     pub async fn start(&self) -> Result<(), RuntimeError> {
+        Box::pin(self.start_inner()).await
+    }
+
+    async fn start_inner(&self) -> Result<(), RuntimeError> {
         let _guard = self.inner.start_lock.lock().await;
         if self.inner.started.load(Ordering::Acquire) {
             return Ok(());

@@ -363,7 +363,13 @@ def environment(
     gateway_principal=None,
     offline_window=None,
     offline_gemini=None,
+    allow_unsandboxed_exec=False,
 ):
+    if allow_unsandboxed_exec:
+        require(
+            script is not None,
+            "unsandboxed exec override is for offline tests only",
+        )
     if offline_gemini is not None:
         require(script is not None and offline_gemini in ("delta", "full"),
                 "Gemini fixtures require an offline responder and a known strategy")
@@ -476,6 +482,9 @@ enabled=true
 backend="sqlite"
 cognitive_store="context_db"
 """)
+        if allow_unsandboxed_exec:
+            with config.open("a", encoding="utf-8") as cfg:
+                cfg.write('[permissions]\nmode="full_access"\n')
         if gateway_principal:
             with config.open("a", encoding="utf-8") as cfg:
                 cfg.write(
