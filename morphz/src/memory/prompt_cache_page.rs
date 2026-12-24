@@ -10,6 +10,13 @@ pub enum PromptCacheWindow<'a> {
     /// Cold posture recovery only. Never return a retired message body, even
     /// if its caller has access to the original transcript.
     LatestUserRoute,
+    /// Only the last decision of the identified user root. Detached child
+    /// receipts use other threads even when they share the parent's Session.
+    UserPosture {
+        context_id: &'a str,
+        thread_id: &'a str,
+        after: u64,
+    },
     CallPointers {
         root_turn_id: &'a str,
         version: u8,
@@ -60,6 +67,16 @@ fn projection(window: PromptCacheWindow<'_>, pg: bool) -> &'static str {
         (PromptCacheWindow::LatestUserRoute, true) => "jsonb_build_object(
             'context_id',context_id,'principal_id',payload->'principal_id',
             'lane_id',payload#>'{session_io,request,lane,id}')::text",
+        (PromptCacheWindow::UserPosture { .. }, false) => "json_object(
+            'session_id',payload->'session_id','context_id',payload->'context_id',
+            'root_turn_id',payload->'root_turn_id','thread_id',payload->'thread_id',
+            'principal_id',payload->'principal_id',
+            'posture',payload->'posture','reason',payload->'reason')",
+        (PromptCacheWindow::UserPosture { .. }, true) => "jsonb_build_object(
+            'session_id',payload->'session_id','context_id',payload->'context_id',
+            'root_turn_id',payload->'root_turn_id','thread_id',payload->'thread_id',
+            'principal_id',payload->'principal_id',
+            'posture',payload->'posture','reason',payload->'reason')::text",
         // Keep the provenance, not the peer's prompt, arguments, transcript,
         // seed or ordinary results. Only standalone context_tx is eligible.
         (PromptCacheWindow::MindEvidence { .. }, false) => "json_object(
@@ -153,6 +170,22 @@ pub(super) fn sqlite_query(read: PromptCacheRead<'_>) -> sqlx::QueryBuilder<'sta
                 .push_bind(through)
                 .push(" ORDER BY rowid DESC LIMIT 1");
         }
+        PromptCacheWindow::UserPosture {
+            context_id,
+            thread_id,
+            after,
+        } => {
+            q.push("candidates AS MATERIALIZED (SELECT rowid AS sequence, CAST(")
+                .push(body)
+                .push(" AS BLOB) AS body FROM events INDEXED BY idx_events_context_thread_type_topic WHERE context_id=")
+                .push_bind(context_id.to_owned())
+                .push(" AND thread_id=").push_bind(thread_id.to_owned())
+                .push(" AND type='runtime_control' AND topic='runtime/turn_posture' AND rowid>")
+                .push_bind(i64::try_from(after).unwrap_or(i64::MAX))
+                .push(" AND rowid<=").push_bind(through)
+                .push(" AND session_id=").push_bind(read.session_id.to_owned())
+                .push(" ORDER BY rowid DESC LIMIT 1");
+        }
         PromptCacheWindow::BranchSeed { contract } => {
             q.push("candidates AS MATERIALIZED (SELECT rowid AS sequence, CAST(")
                 .push(body)
@@ -243,6 +276,7 @@ pub(super) fn sqlite_query(read: PromptCacheRead<'_>) -> sqlx::QueryBuilder<'sta
                         .push_bind(principal_id.to_owned());
                 }
                 PromptCacheWindow::LatestUserRoute
+                | PromptCacheWindow::UserPosture { .. }
                 | PromptCacheWindow::CallPointers { .. }
                 | PromptCacheWindow::BranchSeed { .. }
                 | PromptCacheWindow::ConcurrentSeed { .. } => unreachable!(),
@@ -282,6 +316,26 @@ pub(super) fn postgres_query(
                 .push_bind(through);
             visible(&mut q, read.visibility_snapshot);
             q.push(" ORDER BY session_id,topic,sequence DESC LIMIT 1");
+        }
+        PromptCacheWindow::UserPosture {
+            context_id,
+            thread_id,
+            after,
+        } => {
+            q.push("candidates AS MATERIALIZED (SELECT sequence,convert_to(")
+                .push(body)
+                .push(",'UTF8') AS body FROM events WHERE context_id=")
+                .push_bind(context_id.to_owned())
+                .push(" AND thread_id=")
+                .push_bind(thread_id.to_owned())
+                .push(" AND type='runtime_control' AND topic='runtime/turn_posture' AND sequence>")
+                .push_bind(i64::try_from(after).unwrap_or(i64::MAX))
+                .push(" AND sequence<=")
+                .push_bind(through)
+                .push(" AND session_id=")
+                .push_bind(read.session_id.to_owned());
+            visible(&mut q, read.visibility_snapshot);
+            q.push(" ORDER BY sequence DESC LIMIT 1");
         }
         PromptCacheWindow::BranchSeed { contract } => {
             q.push("candidates AS MATERIALIZED (SELECT sequence,convert_to(")
@@ -404,6 +458,7 @@ pub(super) fn postgres_query(
                     " ORDER BY context_id,sequence"
                 }
                 PromptCacheWindow::LatestUserRoute
+                | PromptCacheWindow::UserPosture { .. }
                 | PromptCacheWindow::CallPointers { .. }
                 | PromptCacheWindow::BranchSeed { .. }
                 | PromptCacheWindow::ConcurrentSeed { .. } => unreachable!(),

@@ -521,6 +521,67 @@ def restart_case(binary, *, retired=False):
         return len(f.meter.rows)
 
 
+def restart_after_callbacks(binary):
+    """Two later detached receipts must not replace the user's Work decision."""
+    children = threading.Barrier(2, timeout=20)
+    tasks = [
+        ("delegate", {"task": task, "mode": "detached", "context_scope": "blank"})
+        for task in ("Review inventory", "Review invoices")
+    ]
+
+    def answer(handler, request, meta):
+        index = len(handler.server.rows)
+        if index == 1:
+            step = ("morph", {"to": "work", "reason": "review"})
+        elif index == 2:
+            step = tasks
+        else:
+            if meta["posture"] == "chat" and not handler.server.restarted:
+                children.wait()
+            step = "ACK"
+        return respond(handler, request, meta, step=step, index=index)
+
+    with (
+        TemporaryDirectory() as tmp,
+        environment(binary, MODEL, "registered", Path(tmp), answer, max_requests=LIMIT) as env,
+    ):
+        f = Fixture(env, Path(tmp), None)
+        f.meter.restarted = False
+        msg = f.ipc({"id": "assign", "text": "Run both reviews", "posture": None})
+        _, _, start, _ = run_turn(env, msg, timeout=40)
+        require([m["posture"] for m in start[:2]] == ["chat", "work"], "no promotion")
+        for _ in range(300):
+            decisions = f.conn.execute(
+                "SELECT json_extract(payload,'$.reason') FROM events "
+                "WHERE session_id=? AND topic='runtime/turn_posture' ORDER BY rowid DESC LIMIT 3",
+                (f.a,),
+            ).fetchall()
+            if decisions == [("execution_thread",), ("execution_thread",), ("explicit_morph",)]:
+                if not f.conn.execute(
+                    "SELECT 1 FROM threads WHERE status!='completed' LIMIT 1"
+                ).fetchone():
+                    break
+            time.sleep(0.1)
+        else:
+            raise AssertionError("detached callbacks did not finish")
+
+        f.meter.restarted = True
+        f.meter.restart_runtime()
+        follow = f.ipc({"id": "follow", "text": "Summarize both reviews", "posture": None})
+        _, replies, wire, state = run_turn(env, follow, timeout=35)
+        require(len(replies) == len(wire) == 1 and not state["writes"], "extra attempt")
+        correlate(f.conn, f.meter.rows)
+        (resumed,) = wire
+        require(resumed["posture"] == "work", "callback masked Work after restart")
+        require(len({r["session"] for r in f.meter.rows}) == 3, "expected two children")
+        # The immediately preceding physical request can belong to a callback.
+        # Compare only with the most recent request in the original user root.
+        previous = next(
+            r for r in reversed(f.meter.rows[:-1]) if r["thread"] == start[0]["thread"]
+        )
+        continuity("restart after detached callbacks", previous, resumed)
+
+
 def schedule_case(binary):
     with (
         TemporaryDirectory() as tmp,
@@ -1234,6 +1295,7 @@ def main():
         )
     restart_case(binary)
     restart_case(binary, retired=True)
+    restart_after_callbacks(binary)
     schedule_case(binary)
     family = check_waiting_parent(binary)
     pressure = check_final_budget(binary)
