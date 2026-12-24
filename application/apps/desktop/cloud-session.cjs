@@ -1010,6 +1010,11 @@ class CloudSessionManager {
       data.quota && typeof data.quota === "object"
         ? { ...data.quota }
         : (latestEntry.quota ?? null);
+    const refreshedExpiresAt =
+      typeof data.sessionExpiresAt === "string" &&
+      Number.isFinite(Date.parse(data.sessionExpiresAt))
+        ? data.sessionExpiresAt
+        : latestEntry.expiresAt;
     const accountSnap = {
       ...(userId ? { userId } : {}),
       githubLogin: hasGithub ? user.githubLogin : null,
@@ -1030,6 +1035,7 @@ class CloudSessionManager {
       latestEntry.activeAgentId = resolvedActiveAgentId;
       latestEntry.defaultAgentId = defaultAgentId;
       latestEntry.quota = resolvedQuota;
+      latestEntry.expiresAt = refreshedExpiresAt;
     } else {
       const duplicate = this._findEntry(canonicalId);
       if (duplicate) {
@@ -1045,7 +1051,7 @@ class CloudSessionManager {
         duplicate.token = latestEntry.token;
         duplicate.tokenStorage = latestEntry.tokenStorage;
         duplicate.encryptedToken = latestEntry.encryptedToken;
-        duplicate.expiresAt = latestEntry.expiresAt;
+        duplicate.expiresAt = refreshedExpiresAt;
         this._removeAccountEntry(latestEntry.id);
       } else {
         latestEntry.id = canonicalId;
@@ -1053,6 +1059,7 @@ class CloudSessionManager {
         latestEntry.activeAgentId = resolvedActiveAgentId;
         latestEntry.defaultAgentId = defaultAgentId;
         latestEntry.quota = resolvedQuota;
+        latestEntry.expiresAt = refreshedExpiresAt;
       }
       if (this.persisted.activeAccountId === targetId) {
         this.persisted.activeAccountId = canonicalId;
