@@ -1,14 +1,19 @@
-use super::{WebReadError, FETCH_TIMEOUT, MAX_BODY_BYTES, MAX_URL_BYTES};
+use super::{WebReadError, MAX_BODY_BYTES, MAX_URL_BYTES};
+use crate::http_transport::{self, HttpProxyMode, HttpProxyScope};
 use chrono::{DateTime, Utc};
 use reqwest::dns::{Name, Resolve, Resolving};
-use reqwest::{header, Client, StatusCode, Url};
+use reqwest::{header, Client, RequestBuilder, StatusCode, Url};
+use std::collections::HashSet;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
 const MAX_REDIRECTS: usize = 4;
 const MAX_DNS_ADDRESSES: usize = 16;
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(4);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+const RETRY_BACKOFF: Duration = Duration::from_millis(150);
+const POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const PUBLIC_ONLY: WebReadError = WebReadError::new(
     "WEB_READ_PUBLIC_ONLY",
     "Only public HTTP(S) destinations on their standard port are allowed.",
@@ -125,12 +130,76 @@ fn public_answers(
     Ok(answers)
 }
 
-struct PublicDns;
+fn env_proxy_hosts() -> HashSet<String> {
+    let mut hosts = HashSet::new();
+    hosts.insert("localhost".to_string());
+    for var in [
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+    ] {
+        let Ok(raw) = std::env::var(var) else {
+            continue;
+        };
+        let raw = raw.trim();
+        if raw.is_empty() {
+            continue;
+        }
+        let parsed = Url::parse(raw).or_else(|_| Url::parse(&format!("http://{raw}")));
+        if let Ok(url) = parsed {
+            if let Some(url::Host::Domain(host)) = url.host() {
+                let normalized = host.trim_end_matches('.').to_ascii_lowercase();
+                if !normalized.is_empty() {
+                    hosts.insert(normalized);
+                }
+            }
+        }
+    }
+    hosts
+}
+
+pub(super) struct PublicDns {
+    allowed_proxy_hosts: Arc<HashSet<String>>,
+}
+
+impl PublicDns {
+    pub(super) fn strict() -> Self {
+        Self {
+            allowed_proxy_hosts: Arc::new(HashSet::new()),
+        }
+    }
+
+    pub(super) fn with_proxy_hosts(hosts: HashSet<String>) -> Self {
+        Self {
+            allowed_proxy_hosts: Arc::new(hosts),
+        }
+    }
+
+    fn for_mode(mode: HttpProxyMode) -> Self {
+        match mode {
+            HttpProxyMode::System => Self::with_proxy_hosts(env_proxy_hosts()),
+            HttpProxyMode::Direct => Self::strict(),
+        }
+    }
+}
 
 impl Resolve for PublicDns {
     fn resolve(&self, name: Name) -> Resolving {
+        let allowed_proxy_hosts = Arc::clone(&self.allowed_proxy_hosts);
         Box::pin(async move {
             let name = name.as_str().trim_end_matches('.');
+            let normalized = name.to_ascii_lowercase();
+            // Destination URLs already passed `validate_url` (which blocks
+            // localhost, `.local`, `.internal`, and private/reserved IPs on
+            // every hop), so allowing configured proxy hostnames here only lets
+            // the transport reach the proxy itself.
+            if allowed_proxy_hosts.contains(&normalized) {
+                let addresses = tokio::net::lookup_host((format!("{name}."), 0)).await?;
+                return Ok(Box::new(addresses) as reqwest::dns::Addrs);
+            }
             if !public_domain(name) {
                 return Err(PUBLIC_ONLY.into());
             }
@@ -143,17 +212,15 @@ impl Resolve for PublicDns {
     }
 }
 
-fn client_builder() -> reqwest::ClientBuilder {
-    Client::builder()
-        // A system HTTP proxy could resolve the destination independently and
-        // defeat the connection-time public-address policy.
-        .no_proxy()
+fn configure_client_builder(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
+    builder
         .redirect(reqwest::redirect::Policy::none())
         .referer(false)
         .retry(reqwest::retry::never())
         .connect_timeout(CONNECT_TIMEOUT)
-        .timeout(FETCH_TIMEOUT)
-        .pool_max_idle_per_host(0)
+        .timeout(REQUEST_TIMEOUT)
+        .pool_max_idle_per_host(2)
+        .pool_idle_timeout(POOL_IDLE_TIMEOUT)
         .no_gzip()
         .no_brotli()
         .no_deflate()
@@ -166,15 +233,33 @@ fn client_builder() -> reqwest::ClientBuilder {
 }
 
 pub(super) fn client() -> Result<Client, WebReadError> {
-    client_builder()
-        .dns_resolver(Arc::new(PublicDns))
-        .build()
-        .map_err(|_| {
-            WebReadError::new(
-                "WEB_READ_UNAVAILABLE",
-                "The anonymous HTTP reader is unavailable.",
-            )
-        })
+    let mode = http_transport::configured_proxy_mode(HttpProxyScope::WebRead);
+    let builder = configure_client_builder(http_transport::client_builder(HttpProxyScope::WebRead))
+        .dns_resolver(Arc::new(PublicDns::for_mode(mode)));
+    http_transport::build_client(builder, HttpProxyScope::WebRead).map_err(|error| {
+        tracing::warn!(
+            event_code = "tool.web_read.client_build_failed",
+            error = %error,
+            "Failed to initialize public web read HTTP client"
+        );
+        WebReadError::new(
+            "WEB_READ_UNAVAILABLE",
+            "The anonymous HTTP reader is unavailable.",
+        )
+    })
+}
+
+async fn send_with_retry(
+    build: impl Fn() -> RequestBuilder,
+) -> Result<reqwest::Response, WebReadError> {
+    match build().send().await {
+        Ok(response) => Ok(response),
+        Err(error) if should_retry_transport(&error) => {
+            tokio::time::sleep(RETRY_BACKOFF).await;
+            build().send().await.map_err(transport_error)
+        }
+        Err(error) => Err(transport_error(error)),
+    }
 }
 
 pub(super) struct Fetched {
@@ -192,16 +277,16 @@ pub(super) async fn fetch(
 ) -> Result<Fetched, WebReadError> {
     for hop in 0..=MAX_REDIRECTS {
         validate_url(&url)?;
-        let response = client
-            .get(url.clone())
-            .header(
-                header::ACCEPT,
-                "text/html, application/xhtml+xml, text/plain;q=0.9, text/markdown;q=0.9, application/pdf;q=0.8, */*;q=0.5",
-            )
-            .header(header::ACCEPT_ENCODING, "gzip, identity")
-            .send()
-            .await
-            .map_err(transport_error)?;
+        let response = send_with_retry(|| {
+            client
+                .get(url.clone())
+                .header(
+                    header::ACCEPT,
+                    "text/html, application/xhtml+xml, text/plain;q=0.9, text/markdown;q=0.9, application/pdf;q=0.8, */*;q=0.5",
+                )
+                .header(header::ACCEPT_ENCODING, "gzip, identity")
+        })
+        .await?;
         let status = response.status();
         if matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308) {
             if hop == MAX_REDIRECTS {
@@ -321,14 +406,17 @@ async fn request_range(
     );
     for hop in 0..=MAX_REDIRECTS {
         validate_url(url)?;
-        let mut request = client
-            .get(url.clone())
-            .header(header::RANGE, format!("bytes={start}-{end}"))
-            .header(header::ACCEPT_ENCODING, "identity");
-        if let Some(etag) = expected_etag {
-            request = request.header(header::IF_MATCH, etag);
-        }
-        let mut response = request.send().await.map_err(transport_error)?;
+        let mut response = send_with_retry(|| {
+            let mut request = client
+                .get(url.clone())
+                .header(header::RANGE, format!("bytes={start}-{end}"))
+                .header(header::ACCEPT_ENCODING, "identity");
+            if let Some(etag) = expected_etag {
+                request = request.header(header::IF_MATCH, etag);
+            }
+            request
+        })
+        .await?;
         if response.status().is_redirection()
             && matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308)
         {
@@ -615,15 +703,27 @@ fn supported(value: &str) -> bool {
         )
 }
 
+fn find_web_read_error(error: &reqwest::Error) -> Option<WebReadError> {
+    let mut source = std::error::Error::source(error);
+    while let Some(cause) = source {
+        if let Some(error) = cause.downcast_ref::<WebReadError>() {
+            return Some(*error);
+        }
+        source = cause.source();
+    }
+    None
+}
+
+fn should_retry_transport(error: &reqwest::Error) -> bool {
+    find_web_read_error(error).is_none()
+        && (error.is_timeout() || error.is_connect() || error.is_request())
+}
+
 fn transport_error(error: reqwest::Error) -> WebReadError {
     // Do not include request URLs, query strings, response bodies or raw
     // resolver diagnostics in messages persisted with tool results.
-    let mut source = std::error::Error::source(&error);
-    while let Some(cause) = source {
-        if let Some(error) = cause.downcast_ref::<WebReadError>() {
-            return *error;
-        }
-        source = cause.source();
+    if let Some(error) = find_web_read_error(&error) {
+        return error;
     }
     if error.is_timeout() {
         WebReadError::new("WEB_READ_TIMEOUT", "The public URL request timed out.")
@@ -637,8 +737,21 @@ fn transport_error(error: reqwest::Error) -> WebReadError {
 
 #[cfg(test)]
 pub(super) fn loopback_fixture_client(address: SocketAddr) -> Client {
-    client_builder()
+    configure_client_builder(Client::builder().no_proxy())
         .resolve("public-read.example.com", address)
+        .build()
+        .unwrap()
+}
+
+#[cfg(test)]
+pub(super) fn proxy_fixture_client(proxy_url: &str, allowed_proxy_hosts: &[&str]) -> Client {
+    let hosts = allowed_proxy_hosts
+        .iter()
+        .map(|h| h.trim_end_matches('.').to_ascii_lowercase())
+        .collect();
+    configure_client_builder(Client::builder().no_proxy())
+        .proxy(reqwest::Proxy::all(proxy_url).unwrap())
+        .dns_resolver(Arc::new(PublicDns::with_proxy_hosts(hosts)))
         .build()
         .unwrap()
 }

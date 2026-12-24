@@ -14,7 +14,7 @@ use serde::Serialize;
 use sha2::Sha256;
 use std::collections::VecDeque;
 use std::fmt;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
 
@@ -23,7 +23,8 @@ pub(super) const MAX_URL_BYTES: usize = 4_096;
 pub(super) const MAX_CURSOR_BYTES: usize = 96;
 const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
 const MAX_PAGE_BYTES: usize = 24 * 1024;
-const FETCH_TIMEOUT: Duration = Duration::from_secs(15);
+const FETCH_TIMEOUT: Duration = Duration::from_secs(30);
+const CLIENT_TTL: Duration = Duration::from_secs(30);
 const SNAPSHOT_TTL: Duration = Duration::from_secs(300);
 const MAX_SNAPSHOTS: usize = 24;
 const MAX_SNAPSHOT_BYTES: usize = 16 * 1024 * 1024;
@@ -356,7 +357,7 @@ impl SnapshotCache {
 }
 
 pub(super) struct WebReader {
-    client: OnceLock<Result<reqwest::Client, WebReadError>>,
+    client: Mutex<Option<(Instant, reqwest::Client)>>,
     in_flight: Arc<Semaphore>,
     cache: Mutex<SnapshotCache>,
     #[cfg(test)]
@@ -366,7 +367,7 @@ pub(super) struct WebReader {
 impl Default for WebReader {
     fn default() -> Self {
         Self {
-            client: OnceLock::new(),
+            client: Mutex::default(),
             in_flight: Arc::new(Semaphore::new(MAX_CONCURRENT_FETCHES)),
             cache: Mutex::default(),
             #[cfg(test)]
@@ -432,10 +433,14 @@ impl WebReader {
             let fetched = if let Some(fixture) = &self.fixture {
                 self.fetch_for_read(fixture,&args,&decoders).await
             } else {
-                self.fetch_for_read(self.client()?,&args,&decoders).await
+                let client = self.client()?;
+                self.fetch_for_read(&client,&args,&decoders).await
             }?;
             #[cfg(not(test))]
-            let fetched = self.fetch_for_read(self.client()?,&args,&decoders).await?;
+            let fetched = {
+                let client = self.client()?;
+                self.fetch_for_read(&client,&args,&decoders).await?
+            };
             let fetched=match fetched {
                 FetchForRead::Complete(fetched)=>fetched,
                 FetchForRead::Range(result)=>return Ok(WebDecoded::Other(result)),
@@ -573,11 +578,25 @@ impl WebReader {
         ))?))
     }
 
-    fn client(&self) -> Result<&reqwest::Client, WebReadError> {
-        self.client
-            .get_or_init(http::client)
-            .as_ref()
-            .map_err(|err| *err)
+    fn client(&self) -> Result<reqwest::Client, WebReadError> {
+        {
+            let guard = self
+                .client
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some((created, client)) = guard.as_ref() {
+                if created.elapsed() < CLIENT_TTL {
+                    return Ok(client.clone());
+                }
+            }
+        }
+        let client = http::client()?;
+        let mut guard = self
+            .client
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *guard = Some((Instant::now(), client.clone()));
+        Ok(client)
     }
 
     #[cfg(test)]

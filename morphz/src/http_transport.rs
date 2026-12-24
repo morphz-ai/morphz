@@ -15,12 +15,14 @@ pub enum HttpProxyScope {
     Provider,
     OAuth,
     Coordination,
+    WebRead,
 }
 
 pub const GLOBAL_PROXY_MODE_ENV: &str = "MORPHZ_HTTP_PROXY_MODE";
 pub const PROVIDER_PROXY_MODE_ENV: &str = "MORPHZ_PROVIDER_PROXY_MODE";
 pub const OAUTH_PROXY_MODE_ENV: &str = "MORPHZ_OAUTH_PROXY_MODE";
 pub const COORDINATION_PROXY_MODE_ENV: &str = "MORPHZ_COORDINATION_PROXY_MODE";
+pub const WEB_READ_PROXY_MODE_ENV: &str = "MORPHZ_WEB_READ_PROXY_MODE";
 
 impl HttpProxyScope {
     fn override_envs(self) -> &'static [&'static str] {
@@ -28,6 +30,7 @@ impl HttpProxyScope {
             Self::Provider => &[PROVIDER_PROXY_MODE_ENV],
             Self::OAuth => &[OAUTH_PROXY_MODE_ENV, PROVIDER_PROXY_MODE_ENV],
             Self::Coordination => &[COORDINATION_PROXY_MODE_ENV],
+            Self::WebRead => &[WEB_READ_PROXY_MODE_ENV],
         }
     }
 
@@ -36,6 +39,7 @@ impl HttpProxyScope {
             Self::Provider => "Provider",
             Self::OAuth => "OAuth",
             Self::Coordination => "Cognitive Coordination",
+            Self::WebRead => "Public Web Read",
         }
     }
 
