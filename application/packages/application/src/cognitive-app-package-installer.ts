@@ -8,14 +8,19 @@ import { DomainError } from "../../core/src/model.js";
 import { canonicalJsonBytes } from "../../cognitive-app-sdk/src/domain-wire.js";
 import {
   parseCognitiveAppManifestV1,
+  v1UiAssetLimits,
   type CognitiveAppManifestV1,
 } from "../../cognitive-app-sdk/src/protocol.js";
 import type { PlatformActor, PlatformStore } from "../../platform/src/store.js";
 import type { CognitiveAppService } from "./cognitive-app-service.js";
+import type { UiPackageService } from "./ui-package-service.js";
 import {
   inlinePackageHtmlAssets,
   type VerifiedPackageAsset,
 } from "./package-html-inliner.js";
+
+const MULTI_ASSET_INLINE_THRESHOLD_BYTES = 512 * 1024;
+const NON_INLINABLE_EXT = /\.(wasm|mjs|worker\.js|woff2?|ttf|otf)$/i;
 
 export const cognitiveAppSdkPackageInstallArgsSchema = z
   .object({
@@ -31,13 +36,17 @@ export const cognitiveAppSdkPackageInstallArgsSchema = z
           .object({
             path: z.string().min(1).max(300),
             mimeType: z.string().min(1).max(120),
-            byteLength: z.number().int().min(1).max(8_000_000),
+            byteLength: z
+              .number()
+              .int()
+              .min(1)
+              .max(v1UiAssetLimits.maxAssetBytes),
             sha256: z.string().regex(/^[a-f0-9]{64}$/),
-            contentBase64: z.string().min(1).max(12_000_000),
+            contentBase64: z.string().min(1).max(14_000_000),
           })
           .strict(),
       )
-      .max(64),
+      .max(v1UiAssetLimits.maxAssets),
   })
   .strict();
 
@@ -80,8 +89,11 @@ export function prepareCognitiveAppPackage(
   for (const asset of req.assets) {
     const buf = Buffer.from(asset.contentBase64, "base64");
     totalBytes += buf.byteLength;
-    if (totalBytes > 8 * 1024 * 1024) {
-      throw new DomainError("invalid", "应用包总体积超过 8 MB 限制。");
+    if (totalBytes > v1UiAssetLimits.maxTotalBytes) {
+      throw new DomainError(
+        "invalid",
+        `应用包总体积超过 ${Math.round(v1UiAssetLimits.maxTotalBytes / (1024 * 1024))} MB 限制。`,
+      );
     }
     const actualSha = createHash("sha256").update(buf).digest("hex");
     if (buf.byteLength !== asset.byteLength || actualSha !== asset.sha256) {
@@ -114,36 +126,63 @@ export function prepareCognitiveAppPackage(
   let sandboxManifest: ApplicationManifest | null = null;
 
   if (entryAsset) {
-    const inlinedHtml = inlinePackageHtmlAssets(
-      entryAsset.path,
-      entryAsset.buffer.toString("utf8"),
-      verifiedAssets,
+    const hasNonInlinableAsset = verifiedAssets.some(
+      (asset) =>
+        asset.path !== entryAsset.path &&
+        (NON_INLINABLE_EXT.test(asset.path) ||
+          asset.mimeType.startsWith("application/wasm") ||
+          asset.mimeType.startsWith("font/")),
     );
-    const inlinedBytes = Buffer.from(inlinedHtml, "utf8");
-    if (inlinedBytes.byteLength > 1_000_000) {
+    const inlinedCandidate =
+      parsedManifest.ui?.mode === "multi-asset" || hasNonInlinableAsset
+        ? null
+        : inlinePackageHtmlAssets(
+            entryAsset.path,
+            entryAsset.buffer.toString("utf8"),
+            verifiedAssets,
+          );
+    const inlinedBytes =
+      inlinedCandidate !== null ? Buffer.from(inlinedCandidate, "utf8") : null;
+    const useMultiAsset =
+      parsedManifest.ui?.mode === "multi-asset" ||
+      hasNonInlinableAsset ||
+      (verifiedAssets.length > 1 &&
+        inlinedBytes !== null &&
+        inlinedBytes.byteLength > MULTI_ASSET_INLINE_THRESHOLD_BYTES);
+
+    const entryHtml = useMultiAsset
+      ? entryAsset.buffer.toString("utf8")
+      : inlinedCandidate!;
+    const entryBytes = useMultiAsset ? entryAsset.buffer : inlinedBytes!;
+    if (entryBytes.byteLength > 4_000_000) {
       throw new DomainError(
         "invalid",
-        "内联后的应用界面体积超过 1 MB 上限，请精简资源后重试。",
+        "应用界面入口体积超过 4 MB 上限，请改用多资源拆分打包。",
       );
     }
-    const inlinedSha256 = createHash("sha256")
-      .update(inlinedBytes)
+    const entrySha256 = createHash("sha256")
+      .update(entryBytes)
       .digest("hex");
     const hasComposeOp = parsedManifest.operations.some(
       (op) => op.compose !== undefined,
     );
+    const uiMode = useMultiAsset ? ("multi-asset" as const) : ("inline" as const);
     nativeV11Definition = parseCognitiveAppManifestV1({
       ...parsedManifest,
       ...(isSandboxOnly ? { runtimeMode: "sandbox-only" } : {}),
       ui: parsedManifest.ui
         ? {
             ...parsedManifest.ui,
+            entry: entryAsset.path,
+            mode: uiMode,
             packageVersion: parsedManifest.version,
-            sha256: inlinedSha256,
+            sha256: entrySha256,
           }
         : {
+            entry: entryAsset.path,
+            mode: uiMode,
             packageVersion: parsedManifest.version,
-            sha256: inlinedSha256,
+            sha256: entrySha256,
           },
     });
     definitionHash = createHash("sha256")
@@ -163,7 +202,7 @@ export function prepareCognitiveAppPackage(
       harness: parsedManifest.harness,
       ui: {
         type: "sandbox",
-        html: inlinedHtml,
+        html: entryHtml,
       },
     });
   }
@@ -183,11 +222,12 @@ export function prepareCognitiveAppPackage(
 export async function installCognitiveAppPackage(options: {
   platform: PlatformStore;
   cognitiveAppsService?: CognitiveAppService;
+  uiPackages?: UiPackageService;
   actor: PlatformActor;
   prepared: PreparedCognitiveAppPackage;
   mode?: "install" | "register-installed";
 }): Promise<InstalledCognitiveAppPackageResult> {
-  const { platform, cognitiveAppsService, actor, prepared } = options;
+  const { platform, cognitiveAppsService, uiPackages, actor, prepared } = options;
   const mode = options.mode ?? "install";
   const {
     parsedManifest,
@@ -232,21 +272,18 @@ export async function installCognitiveAppPackage(options: {
     });
   }
 
-  if (registeredInCatalog && mode === "install") {
-    const now = new Date().toISOString();
-    for (const asset of verifiedAssets) {
-      await platform.putUiPackageAsset(actor, {
+  if (registeredInCatalog && mode === "install" && uiPackages) {
+    const storedAssets = await uiPackages.installCognitiveAssets(
+      actor,
+      randomUUID(),
+      {
         appId: parsedManifest.id,
-        packageVersion: parsedManifest.version,
-        assetPath: asset.path,
-        contentType: asset.mimeType,
-        storeId: "package-bundle",
-        artifactId: `pkg_${asset.sha256.slice(0, 32)}`,
-        artifactRevision: 1,
-        sha256: asset.sha256,
-        byteLength: asset.byteLength,
-        createdAt: now,
-      });
+        version: parsedManifest.version,
+        assets: verifiedAssets,
+      },
+    );
+    for (const asset of storedAssets) {
+      await platform.putUiPackageAsset(actor, asset);
     }
   }
 

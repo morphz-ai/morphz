@@ -12,7 +12,7 @@ export type CognitiveAppViewResource = {
 };
 export const cognitiveAppViewResourcePrefix = "/api/cognitive-app-view/";
 export const cognitiveAppViewResourceMime = "text/html; charset=utf-8";
-export const maxCognitiveAppViewHtmlBytes = 1_000_000;
+export const maxCognitiveAppViewHtmlBytes = 4_000_000;
 
 export function parseCognitiveAppViewResourceRequest(
   input: unknown,

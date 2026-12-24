@@ -6,12 +6,14 @@ import {
   type BrowserRequest,
   type BrowserHostErrorCode,
   type BrowserResultMap,
+  type BrowserTextQuote,
   type DeclarativeToolbarAction,
 } from "../../../../packages/cognitive-app-sdk/src/browser-wire.js";
 import { canonicalJsonBytes } from "../../../../packages/cognitive-app-sdk/src/domain-wire.js";
 import type {
   CognitiveAppCapability,
   CognitiveAppManifestV1,
+  JsonValue,
   OperationResourceReference,
 } from "../../../../packages/cognitive-app-sdk/src/protocol.js";
 import {
@@ -35,6 +37,7 @@ export interface CognitiveBrowserRouterPorts {
     request: {
       source: CognitiveAppViewUi;
       object: OperationResourceReference;
+      locator?: Record<string, JsonValue>;
     },
     signal: AbortSignal,
   ): Promise<{ opened: true; object: OperationResourceReference }>;
@@ -43,6 +46,7 @@ export interface CognitiveBrowserRouterPorts {
       source: CognitiveAppViewUi;
       text: string;
       object?: OperationResourceReference;
+      quotes?: readonly BrowserTextQuote[];
     },
     signal: AbortSignal,
   ): Promise<{ prepared: true }>;
@@ -274,6 +278,12 @@ export function createCognitiveBrowserRouter(
               ...target,
               object: request.object,
               maxBytes: request.maxBytes,
+              ...(request.view !== undefined ? { view: request.view } : {}),
+              ...(request.entry !== undefined ? { entry: request.entry } : {}),
+              ...(request.offset !== undefined
+                ? { offset: request.offset }
+                : {}),
+              ...(request.limit !== undefined ? { limit: request.limit } : {}),
             }),
             { signal },
           );
@@ -290,7 +300,13 @@ export function createCognitiveBrowserRouter(
           break;
         case "openObject": {
           result = await ports.openObject(
-            structuredClone({ source, object: request.object }),
+            structuredClone({
+              source,
+              object: request.object,
+              ...(request.locator !== undefined
+                ? { locator: request.locator }
+                : {}),
+            }),
             signal,
           );
           break;
@@ -301,6 +317,7 @@ export function createCognitiveBrowserRouter(
               source,
               text: request.text,
               ...(request.object ? { object: request.object } : {}),
+              ...(request.quotes?.length ? { quotes: request.quotes } : {}),
             }),
             signal,
           );

@@ -739,6 +739,52 @@ export async function putUiPackageAsset(
   return asset;
 }
 
+export async function getUiPackageAsset(
+  q: SqlQuery,
+  fail: SdkStoreFail,
+  tenantId: string,
+  appId: string,
+  packageVersion: string,
+  assetPath: string,
+): Promise<AppUiPackageAssetRecord | null> {
+  assertBoundedKey(appId, "应用标识", fail);
+  assertBoundedKey(packageVersion, "UI 包版本", fail);
+  assertBoundedKey(assetPath, "UI 资源路径", fail, 300);
+  const rows = await q.all<{
+    app_id: string;
+    package_version: string;
+    asset_path: string;
+    content_type: string;
+    store_id: string;
+    artifact_id: string;
+    artifact_revision: number | string;
+    sha256: string;
+    byte_length: number | string;
+    created_at: string;
+  }>(
+    `SELECT app_id, package_version, asset_path, content_type, store_id,
+            artifact_id, artifact_revision, sha256, byte_length, created_at
+     FROM app_ui_package_assets
+     WHERE tenant_id = ? AND app_id = ? AND package_version = ? AND asset_path = ?
+     LIMIT 1`,
+    [tenantId, appId, packageVersion, assetPath],
+  );
+  const row = rows[0];
+  if (!row) return null;
+  return {
+    appId: row.app_id,
+    packageVersion: row.package_version,
+    assetPath: row.asset_path,
+    contentType: row.content_type,
+    storeId: row.store_id,
+    artifactId: row.artifact_id,
+    artifactRevision: safeInteger(row.artifact_revision, "资源修订"),
+    sha256: row.sha256,
+    byteLength: safeInteger(row.byte_length, "资源字节长度"),
+    createdAt: row.created_at,
+  };
+}
+
 export async function listUiPackageAssets(
   q: SqlQuery,
   fail: SdkStoreFail,

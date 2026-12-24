@@ -11,8 +11,9 @@ import {
   type DomainAuthorityReference,
 } from "../../cognitive-app-sdk/src/domain-wire.js";
 import {
-  parseBrowserNavigationState,
+  parseViewNavigationState,
   type BrowserNavigationState,
+  type ExtendedBrowserNavigationState,
 } from "../../cognitive-app-sdk/src/browser-wire.js";
 import {
   applicationManifestSchema,
@@ -79,7 +80,7 @@ export type CognitiveAppViewRequestMap = {
   [M in Exclude<CognitiveAppViewMethod, "save">]: z.infer<(typeof schemas)[M]>;
 } & {
   save: Omit<z.infer<typeof schemas.save>, "state"> & {
-    state: BrowserNavigationState;
+    state: BrowserNavigationState | ExtendedBrowserNavigationState;
   };
 };
 const mutation = z
@@ -162,7 +163,7 @@ const uiShape = metadataShape
 export type CognitiveAppViewMutation = z.infer<typeof mutation>;
 export type CognitiveAppViewMetadata = {
   view: Omit<z.infer<typeof viewShape>, "state"> & {
-    state: BrowserNavigationState;
+    state: BrowserNavigationState | ExtendedBrowserNavigationState;
   };
   binding: z.infer<typeof bindingShape>;
 };
@@ -202,12 +203,12 @@ export function parseCognitiveAppViewRequest<M extends CognitiveAppViewMethod>(
     const save = request as z.infer<typeof schemas.save>;
     return {
       ...save,
-      state: parseBrowserNavigationState(save.state),
+      state: parseViewNavigationState(save.state, true),
     } as CognitiveAppViewRequestMap[M];
   }
   return request as CognitiveAppViewRequestMap[M];
 }
-function metadata(input: unknown): CognitiveAppViewMetadata {
+function metadata(input: unknown, extended = true): CognitiveAppViewMetadata {
   const value = metadataShape.parse(input);
   const { view, binding } = value;
   check(
@@ -219,7 +220,7 @@ function metadata(input: unknown): CognitiveAppViewMetadata {
   );
   return {
     ...value,
-    view: { ...view, state: parseBrowserNavigationState(view.state) },
+    view: { ...view, state: parseViewNavigationState(view.state, extended) },
   };
 }
 export function parseCognitiveAppViewResponse<M extends CognitiveAppViewMethod>(
@@ -230,16 +231,21 @@ export function parseCognitiveAppViewResponse<M extends CognitiveAppViewMethod>(
   if (method === "locate")
     return locationShape.parse(safe) as CognitiveAppViewResponseMap[M];
   if (method === "read")
-    return metadata(safe) as CognitiveAppViewResponseMap[M];
+    return metadata(safe, true) as CognitiveAppViewResponseMap[M];
   if (method !== "readUi")
     return mutation.parse(safe) as CognitiveAppViewResponseMap[M];
   const response = uiShape.parse(safe);
-  const current = metadata({ view: response.view, binding: response.binding });
   const definition = parseAnyCognitiveAppDefinition(response.definition);
+  const extended =
+    (definition as { format?: string }).format === "morphz-cognitive-app/v1.1";
+  const current = metadata(
+    { view: response.view, binding: response.binding },
+    extended,
+  );
   const authority = parseDomainAuthority(response.authority);
   const manifest = applicationManifestSchema.parse(response.manifest);
   check(definition.ui !== null && manifest.ui.type === "sandbox");
-  check(new TextEncoder().encode(manifest.ui.html).byteLength <= 1_000_000);
+  check(new TextEncoder().encode(manifest.ui.html).byteLength <= 4_000_000);
   check(current.view.status === "open");
   check(
     definition.id === current.binding.appId &&

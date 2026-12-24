@@ -172,13 +172,14 @@ import {
 } from "./cognitive-app-projection.js";
 import { readCognitiveAppUiByteProof } from "./cognitive-app-ui-proof.js";
 import {
-  parseBrowserNavigationState,
+  parseViewNavigationState,
   type BrowserNavigationState,
+  type ExtendedBrowserNavigationState,
 } from "../../cognitive-app-sdk/src/browser-wire.js";
 import {
   domainProtocol,
   parseAnyCognitiveAppDefinition,
-  validateOperationValue,
+  validateOperationValueForDefinition,
   parseOperationResources,
   parseProtocolValue,
   parseWireJson,
@@ -201,6 +202,7 @@ import {
   getTransportConfig,
   listAppPrivateStoreEntries,
   listAsyncJobs,
+  getUiPackageAsset,
   listUiPackageAssets,
   putUiPackageAsset,
   readBoundedPrivacyProjection,
@@ -625,6 +627,10 @@ export type CognitiveAppObjectReadRequest = CognitiveAppTargetRequest & {
   projectId: string;
   object: OperationResourceReference;
   maxBytes: number;
+  view?: "auto" | "json" | "text" | "entries";
+  entry?: string;
+  offset?: number;
+  limit?: number;
   /** Internal exact-directory constraint; not part of author/browser wire. */
   contentId?: string;
 };
@@ -673,6 +679,7 @@ export type PreparedCognitiveAppCommand = {
   command: CognitiveAppCommandSnapshot;
   operation: OperationDefinition;
   parameters: JsonValue;
+  definition: CognitiveAppDefinition;
 };
 /** Host-private disclosure gate: original admission and this actual reader are
  * different facts. The old command's actor cannot prove a current caller. */
@@ -2498,7 +2505,8 @@ export class PlatformStore {
       return {
         version,
         operation,
-        parameters: validateOperationValue(
+        parameters: validateOperationValueForDefinition(
+          version.definition,
           operation.inputSchema,
           request.parameters,
         ),
@@ -2790,7 +2798,7 @@ export class PlatformStore {
     prepared: PreparedCognitiveActor,
     projectId: string,
     target: CognitiveAppTargetSnapshot,
-    state: BrowserNavigationState,
+    state: BrowserNavigationState | ExtendedBrowserNavigationState,
   ) {
     if (!state.object) return;
     const row = await this.authorizeApplicationObjectRow(
@@ -2842,7 +2850,11 @@ export class PlatformStore {
         q,
         prepared.actor,
       ).launchOwnView({ ...request, viewId: request.commandId });
-      const state = parseBrowserNavigationState(result.view.state);
+      const state = parseViewNavigationState(
+        result.view.state,
+        (result.target.definition as { format?: string }).format ===
+          "morphz-cognitive-app/v1.1",
+      );
       await this.assertCognitiveNavigationObject(
         q,
         prepared,
@@ -2910,7 +2922,11 @@ export class PlatformStore {
         prepared,
         request.projectId,
         target,
-        parseBrowserNavigationState(view.state),
+        parseViewNavigationState(
+          view.state,
+          (target.definition as { format?: string }).format ===
+            "morphz-cognitive-app/v1.1",
+        ),
       );
       return this.cognitiveViewReceipt(
         q,
@@ -2966,7 +2982,7 @@ export class PlatformStore {
     access: PlatformActor,
     input: CognitiveAppViewReadRequest & {
       commandId: string;
-      state?: BrowserNavigationState;
+      state?: BrowserNavigationState | ExtendedBrowserNavigationState;
       close?: true;
       now?: string;
     },
@@ -2992,12 +3008,12 @@ export class PlatformStore {
       !Number.isFinite(Date.parse(now))
     )
       throw new PlatformStorageError("invalid", "领域窗口操作无效。");
-    let state: BrowserNavigationState | undefined;
+    let state: BrowserNavigationState | ExtendedBrowserNavigationState | undefined;
     try {
       state =
         input.state === undefined
           ? undefined
-          : parseBrowserNavigationState(input.state);
+          : parseViewNavigationState(input.state, true);
     } catch {
       throw new PlatformStorageError(
         "invalid",
@@ -3090,7 +3106,11 @@ export class PlatformStore {
         prepared,
         before.view.workspaceId,
         target,
-        parseBrowserNavigationState(frame.view.state),
+        parseViewNavigationState(
+          frame.view.state,
+          (target.definition as { format?: string }).format ===
+            "morphz-cognitive-app/v1.1",
+        ),
       );
       return { actor: prepared.domainActor, target, ...frame };
     });
@@ -3394,6 +3414,7 @@ export class PlatformStore {
           command,
           operation: declaration.operation,
           parameters: declaration.parameters,
+          definition: declaration.version.definition,
         };
       }
       await this.assertCognitiveOperationPolicy(
@@ -3410,6 +3431,7 @@ export class PlatformStore {
           command: await commands.admit(this.cognitiveCommandAdmission(raced)),
           operation: declaration.operation,
           parameters: declaration.parameters,
+          definition: declaration.version.definition,
         };
       }
       const resolved = await this.resolveCognitiveOperationTarget(
@@ -3459,6 +3481,7 @@ export class PlatformStore {
         command,
         operation: resolved.operation,
         parameters: resolved.parameters,
+        definition: declaration.version.definition,
       };
     });
   }
@@ -3541,6 +3564,7 @@ export class PlatformStore {
             command,
             operation: declaration.operation,
             parameters: declaration.parameters,
+            definition: declaration.version.definition,
           }
         : null;
     });
@@ -4044,6 +4068,67 @@ export class PlatformStore {
       throw new PlatformStorageError("conflict", "共享主体命名迁移未通过外键检查。");
   }
 
+  private async migrateUiPackageByteLimit(q: Query) {
+    if (this.backend.kind === "postgres") {
+      const checks = await q.all<{ conname: string; def: string }>(
+        `SELECT c.conname, pg_get_constraintdef(c.oid) AS def
+         FROM pg_catalog.pg_constraint c
+         JOIN pg_catalog.pg_class t ON t.oid = c.conrelid
+         JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace
+         WHERE n.nspname = current_schema()
+           AND t.relname = 'app_ui_packages'
+           AND c.contype = 'c'`,
+      );
+      for (const row of checks) {
+        if (/\bbyte_length\b/i.test(row.def)) {
+          const quoted = `"${row.conname.replaceAll('"', '""')}"`;
+          await q.exec(`ALTER TABLE app_ui_packages DROP CONSTRAINT ${quoted}`);
+        }
+      }
+      await q.exec(
+        "ALTER TABLE app_ui_packages ADD CONSTRAINT app_ui_packages_byte_length_check CHECK (byte_length BETWEEN 1 AND 4000000)",
+      );
+      return;
+    }
+    const objects = await q.all<{ sql: string }>(
+      "SELECT sql FROM sqlite_master WHERE tbl_name = 'app_ui_packages' AND type IN ('index','trigger') AND sql IS NOT NULL ORDER BY type",
+    );
+    await q.exec("PRAGMA defer_foreign_keys=ON");
+    const sourceFields = await q.all<{ name: string }>(
+      "PRAGMA table_xinfo(app_ui_packages)",
+    );
+    const sourceColumns = new Set(sourceFields.map(({ name }) => name));
+    await q.exec(
+      "CREATE TEMP TABLE saved_app_ui_packages AS SELECT * FROM app_ui_packages; DROP TABLE app_ui_packages",
+    );
+    const start = platformSchemaSql.indexOf("CREATE TABLE app_ui_packages (");
+    const end = platformSchemaSql.indexOf(";", start);
+    if (start < 0 || end < 0)
+      throw new Error("缺少 app_ui_packages 表结构定义。");
+    await q.exec(platformSchemaSql.slice(start, end + 1));
+    const targetFields = await q.all<{ name: string }>(
+      "PRAGMA table_info(app_ui_packages)",
+    );
+    if (
+      sourceColumns.size !== targetFields.length ||
+      targetFields.some(({ name }) => !sourceColumns.has(name))
+    )
+      throw new PlatformStorageError(
+        "conflict",
+        "旧库 app_ui_packages 的列与预期不符，已拒绝升级。",
+      );
+    const columns = targetFields.map(({ name }) => `"${name}"`).join(",");
+    await q.exec(
+      `INSERT INTO app_ui_packages (${columns}) SELECT ${columns} FROM saved_app_ui_packages; DROP TABLE saved_app_ui_packages`,
+    );
+    for (const { sql } of objects) await q.exec(sql);
+    if ((await q.all("PRAGMA foreign_key_check")).length)
+      throw new PlatformStorageError(
+        "conflict",
+        "界面包大小上限迁移未通过外键检查。",
+      );
+  }
+
   private async initialize() {
     await this.transaction(async (q) => {
       if (this.backend.kind === "postgres")
@@ -4133,6 +4218,8 @@ export class PlatformStore {
         "8fad946699c0962c41cd835c62c90c96029d961ae04c31c777d003ebc1ad326d";
       const v30SchemaSha256 =
         "793fc10d268386daabab43f8295a9038a8459d2d10b4ec8731f1131e622d66c4";
+      const v31SchemaSha256 =
+        "2388fc825aa8d9740a0bb3c89a64699239b001c2a97fb1e7a09b576d39c6bb36";
       const v25SchemaSha256 =
         "a89e1cf1ee74728fd688636658b95b1b68bb400206737edf4dc255880ea81043";
       const v23SchemaSha256 =
@@ -4187,7 +4274,8 @@ export class PlatformStore {
           version !== 28 &&
           version !== 29 &&
           version !== 30 &&
-          version !== 31
+          version !== 31 &&
+          version !== 32
         )
           throw new PlatformStorageError(
             "conflict",
@@ -4237,7 +4325,8 @@ export class PlatformStore {
           ((version === 27 || version === 28) && installedHash !== v28SchemaSha256) ||
           (version === 29 && installedHash !== v29SchemaSha256) ||
           (version === 30 && installedHash !== v30SchemaSha256) ||
-          (version === 31 && installedHash !== schemaSha256)
+          (version === 31 && installedHash !== v31SchemaSha256) ||
+          (version === 32 && installedHash !== schemaSha256)
         )
           throw new PlatformStorageError(
             "conflict",
@@ -4948,10 +5037,19 @@ export class PlatformStore {
           await this.migrateSharedPrincipalNaming(q);
           const advanced = await q.change(
             "UPDATE platform_schema_version SET version=31,schema_sha256=? WHERE version=30 AND schema_sha256=?",
-            [schemaSha256, v30SchemaSha256],
+            [v31SchemaSha256, v30SchemaSha256],
           );
           if (advanced !== 1)
             throw new PlatformStorageError("conflict", "共享主体命名迁移未能确认旧版本。");
+        }
+        if (version < 32) {
+          await this.migrateUiPackageByteLimit(q);
+          const advanced = await q.change(
+            "UPDATE platform_schema_version SET version=32,schema_sha256=? WHERE version=31 AND schema_sha256=?",
+            [schemaSha256, v31SchemaSha256],
+          );
+          if (advanced !== 1)
+            throw new PlatformStorageError("conflict", "界面包大小上限迁移未能确认旧版本。");
         }
         try {
           await verifySchemaObjects(q, this.backend.kind, platformSchemaSql, [
@@ -4969,7 +5067,7 @@ export class PlatformStore {
         );
       await q.exec(platformSchemaSql);
       await q.change(
-        "INSERT INTO platform_schema_version(version,schema_sha256) VALUES(31,?)",
+        "INSERT INTO platform_schema_version(version,schema_sha256) VALUES(32,?)",
         [schemaSha256],
       );
     });
@@ -17968,7 +18066,7 @@ export class PlatformStore {
       !/^[a-f0-9]{64}$/.test(version.sha256) ||
       !Number.isSafeInteger(version.byteLength) ||
       version.byteLength < 1 ||
-      version.byteLength > 1_000_000
+      version.byteLength > 4_000_000
     )
       throw new PlatformStorageError("invalid", "安装包字节版本无效。");
     const manifestHeader = JSON.stringify(header);
@@ -27412,6 +27510,24 @@ export class PlatformStore {
     );
   }
 
+  async getUiPackageAsset(
+    access: PlatformActor,
+    request: { appId: string; packageVersion: string; assetPath: string },
+  ) {
+    const prepared = await this.prepareCognitiveActor(access, true);
+    return this.transaction(
+      (q) =>
+        getUiPackageAsset(
+          q,
+          this.sdkFail,
+          prepared.actor.tenantId,
+          request.appId,
+          request.packageVersion,
+          request.assetPath,
+        ),
+      "read",
+    );
+  }
   async listUiPackageAssets(
     access: PlatformActor,
     input: {

@@ -10,6 +10,7 @@ import {
   type DomainInvokeRequest,
   type DomainObjectReadRequest,
   type DomainObjectReadResponse,
+  type DomainObjectSummary,
   type DomainReadResult,
   type DomainReceipt,
   type DomainReceiptReadRequest,
@@ -18,7 +19,7 @@ import {
   CognitiveAppProtocolError,
   parseCognitiveAppManifestV1,
   resolveOperationAuthority,
-  validateOperationValueV1,
+  validateOperationValueForDefinition,
   type CognitiveAppManifestV1,
   type ExtendedOperationDefinition,
   type JsonValue,
@@ -221,6 +222,43 @@ export function verifyHostDelegation(
   return requiredAuthority;
 }
 
+const projectedObjectsBrand = Symbol("morphz.projectedObjects");
+
+export type ProjectedObjectsResult<T extends JsonValue = JsonValue> = {
+  readonly [projectedObjectsBrand]: true;
+  readonly result: T;
+  readonly objects: readonly DomainObjectSummary[];
+};
+
+/** Attaches committed object summaries to a write/execute operation result
+ * without colliding with ordinary business payloads that carry `objects`. */
+export function withProjectedObjects<T extends JsonValue>(
+  result: T,
+  objects: readonly DomainObjectSummary[],
+): ProjectedObjectsResult<T> {
+  return Object.freeze({
+    [projectedObjectsBrand]: true as const,
+    result,
+    objects: [...objects],
+  });
+}
+
+function unwrapProjectedObjects(value: unknown): {
+  readonly result: unknown;
+  readonly objects: readonly DomainObjectSummary[];
+} {
+  if (
+    value !== null &&
+    typeof value === "object" &&
+    projectedObjectsBrand in value &&
+    (value as ProjectedObjectsResult)[projectedObjectsBrand] === true
+  ) {
+    const wrapped = value as ProjectedObjectsResult;
+    return { result: wrapped.result, objects: wrapped.objects };
+  }
+  return { result: value, objects: [] };
+}
+
 export async function defineCognitiveApp(config: {
   readonly manifest: unknown;
   readonly operations: readonly DefinedCognitiveOperation[];
@@ -334,7 +372,7 @@ export async function defineCognitiveApp(config: {
       const invokeReq = parseInvokeRequest(
         payload,
         manifestOp.effect,
-        manifestOp.scope === "workspace" ? "project" : manifestOp.scope,
+        manifestOp.scope,
       );
       let authority: CognitiveOperationHandlerContext["authority"];
       try {
@@ -354,7 +392,8 @@ export async function defineCognitiveApp(config: {
           },
         };
       }
-      const validatedInput = validateOperationValueV1(
+      const validatedInput = validateOperationValueForDefinition(
+        manifest,
         manifestOp.inputSchema,
         invokeReq.parameters,
       );
@@ -368,7 +407,8 @@ export async function defineCognitiveApp(config: {
           authority,
           requestHash,
         });
-        const validatedOutput = validateOperationValueV1(
+        const validatedOutput = validateOperationValueForDefinition(
+          manifest,
           manifestOp.outputSchema,
           result,
         );
@@ -407,14 +447,16 @@ export async function defineCognitiveApp(config: {
         ...command,
       };
       try {
-        const result = await registeredOp.handler(validatedInput, {
+        const rawReturn = await registeredOp.handler(validatedInput, {
           invocation: invokeReq,
           authority,
           requestHash: command.requestHash,
         });
-        const validatedOutput = validateOperationValueV1(
+        const unwrapped = unwrapProjectedObjects(rawReturn);
+        const validatedOutput = validateOperationValueForDefinition(
+          manifest,
           manifestOp.outputSchema,
-          result,
+          unwrapped.result,
         );
         const receipt = parseDomainReceipt({
           protocol: "morphz-domain/v1",
@@ -423,7 +465,7 @@ export async function defineCognitiveApp(config: {
           receiptId: `rcpt_${command.commandId}`,
           committedAt: new Date().toISOString(),
           result: validatedOutput,
-          objects: [],
+          objects: unwrapped.objects,
         });
         await ledger.put({
           commandId: command.commandId,

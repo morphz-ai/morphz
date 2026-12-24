@@ -15,6 +15,7 @@ import { canonicalJsonBytes } from "../../../../packages/cognitive-app-sdk/src/d
 import {
   parseBrowserRequest,
   type BrowserContext,
+  type BrowserTextQuote,
 } from "../../../../packages/cognitive-app-sdk/src/browser-wire.js";
 import {
   sanitizeComposedText,
@@ -42,6 +43,7 @@ export type CognitiveViewComposeRequest = Readonly<{
   source: CognitiveAppViewUi;
   text: string;
   object?: OperationResourceReference;
+  quotes?: readonly BrowserTextQuote[];
 }>;
 type PreparedRequest = Readonly<{
   source: CognitiveAppViewUi;
@@ -230,6 +232,7 @@ export function createCognitiveComposePreparation(ports: {
           method: "compose",
           text: raw.text,
           ...(raw.object === undefined ? {} : { object: raw.object }),
+          ...(raw.quotes === undefined ? {} : { quotes: raw.quotes }),
         },
         context,
       ) as typeof request;

@@ -21,6 +21,7 @@ import {
   type CognitiveAppResponseMap,
 } from "../../../packages/core/src/cognitive-app-api.js";
 import {
+  domainObjectContentBytes,
   parseObjectReadResponse,
   type DomainAuthorityReference,
 } from "../../../packages/cognitive-app-sdk/src/domain-wire.js";
@@ -196,11 +197,7 @@ function response<M extends CognitiveAppMethod>(
       check(
         parsed.object.objectId === input.object.objectId &&
           parsed.object.versionRef === input.object.versionRef &&
-          utf8.encode(
-            parsed.content.format === "json"
-              ? JSON.stringify(parsed.content.value)
-              : parsed.content.text,
-          ).byteLength <= input.maxBytes,
+          domainObjectContentBytes(parsed.content) <= input.maxBytes,
       );
       result = parsed;
       break;

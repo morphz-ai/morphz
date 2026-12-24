@@ -67,7 +67,7 @@ export const applicationManifestSchema = z
       z
         .object({
           type: z.literal("sandbox"),
-          html: z.string().min(1).max(1000000),
+          html: z.string().min(1).max(4_000_000),
           presentation: z.enum(["workspace", "immersive"]).optional(),
         })
         .strict(),

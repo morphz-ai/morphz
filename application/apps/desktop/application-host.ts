@@ -74,6 +74,10 @@ import {
   type CognitiveAppDocumentResourceRequest,
 } from "../../packages/core/src/cognitive-app-document-resource.js";
 import { cognitiveDocumentBootstrapPolicy } from "../../packages/application/src/cognitive-document-bootstrap.js";
+import {
+  cognitiveAppAssetsPrefix,
+  parseCognitiveAppAssetURL,
+} from "../../packages/application/src/cognitive-app-asset-broker.js";
 
 const authSchema = z
   .object({
@@ -585,6 +589,14 @@ export async function openEmbeddedApplication(
 export function embeddedResources(
   webRoot: string,
   connection: {
+    cognitiveAppAssetResource?(
+      token: string,
+      assetPath: string,
+      signal?: AbortSignal,
+      options?: { assetBaseUrl?: string; frameAncestors?: string },
+    ):
+      | { mime: string; bytes: Uint8Array; headers: Record<string, string> }
+      | Promise<{ mime: string; bytes: Uint8Array; headers: Record<string, string> }>;
     cognitiveAppDocumentResource?(
       request: CognitiveAppDocumentResourceRequest,
       signal?: AbortSignal,
@@ -640,6 +652,32 @@ export function embeddedResources(
             "Content-Type": "text/html; charset=utf-8",
           },
         });
+      let cognitiveAsset;
+      try {
+        cognitiveAsset = parseCognitiveAppAssetURL(url);
+      } catch {
+        throw new ApplicationRequestError(400, "认知应用资源请求无效。", "invalid");
+      }
+      if (cognitiveAsset) {
+        if (request.signal.aborted)
+          throw new ApplicationRequestError(408, "资源读取已取消。", "cancelled");
+        if (!connection.cognitiveAppAssetResource)
+          throw new ApplicationRequestError(503, "认知应用资源尚不可用。", "unavailable");
+        const resource = await connection.cognitiveAppAssetResource(
+          cognitiveAsset.token,
+          cognitiveAsset.assetPath,
+          request.signal,
+          {
+            assetBaseUrl: `morphz://app${cognitiveAppAssetsPrefix}${cognitiveAsset.token}/`,
+          },
+        );
+        if (request.signal.aborted)
+          throw new ApplicationRequestError(408, "资源读取已取消。", "cancelled");
+        return new Response(
+          request.method === "HEAD" ? null : new Uint8Array(resource.bytes),
+          { headers: resource.headers },
+        );
+      }
       let cognitiveDocument;
       try {
         cognitiveDocument = parseCognitiveAppDocumentResourceURL(url);
@@ -692,7 +730,8 @@ export function embeddedResources(
               ...headers,
               "Content-Type": cognitiveAppDocumentResourceMime,
               "Content-Length": String(bytes.byteLength),
-              "Content-Security-Policy": cognitiveDocumentBootstrapPolicy,
+              "Content-Security-Policy":
+                resource.contentSecurityPolicy ?? cognitiveDocumentBootstrapPolicy,
               "Permissions-Policy": applicationViewPermissions,
             },
           },

@@ -193,6 +193,8 @@ else {
         target.cognitiveAppViewResource(...args),
       cognitiveAppDocumentResource: (...args) =>
         target.cognitiveAppDocumentResource(...args),
+      cognitiveAppAssetResource: (...args) =>
+        target.cognitiveAppAssetResource?.(...args),
       invalidate: () => target.invalidate(),
       close: () => target.close(),
       assertPersonalGeneration: (generation) =>

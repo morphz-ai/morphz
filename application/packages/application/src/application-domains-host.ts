@@ -1285,6 +1285,7 @@ export async function openApplicationDomainsHost(
           tenantId,
           platform,
           cognitiveAppsService: cognitiveHost.service,
+          ...(uiPackages ? { uiPackages } : {}),
           packages: bundledPackages,
         })
       : undefined;

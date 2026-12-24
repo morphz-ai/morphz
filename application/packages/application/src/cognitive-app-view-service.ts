@@ -15,6 +15,7 @@ import {
 import type { CognitiveAppViewBinding } from "../../platform/src/cognitive-app-registry.js";
 import type { ApplicationInstance } from "../../core/src/applications.js";
 import type { UiPackageService } from "./ui-package-service.js";
+import type { CognitiveAppAssetBroker } from "./cognitive-app-asset-broker.js";
 import { CognitiveAppServiceError } from "./cognitive-app-service.js";
 
 function safe(error: unknown, commandId?: string) {
@@ -106,8 +107,9 @@ export type CognitiveAppViewPlatform = Pick<
 export function createCognitiveAppViewService(options: {
   platform: CognitiveAppViewPlatform;
   uiPackages?: UiPackageService;
+  assetBroker?: CognitiveAppAssetBroker;
 }) {
-  const { platform, uiPackages } = options;
+  const { platform, uiPackages, assetBroker } = options;
   async function run<M extends CognitiveAppViewMethod>(
     method: M,
     actor: PlatformActor,
@@ -156,6 +158,11 @@ export function createCognitiveAppViewService(options: {
       actor: PlatformActor,
       input: unknown,
       signal?: AbortSignal,
+      options?: {
+        withActor?: <T>(
+          work: (actor: PlatformActor) => Promise<T>,
+        ) => Promise<T>;
+      },
     ) {
       try {
         let request;
@@ -166,7 +173,30 @@ export function createCognitiveAppViewService(options: {
         }
         const access = { credential: actor.credential };
         if (!uiPackages) throw new CognitiveAppServiceError("unavailable");
-        return await uiPackages.readCognitiveDocument(access, request, signal);
+        return await uiPackages.readCognitiveDocument(
+          access,
+          request,
+          signal,
+          options,
+        );
+      } catch (error) {
+        throw safe(error);
+      }
+    },
+    async assetResource(
+      token: string,
+      assetPath: string,
+      signal?: AbortSignal,
+      options?: { assetBaseUrl?: string; frameAncestors?: string },
+    ) {
+      try {
+        if (!assetBroker) throw new CognitiveAppServiceError("unavailable");
+        return await assetBroker.readAssetByToken(
+          token,
+          assetPath,
+          signal,
+          options,
+        );
       } catch (error) {
         throw safe(error);
       }
@@ -210,9 +240,14 @@ export function createCognitiveAppViewService(options: {
       );
     },
     close(actor: PlatformActor, input: unknown) {
-      return run("close", actor, input, (access, request) =>
-        platform.changeCognitiveAppView(access, { ...request, close: true }),
-      );
+      return run("close", actor, input, async (access, request) => {
+        const result = await platform.changeCognitiveAppView(access, {
+          ...request,
+          close: true,
+        });
+        assetBroker?.revokeForView(request.viewId);
+        return result;
+      });
     },
   };
 }

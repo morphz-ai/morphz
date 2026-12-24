@@ -19,6 +19,7 @@ import {
 } from "../../cognitive-app-sdk/src/protocol.js";
 import {
   canonicalJsonBytes,
+  domainObjectContentBytes,
   parseDomainActor,
   parseObjectReadResponse,
   type DomainActor,
@@ -517,11 +518,7 @@ export function createCognitiveAppService(options: {
         const parsed = parseObjectReadResponse(
           JSON.parse(JSON.stringify(parseWireJson(result))),
         );
-        const bytes = new TextEncoder().encode(
-          parsed.content.format === "json"
-            ? JSON.stringify(parsed.content.value)
-            : parsed.content.text,
-        ).byteLength;
+        const bytes = domainObjectContentBytes(parsed.content);
         if (bytes > request.maxBytes)
           throw new CognitiveAppServiceError("contract");
         return parsed;

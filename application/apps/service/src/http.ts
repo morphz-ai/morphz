@@ -60,6 +60,10 @@ import {
 } from "../../../packages/core/src/cognitive-app-view-resource.js";
 import { parseCognitiveAppDocumentResourceURL } from "../../../packages/core/src/cognitive-app-document-resource.js";
 import { cognitiveDocumentBootstrapPolicy } from "../../../packages/application/src/cognitive-document-bootstrap.js";
+import {
+  cognitiveAppAssetsPrefix,
+  parseCognitiveAppAssetURL,
+} from "../../../packages/application/src/cognitive-app-asset-broker.js";
 import { BrowserTabViewers, browserEdgeProxyPath, pipeBrowserEdge } from "./browser-edge.js";
 import { mountTabSocket, tabOwner } from "./browser-view-socket.js";
 import { SessionFileDownloads, sendSessionFile } from "./session-file-downloads.js";
@@ -680,6 +684,10 @@ export function createAppServer(
         return;
       }
       const url = new URL(req.url ?? "/", `http://${req.headers.host}`);
+      const isCognitiveAppAssetRequest =
+        !options.bearerOnly &&
+        (req.method === "GET" || req.method === "HEAD") &&
+        url.pathname.startsWith(cognitiveAppAssetsPrefix);
       const isCloudCrossSiteNavigation =
         Boolean(options.cloudProxyAuth) &&
         !url.pathname.startsWith("/api/") &&
@@ -696,9 +704,13 @@ export function createAppServer(
         req.headers["sec-fetch-mode"] === "navigate" &&
         req.headers["sec-fetch-dest"] === "document";
       if (
-        (req.headers.origin && !origins.has(req.headers.origin)) ||
+        (req.headers.origin &&
+          !origins.has(req.headers.origin) &&
+          !(isCognitiveAppAssetRequest && req.headers.origin === "null")) ||
         (req.headers["sec-fetch-site"] === "cross-site" &&
-          !isCloudCrossSiteNavigation && !isBrowserConnectorNavigation)
+          !isCloudCrossSiteNavigation &&
+          !isBrowserConnectorNavigation &&
+          !isCognitiveAppAssetRequest)
       ) {
         json(res, 403, { message: "不接受跨站请求。" });
         return;
@@ -760,6 +772,49 @@ export function createAppServer(
           Buffer.from(htmlPreviewDocument),
         );
         return;
+      }
+      if (url.pathname.startsWith(cognitiveAppAssetsPrefix)) {
+        if (!["GET", "HEAD"].includes(req.method ?? "")) {
+          json(res, 405, { message: "认知应用资源只支持读取。", code: "invalid" });
+          return;
+        }
+        let cognitiveAsset;
+        try {
+          cognitiveAsset = parseCognitiveAppAssetURL(url);
+        } catch {
+          throw new DomainError("invalid", "认知应用资源请求无效。");
+        }
+        if (cognitiveAsset) {
+          const controller = new AbortController();
+          const abort = () => {
+            if (!res.writableEnded) controller.abort();
+          };
+          req.on("aborted", abort);
+          res.on("close", abort);
+          try {
+            if (req.aborted || res.destroyed) controller.abort();
+            const assetOrigin = options.publicOrigin
+              ? new URL(options.publicOrigin).origin
+              : url.origin;
+            const assetBaseUrl = `${assetOrigin}${cognitiveAppAssetsPrefix}${cognitiveAsset.token}/`;
+            const resource = await application.readCognitiveAppAsset(
+              cognitiveAsset.token,
+              cognitiveAsset.assetPath,
+              controller.signal,
+              { assetBaseUrl },
+            );
+            if (controller.signal.aborted || req.aborted || res.destroyed) return;
+            if (!resource.headers["Content-Security-Policy"]) {
+              res.removeHeader("Content-Security-Policy");
+            }
+            res.writeHead(200, resource.headers);
+            res.end(req.method === "HEAD" ? undefined : resource.bytes);
+          } finally {
+            req.off("aborted", abort);
+            res.off("close", abort);
+          }
+          return;
+        }
       }
       if (req.method === "POST" && url.pathname === "/api/identity/login") {
         if (
@@ -1135,7 +1190,8 @@ export function createAppServer(
           res.writeHead(200, {
             "Content-Type": resource.mime,
             "Content-Length": String(resource.bytes.byteLength),
-            "Content-Security-Policy": cognitiveDocumentBootstrapPolicy,
+            "Content-Security-Policy":
+              resource.contentSecurityPolicy ?? cognitiveDocumentBootstrapPolicy,
             "Permissions-Policy": applicationViewPermissions,
           });
           res.end(req.method === "HEAD" ? undefined : resource.bytes);
@@ -3665,7 +3721,7 @@ export function createAppServer(
           }
           const maxBytes =
             method === "cognitive-app-sdk.package.install"
-              ? 16 * 1024 * 1024
+              ? 96 * 1024 * 1024
               : 512 * 1024;
           const payload = await cognitiveJsonBody(req, maxBytes);
           let result: unknown;
@@ -3789,7 +3845,7 @@ export function createAppServer(
               route.method,
               await cognitiveJsonBody(
                 req,
-                route.method === "install" ? 8 * 1024 * 1024 : 512 * 1024,
+                route.method === "install" ? 16 * 1024 * 1024 : 512 * 1024,
               ),
             ),
           );

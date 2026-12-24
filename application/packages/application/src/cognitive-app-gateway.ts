@@ -5,12 +5,13 @@ import {
   isPortableText,
   parseOperationResources,
   parseProtocolValue,
-  validateOperationValue,
+  validateOperationValueForDefinition,
   type JsonValue,
 } from "../../cognitive-app-sdk/src/protocol.js";
 import {
   canonicalInvokeIdentityBytes,
   canonicalJsonBytes,
+  objectReadViews,
   parseDescribeRequest,
   parseDescribeResponse,
   parseInvokeRequest,
@@ -80,6 +81,15 @@ const objectReadShape = target
       .int()
       .min(1)
       .max(256 * 1024),
+    view: z.enum(objectReadViews).optional(),
+    entry: z.string().max(4096).refine(isPortableText).optional(),
+    offset: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
+    limit: z
+      .number()
+      .int()
+      .min(1)
+      .max(256 * 1024)
+      .optional(),
   })
   .strict();
 const connectShape = z
@@ -401,6 +411,7 @@ export function createCognitiveAppGateway(options: {
     command: CognitiveAppCommandSnapshot,
     receipt: Exclude<DomainReceipt, { status: "unknown" }>,
     operation: PreparedCognitiveAppCommand["operation"],
+    definition: { readonly format?: string },
   ): Promise<CognitiveAppGatewayCommandResult> {
     let recorded: CognitiveAppCommandSnapshot;
     try {
@@ -433,7 +444,8 @@ export function createCognitiveAppGateway(options: {
         },
       };
       try {
-        observed.result = validateOperationValue(
+        observed.result = validateOperationValueForDefinition(
+          definition,
           operation.outputSchema,
           receipt.result,
         );
@@ -445,7 +457,8 @@ export function createCognitiveAppGateway(options: {
     const answer = await project(recorded);
     if (receipt.status === "committed") {
       try {
-        answer.result = validateOperationValue(
+        answer.result = validateOperationValueForDefinition(
+          definition,
           operation.outputSchema,
           receipt.result,
         );
@@ -617,7 +630,8 @@ export function createCognitiveAppGateway(options: {
             authority: wire.delegation.authority,
             operationId: resolved.operation.id,
           });
-          result = validateOperationValue(
+          result = validateOperationValueForDefinition(
+            resolved.target.definition,
             resolved.operation.outputSchema,
             read.result,
           );
@@ -747,7 +761,7 @@ export function createCognitiveAppGateway(options: {
       return unknown(command);
     }
     if (receipt.status === "unknown") return unknown(command);
-    return terminal(command, receipt, operation);
+    return terminal(command, receipt, operation, prepared.definition);
   }
   async function readObject(
     access: PlatformActor,
@@ -785,6 +799,10 @@ export function createCognitiveAppGateway(options: {
         },
         object: resolved.object,
         maxBytes: resolved.maxBytes,
+        ...(request.view !== undefined ? { view: request.view } : {}),
+        ...(request.entry !== undefined ? { entry: request.entry } : {}),
+        ...(request.offset !== undefined ? { offset: request.offset } : {}),
+        ...(request.limit !== undefined ? { limit: request.limit } : {}),
       });
       const raw = await handle.readObject(lease, wire, signal);
       let result: DomainObjectReadResponse;
@@ -863,7 +881,7 @@ export function createCognitiveAppGateway(options: {
         expected(command),
       );
       if (receipt.status === "unknown") return unknown(command);
-      return await terminal(command, receipt, operation);
+      return await terminal(command, receipt, operation, prepared.definition);
     } catch (error) {
       if (error instanceof CognitiveAppGatewayError)
         throw safe(error, command?.commandId);

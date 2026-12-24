@@ -417,7 +417,7 @@ CREATE TABLE app_ui_packages (
   artifact_id TEXT NOT NULL,
   artifact_revision BIGINT NOT NULL CHECK (artifact_revision > 0),
   sha256 TEXT NOT NULL CHECK (length(sha256) = 64),
-  byte_length BIGINT NOT NULL CHECK (byte_length BETWEEN 1 AND 1000000),
+  byte_length BIGINT NOT NULL CHECK (byte_length BETWEEN 1 AND 4000000),
   installed_at TEXT NOT NULL,
   PRIMARY KEY (tenant_id, app_id, package_version),
   UNIQUE (tenant_id, store_id, artifact_id, artifact_revision),

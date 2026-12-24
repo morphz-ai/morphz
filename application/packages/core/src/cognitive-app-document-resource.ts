@@ -12,12 +12,13 @@ export type CognitiveAppDocumentResourceRequest =
 export type CognitiveAppDocumentResource = {
   mime: "text/html; charset=utf-8";
   bytes: Uint8Array;
+  contentSecurityPolicy?: string;
 };
 export const cognitiveAppDocumentResourcePrefix =
   "/api/cognitive-app-document/";
 export const cognitiveAppDocumentResourceMime = "text/html; charset=utf-8";
-/** Wrapper expansion is independent of the unchanged 1,000,000-byte author limit. */
-export const maxCognitiveAppDocumentHtmlBytes = 1_500_000;
+/** Wrapper expansion is independent of the 4,000,000-byte inline author limit. */
+export const maxCognitiveAppDocumentHtmlBytes = 6_000_000;
 
 export function parseCognitiveAppDocumentProof(input: unknown): string {
   if (typeof input !== "string" || !/^[A-Za-z0-9_-]{22,128}$/.test(input))

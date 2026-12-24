@@ -431,7 +431,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
           "SELECT version,schema_sha256 FROM platform_schema_version",
         );
         assert.equal(rows.length, 1);
-        assert.equal(Number(rows[0]!.version), 31);
+        assert.equal(Number(rows[0]!.version), 32);
         assert.equal(rows[0]!.schema_sha256, schemaHash(platformSchemaSql));
         for (const table of cognitiveTables)
           assert.equal((await h.q.all(`SELECT * FROM ${table}`)).length, 0);
@@ -468,7 +468,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
             const rows = await h.q.all(
               "SELECT version,schema_sha256 FROM platform_schema_version",
             );
-            assert.equal(Number(rows[0]!.version), 31);
+            assert.equal(Number(rows[0]!.version), 32);
             assert.equal(rows[0]!.schema_sha256, schemaHash(platformSchemaSql));
             assert.deepEqual(
               await h.q.all("SELECT * FROM profile_avatar_versions"),
@@ -528,7 +528,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
               (await h.q.all("SELECT version FROM platform_schema_version"))[0]!
                 .version,
             ),
-            31,
+            32,
           );
         }
       }),
@@ -690,7 +690,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
           )[0]!.schema_sha256,
           hash,
         );
-        await h.q.all("UPDATE platform_schema_version SET version=31,schema_sha256=?", [
+        await h.q.all("UPDATE platform_schema_version SET version=32,schema_sha256=?", [
           schemaHash(platformSchemaSql),
         ]);
         await h.q.exec("DROP TABLE cognitive_app_view_bindings");
@@ -703,7 +703,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
             (await h.q.all("SELECT version FROM platform_schema_version"))[0]!
               .version,
           ),
-          31,
+          32,
         );
       });
     },

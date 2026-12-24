@@ -358,12 +358,17 @@ test("UNIT Remote document: exact policy/MIME/length/fatal UTF-8, stream budget 
       502,
     ],
     [
-      new Response(new Uint8Array(1_500_001), {
-        headers: documentHeaders(1_500_000),
+      new Response(new Uint8Array(maxCognitiveAppDocumentHtmlBytes + 1), {
+        headers: documentHeaders(maxCognitiveAppDocumentHtmlBytes),
       }),
       413,
     ],
-    [new Response("ok", { headers: documentHeaders(1_500_001) }), 413],
+    [
+      new Response("ok", {
+        headers: documentHeaders(maxCognitiveAppDocumentHtmlBytes + 1),
+      }),
+      413,
+    ],
     [
       new Response("ok", {
         headers: { ...documentHeaders(2), "Content-Length": "02" },
@@ -729,7 +734,7 @@ test("UNIT embedded document: invalid returned MIME/UTF-8/size fails safely, wit
     },
     {
       mime: cognitiveAppDocumentResourceMime,
-      bytes: new Uint8Array(1_500_001),
+      bytes: new Uint8Array(maxCognitiveAppDocumentHtmlBytes + 1),
     },
     { mime: cognitiveAppDocumentResourceMime, bytes: new Uint8Array() },
   ];

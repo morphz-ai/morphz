@@ -80,7 +80,9 @@ export function CognitiveOriginalView({
               <pre>
                 {content.format === "json"
                   ? JSON.stringify(content.value, null, 2)
-                  : content.text}
+                  : content.format === "entries"
+                    ? JSON.stringify(content.entries, null, 2)
+                    : content.text}
               </pre>
             )}
           </div>

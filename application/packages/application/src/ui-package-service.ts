@@ -15,7 +15,13 @@ import type { S3Client } from "@aws-sdk/client-s3";
 import { parseAnyCognitiveAppDefinition } from "../../cognitive-app-sdk/src/protocol.js";
 import { canonicalJsonBytes } from "../../cognitive-app-sdk/src/domain-wire.js";
 import { parseCognitiveAppDocumentResourceRequest } from "../../core/src/cognitive-app-document-resource.js";
-import { createCognitiveDocumentBootstrapFromBytes } from "./cognitive-document-bootstrap.js";
+import {
+  cognitiveDocumentBootstrapPolicy,
+  createCognitiveDocumentBootstrapFromBytes,
+  createCognitiveMultiAssetBootstrap,
+} from "./cognitive-document-bootstrap.js";
+import type { CognitiveAppAssetBroker } from "./cognitive-app-asset-broker.js";
+import type { CognitiveAppUiSandboxCapability } from "../../cognitive-app-sdk/src/protocol.js";
 import {
   parseCognitiveAppUiHeader,
   verifyCognitiveAppUiBytes,
@@ -28,7 +34,8 @@ import {
   type PreparedCognitiveAppUiRead,
 } from "../../platform/src/store.js";
 
-const maximumBytes = 1_000_000;
+const maximumInlineHtmlBytes = 4_000_000;
+const maximumAssetBytes = 10_000_000;
 const mime = "text/html;charset=utf-8";
 type Scope = {
   actor: PlatformActor;
@@ -69,7 +76,12 @@ export class UiPackageService {
     private readonly verifier: PlatformAuthorityVerifier,
     private readonly store: ManagedArtifactStore,
     private readonly scopes: Map<string, Scope>,
+    private assetBroker?: CognitiveAppAssetBroker,
   ) {}
+
+  attachAssetBroker(broker: CognitiveAppAssetBroker) {
+    this.assetBroker = broker;
+  }
 
   static async open(request: {
     tenantId: string;
@@ -135,7 +147,7 @@ export class UiPackageService {
       root: request.root,
       storeId,
       authorizer,
-      maxBytes: maximumBytes,
+      maxBytes: maximumAssetBytes,
     };
     const store = request.cloud
       ? await ManagedArtifactStore.cloud({ ...options, ...request.cloud })
@@ -204,8 +216,8 @@ export class UiPackageService {
     if (manifest.ui.type !== "sandbox" || manifest.id.startsWith("morphz."))
       throw new DomainError("invalid", "只能安装第三方独立界面包。");
     const bytes = Buffer.from(manifest.ui.html, "utf8");
-    if (!bytes.length || bytes.length > maximumBytes)
-      throw new DomainError("invalid", "应用包界面超过 1 MB。");
+    if (!bytes.length || bytes.length > maximumInlineHtmlBytes)
+      throw new DomainError("invalid", "应用包界面超过 4 MB。");
     const artifactId = this.artifactId(
       principal.principalId,
       manifest.id,
@@ -317,7 +329,7 @@ export class UiPackageService {
     const submittedBytes = Buffer.from(manifest.ui.html, "utf8");
     if (
       !submittedBytes.length ||
-      submittedBytes.length > maximumBytes ||
+      submittedBytes.length > maximumInlineHtmlBytes ||
       submittedBytes.toString("utf8") !== manifest.ui.html ||
       createHash("sha256").update(submittedBytes).digest("hex") !==
         definition.ui.sha256
@@ -602,11 +614,235 @@ export class UiPackageService {
     });
   }
 
+  private assetArtifactId(
+    principalId: string,
+    appId: string,
+    version: string,
+    assetPath: string,
+  ) {
+    return `ua_${createHash("sha256")
+      .update(
+        JSON.stringify([this.tenantId, principalId, appId, version, assetPath]),
+      )
+      .digest("hex")
+      .slice(0, 48)}`;
+  }
+
+  /** Persists verified multi-asset bundle entries into the real ManagedArtifactStore
+   * and returns authoritative store references for `app_ui_package_assets`. */
+  async installCognitiveAssets(
+    actor: PlatformActor,
+    commandId: string,
+    input: {
+      appId: string;
+      version: string;
+      assets: readonly {
+        path: string;
+        mimeType: string;
+        sha256: string;
+        byteLength: number;
+        buffer: Buffer;
+      }[];
+    },
+  ) {
+    const access = { credential: actor.credential };
+    const principal = await this.human(access);
+    const now = new Date().toISOString();
+    const installed: Array<{
+      appId: string;
+      packageVersion: string;
+      assetPath: string;
+      contentType: string;
+      storeId: string;
+      artifactId: string;
+      artifactRevision: number;
+      sha256: string;
+      byteLength: number;
+      createdAt: string;
+    }> = [];
+    for (const asset of input.assets) {
+      if (asset.buffer.byteLength < 1 || asset.buffer.byteLength > maximumAssetBytes)
+        throw new DomainError("invalid", `资源超出 10 MB 限制：${asset.path}`);
+      const actualSha = createHash("sha256").update(asset.buffer).digest("hex");
+      if (
+        asset.buffer.byteLength !== asset.byteLength ||
+        actualSha !== asset.sha256
+      )
+        throw new DomainError("invalid", `资源校验失败：${asset.path}`);
+      const artifactId = this.assetArtifactId(
+        principal.principalId,
+        input.appId,
+        input.version,
+        asset.path,
+      );
+      const assetCommandId = `ua_${createHash("sha256")
+        .update(`${commandId}\0${asset.path}`)
+        .digest("hex")
+        .slice(0, 48)}`;
+      let version;
+      try {
+        version = await this.scoped(
+          access,
+          artifactId,
+          "write",
+          (credential) =>
+            this.store.put({
+              credential,
+              commandId: assetCommandId,
+              artifactId,
+              baseRevision: 0,
+              mime: asset.mimeType,
+              expectedSha256: actualSha,
+              bytes: asset.buffer,
+            }),
+        );
+      } catch (error) {
+        if (
+          !(error instanceof Error) ||
+          error.message !== "Artifact 基准版本冲突。"
+        )
+          throw error;
+        const existing = await this.scoped(
+          access,
+          artifactId,
+          "read",
+          (credential) =>
+            this.store.verifyVersion({
+              credential,
+              artifactId,
+              revision: 1,
+            }),
+        );
+        if (
+          existing.sha256 !== actualSha ||
+          existing.byteLength !== asset.buffer.byteLength ||
+          existing.mime !== asset.mimeType
+        )
+          throw error;
+        version = existing;
+      }
+      installed.push({
+        appId: input.appId,
+        packageVersion: input.version,
+        assetPath: asset.path,
+        contentType: asset.mimeType,
+        storeId: version.storeId,
+        artifactId: version.artifactId,
+        artifactRevision: version.revision,
+        sha256: version.sha256,
+        byteLength: version.byteLength,
+        createdAt: now,
+      });
+    }
+    return installed;
+  }
+
+  /** Point-reads one verified multi-asset file bound to an active cognitive view CAS. */
+  async readCognitiveAsset(
+    actor: PlatformActor,
+    viewCas: z.infer<typeof viewReadShape>,
+    assetPath: string,
+    signal?: AbortSignal,
+  ) {
+    const access = { credential: actor.credential };
+    const request = viewReadShape.parse(
+      JSON.parse(new TextDecoder().decode(canonicalJsonBytes(viewCas))),
+    );
+    const active = () => {
+      if (signal?.aborted)
+        throw new DomainError("forbidden", "认知资源读取已取消。");
+    };
+    active();
+    const prepared = await this.platform.prepareCognitiveAppUiRead(
+      access,
+      request,
+    );
+    active();
+    const { target, uiPackage: entry } = prepared;
+    if (prepared.actor.kind !== "human" || prepared.actor.tenantId !== this.tenantId)
+      throw new DomainError("forbidden", "认知资源读取身份无效。");
+    const asset = await this.platform.getUiPackageAsset(access, {
+      appId: target.appId,
+      packageVersion: target.version,
+      assetPath,
+    });
+    if (!asset) throw new DomainError("not_found", "认知应用资源不存在。");
+    if (
+      asset.storeId !== this.store.storeId ||
+      asset.artifactId !==
+        this.assetArtifactId(
+          entry.installedByPrincipalId,
+          target.appId,
+          target.version,
+          assetPath,
+        )
+    )
+      throw new DomainError("forbidden", "认知应用资源存储引用无效。");
+    const original = Buffer.from(canonicalJsonBytes(prepared));
+    const assertAccess = async () => {
+      active();
+      const current = await this.platform.prepareCognitiveAppUiRead(
+        access,
+        request,
+      );
+      active();
+      if (!original.equals(Buffer.from(canonicalJsonBytes(current))))
+        throw new DomainError("conflict", "认知窗口授权、绑定或精确版本已变化。");
+      return current;
+    };
+    const credential = randomBytes(32).toString("hex");
+    this.scopes.set(credential, {
+      purpose: "cognitive-view-read",
+      actor: access,
+      artifactId: asset.artifactId,
+      operation: "read",
+      artifactRevision: asset.artifactRevision,
+      authorizedByteOwner: async () => {
+        const current = await assertAccess();
+        return current.uiPackage.installedByPrincipalId;
+      },
+    });
+    try {
+      active();
+      const { version: stored, bytes } = await this.store.readRange({
+        credential,
+        artifactId: asset.artifactId,
+        revision: asset.artifactRevision,
+      });
+      active();
+      if (
+        stored.storeId !== asset.storeId ||
+        stored.artifactId !== asset.artifactId ||
+        stored.revision !== asset.artifactRevision ||
+        stored.sha256 !== asset.sha256 ||
+        stored.byteLength !== asset.byteLength ||
+        bytes.byteLength !== asset.byteLength ||
+        createHash("sha256").update(bytes).digest("hex") !== asset.sha256
+      )
+        throw new DomainError("invalid", "认知应用资源字节校验失败。");
+      await assertAccess();
+      active();
+      return {
+        mime: asset.contentType,
+        bytes: new Uint8Array(bytes),
+        sha256: asset.sha256,
+        definition: target.definition,
+      };
+    } finally {
+      this.scopes.delete(credential);
+    }
+  }
+
   /** Internal document carrier; nonce is correlation, not Platform authority. */
   async readCognitiveDocument(
     actor: PlatformActor,
     input: unknown,
     signal?: AbortSignal,
+    options?: {
+      withActor?: <T>(
+        work: (actor: PlatformActor) => Promise<T>,
+      ) => Promise<T>;
+    },
   ) {
     let request;
     try {
@@ -615,15 +851,54 @@ export class UiPackageService {
       throw new DomainError("invalid", "认知文档读取请求无效。");
     }
     const { documentProof, ...cas } = request;
+    const access: PlatformActor = { credential: actor.credential };
     return this.readCognitivePrepared(
       actor,
       cas,
-      async (_prepared, bytes) => {
+      async (prepared, bytes) => {
+        const def = prepared.target.definition as {
+          ui?: {
+            mode?: "inline" | "multi-asset";
+            entry?: string;
+            sandboxCapabilities?: readonly CognitiveAppUiSandboxCapability[];
+          } | null;
+        };
+        if (def.ui?.mode === "multi-asset" && this.assetBroker) {
+          const entryPath = def.ui.entry ?? "ui/index.html";
+          const issued = this.assetBroker.issue({
+            withActor:
+              options?.withActor ??
+              ((work) => work(access)),
+            viewCas: cas,
+            entryPath,
+            proof: documentProof,
+            sandboxCapabilities: def.ui.sandboxCapabilities,
+          });
+          const document = await createCognitiveMultiAssetBootstrap({
+            entryBytes: bytes,
+            proof: documentProof,
+            assetEntryUrl: issued.assetEntryPath,
+            assetBaseUrl: issued.assetBasePath,
+            sandboxCapabilities: def.ui.sandboxCapabilities,
+          });
+          return {
+            mime: document.mime,
+            bytes: document.bytes,
+            contentSecurityPolicy: document.contentSecurityPolicy,
+          };
+        }
         const document = await createCognitiveDocumentBootstrapFromBytes(
           bytes,
           documentProof,
+          { sandboxCapabilities: def.ui?.sandboxCapabilities },
         );
-        return { mime: document.mime, bytes: document.bytes };
+        return {
+          mime: document.mime,
+          bytes: document.bytes,
+          ...(document.contentSecurityPolicy !== cognitiveDocumentBootstrapPolicy
+            ? { contentSecurityPolicy: document.contentSecurityPolicy }
+            : {}),
+        };
       },
       signal,
     );

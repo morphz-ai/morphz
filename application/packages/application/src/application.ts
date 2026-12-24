@@ -1125,6 +1125,26 @@ export class Application {
   authenticateApiToken(plaintext: string) {
     return this.options.platformWork?.authenticateApiToken?.(plaintext) ?? null;
   }
+  /** Host-level opaque-origin multi-asset read bound to a previously issued broker token. */
+  async readCognitiveAppAsset(
+    token: string,
+    assetPath: string,
+    signal?: AbortSignal,
+    options?: { assetBaseUrl?: string; frameAncestors?: string },
+  ): Promise<{ mime: string; bytes: Uint8Array; headers: Record<string, string> }> {
+    try {
+      if (signal?.aborted) throw new CognitiveAppServiceError("forbidden");
+      const domain = this.options.cognitiveApps;
+      if (!domain?.views) throw new CognitiveAppServiceError("unavailable");
+      return await domain.views.assetResource(token, assetPath, signal, options);
+    } catch (error) {
+      if (error instanceof CognitiveAppServiceError)
+        throw new CognitiveAppServiceError(error.reason);
+      if (error instanceof DomainError || error instanceof PlatformStorageError)
+        throw new CognitiveAppServiceError(error.code);
+      throw new CognitiveAppServiceError("unavailable");
+    }
+  }
   session(
     access: AccessContext,
     assertActive: () => void = () => {},
@@ -1363,8 +1383,17 @@ export class ApplicationSession {
         active,
         (actor) => {
           active();
-          return views.documentResource(actor, request, signal);
+          return views.documentResource(actor, request, signal, {
+            withActor: (work) =>
+              domain.authority.withSession(
+                this.access,
+                () => {},
+                work,
+                this.authContext?.collaborator,
+              ),
+          });
         },
+        this.authContext?.collaborator,
       );
       active();
       let bytes;
@@ -1375,7 +1404,34 @@ export class ApplicationSession {
         throw new CognitiveAppServiceError("contract");
       }
       active();
-      return { mime: cognitiveAppDocumentResourceMime, bytes };
+      return {
+        mime: cognitiveAppDocumentResourceMime,
+        bytes,
+        ...(result.contentSecurityPolicy
+          ? { contentSecurityPolicy: result.contentSecurityPolicy }
+          : {}),
+      };
+    } catch (error) {
+      if (error instanceof CognitiveAppServiceError)
+        throw new CognitiveAppServiceError(error.reason);
+      if (error instanceof DomainError || error instanceof PlatformStorageError)
+        throw new CognitiveAppServiceError(error.code);
+      throw new CognitiveAppServiceError("unavailable");
+    }
+  }
+  /** Serves a token-bound multi-asset cognitive app file after rechecking CAS. */
+  async cognitiveAppAssetResource(
+    token: string,
+    assetPath: string,
+    signal?: AbortSignal,
+    options?: { assetBaseUrl?: string; frameAncestors?: string },
+  ): Promise<{ mime: string; bytes: Uint8Array; headers: Record<string, string> }> {
+    try {
+      this.active();
+      if (signal?.aborted) throw new CognitiveAppServiceError("forbidden");
+      const domain = this.options.cognitiveApps;
+      if (!domain?.views) throw new CognitiveAppServiceError("unavailable");
+      return await domain.views.assetResource(token, assetPath, signal, options);
     } catch (error) {
       if (error instanceof CognitiveAppServiceError)
         throw new CognitiveAppServiceError(error.reason);
@@ -5443,6 +5499,9 @@ export class ApplicationSession {
       installCognitiveAppPackage({
         platform,
         cognitiveAppsService: this.options.cognitiveApps?.service,
+        ...(this.options.uiPackages?.service
+          ? { uiPackages: this.options.uiPackages.service }
+          : {}),
         actor,
         prepared,
         mode: "install",

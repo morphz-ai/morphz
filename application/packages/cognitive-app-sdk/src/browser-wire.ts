@@ -8,8 +8,7 @@ import {
   parseProtocolValue,
   parseWireJson,
   sanitizeComposedText,
-  validateOperationValue,
-  validateOperationValueV1,
+  validateOperationValueForDefinition,
   type CognitiveAppCapability,
   type CognitiveAppDefinition,
   type CognitiveAppManifestV1,
@@ -18,6 +17,8 @@ import {
 } from "./protocol.js";
 import {
   canonicalJsonBytes,
+  domainObjectContentBytes,
+  objectReadViews,
   parseDomainAuthority,
   parseInvokeResponse,
   parseObjectReadResponse,
@@ -66,6 +67,44 @@ export type BrowserNavigationState = {
   readonly object?: OperationResourceReference;
   readonly view?: string;
 };
+export type ExtendedBrowserNavigationState = BrowserNavigationState & {
+  readonly [key: string]: JsonValue | OperationResourceReference | undefined;
+};
+export const privateStoreValueBytes = 262_144;
+export const opaqueLocatorBytes = 2048;
+const forbiddenLocatorTopKeys = new Set([
+  "body",
+  "text",
+  "content",
+  "quote",
+  "raw",
+  "draft",
+  "secret",
+]);
+
+/** Validates an opaque bounded locator JSON object without business payload fields. */
+export function parseBoundedOpaqueLocator(
+  input: unknown,
+): Record<string, JsonValue> {
+  const value = parseWireJson(detached(input));
+  check(
+    value !== null && typeof value === "object" && !Array.isArray(value),
+    "Locator must be a plain JSON object.",
+  );
+  for (const key of Object.keys(value)) {
+    check(
+      !forbiddenLocatorTopKeys.has(key),
+      `Locator forbids business payload key '${key}'.`,
+    );
+  }
+  const bytes = new TextEncoder().encode(JSON.stringify(value)).byteLength;
+  check(
+    bytes <= opaqueLocatorBytes,
+    `Locator exceeds ${opaqueLocatorBytes}-byte budget.`,
+  );
+  return value as Record<string, JsonValue>;
+}
+
 const contextShape = z
   .object({
     definition: z.unknown(),
@@ -76,7 +115,7 @@ const contextShape = z
         revision,
         bindingRevision: revision,
         active: z.boolean(),
-        state: navigation,
+        state: z.unknown(),
       })
       .strict(),
     ui: z.object({ compose: z.boolean() }).strict(),
@@ -113,7 +152,7 @@ export type BrowserContext = {
   readonly authority: DomainAuthorityReference;
   readonly view: Readonly<
     Omit<z.infer<typeof contextShape>["view"], "state">
-  > & { readonly state: BrowserNavigationState };
+  > & { readonly state: BrowserNavigationState | ExtendedBrowserNavigationState };
   readonly ui: Readonly<z.infer<typeof contextShape>["ui"]>;
   readonly capabilities?: readonly CognitiveAppCapability[];
   readonly theme: Readonly<z.infer<typeof contextShape>["theme"]>;
@@ -169,6 +208,41 @@ export function parseExtendedNavigationState(
   return value as Record<string, JsonValue>;
 }
 
+/** Format-aware navigation validator: v1 stays strict `{ object?, view? }`,
+ * while v1.1 allows bounded <= 4 KiB JSON with validated `object` if present. */
+export function parseViewNavigationState(
+  input: unknown,
+  extended: boolean,
+): BrowserNavigationState | ExtendedBrowserNavigationState {
+  if (!extended) return parseBrowserNavigationState(input);
+  const state = parseExtendedNavigationState(input);
+  if (state.object !== undefined) {
+    resource.parse(state.object);
+  }
+  return state as ExtendedBrowserNavigationState;
+}
+
+type MutableJsonValue =
+  | string
+  | number
+  | boolean
+  | null
+  | MutableJsonValue[]
+  | { [key: string]: MutableJsonValue };
+
+/** Copies defined entries from a validated navigation state into a plain mutable JSON record. */
+export function navigationStateToRecord(
+  state: BrowserNavigationState | ExtendedBrowserNavigationState,
+): Record<string, MutableJsonValue> {
+  const record: Record<string, MutableJsonValue> = {};
+  for (const [key, value] of Object.entries(state)) {
+    if (value !== undefined) {
+      record[key] = JSON.parse(JSON.stringify(value)) as MutableJsonValue;
+    }
+  }
+  return record;
+}
+
 const textQuoteShape = z
   .object({
     id: id,
@@ -178,9 +252,17 @@ const textQuoteShape = z
     line: z.number().int().min(1).optional(),
     endLine: z.number().int().min(1).optional(),
     side: z.enum(["old", "new"]).optional(),
+    object: resource.optional(),
+    label: z.string().max(180).refine(isPortableText).optional(),
+    locator: z.unknown().optional(),
   })
   .strict();
-export type BrowserTextQuote = z.infer<typeof textQuoteShape>;
+export type BrowserTextQuote = Omit<
+  z.infer<typeof textQuoteShape>,
+  "locator"
+> & {
+  readonly locator?: Record<string, JsonValue>;
+};
 
 const toolbarActionShape = z
   .object({
@@ -285,7 +367,13 @@ export type DesktopExportRequest = {
 export function parseBrowserTextQuotes(
   input: unknown,
 ): readonly BrowserTextQuote[] {
-  return z.array(textQuoteShape).max(32).parse(detached(input));
+  const quotes = z.array(textQuoteShape).max(32).parse(detached(input));
+  return quotes.map((quote) => {
+    const { locator, ...rest } = quote;
+    return locator !== undefined
+      ? { ...rest, locator: parseBoundedOpaqueLocator(locator) }
+      : rest;
+  });
 }
 export function parseDeclarativeToolbarActions(
   input: unknown,
@@ -306,7 +394,10 @@ export function parsePrivateStoreEntry(input: unknown): PrivateStoreEntry {
   const raw = privateStoreEntryShape.parse(detached(input));
   const value = parseWireJson(raw.value);
   const bytes = new TextEncoder().encode(JSON.stringify(value)).byteLength;
-  check(bytes <= 65_536, "Private store value exceeds 64 KiB budget.");
+  check(
+    bytes <= privateStoreValueBytes,
+    "Private store value exceeds 256 KiB budget.",
+  );
   return { ...raw, value };
 }
 function same(actual: unknown, expected: unknown) {
@@ -334,8 +425,11 @@ export function parseBrowserContext(input: unknown): BrowserContext {
     "Browser context definition differs from its fixed authority.",
   );
   const { capabilities, ...rest } = context;
+  const extended = definition.format === "morphz-cognitive-app/v1.1";
+  const viewState = parseViewNavigationState(context.view.state, extended);
   return {
     ...rest,
+    view: { ...rest.view, state: viewState },
     definition,
     authority,
     ...(capabilities
@@ -405,9 +499,24 @@ const requestShape = z.discriminatedUnion("method", [
         .int()
         .min(1)
         .max(256 * 1024),
+      view: z.enum(objectReadViews).optional(),
+      entry: z.string().max(4096).refine(isPortableText).optional(),
+      offset: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
+      limit: z
+        .number()
+        .int()
+        .min(1)
+        .max(256 * 1024)
+        .optional(),
     })
     .strict(),
-  z.object({ method: z.literal("openObject"), object: resource }).strict(),
+  z
+    .object({
+      method: z.literal("openObject"),
+      object: resource,
+      locator: z.unknown().optional(),
+    })
+    .strict(),
   z
     .object({
       method: z.literal("compose"),
@@ -420,7 +529,7 @@ const requestShape = z.discriminatedUnion("method", [
     .object({
       method: z.literal("saveState"),
       expectedRevision: revision,
-      state: navigation,
+      state: z.unknown(),
     })
     .strict(),
   z
@@ -485,7 +594,34 @@ const requestShape = z.discriminatedUnion("method", [
 ]);
 type RequestShape = z.infer<typeof requestShape>;
 export type BrowserRequest =
-  | Exclude<RequestShape, { method: "invoke" | "capabilityCall" | "privateStore" }>
+  | Exclude<
+      RequestShape,
+      | {
+          method:
+            | "invoke"
+            | "capabilityCall"
+            | "privateStore"
+            | "openObject"
+            | "compose"
+            | "saveState";
+        }
+    >
+  | {
+      readonly method: "openObject";
+      readonly object: OperationResourceReference;
+      readonly locator?: Record<string, JsonValue>;
+    }
+  | {
+      readonly method: "compose";
+      readonly text: string;
+      readonly object?: OperationResourceReference;
+      readonly quotes?: readonly BrowserTextQuote[];
+    }
+  | {
+      readonly method: "saveState";
+      readonly expectedRevision: number;
+      readonly state: BrowserNavigationState | ExtendedBrowserNavigationState;
+    }
   | {
       readonly method: "invoke";
       readonly operationId: string;
@@ -522,12 +658,33 @@ function requestWire(input: unknown): BrowserRequest {
       resources: parseOperationResources("project", request.resources),
     };
   }
+  if (request.method === "openObject") {
+    const { locator, ...rest } = request;
+    return locator !== undefined
+      ? { ...rest, locator: parseBoundedOpaqueLocator(locator) }
+      : rest;
+  }
+  if (request.method === "compose") {
+    const { quotes, ...rest } = request;
+    return quotes !== undefined
+      ? { ...rest, quotes: parseBrowserTextQuotes(quotes) }
+      : rest;
+  }
+  if (request.method === "saveState") {
+    return {
+      ...request,
+      state: parseViewNavigationState(request.state, true),
+    };
+  }
   if (request.method === "privateStore") {
     const checked = privateStoreRequestShape.parse(detached(input));
     if (checked.action === "set") {
       const value = parseWireJson(checked.value);
       const bytes = new TextEncoder().encode(JSON.stringify(value)).byteLength;
-      check(bytes <= 65_536, "Private store value exceeds 64 KiB budget.");
+      check(
+        bytes <= privateStoreValueBytes,
+        "Private store value exceeds 256 KiB budget.",
+      );
       return { ...checked, value };
     }
     return checked;
@@ -549,6 +706,15 @@ export function parseBrowserRequest(
   context: BrowserContext,
 ): BrowserRequest {
   const request = requestWire(input);
+  if (request.method === "saveState") {
+    return {
+      ...request,
+      state: parseViewNavigationState(
+        request.state,
+        context.definition.format === "morphz-cognitive-app/v1.1",
+      ),
+    };
+  }
   if (request.method !== "invoke") return request;
   const operation = context.definition.operations.find(
     (item) => item.id === request.operationId,
@@ -558,16 +724,14 @@ export function parseBrowserRequest(
     (operation.effect === "read") === (request.commandId === null),
     "Read requires commandId:null; write/execute require an explicit original commandId.",
   );
-  const validateFn =
-    context.definition.format === "morphz-cognitive-app/v1.1"
-      ? validateOperationValueV1
-      : validateOperationValue;
-  const scope =
-    operation.scope === "workspace" ? "project" : operation.scope;
   return {
     ...request,
-    parameters: validateFn(operation.inputSchema, request.parameters),
-    resources: parseOperationResources(scope, request.resources),
+    parameters: validateOperationValueForDefinition(
+      context.definition,
+      operation.inputSchema,
+      request.parameters,
+    ),
+    resources: parseOperationResources(operation.scope, request.resources),
   };
 }
 
@@ -647,7 +811,7 @@ export type BrowserResultMap = {
   compose: { readonly prepared: true };
   saveState: {
     readonly revision: number;
-    readonly state: BrowserNavigationState;
+    readonly state: BrowserNavigationState | ExtendedBrowserNavigationState;
   };
   bindProject:
     | {
@@ -775,7 +939,11 @@ function commandResult(
   if (rawResult !== undefined) {
     const result = parseProtocolValue(rawResult);
     if (response.contractIssue !== "invalid-output")
-      validateOperationValue(operation.outputSchema, result);
+      validateOperationValueForDefinition(
+        context.definition,
+        operation.outputSchema,
+        result,
+      );
     return { ...facts, command, result };
   }
   return { ...facts, command };
@@ -820,7 +988,11 @@ export function parseBrowserResult(
           authority: context.authority,
           operationId: request.operationId,
         });
-        validateOperationValue(operation.outputSchema, response.result);
+        validateOperationValueForDefinition(
+          context.definition,
+          operation.outputSchema,
+          response.result,
+        );
         return response;
       }
       check(
@@ -840,11 +1012,7 @@ export function parseBrowserResult(
       same(response.authority, context.authority);
       same(response.object, request.object);
       check(
-        new TextEncoder().encode(
-          response.content.format === "json"
-            ? JSON.stringify(response.content.value)
-            : response.content.text,
-        ).byteLength <= request.maxBytes,
+        domainObjectContentBytes(response.content) <= request.maxBytes,
         "Object exceeds the requested bounded read.",
       );
       return response;
@@ -864,15 +1032,19 @@ export function parseBrowserResult(
         .parse(raw);
     case "saveState": {
       const response = z
-        .object({ revision, state: navigation })
+        .object({ revision, state: z.unknown() })
         .strict()
         .parse(raw);
+      const state = parseViewNavigationState(
+        response.state,
+        context.definition.format === "morphz-cognitive-app/v1.1",
+      );
       check(
         response.revision === request.expectedRevision + 1,
         "Saved view revision must acknowledge its exact CAS.",
       );
-      same(response.state, request.state);
-      return response;
+      same(state, request.state);
+      return { revision: response.revision, state };
     }
     case "bindProject": {
       return z

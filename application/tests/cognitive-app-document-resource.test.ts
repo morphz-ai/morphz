@@ -21,6 +21,7 @@ import {
 import * as prototypeCompatibility from "../apps/web/src/host/cognitive-document-bootstrap.js";
 import {
   cognitiveAppViewResourcePath,
+  maxCognitiveAppViewHtmlBytes,
   parseCognitiveAppViewResourceRequest,
   parseCognitiveAppViewResourceURL,
 } from "../packages/core/src/cognitive-app-view-resource.js";
@@ -211,11 +212,11 @@ test("Shared document URL: one dedicated prefix, exactly three unique keys and c
     );
 });
 
-test("Shared wrapper resource budget is separately 1,500,000 actual UTF-8 bytes, detached and BOM-preserving", () => {
-  assert.equal(maxCognitiveAppDocumentHtmlBytes, 1_500_000);
+test("Shared wrapper resource budget is separately 6,000,000 actual UTF-8 bytes, detached and BOM-preserving", () => {
+  assert.equal(maxCognitiveAppDocumentHtmlBytes, 6_000_000);
   assert.equal(cognitiveAppDocumentResourceMime, "text/html; charset=utf-8");
-  const original = bytes("\uFEFF" + "😀".repeat(374_999) + "x");
-  assert.equal(original.byteLength, 1_500_000);
+  const original = bytes("\uFEFF" + "😀".repeat(1_499_999) + "x");
+  assert.equal(original.byteLength, maxCognitiveAppDocumentHtmlBytes);
   const parsed = parseCognitiveAppDocumentHtmlBytes(original);
   assert.deepEqual(parsed, original);
   assert.notEqual(parsed, original);
@@ -227,7 +228,7 @@ test("Shared wrapper resource budget is separately 1,500,000 actual UTF-8 bytes,
   );
   for (const invalid of [
     new Uint8Array(),
-    new Uint8Array(1_500_001),
+    new Uint8Array(maxCognitiveAppDocumentHtmlBytes + 1),
     new Uint8Array([0xff]),
     new Uint8Array([0xf0, 0x9f]),
     new ArrayBuffer(4),
@@ -237,7 +238,7 @@ test("Shared wrapper resource budget is separately 1,500,000 actual UTF-8 bytes,
       parseCognitiveAppDocumentHtmlBytes(invalid as Uint8Array),
     );
   assert.throws(() => cognitiveAppDocumentHtmlResource("\ud800"));
-  assert.throws(() => cognitiveAppDocumentHtmlResource("😀".repeat(375_001)));
+  assert.throws(() => cognitiveAppDocumentHtmlResource("😀".repeat(1_500_001)));
   assert.throws(() => cognitiveAppDocumentHtmlResource(""));
 });
 
@@ -265,7 +266,7 @@ test("Shared fixed builder: exact author bytes/BOM/SHA retain original 1,000,000
   );
   for (const invalid of [
     new Uint8Array(),
-    bytes("x".repeat(1_000_001)),
+    bytes("x".repeat(maxCognitiveAppViewHtmlBytes + 1)),
     new Uint8Array([0xff]),
     new Uint8Array([0xe2, 0x82]),
   ])
@@ -357,7 +358,7 @@ test("Shared fixed builder rejects invalid bytes, proof and HTML without digest 
     coerced,
     new Uint8Array(),
     new Uint8Array([0xff]),
-    new Uint8Array(1_000_001),
+    new Uint8Array(maxCognitiveAppViewHtmlBytes + 1),
   ]) {
     const pending = createCognitiveDocumentBootstrapFromBytes(
       invalid as Uint8Array,

@@ -652,7 +652,13 @@ export class LocalApplicationConnection {
         );
       }
       active();
-      return { mime: cognitiveAppDocumentResourceMime, bytes };
+      return {
+        mime: cognitiveAppDocumentResourceMime,
+        bytes,
+        ...(result.contentSecurityPolicy
+          ? { contentSecurityPolicy: result.contentSecurityPolicy }
+          : {}),
+      };
     } catch (error) {
       if (error instanceof ApplicationRequestError) throw error;
       if (signal?.aborted) throw cancelled();
@@ -678,6 +684,54 @@ export class LocalApplicationConnection {
         ].includes(failure.code)
           ? failure.code
           : "unavailable",
+      );
+    } finally {
+      if (id) this.requests.delete(id);
+    }
+  }
+  async cognitiveAppAssetResource(
+    token: string,
+    assetPath: string,
+    signal?: AbortSignal,
+    options?: { assetBaseUrl?: string; frameAncestors?: string },
+  ): Promise<{ mime: string; bytes: Uint8Array; headers: Record<string, string> }> {
+    const cancelled = () =>
+      new ApplicationRequestError(408, "资源读取已取消。", "cancelled");
+    if (signal?.aborted) throw cancelled();
+    let id: string | undefined;
+    try {
+      const { generation, session } = this.session();
+      if (this.requests.size >= 64)
+        throw new ApplicationRequestError(429, "资源读取正忙。", "busy");
+      const controller = new AbortController();
+      id = randomUUID();
+      this.requests.set(id, controller);
+      const incoming = signal
+        ? AbortSignal.any([controller.signal, signal])
+        : controller.signal;
+      const active = () => {
+        this.session(generation);
+        if (incoming.aborted) throw cancelled();
+      };
+      active();
+      const result = await session.cognitiveAppAssetResource(
+        token,
+        assetPath,
+        incoming,
+        options,
+      );
+      active();
+      return result;
+    } catch (error) {
+      if (error instanceof ApplicationRequestError) throw error;
+      if (signal?.aborted) throw cancelled();
+      const failure = applicationFailure(error);
+      throw new ApplicationRequestError(
+        [400, 403, 404, 409, 429, 502].includes(failure.status)
+          ? failure.status
+          : 503,
+        "认知应用资源不可用或已无访问权限。",
+        failure.code,
       );
     } finally {
       if (id) this.requests.delete(id);

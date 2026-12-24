@@ -1,5 +1,8 @@
 import type { AppInvalidationMessage } from "../../../../packages/cognitive-app-sdk/src/browser-wire.js";
-import { cognitiveBrowserLimits } from "../../../../packages/cognitive-app-sdk/src/browser-wire.js";
+import {
+  cognitiveBrowserLimits,
+  parseAppInvalidationMessage,
+} from "../../../../packages/cognitive-app-sdk/src/browser-wire.js";
 import {
   parseCognitiveAppViewResponse,
   type CognitiveAppViewUi,
@@ -94,6 +97,7 @@ export function createCognitiveDocumentConsumer(options: {
   let channel: ReturnType<typeof createCognitiveBrowserChannel> | undefined;
   let port: ReturnType<typeof createCognitiveDocumentPort> | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let unsubscribeInvalidation: (() => void) | undefined;
   let outerWindow: Window | null = null;
   let settleReady!: (value: boolean) => void;
   const ready = new Promise<boolean>((resolve) => (settleReady = resolve));
@@ -106,6 +110,8 @@ export function createCognitiveDocumentConsumer(options: {
     iframe.removeEventListener("load", loaded);
     options.signal.removeEventListener("abort", retire);
     clearTimeout(timer);
+    unsubscribeInvalidation?.();
+    unsubscribeInvalidation = undefined;
     // Mark the mount dead before channel cancellation. Its outgoing private
     // replies cannot escape through frame.postMessage during cleanup.
     channel?.retire();
@@ -196,6 +202,34 @@ export function createCognitiveDocumentConsumer(options: {
         }
       : {}),
   });
+  if (options.routerPorts.v1Extensions?.invalidation) {
+    unsubscribeInvalidation =
+      options.routerPorts.v1Extensions.invalidation.subscribe((event) => {
+        if (!current() || !channel) return;
+        try {
+          const parsed = parseAppInvalidationMessage({
+            type: "invalidated",
+            reason: event.kind || "host_update",
+            domains: [
+              event.scope === "sharing" ||
+              event.scope === "channels" ||
+              event.scope === "content" ||
+              event.scope === "projects" ||
+              event.scope === "tasks" ||
+              event.scope === "conversations" ||
+              event.scope === "executions" ||
+              event.scope === "private-store"
+                ? event.scope
+                : "workspace",
+            ],
+            accessChanged: false,
+          });
+          channel.emitEvent(parsed);
+        } catch {
+          /* Ignore invalid host invalidation hint payloads. */
+        }
+      });
+  }
   const frame = {
     postMessage(message: unknown, _targetOrigin: string) {
       check();

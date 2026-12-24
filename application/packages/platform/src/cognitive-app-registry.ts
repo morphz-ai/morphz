@@ -19,8 +19,10 @@ import {
   parseCognitiveAppUiHeader,
 } from "./cognitive-app-ui-proof.js";
 import {
-  parseBrowserNavigationState,
+  navigationStateToRecord,
+  parseViewNavigationState,
   type BrowserNavigationState,
+  type ExtendedBrowserNavigationState,
 } from "../../cognitive-app-sdk/src/browser-wire.js";
 import { parseCognitiveAppCatalog } from "../../core/src/cognitive-app-api.js";
 import type {
@@ -130,17 +132,27 @@ export function cognitiveAppCatalogMetadata(entry: CognitiveAppCatalogVersion) {
     installationState,
     ...(creationIntents.length ? { creationIntents } : {}),
     ...((definition as unknown as { format?: string }).format === "morphz-cognitive-app/v1.1"
-      ? {
-          format: "morphz-cognitive-app/v1.1" as const,
-          trustTier: (definition as unknown as CognitiveAppManifestV1).trustTier,
-          ...((definition as unknown as CognitiveAppManifestV1).runtimeMode
-            ? { runtimeMode: (definition as unknown as CognitiveAppManifestV1).runtimeMode }
-            : {}),
-          capabilities: [...(definition as unknown as CognitiveAppManifestV1).capabilities],
-          ...((definition as unknown as CognitiveAppManifestV1).shellSlots
-            ? { shellSlots: (definition as unknown as CognitiveAppManifestV1).shellSlots }
-            : {}),
-        }
+      ? (() => {
+          const v1 = definition as unknown as CognitiveAppManifestV1;
+          return {
+            format: "morphz-cognitive-app/v1.1" as const,
+            trustTier: v1.trustTier,
+            ...(v1.runtimeMode ? { runtimeMode: v1.runtimeMode } : {}),
+            capabilities: [...v1.capabilities],
+            ...(v1.shellSlots ? { shellSlots: v1.shellSlots } : {}),
+            ...(v1.handlesMediaTypes
+              ? { handlesMediaTypes: [...v1.handlesMediaTypes] }
+              : {}),
+            ...(v1.searchOperationId
+              ? { searchOperationId: v1.searchOperationId }
+              : {}),
+            ...(v1.lifecycleHooks ? { lifecycleHooks: v1.lifecycleHooks } : {}),
+            ...(v1.ui?.mode ? { uiMode: v1.ui.mode } : {}),
+            ...(v1.ui?.sandboxCapabilities
+              ? { sandboxCapabilities: [...v1.ui.sandboxCapabilities] }
+              : {}),
+          };
+        })()
       : {}),
   };
 }
@@ -1400,7 +1412,17 @@ export function createCognitiveAppRegistry(ctx: CognitiveAppRegistryContext) {
       view = viewDto(row);
     if (binding) {
       try {
-        view.state = parseBrowserNavigationState(view.state);
+        const version = await exactVersion(
+          view.applicationId,
+          view.applicationVersion,
+        );
+        view.state = navigationStateToRecord(
+          parseViewNavigationState(
+            view.state,
+            (version.definition as { format?: string }).format ===
+              "morphz-cognitive-app/v1.1",
+          ),
+        );
       } catch {
         return fail("conflict", "领域窗口不能包含正文或无效导航。");
       }
@@ -1541,7 +1563,7 @@ export function createCognitiveAppRegistry(ctx: CognitiveAppRegistryContext) {
           "界面原件修订",
         ),
         byteLength = safeInteger(row.byte_length, "界面字节数");
-      if (artifactRevision < 1 || byteLength < 1 || byteLength > 1000000)
+      if (artifactRevision < 1 || byteLength < 1 || byteLength > 4_000_000)
         return fail("conflict", "界面字节引用范围无效。");
       return {
         appId: row.app_id,
@@ -1600,14 +1622,22 @@ export function createCognitiveAppRegistry(ctx: CognitiveAppRegistryContext) {
     viewCas(row, binding, request);
     targetMatches(row, binding, target);
     if (row.status !== "open") return fail("conflict", "应用窗口已关闭。");
-    let state: BrowserNavigationState;
+    let state: BrowserNavigationState | ExtendedBrowserNavigationState;
     try {
-      state = parseBrowserNavigationState(JSON.parse(row.state_json));
+      state = parseViewNavigationState(
+        JSON.parse(row.state_json),
+        (target.definition as { format?: string }).format ===
+          "morphz-cognitive-app/v1.1",
+      );
     } catch {
       return fail("conflict", "领域窗口不能读取正文或无效导航状态。");
     }
     const uiPackage = await uiPackageForTarget(target);
-    return { view: { ...viewDto(row), state }, binding: binding!, uiPackage };
+    return {
+      view: { ...viewDto(row), state: navigationStateToRecord(state) },
+      binding: binding!,
+      uiPackage,
+    };
   }
   async function launchOwnView(
     request: CognitiveAppTargetRequest & {
@@ -1686,7 +1716,11 @@ export function createCognitiveAppRegistry(ctx: CognitiveAppRegistryContext) {
       if (same) {
         try {
           state = JSON.stringify(
-            parseBrowserNavigationState(JSON.parse(row.state_json)),
+            parseViewNavigationState(
+              JSON.parse(row.state_json),
+              (target.definition as { format?: string }).format ===
+                "morphz-cognitive-app/v1.1",
+            ),
           );
         } catch {
           return fail("conflict", "领域窗口的保留导航无效。");
@@ -1744,7 +1778,7 @@ export function createCognitiveAppRegistry(ctx: CognitiveAppRegistryContext) {
   }
   async function changeOwnView(
     request: CognitiveAppViewCas & {
-      state?: BrowserNavigationState;
+      state?: BrowserNavigationState | ExtendedBrowserNavigationState;
       close?: true;
       now: string;
     },
@@ -1753,12 +1787,16 @@ export function createCognitiveAppRegistry(ctx: CognitiveAppRegistryContext) {
     time(request.now);
     if (!!request.close === (request.state !== undefined))
       return fail("invalid", "领域窗口操作无效。");
-    let state: BrowserNavigationState | undefined;
+    let state: BrowserNavigationState | ExtendedBrowserNavigationState | undefined;
     try {
       state =
         request.state === undefined
           ? undefined
-          : parseBrowserNavigationState(request.state);
+          : parseViewNavigationState(
+              request.state,
+              (target?.definition as { format?: string } | undefined)
+                ?.format === "morphz-cognitive-app/v1.1",
+            );
     } catch {
       return fail("invalid", "领域窗口只能保存有界导航。");
     }
