@@ -117,6 +117,9 @@ try {
       },
       { method, params },
     );
+  await expect(
+    page.getByRole("navigation", { name: "主导航", exact: true }),
+  ).toBeVisible({ timeout: 20_000 });
   await enableExperimentalApps(page);
   await openWorkspaceDesk(page);
   await page
@@ -247,6 +250,9 @@ try {
   await page.getByRole("button", { name: "关闭阅读侧栏", exact: true }).click();
   await page.screenshot({ path: join(fixture, "reader-ocr-desktop.png") });
   await page.reload();
+  await expect(
+    page.getByRole("navigation", { name: "主导航", exact: true }),
+  ).toBeVisible({ timeout: 20_000 });
   await expect(page.locator(".reader-ocr-compare .reader-text")).toContainText(
     "校对测试",
   );

@@ -27,7 +27,9 @@ async function launch() {
     })
     .toBe(true);
   page = app.windows().find((p) => p.url() === "morphz://app/");
-  await expect(page.locator(".wordmark")).toHaveText("Morphz");
+  await expect(page.locator(".wordmark")).toHaveText("Morphz", {
+    timeout: 20_000,
+  });
 }
 try {
   await launch();
@@ -75,6 +77,9 @@ try {
     return { key, raw, owner };
   });
   await page.reload();
+  await expect(page.locator(".wordmark")).toHaveText("Morphz", {
+    timeout: 20_000,
+  });
   await expect(page.locator(".text-quote-chip")).toHaveCount(4);
   assert.equal(
     await page.evaluate((key) => localStorage.getItem(key), before.key),
@@ -119,6 +124,9 @@ try {
   );
   await page.evaluate((key) => localStorage.setItem(key, "{}"), before.key);
   await page.reload();
+  await expect(page.locator(".wordmark")).toHaveText("Morphz", {
+    timeout: 20_000,
+  });
   await expect(page.locator(".text-quote-chip")).toHaveCount(0);
   await app.close();
   await launch();

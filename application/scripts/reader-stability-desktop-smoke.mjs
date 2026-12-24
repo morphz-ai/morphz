@@ -94,6 +94,9 @@ async function launch() {
     })
     .toBe(true);
   page = app.windows().find((p) => p.url() === "morphz://app/");
+  await expect(
+    page.getByRole("navigation", { name: "主导航", exact: true }),
+  ).toBeVisible({ timeout: 20_000 });
   page.on("pageerror", (error) => errors.push(error.message));
   cdp = await app.context().newCDPSession(page);
   poller = setInterval(() => {
@@ -314,6 +317,9 @@ try {
   });
   await measure("library-main-gc", 0);
   await page.reload();
+  await expect(
+    page.getByRole("navigation", { name: "主导航", exact: true }),
+  ).toBeVisible({ timeout: 20_000 });
   await expect(page.getByRole("region", { name: "阅读书库" })).toBeVisible();
   await measure("reloaded", 0);
   await page.getByRole("button", { name: /TEST 阅读稳定性/ }).click();

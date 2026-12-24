@@ -1,11 +1,10 @@
 export async function importReaderSmokeFile(page, file) {
-  const library = page.getByRole("region", { name: "阅读书库", exact: true });
-  // The empty-state CTA has the same name. Exercise the persistent library
-  // action without making click success depend on whether the catalog is empty.
+  await page.getByRole("region", { name: "阅读书库", exact: true }).waitFor();
+  // The persistent import button is portaled into the topbar while the
+  // empty-state CTA uses a distinct label ("导入第一份读物").
   const [picker] = await Promise.all([
     page.waitForEvent("filechooser", { timeout: 10_000 }),
-    library
-      .locator(".reader-library-header")
+    page
       .getByRole("button", { name: "导入读物", exact: true })
       .click({ timeout: 10_000 }),
   ]);

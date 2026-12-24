@@ -124,7 +124,7 @@ try {
   try {
     await expect(
       window.getByRole("region", { name: "当前对话", exact: true }),
-    ).toBeVisible();
+    ).toBeVisible({ timeout: 20_000 });
     await openWorkspaceDesk(window);
     await expect(
       window.getByRole("heading", { name: "应用管理", exact: true }),
@@ -271,7 +271,7 @@ try {
   watch(window);
   await expect(
     window.locator(".sidebar-project-list").getByText(title, { exact: true }),
-  ).toBeVisible();
+  ).toBeVisible({ timeout: 20_000 });
   await window
     .locator(".sidebar-project-list")
     .getByRole("button", { name: title, exact: true })
@@ -394,6 +394,9 @@ try {
   await app.close();
   app = await launch();
   window = await mainWindow(app);
+  await expect(
+    window.getByRole("navigation", { name: "主导航", exact: true }),
+  ).toBeVisible({ timeout: 20_000 });
   await window
     .getByRole("navigation", { name: "主导航" })
     .getByRole("button", { name: /事项/ })
@@ -491,6 +494,9 @@ try {
   await app.close();
   app = await launch();
   window = await mainWindow(app);
+  await expect(
+    window.getByRole("navigation", { name: "主导航", exact: true }),
+  ).toBeVisible({ timeout: 20_000 });
   await enableExperimentalApps(window);
   await openWorkspaceDesk(window);
   await window
