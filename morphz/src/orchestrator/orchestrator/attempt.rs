@@ -5071,9 +5071,9 @@ impl Orchestrator {
     }
 
     // Work warmth is a routing hint only. A process restart loses the map,
-    // but not the per-root decisions. Match the last decision against the
-    // latest input route even if a peer retired that input. Neither read
-    // walks past a newer decision, input, principal or lane.
+    // but not the per-root decisions. Anchor on the latest accepted user
+    // input, not the last thread to emit a posture. A detached callback can
+    // finish later. Never search past a newer input, principal or lane.
     async fn restore_work_hint(
         &self,
         key: &str,
@@ -5094,33 +5094,78 @@ impl Orchestrator {
             .and_then(|io| io.pointer("/request/lane/id"))
             .and_then(|id| id.as_str());
         let through = context.event_sequence_upper_bound.min(accepted - 1);
-        let Ok(mut rows) = self
+        use crate::memory::prompt_cache_page::{PromptCacheRead, PromptCacheWindow};
+        // The route is metadata only, including when the input was retired.
+        // Keep both seeks within the same admission frontier and snapshot.
+        let read = PromptCacheRead {
+            session_id: &thread.session_id,
+            through,
+            visibility_snapshot: context.event_visibility_snapshot.as_deref(),
+            max_bytes: context.pressure.hard_limit.saturating_mul(4),
+            window: PromptCacheWindow::LatestUserRoute,
+        };
+        let Ok(Some(routes)) = self.store.read_prompt_cache_events(read).await else {
+            return;
+        };
+        let [route] = routes.as_slice() else { return };
+        let Some(previous_sequence) = route.sequence else {
+            return;
+        };
+        if previous_sequence >= through
+            || route.topic != "chat/user_message"
+            || !matches!(
+                route.event_type.as_str(),
+                crate::event::TYPE_USER_MESSAGE | crate::event::TYPE_SESSION_MESSAGE
+            )
+            || route.payload.get("context_id").and_then(|v| v.as_str()) != Some(&context.context_id)
+            || route.payload.get("principal_id").and_then(|v| v.as_str()) != Some(principal)
+            || route.payload.get("lane_id") != Some(&json!(lane))
+        {
+            return;
+        }
+        let previous = route.id.as_str();
+        if !context.state.retired.contains(previous)
+            && !context.observations.iter().any(|input| {
+                input.sequence == previous_sequence
+                    && input.id == previous
+                    && input.topic == "chat/user_message"
+                    && input.session_id.as_deref() == Some(&thread.session_id)
+                    && input.principal_id.as_deref() == Some(principal)
+                    && input
+                        .session_io
+                        .as_ref()
+                        .and_then(|io| io.request.lane.as_ref())
+                        .map(|l| l.id.as_str())
+                        == lane
+            })
+        {
+            return;
+        }
+        let previous_thread = crate::memory::stable_thread_id(previous);
+        let Ok(Some(decisions)) = self
             .store
-            .query(QueryFilter {
-                session_id: Some(thread.session_id.clone()),
-                topic: Some("runtime/turn_posture".into()),
-                through_sequence: Some(through),
-                event_visibility_snapshot: context.event_visibility_snapshot.clone(),
-                latest_k: Some(1),
-                ..Default::default()
+            .read_prompt_cache_events(PromptCacheRead {
+                window: PromptCacheWindow::UserPosture {
+                    context_id: &context.context_id,
+                    thread_id: &previous_thread,
+                    after: previous_sequence,
+                },
+                ..read
             })
             .await
         else {
             return;
         };
-        let Some(e) = rows.pop() else { return };
+        let [e] = decisions.as_slice() else { return };
         let p = &e.payload;
-        let Some(previous) = p.get("root_turn_id").and_then(|v| v.as_str()) else {
-            return;
-        };
         if e.actor != "Runtime-Orchestrator"
             || e.event_type != "runtime_control"
             || e.topic != "runtime/turn_posture"
             || p.get("session_id").and_then(|v| v.as_str()) != Some(&thread.session_id)
             || p.get("context_id").and_then(|v| v.as_str()) != Some(&context.context_id)
             || p.get("principal_id").and_then(|v| v.as_str()) != Some(principal)
-            || p.get("thread_id").and_then(|v| v.as_str())
-                != Some(&crate::memory::stable_thread_id(previous))
+            || p.get("root_turn_id").and_then(|v| v.as_str()) != Some(previous)
+            || p.get("thread_id").and_then(|v| v.as_str()) != Some(&previous_thread)
             || p.get("posture").and_then(|v| v.as_str()) != Some("work")
             || !matches!(
                 p.get("reason").and_then(|v| v.as_str()),
@@ -5134,62 +5179,6 @@ impl Orchestrator {
         {
             return;
         }
-        let previous_sequence = if context.state.retired.contains(previous) {
-            use crate::memory::prompt_cache_page::{PromptCacheRead, PromptCacheWindow};
-            // Only the route can outlive the observation. Never fetch its
-            // text, attachments, annotations or any former tool authority.
-            let Ok(Some(routes)) = self
-                .store
-                .read_prompt_cache_events(PromptCacheRead {
-                    session_id: &thread.session_id,
-                    through,
-                    visibility_snapshot: context.event_visibility_snapshot.as_deref(),
-                    max_bytes: context.pressure.hard_limit.saturating_mul(4),
-                    window: PromptCacheWindow::LatestUserRoute,
-                })
-                .await
-            else {
-                return;
-            };
-            let [route] = routes.as_slice() else { return };
-            let Some(sequence) = route.sequence else {
-                return;
-            };
-            if route.id != previous
-                || route.topic != "chat/user_message"
-                || !matches!(
-                    route.event_type.as_str(),
-                    crate::event::TYPE_USER_MESSAGE | crate::event::TYPE_SESSION_MESSAGE
-                )
-                || route.payload.get("context_id").and_then(|v| v.as_str())
-                    != Some(&context.context_id)
-                || route.payload.get("principal_id").and_then(|v| v.as_str()) != Some(principal)
-                || route.payload.get("lane_id") != Some(&json!(lane))
-            {
-                return;
-            }
-            sequence
-        } else {
-            let Some(input) = context.observations.iter().rev().find(|o| {
-                o.sequence < accepted
-                    && o.topic == "chat/user_message"
-                    && o.session_id.as_deref() == Some(&thread.session_id)
-            }) else {
-                return;
-            };
-            if input.id != previous
-                || input.principal_id.as_deref() != Some(principal)
-                || input
-                    .session_io
-                    .as_ref()
-                    .and_then(|io| io.request.lane.as_ref())
-                    .map(|l| l.id.as_str())
-                    != lane
-            {
-                return;
-            }
-            input.sequence
-        };
         if e.sequence
             .is_none_or(|n| n <= previous_sequence || n > through)
         {

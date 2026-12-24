@@ -54,6 +54,33 @@ fn delta_work_settles_only_after_dialogue_and_new_destructive_maintenance() {
 }
 
 #[test]
+fn delta_chat_threshold_is_a_minimum_at_a_destructive_boundary() {
+    for minimum in 2..=5 {
+        let policy = crate::config::SessionPostureConfig {
+            pure_chat_turns_to_settle: minimum,
+            ..Default::default()
+        };
+        let mut state = SessionPostureState::default();
+        state.note_work(Some(("project", 7)));
+        let mut mind = crate::context_state::MindState::default();
+        mind.version = 8;
+        for turn in 1..=minimum {
+            assert!(state.observe(u64::from(turn)));
+            assert_eq!(state.finish_dialogue(&policy, Some(("project", 7))), None);
+            mind.mutation_clocks.global_barrier_version = 0;
+            assert!(!state.maintenance_boundary(&policy, "project", &mind));
+            mind.mutation_clocks.global_barrier_version = 8;
+            assert_eq!(
+                state.maintenance_boundary(&policy, "project", &mind),
+                turn == minimum
+            );
+        }
+        state.note_work(Some(("project", 7)));
+        assert!(!state.maintenance_boundary(&policy, "project", &mind));
+    }
+}
+
+#[test]
 fn full_transport_keeps_configured_dialogue_and_idle_rules() {
     let mut policy = crate::config::SessionPostureConfig::default();
     let mut state = SessionPostureState::default();
