@@ -666,6 +666,9 @@ test(
           await guest.waitForFunction(
             () => Reflect.get(window, "sdkFixture").outcomes.outer,
           );
+          await page.waitForFunction(
+            () => Reflect.get(window, "sdkHost").report.requests.length >= 16,
+          );
           const result = await guest.evaluate(() => ({
             outcomes: Reflect.get(window, "sdkFixture").outcomes,
             notifications: Reflect.get(window, "sdkFixture").notifications,

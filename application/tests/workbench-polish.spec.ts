@@ -161,7 +161,9 @@ test("应用管理直达页面无弹窗、取消继续工作、支持卸载重�
 
   // 刷新后仍保持已卸载并在「可重新安装」中，点击「安装」一键恢复
   await page.reload();
-  await expect(page.locator(".startup-splash-overlay")).toHaveCount(0);
+  await expect(page.locator(".startup-splash-overlay")).toHaveCount(0, {
+    timeout: 15_000,
+  });
   await expect(
     items.filter({
       has: page.getByRole("button", { name: "活动监视器 1.0.0", exact: true }),

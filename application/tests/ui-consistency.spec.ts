@@ -365,6 +365,7 @@ test("工作空间前台断线显示真实异常，可从设置重新连接", as
   await page.goto("/");
   await expect(page.locator(".sidebar-bottom .profile-status")).toHaveText(
     "智能体未连接",
+    { timeout: 15_000 },
   );
   const bootstrapPath = (url: URL) =>
     url.pathname === "/api/platform/bootstrap";

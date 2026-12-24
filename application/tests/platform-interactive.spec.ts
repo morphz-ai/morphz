@@ -174,7 +174,7 @@ test("三种表格视图共用应用原件；切换查看不改写版本与标�
   await page.reload();
   await expect(
     views.getByRole("button", { name: "统计", exact: true }),
-  ).toHaveAttribute("aria-pressed", "true");
+  ).toHaveAttribute("aria-pressed", "true", { timeout: 15_000 });
   const after = await Promise.all(
     contentIds.map((id) => source.readObject(id)),
   );

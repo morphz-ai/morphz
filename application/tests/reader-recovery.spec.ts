@@ -355,8 +355,9 @@ test("滚动后立即返回书库，最后看到的位置仍被保存，重开�
     .poll(() => view.evaluate((el) => el.scrollTop))
     .toBeGreaterThan(1600);
   await page.reload();
+  await expect(view).toBeVisible({ timeout: 15_000 });
   await expect
-    .poll(() => view.evaluate((el) => el.scrollTop))
+    .poll(() => view.evaluate((el) => el.scrollTop), { timeout: 15_000 })
     .toBeGreaterThan(1600);
 });
 

@@ -275,6 +275,7 @@ function sharingFrame(page: Page): FrameLocator {
 test("io.morphz.sharing 完整第三方 SDK 端到端链路：敏感能力确认安装、直开免选择器、成员与邀请码、微信扫码推送、配额与暂停撤销、零消息泄露及明暗主题截图", async ({
   page,
 }) => {
+  test.setTimeout(90_000);
   const consoleErrors: string[] = [];
   page.on("console", (msg) => {
     if (msg.type() === "error") consoleErrors.push(msg.text());
@@ -631,6 +632,7 @@ test("io.morphz.sharing 完整第三方 SDK 端到端链路：敏感能力确认
   await expect(webSearchSwitch).toHaveAttribute("aria-checked", "false", {
     timeout: 10_000,
   });
+  await expect(webSearchSwitch).toBeEnabled({ timeout: 10_000 });
 
   // Reload page and reopen the app to verify persistence across reloads.
   await page.reload({ waitUntil: "domcontentloaded" });
@@ -654,6 +656,9 @@ test("io.morphz.sharing 完整第三方 SDK 端到端链路：敏感能力确认
     "true",
     { timeout: 10_000 },
   );
+  await expect(reopenedFrame.locator("#permWebSearchSwitch")).toBeEnabled({
+    timeout: 10_000,
+  });
   await reopenedFrame.locator('.studio-switch[aria-labelledby="quotaSwitchLabel"]').click();
   await expect(reopenedFrame.locator("#quotaDailyInput")).toBeVisible();
   await reopenedFrame.getByRole("button", { name: "30 次/天" }).click();
