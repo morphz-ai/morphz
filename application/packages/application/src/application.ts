@@ -331,6 +331,7 @@ import {
 } from "./cognitive-app-input-source.js";
 import { guardCognitiveAppInputCommand } from "../../core/src/cognitive-app-object-locator.js";
 import { guardCognitiveAppApplicationCommand } from "../../core/src/cognitive-app-application-target.js";
+import { guardCognitiveSurfaceCommand } from "../../core/src/cognitive-app-surface-context.js";
 import type { CognitiveAppViewService } from "./cognitive-app-view-service.js";
 import {
   cognitiveAppDocumentResourceMime,
@@ -4457,6 +4458,7 @@ export class ApplicationSession {
     // optional-field and quote budgets. No accessor may supply the new slot.
     guardCognitiveAppInputCommand(raw);
     guardCognitiveAppApplicationCommand(raw);
+    guardCognitiveSurfaceCommand(raw);
     const command = commandSchema.parse(raw);
     const op = command.operation;
     if (op.type !== "record-input" || command.applicationInstanceId)
@@ -4468,6 +4470,7 @@ export class ApplicationSession {
         op.application ||
         op.cognitiveApplication ||
         op.cognitiveObject ||
+        op.cognitiveSurface ||
         op.scriptGeneration ||
         op.reading)
     ) {
@@ -4549,6 +4552,7 @@ export class ApplicationSession {
         !!op.selection ||
         !!op.cognitiveObject ||
         !!op.cognitiveApplication ||
+        !!op.cognitiveSurface ||
         (op.dispatchMode !== undefined && op.dispatchMode !== "parallel") ||
         !!op.model ||
         !!op.reasoningEffort ||
@@ -4610,6 +4614,15 @@ export class ApplicationSession {
           ),
         )
       : undefined;
+    if (
+      op.cognitiveSurface &&
+      (!explicitCognitiveTarget ||
+        op.cognitiveSurface.appId !== explicitCognitiveTarget.appId)
+    )
+      throw new DomainError(
+        "conflict",
+        "认知应用视图上下文与当前应用目标不一致，草稿已保留。",
+      );
     const cognitiveTarget = op.cognitiveObject
       ? await this.document((domain, actor) =>
           authorizeCognitiveAppInputObject(
@@ -4983,6 +4996,38 @@ export class ApplicationSession {
         }
         continue;
       }
+      if (source.kind === "cognitive-object") {
+        await this.document(async (domain, actor) => {
+          if (
+            !(await domain.platform.projectAudiencesEqual(actor, [
+              op.projectId,
+              source.projectId,
+            ]))
+          )
+            throw new DomainError(
+              "forbidden",
+              "引用来源与当前对话的访问范围不同，请在原项目讨论。",
+            );
+          if (source.contentId) {
+            const entry = await domain.platform.content(actor, source.contentId);
+            if (
+              entry.app_id !== source.appId ||
+              entry.app_object_id !== source.objectId ||
+              entry.availability !== "available" ||
+              (entry.project_id !== source.projectId &&
+                !(await domain.platform.projectAudiencesEqual(actor, [
+                  entry.project_id,
+                  source.projectId,
+                ])))
+            )
+              throw new DomainError(
+                "invalid",
+                "引用的认知应用内容已不可用，请重新选择原文。",
+              );
+          }
+        });
+        continue;
+      }
       if (source.kind === "web" || source.kind === "surface") {
         // These selections are supplied by the user's Client. The Host has no
         // saved page/surface original to compare against, so they remain
@@ -5027,6 +5072,7 @@ export class ApplicationSession {
       ...(op.cognitiveApplication
         ? { cognitiveApplication: op.cognitiveApplication }
         : {}),
+      ...(op.cognitiveSurface ? { cognitiveSurface: op.cognitiveSurface } : {}),
       selection: op.selection,
       body: op.body,
       author: { ...this.access },

@@ -64,6 +64,7 @@ export type ExchangeReferenceOptions = {
       | "activateApplication"
     > & {
       openLocalDocument?(localDocId: string): Promise<boolean>;
+      openCognitiveObject?(source: Extract<TextQuote["source"], { kind: "cognitive-object" }>): Promise<void>;
       selectConversation(
         workspaceId: string,
         id: string,
@@ -198,6 +199,12 @@ export function createExchangeReferenceCommands({
         }
       } else {
         setNotice(t("localDocs.errors.onlyOnOriginalDevice"));
+      }
+    } else if (source.kind === "cognitive-object") {
+      if (navigation.openCognitiveObject) {
+        await navigation.openCognitiveObject(source);
+      } else {
+        setNotice(t("conversation.reference.keptWithoutPosition"));
       }
     } else if (source.kind === "surface" && source.applicationInstanceId) {
       activateApplication(source.applicationInstanceId);

@@ -7,8 +7,13 @@ import {
   type BrowserHostErrorCode,
   type BrowserResultMap,
   type BrowserTextQuote,
+  type DeclarativeInspectorPanel,
   type DeclarativeToolbarAction,
 } from "../../../../packages/cognitive-app-sdk/src/browser-wire.js";
+import {
+  parseCognitiveSurfaceContext,
+  type CognitiveSurfaceContext,
+} from "../../../../packages/core/src/cognitive-app-surface-context.js";
 import { canonicalJsonBytes } from "../../../../packages/cognitive-app-sdk/src/domain-wire.js";
 import type {
   CognitiveAppCapability,
@@ -62,6 +67,8 @@ export interface CognitiveBrowserRouterPorts {
     signal: AbortSignal,
   ): Promise<BrowserResultMap["bindProject"]>;
   setToolbarActions?(actions: readonly DeclarativeToolbarAction[]): void;
+  setSurfaceContext?(context: CognitiveSurfaceContext | null): void;
+  setInspectorPanel?(panel: DeclarativeInspectorPanel | null): void;
   copyText?(text: string, signal: AbortSignal): Promise<{ copied: boolean }>;
   readonly blobOrigin?: string;
   /** Optional v1 SDK host extensions for private storage, live stream & invalidation. */
@@ -583,6 +590,25 @@ export function createCognitiveBrowserRouter(
         }
         case "setToolbarActions": {
           ports.setToolbarActions?.(structuredClone(request.actions));
+          result = { updated: true };
+          break;
+        }
+        case "setSurfaceContext": {
+          const stamped = request.surfaceContext
+            ? parseCognitiveSurfaceContext({
+                appId: fixed.binding.appId,
+                viewId: fixed.view.id,
+                ...request.surfaceContext,
+              })
+            : null;
+          ports.setSurfaceContext?.(stamped);
+          result = { updated: true };
+          break;
+        }
+        case "setInspectorPanel": {
+          ports.setInspectorPanel?.(
+            request.panel ? structuredClone(request.panel) : null,
+          );
           result = { updated: true };
           break;
         }

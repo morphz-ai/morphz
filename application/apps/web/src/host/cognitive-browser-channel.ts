@@ -487,5 +487,14 @@ export function createCognitiveBrowserChannel(
         actionId,
       });
     },
+    emitInspectorAction(actionId: string, itemId?: string) {
+      if (!current() || !initialized || !actionId || actionId.length > 200) return;
+      post({
+        type: "morphz-cognitive-ui/v1:inspectorAction",
+        channel,
+        actionId,
+        ...(itemId !== undefined ? { itemId } : {}),
+      });
+    },
   };
 }

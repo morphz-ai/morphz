@@ -16,6 +16,7 @@ import type {
   ExchangeSubmissionPorts,
 } from "./submit-exchange-draft.js";
 import type { CognitiveWorkSurface } from "./work-surface.js";
+import type { CognitiveSurfaceContext } from "../../../../packages/core/src/cognitive-app-surface-context.js";
 import { consumeComposerDraft } from "../composer-drafts.js";
 import { RequestError } from "../application-transport.js";
 import { submitExchangeDraft } from "./submit-exchange-draft.js";
@@ -42,6 +43,7 @@ export type ExchangeSubmissionCommandOptions = {
     readingExpected: boolean;
     currentReading: ExchangeSubmissionContext["currentReading"];
     cognitiveSurface?: CognitiveWorkSurface | null;
+    cognitiveSurfaceContext?: CognitiveSurfaceContext | null;
     canAuthorizeDirectories: boolean;
     directoryScope: string;
     directoryState: ExchangeSubmissionContext["directoryState"];
@@ -118,6 +120,7 @@ export function createExchangeSubmissionCommands({
     readingExpected,
     currentReading,
     cognitiveSurface,
+    cognitiveSurfaceContext,
     canAuthorizeDirectories,
     directoryScope,
     directoryState,
@@ -251,6 +254,7 @@ export function createExchangeSubmissionCommands({
         readingExpected,
         currentReading,
         cognitiveSurface,
+        cognitiveSurfaceContext,
         canAuthorizeDirectories,
         directoryScope,
         directoryState,

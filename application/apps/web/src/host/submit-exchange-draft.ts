@@ -25,6 +25,10 @@ import {
   parseCognitiveAppApplicationTarget,
   sameCognitiveAppApplicationTarget,
 } from "../../../../packages/core/src/cognitive-app-application-target.js";
+import {
+  parseCognitiveSurfaceContext,
+  type CognitiveSurfaceContext,
+} from "../../../../packages/core/src/cognitive-app-surface-context.js";
 import { parseWireJson } from "../../../../packages/cognitive-app-sdk/src/protocol.js";
 import { parseDomainAuthority } from "../../../../packages/cognitive-app-sdk/src/domain-wire.js";
 import type { SessionEvaluationDefaults } from "../../../../packages/core/src/session-evaluation.js";
@@ -48,6 +52,7 @@ export type ExchangeSubmissionContext = {
   readingExpected: boolean;
   currentReading: ReadingSurface | null;
   cognitiveSurface?: CognitiveWorkSurface | null;
+  cognitiveSurfaceContext?: CognitiveSurfaceContext | null;
   canAuthorizeDirectories: boolean;
   directoryScope: string;
   directoryState: { scope: string; ready: boolean; grants: DirectoryGrant[] };
@@ -120,6 +125,7 @@ export async function submitExchangeDraft(
     readingExpected,
     currentReading,
     cognitiveSurface,
+    cognitiveSurfaceContext,
     canAuthorizeDirectories,
     directoryScope,
     directoryState,
@@ -131,10 +137,6 @@ export async function submitExchangeDraft(
       captured,
       "cognitiveApplication",
     );
-    const cognitiveApplication =
-      !captured.continuation && applicationSlot?.value !== undefined
-        ? parseCognitiveAppApplicationTarget(applicationSlot.value)
-        : undefined;
     // Only the new source is detached here; unrelated legacy carriers keep
     // their original snapshot/budget behavior. Supplements never take a new
     // caller source: their immutable original is inherited by the backend.
@@ -148,6 +150,25 @@ export async function submitExchangeDraft(
       !captured.continuation && cognitiveSurface
         ? JSON.parse(JSON.stringify(parseWireJson(cognitiveSurface)))
         : undefined;
+    const ambientSurface =
+      !captured.continuation &&
+      !captured.taskResult &&
+      !asAnnotation &&
+      cognitiveSource?.kind === "view" &&
+      cognitiveSurfaceContext &&
+      cognitiveSurfaceContext.appId === cognitiveSource.authority.appId &&
+      cognitiveSurfaceContext.viewId === cognitiveSource.viewId
+        ? parseCognitiveSurfaceContext(cognitiveSurfaceContext)
+        : undefined;
+    const cognitiveApplication =
+      !captured.continuation && applicationSlot?.value !== undefined
+        ? parseCognitiveAppApplicationTarget(applicationSlot.value)
+        : ambientSurface && cognitiveSource?.kind === "view"
+          ? parseCognitiveAppApplicationTarget({
+              connectionId: cognitiveSource.connectionId,
+              authority: cognitiveSource.authority,
+            })
+          : undefined;
     const cognitiveObject =
       !captured.continuation && !captured.taskResult && !asAnnotation
         ? slot?.value !== undefined
@@ -449,6 +470,7 @@ export async function submitExchangeDraft(
           selection: captured.selection,
           ...(cognitiveObject ? { cognitiveObject } : {}),
           ...(cognitiveApplication ? { cognitiveApplication } : {}),
+          ...(ambientSurface ? { cognitiveSurface: ambientSurface } : {}),
           ...(captured.reading ? { reading: captured.reading } : {}),
           body: captured.body,
           ...(captured.textQuotes?.length

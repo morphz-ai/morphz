@@ -204,6 +204,20 @@ export function createCognitiveDocumentConsumer(options: {
           },
         }
       : {}),
+    ...(options.routerPorts.setSurfaceContext
+      ? {
+          setSurfaceContext: (surfaceContext) => {
+            if (current()) options.routerPorts.setSurfaceContext!(surfaceContext);
+          },
+        }
+      : {}),
+    ...(options.routerPorts.setInspectorPanel
+      ? {
+          setInspectorPanel: (panel) => {
+            if (current()) options.routerPorts.setInspectorPanel!(panel);
+          },
+        }
+      : {}),
   });
   if (options.routerPorts.v1Extensions?.invalidation) {
     unsubscribeInvalidation =
@@ -354,6 +368,10 @@ export function createCognitiveDocumentConsumer(options: {
     emitToolbarAction(actionId: string) {
       if (!current()) return;
       channel?.emitToolbarAction(actionId);
+    },
+    emitInspectorAction(actionId: string, itemId?: string) {
+      if (!current()) return;
+      channel?.emitInspectorAction(actionId, itemId);
     },
   });
 }

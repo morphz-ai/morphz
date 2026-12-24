@@ -11,7 +11,9 @@ import {
   type BrowserRequest,
   type BrowserRequestFor,
   type BrowserResultMap,
+  type BrowserSurfaceContextInput,
   type ConversationProjectionItem,
+  type DeclarativeInspectorPanel,
   type DeclarativeToolbarAction,
   type DesktopExportRequest,
   type DesktopFilePickResult,
@@ -126,9 +128,18 @@ export type CognitiveBrowserClient = Readonly<{
   setToolbarActions(
     actions: readonly DeclarativeToolbarAction[],
   ): Promise<BrowserResultMap["setToolbarActions"]>;
+  setSurfaceContext(
+    surfaceContext: BrowserSurfaceContextInput,
+  ): Promise<BrowserResultMap["setSurfaceContext"]>;
+  setInspectorPanel(
+    panel: DeclarativeInspectorPanel | null,
+  ): Promise<BrowserResultMap["setInspectorPanel"]>;
   copyText(text: string): Promise<BrowserResultMap["copyText"]>;
   onInvalidated(listener: (event: AppInvalidationMessage) => void): () => void;
   onToolbarAction(listener: (actionId: string) => void): () => void;
+  onInspectorAction(
+    listener: (event: { readonly actionId: string; readonly itemId?: string }) => void,
+  ): () => void;
   onContextChange(listener: (context: BrowserContext) => void): () => void;
   dispose(): void;
 }>;
@@ -232,6 +243,9 @@ export function connectMorphz(): Promise<CognitiveBrowserClient> {
   const observers = new Set<(context: BrowserContext) => void>();
   const invalidationObservers = new Set<(event: AppInvalidationMessage) => void>();
   const toolbarActionObservers = new Set<(actionId: string) => void>();
+  const inspectorActionObservers = new Set<
+    (event: { readonly actionId: string; readonly itemId?: string }) => void
+  >();
   let pendingHiddenInvalidation: AppInvalidationMessage | null = null;
   let visibilityBound = false;
   const onVisibilityChange = () => {
@@ -283,6 +297,7 @@ export function connectMorphz(): Promise<CognitiveBrowserClient> {
     pending.clear();
     invalidationObservers.clear();
     toolbarActionObservers.clear();
+    inspectorActionObservers.clear();
     pendingHiddenInvalidation = null;
     if (visibilityBound && typeof document !== "undefined") {
       document.removeEventListener("visibilitychange", onVisibilityChange);
@@ -428,6 +443,20 @@ export function connectMorphz(): Promise<CognitiveBrowserClient> {
       for (const listener of [...toolbarActionObservers]) {
         try {
           listener(message.actionId);
+        } catch {
+          /* Author listener failures must not disrupt the channel. */
+        }
+      }
+      return;
+    }
+    if (message.type === "morphz-cognitive-ui/v1:inspectorAction") {
+      const event = freeze({
+        actionId: message.actionId,
+        ...(message.itemId !== undefined ? { itemId: message.itemId } : {}),
+      });
+      for (const listener of [...inspectorActionObservers]) {
+        try {
+          listener(event);
         } catch {
           /* Author listener failures must not disrupt the channel. */
         }
@@ -736,6 +765,9 @@ export function connectMorphz(): Promise<CognitiveBrowserClient> {
       input: Omit<BrowserRequestFor<"capabilityCall">, "method">,
     ): Promise<T> => (await request("capabilityCall", input)) as T,
     setToolbarActions: (actions) => request("setToolbarActions", { actions }),
+    setSurfaceContext: (surfaceContext) =>
+      request("setSurfaceContext", { surfaceContext }),
+    setInspectorPanel: (panel) => request("setInspectorPanel", { panel }),
     copyText: (text) => request("copyText", { text }),
     onInvalidated: (listener) => {
       if (!active()) throw new CognitiveBrowserError("disposed");
@@ -757,6 +789,15 @@ export function connectMorphz(): Promise<CognitiveBrowserClient> {
       toolbarActionObservers.add(listener);
       return () => {
         toolbarActionObservers.delete(listener);
+      };
+    },
+    onInspectorAction: (listener) => {
+      if (!active()) throw new CognitiveBrowserError("disposed");
+      if (typeof listener !== "function")
+        throw new CognitiveBrowserError("invalid");
+      inspectorActionObservers.add(listener);
+      return () => {
+        inspectorActionObservers.delete(listener);
       };
     },
     onContextChange: (listener) => {
@@ -862,6 +903,11 @@ export type CognitiveBrowserV1Extensions = Readonly<{
   conversationStream: BrowserConversationStreamClient;
   onInvalidated(listener: (event: AppInvalidationMessage) => void): () => void;
   setToolbarActions(actions: readonly DeclarativeToolbarAction[]): Promise<void>;
+  setSurfaceContext(surfaceContext: BrowserSurfaceContextInput): Promise<void>;
+  setInspectorPanel(panel: DeclarativeInspectorPanel | null): Promise<void>;
+  onInspectorAction(
+    listener: (event: { readonly actionId: string; readonly itemId?: string }) => void,
+  ): () => void;
   desktop: Readonly<{
     pickFiles(options?: {
       multiple?: boolean;

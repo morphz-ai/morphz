@@ -72,6 +72,31 @@ export type ExtendedBrowserNavigationState = BrowserNavigationState & {
 };
 export const privateStoreValueBytes = 262_144;
 export const opaqueLocatorBytes = 2048;
+export const cognitiveSurfaceContextBytes = 2048;
+export const declarativeInspectorPanelBytes = 131_072;
+export const inspectorPanelIcons = Object.freeze([
+  "activity",
+  "annotations",
+  "outline",
+  "book",
+  "users",
+  "sparkles",
+  "layers",
+  "sliders",
+  "bookmark",
+  "file-text",
+  "info",
+] as const);
+export type InspectorPanelIcon = (typeof inspectorPanelIcons)[number];
+export const intrinsicInspectorPanelIds = Object.freeze([
+  "activity",
+  "permissions",
+  "schedules",
+  "settings",
+] as const);
+const intrinsicInspectorPanelIdSet = new Set<string>(
+  intrinsicInspectorPanelIds,
+);
 const forbiddenLocatorTopKeys = new Set([
   "body",
   "text",
@@ -264,6 +289,55 @@ export type BrowserTextQuote = Omit<
   readonly locator?: Record<string, JsonValue>;
 };
 
+const surfaceContextInputShape = z
+  .object({
+    label: z
+      .string()
+      .trim()
+      .min(1)
+      .max(180)
+      .refine(isPortableText),
+    summary: z
+      .string()
+      .trim()
+      .min(1)
+      .max(300)
+      .refine(isPortableText)
+      .optional(),
+    object: resource.optional(),
+    locator: z.unknown().optional(),
+  })
+  .strict();
+export type BrowserSurfaceContextInput = {
+  readonly label: string;
+  readonly summary?: string;
+  readonly object?: OperationResourceReference;
+  readonly locator?: Record<string, JsonValue>;
+} | null;
+
+export function parseBrowserSurfaceContextInput(
+  input: unknown,
+): BrowserSurfaceContextInput {
+  if (input === null) return null;
+  const raw = surfaceContextInputShape.parse(detached(input));
+  const locator =
+    raw.locator !== undefined
+      ? parseBoundedOpaqueLocator(raw.locator)
+      : undefined;
+  const result = {
+    label: raw.label,
+    ...(raw.summary !== undefined ? { summary: raw.summary } : {}),
+    ...(raw.object !== undefined ? { object: raw.object } : {}),
+    ...(locator !== undefined ? { locator } : {}),
+  };
+  const bytes = new TextEncoder().encode(JSON.stringify(result)).byteLength;
+  check(
+    bytes <= cognitiveSurfaceContextBytes,
+    `Surface context exceeds ${cognitiveSurfaceContextBytes}-byte budget.`,
+  );
+  return result;
+}
+
 const toolbarActionShape = z
   .object({
     id: id,
@@ -289,6 +363,63 @@ const toolbarActionShape = z
   })
   .strict();
 export type DeclarativeToolbarAction = z.infer<typeof toolbarActionShape>;
+
+const inspectorSecondaryActionShape = z
+  .object({
+    actionId: opaque,
+    label: z.string().trim().min(1).max(40).refine(isPortableText),
+  })
+  .strict();
+const inspectorItemShape = z
+  .object({
+    id,
+    title: z.string().trim().min(1).max(180).refine(isPortableText),
+    subtitle: z.string().trim().min(1).max(240).refine(isPortableText).optional(),
+    excerpt: z.string().trim().min(1).max(600).refine(isPortableText).optional(),
+    badge: z.string().trim().min(1).max(40).refine(isPortableText).optional(),
+    active: z.boolean().optional(),
+    actionId: opaque.optional(),
+    secondaryAction: inspectorSecondaryActionShape.optional(),
+  })
+  .strict();
+export type DeclarativeInspectorItem = z.infer<typeof inspectorItemShape>;
+const inspectorSectionShape = z
+  .object({
+    id,
+    title: z.string().trim().min(1).max(80).refine(isPortableText).optional(),
+    emptyText: z.string().trim().min(1).max(240).refine(isPortableText).optional(),
+    items: z.array(inspectorItemShape).max(100),
+  })
+  .strict();
+export type DeclarativeInspectorSection = z.infer<typeof inspectorSectionShape>;
+const inspectorPanelShape = z
+  .object({
+    id: id.refine(
+      (value) => !intrinsicInspectorPanelIdSet.has(value),
+      "Inspector panel ID cannot collide with a built-in panel.",
+    ),
+    label: z.string().trim().min(1).max(60).refine(isPortableText),
+    tooltip: z.string().trim().min(1).max(180).refine(isPortableText).optional(),
+    icon: z.enum(inspectorPanelIcons),
+    badgeCount: z.number().int().min(0).max(9999).optional(),
+    headerActions: z.array(toolbarActionShape).max(4).optional(),
+    sections: z.array(inspectorSectionShape).max(12),
+  })
+  .strict();
+export type DeclarativeInspectorPanel = z.infer<typeof inspectorPanelShape>;
+
+export function parseDeclarativeInspectorPanel(
+  input: unknown,
+): DeclarativeInspectorPanel | null {
+  if (input === null) return null;
+  const parsed = inspectorPanelShape.parse(detached(input));
+  const bytes = new TextEncoder().encode(JSON.stringify(parsed)).byteLength;
+  check(
+    bytes <= declarativeInspectorPanelBytes,
+    `Inspector panel exceeds ${declarativeInspectorPanelBytes}-byte budget.`,
+  );
+  return parsed;
+}
 
 const conversationProjectionItemShape = z
   .object({
@@ -611,6 +742,18 @@ const requestShape = z.discriminatedUnion("method", [
     .strict(),
   z
     .object({
+      method: z.literal("setSurfaceContext"),
+      surfaceContext: z.unknown().nullable(),
+    })
+    .strict(),
+  z
+    .object({
+      method: z.literal("setInspectorPanel"),
+      panel: z.unknown().nullable(),
+    })
+    .strict(),
+  z
+    .object({
       method: z.literal("copyText"),
       text: z.string().min(1).max(4096).refine(isPortableText),
     })
@@ -627,9 +770,19 @@ export type BrowserRequest =
             | "privateStore"
             | "openObject"
             | "compose"
-            | "saveState";
+            | "saveState"
+            | "setSurfaceContext"
+            | "setInspectorPanel";
         }
     >
+  | {
+      readonly method: "setSurfaceContext";
+      readonly surfaceContext: BrowserSurfaceContextInput;
+    }
+  | {
+      readonly method: "setInspectorPanel";
+      readonly panel: DeclarativeInspectorPanel | null;
+    }
   | {
       readonly method: "openObject";
       readonly object: OperationResourceReference;
@@ -698,6 +851,18 @@ function requestWire(input: unknown): BrowserRequest {
     return {
       ...request,
       state: parseViewNavigationState(request.state, true),
+    };
+  }
+  if (request.method === "setSurfaceContext") {
+    return {
+      method: "setSurfaceContext",
+      surfaceContext: parseBrowserSurfaceContextInput(request.surfaceContext),
+    };
+  }
+  if (request.method === "setInspectorPanel") {
+    return {
+      method: "setInspectorPanel",
+      panel: parseDeclarativeInspectorPanel(request.panel),
     };
   }
   if (request.method === "privateStore") {
@@ -860,6 +1025,8 @@ export type BrowserResultMap = {
   asyncJobs: JsonValue;
   capabilityCall: JsonValue;
   setToolbarActions: { readonly updated: true };
+  setSurfaceContext: { readonly updated: true };
+  setInspectorPanel: { readonly updated: true };
   copyText: { readonly copied: boolean };
 };
 function validateSummaries(objects: readonly DomainObjectSummary[]) {
@@ -1132,6 +1299,8 @@ export function parseBrowserResult(
     case "asyncJobs":
       return parseWireJson(raw);
     case "setToolbarActions":
+    case "setSurfaceContext":
+    case "setInspectorPanel":
       return z.object({ updated: z.literal(true) }).strict().parse(raw);
     case "copyText":
       return z.object({ copied: z.boolean() }).strict().parse(raw);
@@ -1204,6 +1373,14 @@ const messageShape = z.union([
       type: z.literal(`${cognitiveBrowserProtocol}:toolbarAction`),
       channel: uuid,
       actionId: opaque,
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal(`${cognitiveBrowserProtocol}:inspectorAction`),
+      channel: uuid,
+      actionId: opaque,
+      itemId: id.optional(),
     })
     .strict(),
 ]);

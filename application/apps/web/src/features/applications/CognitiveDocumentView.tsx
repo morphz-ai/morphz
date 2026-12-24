@@ -27,8 +27,10 @@ import {
 } from "lucide-react";
 import type {
   AppInvalidationMessage,
+  DeclarativeInspectorPanel,
   DeclarativeToolbarAction,
 } from "../../../../../packages/cognitive-app-sdk/src/browser-wire.js";
+import type { CognitiveSurfaceContext } from "../../../../../packages/core/src/cognitive-app-surface-context.js";
 import type { CognitiveAppViewUi } from "../../../../../packages/core/src/cognitive-app-view-api.js";
 import type { CognitiveBrowserRouterPorts } from "../../host/cognitive-browser-router.js";
 import {
@@ -62,6 +64,11 @@ export interface CognitiveDocumentViewProps {
   toolbarTarget?: HTMLElement | null;
   invalidationEvent?: AppInvalidationMessage | null;
   invalidationRevision?: number;
+  onSurfaceContextChange?(context: CognitiveSurfaceContext | null): void;
+  onInspectorPanelChange?(panel: DeclarativeInspectorPanel | null): void;
+  inspectorActionRef?: {
+    current: ((actionId: string, itemId?: string) => void) | null;
+  };
   onRetry(): void;
   onClose(): void;
 }
@@ -171,6 +178,9 @@ export function CognitiveDocumentView(props: CognitiveDocumentViewProps) {
       // Cleanup is not an explicit Human close of the persisted view.
       stop(mount);
       if (mounted.current === mount) mounted.current = null;
+      if (props.inspectorActionRef) props.inspectorActionRef.current = null;
+      props.onSurfaceContextChange?.(null);
+      props.onInspectorPanelChange?.(null);
     };
   }, [plan]);
 
@@ -299,6 +309,16 @@ export function CognitiveDocumentView(props: CognitiveDocumentViewProps) {
             setToolbarActions(actions);
             plan.routerPorts.setToolbarActions?.(actions);
           },
+          setSurfaceContext: (surfaceContext) => {
+            if (!current(mount)) return;
+            props.onSurfaceContextChange?.(surfaceContext);
+            plan.routerPorts.setSurfaceContext?.(surfaceContext);
+          },
+          setInspectorPanel: (panel) => {
+            if (!current(mount)) return;
+            props.onInspectorPanelChange?.(panel);
+            plan.routerPorts.setInspectorPanel?.(panel);
+          },
         },
         current: () => current(mount),
         signal: mount.controller.signal,
@@ -306,6 +326,13 @@ export function CognitiveDocumentView(props: CognitiveDocumentViewProps) {
         onRetire: () => failed(mount),
       });
       mount.consumer = consumer;
+      if (props.inspectorActionRef) {
+        props.inspectorActionRef.current = (actionId, itemId) => {
+          if (current(mount)) {
+            mount.consumer?.emitInspectorAction(actionId, itemId);
+          }
+        };
+      }
       if (!mount.live) {
         consumer.retire();
         return;

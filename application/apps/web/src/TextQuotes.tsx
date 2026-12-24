@@ -152,7 +152,9 @@ export function TextQuoteProvider({
   useEffect(() => {
     if (
       !reveal ||
-      ["message", "web", "surface"].includes(reveal.quote.source.kind)
+      ["message", "web", "surface", "cognitive-object"].includes(
+        reveal.quote.source.kind,
+      )
     )
       return;
     let finished = false;

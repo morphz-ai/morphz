@@ -221,6 +221,15 @@ import {
   type CognitiveAppApplicationTarget,
 } from "../../core/src/cognitive-app-application-target.js";
 import {
+  cognitiveSurfaceContextSchema,
+  parseCognitiveSurfaceContext,
+  sameCognitiveSurfaceContext,
+  coherentCognitiveSurfaceInput,
+  type CognitiveSurfaceContext,
+} from "../../core/src/cognitive-app-surface-context.js";
+import { serializeCognitiveSurfaceForSessionIo } from "./session-io.js";
+import { canonicalJsonBytes } from "../../cognitive-app-sdk/src/domain-wire.js";
+import {
   activityIntentTitle,
   authoredMessageText,
   textQuotesSchema,
@@ -643,6 +652,7 @@ const platformInputSourceSchema = z.object({
   artifactRevision: z.number().int().positive().optional(),
   cognitiveObject: cognitiveAppObjectLocatorSchema.optional(),
   cognitiveApplication: cognitiveAppApplicationTargetSchema.optional(),
+  cognitiveSurface: cognitiveSurfaceContextSchema.optional(),
   selection: z.string().optional(),
   reading: readingInputSchema.optional(),
   continuation: continuationSchema.optional(),
@@ -770,6 +780,19 @@ function platformSourceFromRuntimeRoot(
       budget,
     );
     const targeted = !!metadata.source.cognitiveApplication;
+    const cognitiveSurfaceVisibleSchema = z
+      .object({
+        app_id: z.string(),
+        view_id: z.string(),
+        label: z.string(),
+        summary: z.string().optional(),
+        object: z
+          .object({ objectId: z.string(), versionRef: z.string() })
+          .strict()
+          .optional(),
+        locator_json: z.string().optional(),
+      })
+      .strict();
     const visible = z
       .object({
         input_id: z.literal(inputId),
@@ -781,12 +804,37 @@ function platformSourceFromRuntimeRoot(
         cognitiveApplication: targeted
           ? cognitiveAppApplicationTargetSchema
           : cognitiveAppApplicationTargetSchema.optional(),
+        cognitiveSurface: cognitiveSurfaceVisibleSchema.optional(),
       })
       .parse(value);
+    const expectedCognitiveVersion = metadata.source.cognitiveSurface
+      ? metadata.source.cognitiveObject
+        ? "20"
+        : "19"
+      : metadata.source.cognitiveObject
+        ? "12"
+        : "11";
+    const visibleSurfaceMatches = metadata.source.cognitiveSurface
+      ? (() => {
+          if (!visible.cognitiveSurface) return false;
+          const expected = canonicalJsonBytes(
+            serializeCognitiveSurfaceForSessionIo(
+              metadata.source.cognitiveSurface,
+            ),
+          );
+          const actual = canonicalJsonBytes(visible.cognitiveSurface);
+          return (
+            expected.length === actual.length &&
+            expected.every((byte, idx) => byte === actual[idx])
+          );
+        })()
+      : visible.cognitiveSurface === undefined;
     if (
       !visible ||
       !coherentCognitiveAppInput(metadata.source) ||
       !coherentCognitiveAppApplicationInput(metadata.source) ||
+      !coherentCognitiveSurfaceInput(metadata.source) ||
+      !visibleSurfaceMatches ||
       !sameCognitiveAppApplicationTarget(
         metadata.source.cognitiveApplication,
         visible.cognitiveApplication,
@@ -795,7 +843,7 @@ function platformSourceFromRuntimeRoot(
         (accepted.data.request.message.format?.id !==
           "morphz.application.input" ||
           accepted.data.request.message.format.version !==
-            (metadata.source.cognitiveObject ? "12" : "11"))) ||
+            expectedCognitiveVersion)) ||
       !sameCognitiveAppObjectLocator(
         metadata.source.cognitiveObject,
         visible.cognitiveObject ?? undefined,
@@ -975,6 +1023,7 @@ export type PlatformConversationHistory = {
     artifactRevision?: number;
     cognitiveObject?: CognitiveAppObjectLocator;
     cognitiveApplication?: CognitiveAppApplicationTarget;
+    cognitiveSurface?: CognitiveSurfaceContext;
     selection?: string;
     reading?: RecordedInput["reading"];
     continuation?: RecordedInput["continuation"];
@@ -10070,6 +10119,9 @@ export class RuntimeBridge {
         ...(source.cognitiveApplication
           ? { cognitiveApplication: source.cognitiveApplication }
           : {}),
+        ...(source.cognitiveSurface
+          ? { cognitiveSurface: source.cognitiveSurface }
+          : {}),
         ...(source.artifactRevision
           ? { artifactRevision: source.artifactRevision }
           : {}),
@@ -10805,6 +10857,9 @@ export class RuntimeBridge {
           : {}),
         ...(source.cognitiveApplication
           ? { cognitiveApplication: source.cognitiveApplication }
+          : {}),
+        ...(source.cognitiveSurface
+          ? { cognitiveSurface: source.cognitiveSurface }
           : {}),
         ...(source.artifactRevision
           ? { artifactRevision: source.artifactRevision }
@@ -15554,10 +15609,19 @@ export class RuntimeBridge {
             ),
           }
         : {}),
+      ...(input.cognitiveSurface
+        ? {
+            cognitiveSurface: parseCognitiveSurfaceContext(
+              input.cognitiveSurface,
+            ),
+          }
+        : {}),
     };
     if (
       input.continuation &&
-      (input.cognitiveObject || input.cognitiveApplication)
+      (input.cognitiveObject ||
+        input.cognitiveApplication ||
+        input.cognitiveSurface)
     )
       throw new DomainError("invalid", "补充不能指定另一个认知应用原件。");
     const actor = this.actor();
@@ -15703,6 +15767,9 @@ export class RuntimeBridge {
       ...(input.cognitiveApplication
         ? { cognitiveApplication: input.cognitiveApplication }
         : {}),
+      ...(input.cognitiveSurface
+        ? { cognitiveSurface: input.cognitiveSurface }
+        : {}),
       ...(input.artifactRevision
         ? { artifactRevision: input.artifactRevision }
         : {}),
@@ -15788,6 +15855,9 @@ export class RuntimeBridge {
         : {}),
       ...(input.cognitiveApplication
         ? { cognitiveApplication: input.cognitiveApplication }
+        : {}),
+      ...(input.cognitiveSurface
+        ? { cognitiveSurface: input.cognitiveSurface }
         : {}),
       ...(input.artifactRevision
         ? { artifactRevision: input.artifactRevision }
@@ -16056,6 +16126,10 @@ export class RuntimeBridge {
         !sameCognitiveAppApplicationTarget(
           previous.platformSource.cognitiveApplication,
           platformSource.cognitiveApplication,
+        ) ||
+        !sameCognitiveSurfaceContext(
+          previous.platformSource.cognitiveSurface,
+          platformSource.cognitiveSurface,
         ) ||
         previous.platformSource.selection !== platformSource.selection ||
         JSON.stringify(previous.platformSource.reading) !==

@@ -66,7 +66,13 @@ import {
   objectAnnotationItems,
 } from "./features/content/ObjectAnnotations.js";
 import { createAnnotationsInspectorContribution, retainedAnnotationsContribution } from "./features/content/annotations-inspector-contribution.js";
-import { useInspectorOwner } from "./host/use-inspector-owner.js";
+import {
+  resolveGenericInspectorOwner,
+  useInspectorOwner,
+} from "./host/use-inspector-owner.js";
+import { createCognitiveInspectorContribution } from "./features/applications/cognitive-inspector-contribution.js";
+import type { DeclarativeInspectorPanel } from "../../../packages/cognitive-app-sdk/src/browser-wire.js";
+import type { CognitiveSurfaceContext } from "../../../packages/core/src/cognitive-app-surface-context.js";
 const ArtifactEditor = lazy(() =>
   import("./ArtifactEditor.js").then((m) => ({ default: m.ArtifactEditor })),
 );
@@ -2844,6 +2850,17 @@ function WorkspaceApp({
     cognitiveReadNavigation.current.epoch,
     cognitiveLocationKey,
   ]);
+  const [cognitiveSurfaceContext, setCognitiveSurfaceContext] =
+    useState<CognitiveSurfaceContext | null>(null);
+  const [cognitiveInspectorPanel, setCognitiveInspectorPanel] =
+    useState<DeclarativeInspectorPanel | null>(null);
+  const cognitiveInspectorActionRef = useRef<
+    ((actionId: string, itemId?: string) => void) | null
+  >(null);
+  useEffect(() => {
+    setCognitiveSurfaceContext(null);
+    setCognitiveInspectorPanel(null);
+  }, [cognitiveDocumentKey, cognitiveView.requested]);
   const cognitiveDocumentLease = cognitiveView.value
     ? cognitiveView.captureLease(cognitiveView.value)
     : null;
@@ -4457,7 +4474,9 @@ function WorkspaceApp({
       : cognitive.requested
         ? (cognitive.value?.original.title ?? t("shell.scope.original"))
         : cognitiveView.requested
-          ? (cognitiveView.value?.manifest.title ?? t("shell.scope.appView"))
+          ? (cognitiveSurfaceContext?.label ??
+              cognitiveView.value?.manifest.title ??
+              t("shell.scope.appView"))
           : undefined) ??
     artifact?.title ??
     deliveredScript?.production.title ??
@@ -5143,6 +5162,9 @@ function WorkspaceApp({
       readingExpected,
       currentReading,
       cognitiveSurface,
+      cognitiveSurfaceContext: cognitiveView.requested
+        ? cognitiveSurfaceContext
+        : null,
       canAuthorizeDirectories,
       directoryScope,
       directoryState,
@@ -6046,6 +6068,27 @@ function WorkspaceApp({
     }
   }, [codeContributionEligible, inspectorOpen, activeAppContributionId]);
 
+  const genericCognitiveAppId =
+    cognitiveView.requested && cognitiveInspectorPanel
+      ? (cognitiveView.value?.binding.appId ?? null)
+      : null;
+  const genericInspectorOwner = resolveGenericInspectorOwner({
+    activeAppId: genericCognitiveAppId,
+    activeAppDeclaresInspector: Boolean(
+      genericCognitiveAppId && cognitiveInspectorPanel,
+    ),
+    preferredOwner:
+      ownerPanel === "monitor"
+        ? "monitor"
+        : inspectorOwner.foregroundDocument && artifact
+          ? "annotations"
+          : genericCognitiveAppId
+            ? `app:${genericCognitiveAppId}`
+            : null,
+    monitorOpen: ownerPanel === "monitor",
+    annotationsAvailable: Boolean(inspectorOwner.foregroundDocument && artifact),
+    annotationsOpen: Boolean(inspectorOwner.foregroundDocument && artifact),
+  });
   const handleSelectAppContribution = useCallback(
     (id: string | null) => {
       setActiveAppContributionId(id);
@@ -7988,6 +8031,9 @@ function WorkspaceApp({
                         client.workspaceChangeRevision +
                         (client.domainChangeRevisions?.channels ?? 0)
                       }
+                      onSurfaceContextChange={setCognitiveSurfaceContext}
+                      onInspectorPanelChange={setCognitiveInspectorPanel}
+                      inspectorActionRef={cognitiveInspectorActionRef}
                     />
                   ) : cognitive.requested ? (
                     <CognitiveOriginalView
@@ -9770,14 +9816,14 @@ function WorkspaceApp({
               directorySupported={directorySupported}
               directoryAvailable={canAuthorizeDirectories}
               contribution={
-                ownerPanel === "monitor"
+                genericInspectorOwner === "monitor"
                   ? createMonitorInspectorContribution({
                       scopeKey: JSON.stringify([client.boot!.centerId, client.boot!.principalId, project.id]),
                       projectId: project.id,
                       online: client.online,
                       conversationId,
                     })
-                  : inspectorOwner.foregroundDocument && artifact
+                  : genericInspectorOwner === "annotations" && artifact
                   ? createAnnotationsInspectorContribution({
                       artifact,
                       revision: prefs.artifactRevision ?? artifact.revision,
@@ -9814,15 +9860,27 @@ function WorkspaceApp({
                         },
                       ).length,
                     })
-                  : inspectorOwner.document
-                    ? retainedAnnotationsContribution({
-                        artifact: inspectorOwner.document,
-                        revision: inspectorOwner.revision ?? inspectorOwner.document.revision,
-                        client, authorName: (id) => actorName(state, id),
+                  : genericCognitiveAppId &&
+                      cognitiveInspectorPanel &&
+                      genericInspectorOwner === `app:${genericCognitiveAppId}`
+                    ? createCognitiveInspectorContribution({
+                        appId: genericCognitiveAppId,
+                        panel: cognitiveInspectorPanel,
+                        onAction: (actionId, itemId) =>
+                          cognitiveInspectorActionRef.current?.(
+                            actionId,
+                            itemId,
+                          ),
                       })
-                    : codeAppForeground
-                      ? createCodeInspectorContribution({ controller: codeWorkspace })
-                      : null
+                    : inspectorOwner.document
+                      ? retainedAnnotationsContribution({
+                          artifact: inspectorOwner.document,
+                          revision: inspectorOwner.revision ?? inspectorOwner.document.revision,
+                          client, authorName: (id) => actorName(state, id),
+                        })
+                      : codeAppForeground
+                        ? createCodeInspectorContribution({ controller: codeWorkspace })
+                        : null
               }
               directoryManager={
                 canAuthorizeDirectories ? (
