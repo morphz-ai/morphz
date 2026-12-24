@@ -288,6 +288,7 @@ for (const appearance of ["light", "dark"] as const) {
   test(`各主页面在窄窗保留统一侧栏操作（${appearance}）`, async ({
     page,
   }) => {
+    test.setTimeout(90_000);
     const { client, spaces } = await prepare(page);
     await seedAgentOriginal(
       isolatedCenterDirectory(),

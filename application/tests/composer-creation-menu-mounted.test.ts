@@ -35,6 +35,7 @@ test(
     const browser = await chromium.launch({
       headless: true,
       executablePath: executable || undefined,
+      args: ["--disable-gpu"],
     });
     t.after(async () => {
       try {

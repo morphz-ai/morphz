@@ -1,4 +1,9 @@
-import { _electron, type Locator, type Page } from "@playwright/test";
+import {
+  _electron,
+  type ElectronApplication,
+  type Locator,
+  type Page,
+} from "@playwright/test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -412,44 +417,75 @@ test("分隔条可键盘调整，图标导航仍可辨认并打开项目、搜�
     });
 });
 
-test("真实 Electron 图标栏隐藏再恢复与刷新保持80，Mac系统按钮安全区和宿主工具仍可用", async ({
-  messageHost,
-}) => {
-  test.skip(process.platform !== "darwin", "macOS 原生窗口专项");
-  const directory = await mkdtemp(join(tmpdir(), "morphz-sidebar-native-"));
-  const env = Object.fromEntries(
-    Object.entries(process.env).filter(
-      (entry): entry is [string, string] =>
-        typeof entry[1] === "string" && entry[0] !== "ELECTRON_RUN_AS_NODE",
-    ),
-  );
-  env.MORPHZ_APP_PROFILE = directory;
-  const desktop = await _electron.launch({
-    args: [
-      "tests/fixtures/remote-desktop-entry.cjs",
-      `--center=${messageHost.origin}`,
-    ],
-    env,
-  });
-  try {
-    const page = await desktop.firstWindow();
-    if (messageHost.loginToken) {
-      const response = await page.request.post(
-        `${messageHost.origin}/api/identity/login`,
-        {
-          headers: { Origin: messageHost.origin },
-          data: { token: messageHost.loginToken },
-        },
-      );
-      expect(response.ok(), await response.text()).toBe(true);
-      await page.reload();
-    }
-    await expect(page.locator(".app")).toHaveAttribute("data-desktop", "mac");
-    await page
-      .getByRole("navigation", { name: "主导航", exact: true })
-      .getByRole("button", { name: "对话", exact: true })
-      .click();
-    const input = await openInput(page);
+const electronSidebarTest = test.extend<{
+  nativeSidebarWindow: {
+    desktop: ElectronApplication;
+    page: Page;
+  };
+}>({
+  nativeSidebarWindow: [
+    async ({ messageHost }, use) => {
+      const directory = await mkdtemp(join(tmpdir(), "morphz-sidebar-native-"));
+      let desktop: ElectronApplication | undefined;
+      try {
+        const env = Object.fromEntries(
+          Object.entries(process.env).filter(
+            (entry): entry is [string, string] =>
+              typeof entry[1] === "string" &&
+              entry[0] !== "ELECTRON_RUN_AS_NODE",
+          ),
+        );
+        env.MORPHZ_APP_PROFILE = directory;
+        desktop = await _electron.launch({
+          args: [
+            "tests/fixtures/remote-desktop-entry.cjs",
+            `--center=${messageHost.origin}`,
+          ],
+          env,
+        });
+        const page = await desktop.firstWindow();
+        await page.emulateMedia({ reducedMotion: "reduce" });
+        if (messageHost.loginToken) {
+          const response = await page.request.post(
+            `${messageHost.origin}/api/identity/login`,
+            {
+              headers: { Origin: messageHost.origin },
+              data: { token: messageHost.loginToken },
+            },
+          );
+          expect(response.ok(), await response.text()).toBe(true);
+          await page.reload();
+        }
+        // Give cold Electron launch and initial workspace mount its own
+        // fixture budget; the resize/zoom assertions keep the default deadline.
+        await expect(page.locator(".app")).toHaveAttribute(
+          "data-desktop",
+          "mac",
+          { timeout: 15_000 },
+        );
+        await use({ desktop, page });
+      } finally {
+        try {
+          await desktop?.close();
+        } finally {
+          await rm(directory, { recursive: true, force: true });
+        }
+      }
+    },
+    { timeout: 45_000 },
+  ],
+});
+
+electronSidebarTest.describe(() => {
+  electronSidebarTest.skip(process.platform !== "darwin", "macOS 原生窗口专项");
+  electronSidebarTest(
+    "真实 Electron 图标栏隐藏再恢复与刷新保持80，Mac系统按钮安全区和宿主工具仍可用",
+    async ({ nativeSidebarWindow: { desktop, page } }) => {
+      await page
+        .getByRole("navigation", { name: "主导航", exact: true })
+        .getByRole("button", { name: "对话", exact: true })
+        .click();
+      const input = await openInput(page);
     await input.fill("TEST Electron 图标栏原草稿");
     await resizer(page).focus();
     await page.keyboard.press("Home");
@@ -539,10 +575,8 @@ test("真实 Electron 图标栏隐藏再恢复与刷新保持80，Mac系统按�
       await expect(input).toHaveValue("TEST Electron 图标栏原草稿");
       await expect(page.locator(".human-message")).toHaveCount(0);
     }
-  } finally {
-    await desktop.close();
-    await rm(directory, { recursive: true, force: true });
-  }
+    },
+  );
 });
 
 // Each appearance is an independent visual/interaction contract. Sharing one

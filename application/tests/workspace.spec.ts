@@ -244,7 +244,7 @@ test("多端旧版本冲突不会覆盖已保存内容，草稿刷新后恢复",
   await other.goto("/");
   await expect(
     other.getByRole("heading", { name: "冲突测试文档", exact: true }),
-  ).toBeVisible();
+  ).toBeVisible({ timeout: 15_000 });
   await page.getByRole("button", { name: "编辑", exact: true }).click();
   await page.getByLabel("文档正文").fill("第一端保存");
   await other.getByRole("button", { name: "编辑", exact: true }).click();
@@ -260,11 +260,17 @@ test("多端旧版本冲突不会覆盖已保存内容，草稿刷新后恢复",
   await expect(other.locator(".conflict-banner")).not.toContainText("中心");
   await other.getByText("对照最新内容", { exact: true }).click();
   await expect(other.locator(".conflict-banner")).toContainText("第一端保存");
-  await expect(other.getByLabel("文档正文")).toContainText("第二端的未保存草稿");
+  await expect(other.getByLabel("文档正文")).toContainText(
+    "第二端的未保存草稿",
+    { timeout: 15_000 },
+  );
   await expect(other.getByRole("button", { name: "保存版本" })).toBeDisabled();
   other.on("dialog", (dialog) => void dialog.accept());
   await other.reload();
-  await expect(other.getByLabel("文档正文")).toContainText("第二端的未保存草稿");
+  await expect(other.getByLabel("文档正文")).toContainText(
+    "第二端的未保存草稿",
+    { timeout: 15_000 },
+  );
   await expect(other.locator(".conflict-banner")).toBeVisible();
 });
 

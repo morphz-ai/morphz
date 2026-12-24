@@ -1,5 +1,5 @@
 import { openSettings } from "./settings-helpers.js";
-import { expect, type Page } from "@playwright/test";
+import { expect, type Page, type Route } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import {
   PlatformClient,
@@ -99,6 +99,20 @@ async function seed(page: Page) {
   };
 }
 
+async function fetchRoute(route: Route) {
+  try {
+    return await route.fetch();
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      /ECONNRESET|socket hang up/i.test(error.message)
+    ) {
+      return await route.fetch();
+    }
+    throw error;
+  }
+}
+
 /** Controlled Runtime lifecycle presentation, not a model/execution success
  * fixture. Task creation, arrangement, versions and result bytes use real domains. */
 async function mockTaskExecution(
@@ -121,7 +135,7 @@ async function mockTaskExecution(
   }));
   const runtimeReads: string[] = [];
   await page.route(/\/api\/platform\/bootstrap(?:\?.*)?$/, async (route) => {
-    const response = await route.fetch();
+    const response = await fetchRoute(route);
     const actual = await response.json();
     await route.fulfill({
       response,
@@ -132,8 +146,14 @@ async function mockTaskExecution(
     });
   });
   await page.route(/\/api\/platform\/tasks(?:\?|\/|$)/, async (route) => {
-    if (route.request().method() !== "GET") return route.continue();
-    const response = await route.fetch();
+    const pathname = new URL(route.request().url()).pathname;
+    if (
+      route.request().method() !== "GET" ||
+      pathname === "/api/platform/tasks/counts" ||
+      pathname === "/api/platform/tasks/order"
+    )
+      return route.continue();
+    const response = await fetchRoute(route);
     const data = await response.json();
     const apply = (value: unknown) => {
       if (!value || typeof value !== "object") return value;
