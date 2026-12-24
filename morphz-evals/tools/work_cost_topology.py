@@ -338,6 +338,51 @@ def spawn_case(f, name, warm):
     continuity(name + "/monitor-again", monitor, again)
 
 
+def cooling_case(f, name):
+    """A moving cognitive clock must not rewrite the closed Mind item."""
+
+    def tx(version, ops):
+        return (
+            "context_tx",
+            {"transaction": f"(context-tx (base-version {version}) (reason organize) {ops})"},
+        )
+
+    # Put all six cooling frames in the first complete Mind block.
+    create = " ".join(f"(create phase-{i} (fact test{i}))" for i in range(6))
+    padding = "stable " * 1750
+    for i in range(3):
+        ops = f'{create} (create fixed-{i} (note "{padding}"))'
+        f.turn(f"setup-{i}", tx(i, ops), other=True, commits=1)
+        create = ""
+
+    def inspect_cooling(request, meta):
+        inspect(request, meta)
+        first = request["input"][1]["content"][0]["text"]
+        meta["cooling"] = first.count("(state retiring)")
+        meta["present"] = json.dumps(request["input"]).count("(id phase-")
+
+    f.meter.before_forward = inspect_cooling
+    retire = " ".join(f"(retire phase-{i})" for i in range(6))
+    _, started = f.turn("cool", tx(3, retire), other=True, commits=1)
+    a = f.turn("read-a", READ, READ)
+    b = f.turn("read-b", READ, other=True)
+    c = f.turn("read-c", READ)
+    (expired,) = f.turn("due", commits=1)
+    correlate(f.conn, f.meter.rows)
+    cooling = [started, *a, *b, *c]
+    require(len(cooling) == 8, "missing cooling step")
+    require(len({m["thread"] for m in cooling}) == 4, "missing thread transition")
+    require(all(m["cooling"] == m["present"] == 6 for m in cooling), "lost cooling frame")
+    require(len({m["parts"][1] for m in cooling}) == 1, "moving Mind during cooling")
+    require(
+        expired["version"] == 5 and expired["present"] == 0, "stale frame after expiry"
+    )
+    continuity(name + "/read", a[0], a[1])
+    continuity(name + "/repeat", a[1], a[2])
+    continuity(name + "/peer", b[0], b[1])
+    continuity(name + "/return", c[0], c[1])
+
+
 def maintenance_case(f, name, case, sharing):
     base = f.baseline(name)
     _, output = f.turn("peer", READ, other=True)
@@ -733,6 +778,8 @@ def run(binary, case, scope=None):
             delegate_case(f, name, scope)
         elif case == "spawn":
             spawn_case(f, name, scope == "warm")
+        elif case == "cooling":
+            cooling_case(f, name)
         elif case in ("retire", "seen-retire", "checkpoint"):
             maintenance_case(f, name, case, sharing)
         elif case in ("parallel", "late-low", "effort"):
@@ -1017,6 +1064,7 @@ def main():
         ("inherit", "shared"),
         ("inflight", "shared"),
         ("maintenance-inherit", "shared"),
+        ("cooling", "shared"),
     ):
         count = run(binary, case, scope)
         print(f"PASS {case}/{scope or 'local'} {count} physical requests")

@@ -371,10 +371,11 @@ cooling_ticks = 8
     (state retiring)
     (requested-at-tick 138)
     (eligible-at-tick 146)
-    (remaining-ticks 4)
     (reason "已有重复经验，等待进一步归纳"))
   (body ...))
 ```
+
+冷却期间，Mind 只记录这次退役申请的固定时刻、到期时刻和原因。当前认知时钟由 Kernel 的 `cognitive-clock.tick` 提供。线程读取文件或接收新消息推动时钟时，Runtime 不在每条 Frame 上重写倒计时。撤销、修订、合并或到期完成退役时，模型视图仍按实际状态更新。
 
 ### 9.2 容量压力只提供物理事实
 
