@@ -1801,7 +1801,14 @@ impl Orchestrator {
         }
         let context_tx_cooldown = effective_phase != "final-reply"
             && context.pressure.level != "critical"
+            && context.turn_budget.context_tx_available
             && context_tx_receipt == ContextTxReceipt::Committed;
+        if context_tx_cooldown {
+            // Cooldown is transient turn state. A request directive would
+            // change the session contract and invalidate both adjacent Deltas.
+            context.turn_budget.context_tx_available = false;
+            self.context_engine.rerender_context_view(&mut context);
+        }
         // The projected wake can omit control events. A conditional return
         // uses the durable receipt itself, independently of the model's
         // maintenance policy and of which facts appear in its Inbox.
@@ -1840,9 +1847,6 @@ impl Orchestrator {
                     Some((effective_phase.as_str(), CRITICAL_MAINTENANCE_PROMPT))
                 }
                 "soft-checkpoint" => Some((effective_phase.as_str(), SOFT_CHECKPOINT_PROMPT)),
-                _ if context_tx_cooldown => {
-                    Some((effective_phase.as_str(), CONTEXT_TX_COOLDOWN_PROMPT))
-                }
                 _ => None,
             }
         };
@@ -1931,7 +1935,7 @@ impl Orchestrator {
                     objective_amend_available,
                 );
             }
-            if !context.turn_budget.context_tx_available {
+            if !context.turn_budget.context_tx_available && !context_tx_cooldown {
                 tracing::warn!(
                     session_id,
                     used = context.turn_budget.context_transactions_used,
@@ -2102,6 +2106,7 @@ impl Orchestrator {
                     ToolExecutionOptions {
                         response_annotation_bundle: None,
                         context_tx_allowed: false,
+                        context_tx_cooldown: false,
                         wake_on_output: true,
                         plan_execution_id: None,
                         continuation_tool_calls: None,
@@ -4340,6 +4345,7 @@ impl Orchestrator {
                         ToolExecutionOptions {
                             response_annotation_bundle: annotation_bundle.clone(),
                             context_tx_allowed: false,
+                            context_tx_cooldown: false,
                             wake_on_output: false,
                             plan_execution_id: None,
                             continuation_tool_calls:
@@ -4852,8 +4858,8 @@ impl Orchestrator {
                     &effective_phase,
                     ToolExecutionOptions {
                         response_annotation_bundle: terminal_response_annotations.clone(),
-                        context_tx_allowed: context.turn_budget.context_tx_available
-                            && !context_tx_cooldown,
+                        context_tx_allowed: context.turn_budget.context_tx_available,
+                        context_tx_cooldown,
                         wake_on_output: true,
                         plan_execution_id: None,
                         continuation_tool_calls: terminal_response_annotations

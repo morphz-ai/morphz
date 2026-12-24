@@ -16,6 +16,26 @@ pub trait EventStore: Send + Sync {
         Ok(Vec::new())
     }
 
+    /// Advisory only. Never substitute a past page for an authorized read.
+    async fn prior_recall_end(
+        &self,
+        _read: &PriorRecall<'_>,
+    ) -> Result<Option<usize>, Box<dyn std::error::Error + Send + Sync>> {
+        Ok(None)
+    }
+
+    /// Selections are durable even if a later transaction retires the
+    /// assistant call. One selection per model response, including parallel tools.
+    async fn turn_selections(
+        &self,
+        _activation: &ThreadActivationRecord,
+        _thread: &str,
+        _through: u64,
+    ) -> Result<Option<(usize, usize)>, Box<dyn std::error::Error + Send + Sync>> {
+        // Legacy, projection-only stores may not have an execution journal.
+        Ok(None)
+    }
+
     /// Exact totals for one thread, including requests outside the monitor page.
     async fn get_thread_cache_usage(
         &self,

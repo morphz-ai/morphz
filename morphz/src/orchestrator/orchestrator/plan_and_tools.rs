@@ -1008,6 +1008,7 @@ impl Orchestrator {
             ToolExecutionOptions {
                 response_annotation_bundle: None,
                 context_tx_allowed: false,
+                context_tx_cooldown: false,
                 wake_on_output: false,
                 plan_execution_id: Some(plan.id.clone()),
                 continuation_tool_calls: None,
@@ -2415,11 +2416,16 @@ impl Orchestrator {
         let mut context_tx_batch_status = None;
         if !options.context_tx_allowed && !context_tx_calls.is_empty() {
             rejected_context_tx_ids.extend(context_tx_calls.into_iter().map(|call| call.id));
-            context_tx_batch_status = Some("budget-exhausted".to_string());
-            context_tx_batch_error = Some(format!(
+            if options.context_tx_cooldown {
+                context_tx_batch_status = Some("cooldown".to_string());
+                context_tx_batch_error = Some("CONTEXT_TX_COOLDOWN: the previous maintenance committed. Reply now if ready or perform necessary work. No additional maintenance was applied.".to_string());
+            } else {
+                context_tx_batch_status = Some("budget-exhausted".to_string());
+                context_tx_batch_error = Some(format!(
                 "Tool execution rejected: CONTEXT_TX_BUDGET_EXHAUSTED: the current user turn has reached its limit of {} Context transactions. Physical tools, ordinary text, and no_reply remain available; continue necessary work with the existing Mind and avoid consecutive housekeeping transactions.",
                 self.orchestrator_config.max_context_transactions_per_turn.max(1)
             ));
+            }
         } else {
             match context_tx_calls.len() {
                 0 => {}
@@ -2496,6 +2502,10 @@ impl Orchestrator {
         }
         if !rejected_context_tx_ids.is_empty() {
             match context_tx_batch_status.as_deref() {
+                Some("cooldown") => tracing::info!(
+                    session_id, attempt_id, event_code = "orchestrator.assistant_response.context_tx_cooldown",
+                    "Rejected consecutive standalone housekeeping"
+                ),
                 Some("budget-exhausted") => tracing::warn!(
                     session_id,
                     attempt_id,
@@ -3630,6 +3640,11 @@ impl Orchestrator {
                                                         ]
                                                         .into_iter()
                                                         .collect::<serde_json::Map<_, _>>();
+                                                        if call.func_name == "recall" && tool_status == "success" {
+                                                            if let Some(span) = crate::context_tools::recall_page_span(&output_text) {
+                                                                payload.insert("recall_page".into(), span);
+                                                            }
+                                                        }
                                                         if !model_attachments.is_empty() {
                                                             payload.insert(
                                                                 "model_attachments".to_string(),

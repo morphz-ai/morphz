@@ -3,6 +3,66 @@ use crate::orchestrator::context::cognitive_version::{sqlite as branch, writable
 
 #[async_trait::async_trait]
 impl EventStore for SqliteStore {
+    async fn prior_recall_end(
+        &self,
+        read: &crate::memory::PriorRecall<'_>,
+    ) -> Result<Option<usize>, Box<dyn std::error::Error + Send + Sync>> {
+        if read.visibility.is_some() {
+            return Ok(None);
+        }
+        let end: Option<i64> = sqlx::query_scalar(
+            "SELECT MAX(json_extract(payload,'$.recall_page.end'))
+            FROM events e
+            WHERE e.context_id=?1 AND e.thread_id=?2 AND e.root_turn_id=?3
+              AND e.type='tool_output' AND e.topic='chat/tool_output'
+              AND e.rowid<=?4 AND json_extract(payload,'$.recall_page.id')=?5
+              AND json_extract(payload,'$.recall_page.start')<=?6 AND json_extract(payload,'$.recall_page.end')>=?7
+              AND EXISTS(SELECT 1 FROM thread_activations a WHERE a.id=?8
+                  AND a.session_id=e.session_id AND a.context_id=e.context_id AND a.root_turn_id=e.root_turn_id
+                  AND json_extract(payload, '$.thread_generation')=a.generation)"
+        )
+            .bind(read.context)
+            .bind(&read.route.thread_id)
+            .bind(&read.route.root_turn_id)
+            .bind(i64::try_from(read.through)?)
+            .bind(read.reference)
+            .bind(i64::try_from(read.offset)?)
+            .bind(i64::try_from(read.end)?)
+            .bind(&read.route.activation_id)
+            .fetch_one(&self.pool).await?;
+        Ok(end.map(usize::try_from).transpose()?)
+    }
+
+    async fn turn_selections(
+        &self,
+        activation: &crate::memory::ThreadActivationRecord,
+        thread: &str,
+        through: u64,
+    ) -> Result<Option<(usize, usize)>, Box<dyn std::error::Error + Send + Sync>> {
+        // Indexed by (context, thread, type, topic, sequence). Read only
+        // compact selection receipts, never model prompts or tool bodies.
+        let (attempts, maintenance): (i64, i64) = sqlx::query_as(
+            r#"SELECT COUNT(*), COUNT(*) FILTER (WHERE EXISTS (SELECT 1 FROM json_each(payload,'$.calls') c
+                          WHERE json_extract(c.value,'$.name')='context_tx'))
+               FROM events WHERE context_id=? AND thread_id=?
+               AND type='runtime_control' AND topic='runtime/tool_calls_selected'
+               AND session_id=? AND root_turn_id=?
+               AND json_extract(payload,'$.thread_generation')=? AND rowid<=?"#,
+        )
+        .bind(&activation.context_id)
+        .bind(thread)
+        .bind(&activation.session_id)
+        .bind(&activation.root_turn_id)
+        .bind(i64::try_from(activation.generation)?)
+        .bind(i64::try_from(through)?)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(Some((
+            usize::try_from(attempts)?,
+            usize::try_from(maintenance)?,
+        )))
+    }
+
     async fn mind_source_sequences(
         &self,
         context_id: &str,
@@ -1200,6 +1260,13 @@ pub(super) fn push_sqlite_recall_visibility_boundary(
     if request.event_visibility_snapshot.is_some() {
         return Err("a PostgreSQL Event visibility snapshot cannot be evaluated by SQLite".into());
     }
+    // While upgrading old indexes, never rank or preview an obsolete
+    // inference envelope. Exact reads remain available during re-projection.
+    query.push(
+        " AND (e.topic IS NULL OR e.topic <> 'chat/assistant_call' OR NOT EXISTS (\
+        SELECT 1 FROM recall_projection_outbox o WHERE o.context_id=d.context_id \
+        AND o.document_kind='event' AND o.document_id=d.document_id))",
+    );
     match (request.through_sequence, request.through_mind_version) {
         (Some(event_sequence), Some(mind_version)) => {
             query.push(" AND ((d.document_kind = 'event' AND d.updated_sequence <= ");

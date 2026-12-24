@@ -2401,6 +2401,7 @@ impl SqliteStore {
         migrate_session_projections(&pool, &context_db).await?;
         finalize_recall_frame_rebuild(&pool, &context_db).await?;
         migrate_tool_call_history(&pool, &context_db).await?;
+        reindex_readable_assistant_calls(&pool).await?;
         migrate_terminal_delivery_observations(&pool, &context_db).await?;
 
         // Let SQLite refresh only statistics it considers stale after schema

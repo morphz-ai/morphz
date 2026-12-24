@@ -1942,6 +1942,71 @@ async fn restart_passthrough_delivers_singleton_without_model_evaluation() {
 }
 
 #[tokio::test]
+async fn concurrent_background_replies_stay_bound_to_their_inputs() {
+    let database = TempSqliteDb::new().unwrap();
+    let mut config = AppConfig::default();
+    config.permissions.mode = PermissionMode::Custom;
+    config.permissions.reviewer = ReviewerKind::Deny;
+    let client = Arc::new(NoDeliveryModelClient {
+        calls: AtomicU64::new(0),
+    });
+    let runtime = MorphzRuntime::builder(config, client.clone())
+        .database_path(database.path().to_string_lossy())
+        .tool_policy(RuntimeToolPolicy {
+            context_only: true,
+            coding_eval: true,
+        })
+        .build()
+        .await
+        .unwrap();
+    let session = "session-delivery-independent";
+    seed_pending_delivery_results(&runtime, session, &["one", "two"]).await;
+    for i in 0..2 {
+        runtime
+            .inner
+            .store
+            .append(Event::new(
+                format!("root-{session}-{i}"),
+                "User".into(),
+                crate::event::TYPE_USER_MESSAGE.into(),
+                "chat/user_message".into(),
+                serde_json::json!({
+                    "context_id":runtime.identity().context_id, "session_id":session,
+                    "text":format!("question-{i}")
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            ))
+            .await
+            .unwrap();
+    }
+    let mut replies = runtime.subscribe("chat/reply", 4);
+    runtime.start().await.unwrap();
+    let mut answers = std::collections::HashSet::new();
+    for _ in 0..2 {
+        let reply = tokio::time::timeout(std::time::Duration::from_secs(8), replies.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(reply.payload["covers"].as_array().unwrap().len(), 1);
+        let source = runtime
+            .session_event_input(session, &reply)
+            .await
+            .unwrap()
+            .unwrap();
+        let text = reply.payload["text"].as_str().unwrap();
+        assert_eq!(
+            source.id,
+            format!("root-{session}-{}", if text == "one" { 0 } else { 1 })
+        );
+        answers.insert(text.to_owned());
+    }
+    assert!(answers.contains("one") && answers.contains("two"));
+    assert_eq!(client.calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
 async fn restart_deterministically_batches_small_execution_results_without_model() {
     let database = TempSqliteDb::new().unwrap();
     let mut config = AppConfig::default();

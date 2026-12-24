@@ -73,6 +73,64 @@ fn event_from_row(row: PgRow) -> Result<Event, StoreError> {
 
 #[async_trait::async_trait]
 impl EventStore for PostgresStore {
+    async fn prior_recall_end(
+        &self,
+        read: &crate::memory::PriorRecall<'_>,
+    ) -> Result<Option<usize>, Box<dyn std::error::Error + Send + Sync>> {
+        let end: Option<i64> = sqlx::query_scalar(
+            "SELECT MAX((payload->'recall_page'->>'end')::bigint)
+            FROM events e
+            WHERE e.context_id=$1 AND e.thread_id=$2 AND e.root_turn_id=$3
+              AND e.type='tool_output' AND e.topic='chat/tool_output'
+              AND e.sequence<=$4 AND payload->'recall_page'->>'id'=$5
+              AND (payload->'recall_page'->>'start')::bigint<=$6 AND (payload->'recall_page'->>'end')::bigint>=$7
+              AND ($8::text IS NULL OR pg_visible_in_snapshot((e.xmin::text)::xid8, CAST($8::text AS pg_snapshot)))
+              AND EXISTS(SELECT 1 FROM thread_activations a WHERE a.id=$9
+                  AND a.session_id=e.session_id AND a.context_id=e.context_id AND a.root_turn_id=e.root_turn_id
+                  AND payload->'thread_generation'=to_jsonb(a.generation))"
+        )
+            .bind(read.context)
+            .bind(&read.route.thread_id)
+            .bind(&read.route.root_turn_id)
+            .bind(i64::try_from(read.through)?)
+            .bind(read.reference)
+            .bind(i64::try_from(read.offset)?)
+            .bind(i64::try_from(read.end)?)
+            .bind(read.visibility)
+            .bind(&read.route.activation_id)
+            .fetch_one(&self.pool).await?;
+        Ok(end.map(usize::try_from).transpose()?)
+    }
+
+    async fn turn_selections(
+        &self,
+        activation: &crate::memory::ThreadActivationRecord,
+        thread: &str,
+        through: u64,
+    ) -> Result<Option<(usize, usize)>, Box<dyn std::error::Error + Send + Sync>> {
+        // Indexed by (context, thread, type, topic, sequence). Read only
+        // compact selection receipts, never model prompts or tool bodies.
+        let (attempts, maintenance): (i64, i64) = sqlx::query_as(
+            r#"SELECT COUNT(*), COUNT(*) FILTER (WHERE payload->'calls' @> '[{"name":"context_tx"}]'::jsonb)
+               FROM events WHERE context_id=$1 AND thread_id=$2
+               AND type='runtime_control' AND topic='runtime/tool_calls_selected'
+               AND session_id=$3 AND root_turn_id=$4
+               AND payload->'thread_generation'=to_jsonb($5::bigint) AND sequence<=$6"#,
+        )
+        .bind(&activation.context_id)
+        .bind(thread)
+        .bind(&activation.session_id)
+        .bind(&activation.root_turn_id)
+        .bind(i64::try_from(activation.generation)?)
+        .bind(i64::try_from(through)?)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(Some((
+            usize::try_from(attempts)?,
+            usize::try_from(maintenance)?,
+        )))
+    }
+
     async fn mind_source_sequences(
         &self,
         context_id: &str,
@@ -1087,6 +1145,13 @@ pub(in crate::memory::postgres) fn push_postgres_recall_visibility_boundary<'a>(
     query: &mut QueryBuilder<'a, Postgres>,
     request: &'a RecallDocumentSearchRequest,
 ) -> Result<(), StoreError> {
+    // While upgrading old indexes, never rank or preview an obsolete
+    // inference envelope. Exact reads remain available during re-projection.
+    query.push(
+        " AND (e.topic IS NULL OR e.topic <> 'chat/assistant_call' OR NOT EXISTS (\
+        SELECT 1 FROM recall_projection_outbox o WHERE o.context_id=d.context_id \
+        AND o.document_kind='event' AND o.document_id=d.document_id))",
+    );
     match (request.through_sequence, request.through_mind_version) {
         (Some(event_sequence), Some(mind_version)) => {
             query.push(" AND ((d.document_kind = 'event' AND d.updated_sequence <= ");

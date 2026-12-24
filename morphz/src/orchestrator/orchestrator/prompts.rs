@@ -161,7 +161,7 @@ fn sexpr_node(tag: &str, fields: Vec<SExpr>) -> SExpr {
     SExpr::List(items)
 }
 
-const WORKING_MEMORY: &str = "The Inbox automatically retains inputs and replies for later steps of the same task. At normal/notice, a request to keep working material for those steps is already satisfied. Answer directly without context_tx. Commit explicit long-term memory, corrections to Mind and durable decisions with sources. Batch related changes.";
+const WORKING_MEMORY: &str = "The Inbox automatically retains inputs and replies for later steps of the same task. At normal/notice, a request to keep working material for those steps is already satisfied. Answer directly without context_tx. Commit explicit long-term memory, corrections to Mind and durable decisions with sources. Batch related changes. When current turn-control says context-tx-available false, skip context_tx even if listed. Continue necessary work or answer through the same caller and carrier.";
 
 pub(in crate::orchestrator::orchestrator) fn build_semantic_sexpr_system_prompt() -> String {
     let role = sexpr_node(
@@ -233,7 +233,7 @@ pub(in crate::orchestrator::orchestrator) fn build_semantic_sexpr_system_prompt(
                 vec![
                     sexpr_pair("working-memory", WORKING_MEMORY),
                     sexpr_pair("context-tx", "use current kernel.version; reason required at transaction root for retire/retire-session/unprotect/unrelate/rollback/drop-checkpoint; revise replaces entire frame body; copy @eN refs unchanged"),
-                    sexpr_pair("pressure", "at warning compact before reply/act; at critical release consumed observations before external work; derive abstraction from multiple sources rather than single-case slogans"),
+                    sexpr_pair("pressure", "at warning consider useful compaction without delaying a ready answer; at critical release consumed observations before external work; derive abstraction from multiple sources rather than single-case slogans"),
                     sexpr_pair("epistemic-guard", "never write assumptions as facts; never repeat recall when an active frame already holds the verified answer"),
                 ],
             ),
@@ -369,7 +369,7 @@ pub(in crate::orchestrator::orchestrator) fn build_semantic_sexpr_chat_system_pr
                 vec![
                     sexpr_pair("context-tx", "use current kernel.version; reason required at root for retire/retire-session/unprotect/unrelate/rollback/drop-checkpoint; revise replaces full frame body; copy @eN refs unchanged"),
                     sexpr_pair("working-memory", WORKING_MEMORY),
-                    sexpr_pair("pressure", "at warning/critical compact absorbed observations via context_tx in chat posture"),
+                    sexpr_pair("pressure", "at warning consider useful compaction without delaying a ready answer; at critical compact absorbed observations via context_tx in chat posture"),
                 ],
             ),
         ],
@@ -1684,7 +1684,6 @@ pub(in crate::orchestrator::orchestrator) const SAFETY_REFUSAL_RECOVERY_PROMPT: 
 
 pub(in crate::orchestrator::orchestrator) const MAINTENANCE_BUDGET_EXHAUSTED_PROMPT: &str = r#"The Context is critical and this turn's ordinary context_tx allowance is exhausted. To prevent an impossible maintenance loop, this Evaluation is forced into final-reply. Return the original answer through the frozen carrier, honestly describing completed status, latest reliable verification, and remaining work. Native_v3 Chat is ordinary text without a result annotation; historical explicit outputs retain their fields. Use no_reply as the only work/control action when no message is needed. For a bound active Objective, objective_update is the only additional control tool: submit completed first when evidence is sufficient to enter finalizing in this Activation; otherwise preserve the true state and let the Supervisor continue. Applicable enabled work metadata stays on that actual native call. Tool definitions remain visible, but Runtime phase admission still rejects unauthorized work."#;
 
-pub(in crate::orchestrator::orchestrator) const CONTEXT_TX_COOLDOWN_PROMPT: &str = r#"The previous standalone context_tx committed successfully and pressure is no longer critical. The Runtime will reject context_tx for this request to stop consecutive housekeeping, although its stable tool schema remains visible for prompt-cache continuity. End the Evaluation with its complete business body through the frozen carrier; native_v3 Chat is ordinary text without a separately generated result annotation. Alternatively call no_reply alone, or perform only truly required physical actions with applicable enabled _morphz on each actual native work call. Historical explicit outputs retain their fields. The actual caller and declared business type do not change during cooldown. context_tx becomes callable again after a new user or tool observation."#;
 pub(in crate::orchestrator::orchestrator) const NO_REPLY_TOOL_NAME: &str = "no_reply";
 pub(in crate::orchestrator::orchestrator) const DEFAULT_NO_REPLY_WAIT_SECS: u64 = 60;
 pub(in crate::orchestrator::orchestrator) const CRITICAL_MAINTENANCE_PREVIEW_CHARS: usize = 768;
@@ -1769,6 +1768,7 @@ pub(in crate::orchestrator::orchestrator) struct ToolExecutionOptions {
     pub(in crate::orchestrator::orchestrator) response_annotation_bundle:
         Option<PersistedAnnotations>,
     pub(in crate::orchestrator::orchestrator) context_tx_allowed: bool,
+    pub(in crate::orchestrator::orchestrator) context_tx_cooldown: bool,
     pub(in crate::orchestrator::orchestrator) wake_on_output: bool,
     /// The owning deterministic Plan, when this is an internal `(call ...)`
     /// effect. Plan outputs are observable child facts, never Scheduler

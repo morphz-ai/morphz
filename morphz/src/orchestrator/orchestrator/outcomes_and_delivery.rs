@@ -1314,12 +1314,47 @@ impl Orchestrator {
             .into_iter()
             .map(|thread| (thread.id.clone(), thread))
             .collect::<HashMap<_, _>>();
-        let snapshot_threads = completed_thread_ids
+        let mut snapshot_threads = completed_thread_ids
             .iter()
             .filter_map(|thread_id| live_by_id.remove(thread_id))
             .collect::<Vec<_>>();
         if snapshot_threads.is_empty() {
             return Ok(TimerDisposition::Complete);
+        }
+        // A public reply has one authenticated caller and one input binding.
+        // A session-wide flush can contain concurrent human requests. Keep
+        // independent requests separate before rendering or composing text;
+        // the existing bounded-flush rearm picks up the remaining results.
+        // Unbound scheduler completions still batch with one another.
+        let first_root = snapshot_threads[0].root_turn_id.clone();
+        let principal = snapshot_threads[0].initiating_principal_id.clone();
+        snapshot_threads.retain(|t| t.initiating_principal_id == principal);
+        if snapshot_threads
+            .iter()
+            .any(|t| t.root_turn_id != first_root)
+        {
+            let mut inputs = std::collections::HashSet::new();
+            for chunk in snapshot_threads.chunks(200) {
+                inputs.extend(
+                    self.store
+                        .query(QueryFilter {
+                            context_id: Some(session.context_id.clone()),
+                            session_id: Some(session_id.clone()),
+                            event_ids: chunk.iter().map(|t| t.root_turn_id.clone()).collect(),
+                            top_k: Some(chunk.len()),
+                            ..Default::default()
+                        })
+                        .await?
+                        .into_iter()
+                        .filter(crate::event::is_input_event)
+                        .map(|e| e.id),
+                );
+            }
+            if inputs.contains(&first_root) {
+                snapshot_threads.retain(|t| t.root_turn_id == first_root);
+            } else {
+                snapshot_threads.retain(|t| !inputs.contains(&t.root_turn_id));
+            }
         }
         let completed_thread_ids = snapshot_threads
             .iter()

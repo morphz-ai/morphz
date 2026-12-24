@@ -33,13 +33,17 @@ fn response_recovery_and_vm_prompts_preserve_the_same_communication_boundary() {
         assert!(!kernel.contains("when no tool or maintenance process remains"));
     }
     assert!(super::CRITICAL_MAINTENANCE_PROMPT.contains("physical-work admission"));
-    assert!(super::CONTEXT_TX_COOLDOWN_PROMPT.contains("call no_reply alone"));
-    assert!(super::CONTEXT_TX_COOLDOWN_PROMPT.contains("declared business type do not change"));
+    for prompt in [
+        semantic_sexpr_vm_system_prompt(),
+        semantic_sexpr_vm_chat_system_prompt(),
+    ] {
+        assert!(prompt.contains("context-tx-available false"));
+        assert!(prompt.contains("same caller and carrier"));
+    }
     assert!(super::SAFETY_REFUSAL_RECOVERY_PROMPT.contains("through the frozen Session IO carrier"));
     for prompt in [
         super::SAFETY_REFUSAL_RECOVERY_PROMPT,
         super::MAINTENANCE_BUDGET_EXHAUSTED_PROMPT,
-        super::CONTEXT_TX_COOLDOWN_PROMPT,
         super::OBJECTIVE_FINALIZATION_PROMPT,
     ] {
         assert!(!prompt.contains("SAME value"));
