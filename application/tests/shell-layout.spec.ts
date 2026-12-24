@@ -368,7 +368,9 @@ test("单行应用标签、固定资料工具区与侧栏全局操作", async ({
     runningApps.getByRole("button", { name: "多标签工作便笺 4", exact: true }),
   ).toHaveAttribute("aria-pressed", "true");
   await page.getByLabel("隐藏侧边栏", { exact: true }).click();
-  const frame = page.locator('iframe[title="多标签工作便笺 4应用界面"]');
+  const frame = page.locator(
+    '.application-pane:not([hidden]) iframe[title="多标签工作便笺 4应用界面"]',
+  );
   const bounds = (await frame.boundingBox())!;
   expect(bounds.y).toBe(48);
   expect(bounds.y + bounds.height).toBeLessThanOrEqual(540);

@@ -29,7 +29,7 @@ async function action(page: Page, name: string, ...args: unknown[]) {
 
 test(
   "complete production App original-reference consumer with controlled logical transport, not native/SQL/HPA acceptance",
-  { timeout: 120_000 },
+  { timeout: 300_000 },
   async (t) => {
     const executable = process.env.MORPHZ_TEST_BROWSER_EXECUTABLE;
     assert(

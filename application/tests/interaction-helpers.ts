@@ -80,6 +80,17 @@ export async function openWorkspaceDesk(page: Page) {
 
 /** Enable experimental built-in apps (Labs) via Settings -> 高级 -> 实验室. */
 export async function enableExperimentalApps(page: Page) {
+  await waitForWorkspaceNavigation(page);
+  const sidebar = page.locator(".sidebar");
+  let openedMobileNav = false;
+  if (!(await sidebar.isVisible())) {
+    const mobileMenu = mobileNavigationToggle(page);
+    if (await mobileMenu.isVisible()) {
+      await mobileMenu.click();
+      await expect(sidebar).toBeVisible();
+      openedMobileNav = true;
+    }
+  }
   await page
     .getByRole("button", { name: "用户菜单", exact: true })
     .filter({ visible: true })
@@ -102,6 +113,14 @@ export async function enableExperimentalApps(page: Page) {
   await expect(toggle).toBeChecked();
   await settingsDialog.getByRole("button", { name: "关闭设置" }).click();
   await expect(settingsDialog).toHaveCount(0);
+  if (openedMobileNav) {
+    const closeNav = page.getByRole("button", {
+      name: "关闭导航菜单",
+      exact: true,
+    });
+    if (await closeNav.isVisible()) await closeNav.click();
+    else await page.keyboard.press("Escape");
+  }
 }
 
 /** Hover a sidebar project heading so hover-revealed actions become clickable. */

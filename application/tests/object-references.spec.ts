@@ -201,6 +201,7 @@ test("消息按已提交对象分组，原回复与实时状态分离，取消�
   await page.reload();
   await expect(cards.nth(2)).toContainText("已取消");
   await cards.first().click();
+  await hoverProjectHeading(projectGroup);
   await menu.click();
   allowed = false;
   await page.getByRole("button", { name: "回到原消息", exact: true }).click();

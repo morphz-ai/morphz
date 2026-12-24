@@ -179,6 +179,9 @@ test("指针焦点抑制、三大内置应用单层顶栏融合、阅读边缘�
     (el) => getComputedStyle(el).outlineStyle,
   );
   expect(pointerPillOutline).toBe("none");
+  // Dismiss any native <select> popup (e.g. under Linux Xvfb) without sending
+  // a synthetic keystroke so uiFocus stays "pointer" until Tab is pressed.
+  await sortSelect.blur();
   await page.keyboard.press("Tab");
   await expect
     .poll(() => page.evaluate(() => document.documentElement.dataset.uiFocus))

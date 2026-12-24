@@ -188,11 +188,19 @@ test("EPUB 按真实文字分页，鼠标、触控板与键盘翻页可跨章，
   // Keyboard arrows in the shared input must edit text, not turn the book.
   const reopen = page.locator(".composer-reopen");
   if (await reopen.isVisible()) await reopen.click();
+  // Expanding the composer slightly shrinks the viewport and may reflow the
+  // chapter page count across frames while keeping the reader on its final page.
+  await expect(counter).toContainText(/本章 (\d+) \/ \1 页/);
   const input = page.getByLabel("AI 输入内容", { exact: true });
   await input.fill("TEST 保留草稿");
   await input.press("ArrowLeft");
   await input.press("Space");
-  await expect(counter).toContainText(`本章 ${count} / ${count}`);
+  await expect(counter).toContainText(/本章 (\d+) \/ \1 页/);
+  await expect(reader.locator(".reader-text")).not.toContainText("这是第二章");
+  const afterCount = Number(
+    (await counter.innerText()).match(/\/ (\d+) 页/)![1],
+  );
+  expect(afterCount).toBeGreaterThanOrEqual(count);
 });
 
 test("EPUB 长文本节点的可见原文、进度、书签及重排隔离正确；截取完整阅读画面", async ({

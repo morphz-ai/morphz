@@ -82,7 +82,8 @@ for (const legacy of [false, true])
           async () => {
             await openWorkspaceDesk(page);
             await page
-              .getByRole("tab", { name: manifest.title, exact: true })
+              .locator(".sidebar-running-list")
+              .getByRole("button", { name: manifest.title, exact: true })
               .click();
             await page.reload();
             // Do not wait for iframe readiness before opening the outer modal: a late
@@ -109,7 +110,8 @@ for (const legacy of [false, true])
       }
       await openWorkspaceDesk(page);
       await page
-        .getByRole("tab", { name: manifest.title, exact: true })
+        .locator(".sidebar-running-list")
+        .getByRole("button", { name: manifest.title, exact: true })
         .click();
       await expect(frame.locator("#note")).toHaveValue("");
       await expect(frame.locator("#status")).toContainText("已连接");

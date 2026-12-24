@@ -228,7 +228,7 @@ test("多应用启动、对象协作及状态恢复；创建项目不转换工�
     "记下想法，保存为文档，或交给 Morphz 继续整理。",
   );
   await tile.focus();
-  await expect(page.locator("iframe")).toHaveCount(0);
+  await expect(page.locator('iframe[title="工作便笺应用界面"]')).toHaveCount(0);
   await tile.press("Enter");
   const app = page.frameLocator('iframe[title="工作便笺应用界面"]');
   await expect(app.locator("#status")).toContainText("已连接");

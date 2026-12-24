@@ -239,17 +239,12 @@ test("内容改名冲突保留未提交名称，不覆盖应用原件", async ({
     markdown: "",
   })) as { contentId: string };
 
-  let bodyReadStarted!: () => void;
-  const bodyRead = new Promise<void>((resolve) => (bodyReadStarted = resolve));
-  let releaseBody!: () => void;
-  const released = new Promise<void>((resolve) => (releaseBody = resolve));
+  let bodyReads = 0;
   await page.route(
     (url) => url.pathname === `/api/platform/objects/${created.contentId}`,
     async (route) => {
-      const response = await route.fetch();
-      bodyReadStarted();
-      await released;
-      await route.fulfill({ response });
+      bodyReads += 1;
+      await route.continue();
     },
   );
 
@@ -264,14 +259,13 @@ test("内容改名冲突保留未提交名称，不覆盖应用原件", async ({
     const rename = page.getByRole("button", { name: "重命名", exact: true });
     await expect(rename).toBeVisible();
     const originalMenuItem = await rename.elementHandle();
-    await bodyRead;
-    releaseBody();
     await expect(
       page
         .locator(".artifact-card")
         .filter({ hasText: title })
         .locator(".content-origin"),
     ).toBeVisible();
+    expect(bodyReads).toBe(0);
     expect(await originalMenuItem!.evaluate((node) => node.isConnected)).toBe(
       true,
     );
@@ -302,6 +296,8 @@ test("内容改名冲突保留未提交名称，不覆盖应用原件", async ({
       revision: 2,
     });
   } finally {
-    releaseBody();
+    await page.unroute(
+      (url) => url.pathname === `/api/platform/objects/${created.contentId}`,
+    );
   }
 });

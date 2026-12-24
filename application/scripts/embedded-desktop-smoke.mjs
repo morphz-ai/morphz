@@ -411,12 +411,14 @@ try {
   const allApps = page.getByRole("button", { name: "全部应用", exact: true });
   if (!(await allApps.isVisible()) && await expandDock.isVisible()) await expandDock.click();
   await allApps.click();
-  await page.getByRole("button", { name: "在工作台管理应用", exact: true }).click();
-  await page.getByRole("button", { name: "关闭应用管理", exact: true }).click();
+  await page.getByRole("button", { name: "管理应用", exact: true }).click();
+  await page
+    .locator(".sidebar-running-list")
+    .getByRole("button", { name: "内嵌沙箱验收", exact: true })
+    .click();
   await expect(
     page.getByRole("region", { name: "认知应用工作空间" }),
   ).toBeVisible();
-  await page.getByRole("tab", { name: "内嵌沙箱验收" }).click();
   const frame = page.frameLocator('iframe[title="内嵌沙箱验收应用界面"]');
   await expect(frame.locator("#status")).toContainText("已连接");
   const save = frame.getByRole("button", { name: "保存为文档" });

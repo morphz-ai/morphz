@@ -502,6 +502,7 @@ test("项目多对话：不切应用，独立草稿、引用和消息，重命�
 }) => {
   await page.goto("/");
   await newProject(page, "多对话界面验收");
+  await expect(page.locator(".project-hub")).toBeVisible();
   await openLibrary(page);
   const libraryTab = page
     .locator(".project-hub")
@@ -703,6 +704,7 @@ test("对象引用随对话草稿保存，切换不会把选区带到另一条�
   );
   // The secondary fixture Host cannot publish through this UI Host's live
   // change feed. Open the real directory after seeding so it reads the head.
+  await expect(page.locator(".project-hub")).toBeVisible();
   await openLibrary(page);
   await page
     .locator(".artifact-card")

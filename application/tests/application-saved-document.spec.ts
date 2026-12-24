@@ -37,6 +37,11 @@ test("便笺只保存原件入口：重载继续同一文档，版本冲突不�
     status = app.locator("#status");
   const save = app.getByRole("button", { name: "保存为文档", exact: true });
   await expect(status).toContainText("已连接");
+  const existingIds = new Set(
+    (await source.content({ projectId: deskId, limit: 100 })).items.map(
+      (item) => item.id,
+    ),
+  );
   await note.fill("TEST 便笺保存的第一版");
   await save.click();
   await expect(status).toContainText("文档已保存到工作空间");
@@ -44,8 +49,9 @@ test("便笺只保存原件入口：重载继续同一文档，版本冲突不�
     projectId: deskId,
     limit: 100,
   });
-  expect(originals).toHaveLength(1);
-  const contentId = originals[0]!.id;
+  const created = originals.filter((item) => !existingIds.has(item.id));
+  expect(created).toHaveLength(1);
+  const contentId = created[0]!.id;
   const view = (await source.appViews()).find(
     (v) => v.workspaceId === deskId && v.applicationId === manifest.id,
   );

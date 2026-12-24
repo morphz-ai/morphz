@@ -1306,7 +1306,7 @@ test("4. 同轮票据幂等、并发安全、跨轮/跨接收者拦截、错误�
 
   const manager = new ChannelOutboundAttachmentManager({
     stagingRoot,
-    ticketTtlMs: 120,
+    ticketTtlMs: 5_000,
   });
 
   try {
@@ -1414,17 +1414,28 @@ test("4. 同轮票据幂等、并发安全、跨轮/跨接收者拦截、错误�
     assert.deepEqual(readdirSync(stagingRoot), []);
 
     // TTL expiry automatically cleans up unconsumed turn staging dirs
-    const turnTtl = makeOwnerBinding({ inputId: "chin_turn_ttl" });
-    await manager.stageForTurn(turnTtl, {
-      commandId: "cmd_ttl",
-      sourceKind: "workspace",
-      sourceRef: "ttl.pdf",
-      name: "ttl.pdf",
-      bytes: SYNTHETIC_PDF,
+    const ttlRoot = makeTempDir("wx-out-ticket-ttl-");
+    const ttlStagingRoot = join(ttlRoot, "outbound-staging");
+    const ttlManager = new ChannelOutboundAttachmentManager({
+      stagingRoot: ttlStagingRoot,
+      ticketTtlMs: 120,
     });
-    assert.equal(readdirSync(stagingRoot).length, 1);
-    await waitFor(() => readdirSync(stagingRoot).length === 0, 1000);
-    assert.equal(manager.hasStagedForTurn(turnTtl.inputId), false);
+    try {
+      const turnTtl = makeOwnerBinding({ inputId: "chin_turn_ttl" });
+      await ttlManager.stageForTurn(turnTtl, {
+        commandId: "cmd_ttl",
+        sourceKind: "workspace",
+        sourceRef: "ttl.pdf",
+        name: "ttl.pdf",
+        bytes: SYNTHETIC_PDF,
+      });
+      assert.equal(readdirSync(ttlStagingRoot).length, 1);
+      await waitFor(() => readdirSync(ttlStagingRoot).length === 0, 1000);
+      assert.equal(ttlManager.hasStagedForTurn(turnTtl.inputId), false);
+    } finally {
+      await ttlManager.dispose();
+      rmSync(ttlRoot, { recursive: true, force: true });
+    }
   } finally {
     await manager.dispose();
     rmSync(root, { recursive: true, force: true });
