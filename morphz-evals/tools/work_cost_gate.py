@@ -23,6 +23,15 @@ from work_cost import (
 from work_cost_continuity import analyze, checkpoints, study_rows
 
 
+def legacy_projection(row):
+    budget = row.get("admission") or {}
+    return (
+        row.get("reason") == "critical_projection"
+        and row.get("retry") is True
+        and budget.get("full") == budget.get("encoded")
+    )
+
+
 def check_report(report):
     require(report.get("complete") is True, "incomplete trial")
     require(
@@ -121,25 +130,25 @@ def check_report(report):
         and all(r["host"] == report["view"] for r in work),
         "unexpected tool drift",
     )
-    # Only the bounded emergency projection deliberately leaves Delta.
-    # It uses the unsplit routing key. Still bill every request, require
-    # recovery to the *original* key and flag new rescues below.
+    # Emergency views never persist a Delta. New preflight projections
+    # must retain the ordinary routing key. Archived releases used one
+    # emergency-only key and recorded every projection as a retry.
     require(len({r["native"] for r in segment}) == 1, "native schema drift")
     routed = {}
     for r in segment:
-        rescue = r.get("reason") == "critical_projection"
-        if rescue:
+        if r.get("reason") == "critical_projection":
             require(
-                r.get("retry") is True and r["delta"] is False,
+                type(r.get("retry")) is bool and r["delta"] is False and not r.get("seed"),
                 "invalid critical projection",
             )
-        else:
+        legacy = legacy_projection(r)
+        if not legacy:
             require(
                 r.get("cache_key") and r["cache_key"] != digest(None),
                 "missing cache key",
             )
         require(
-            routed.setdefault(rescue, r["cache_key"]) == r["cache_key"],
+            routed.setdefault(legacy, r["cache_key"]) == r["cache_key"],
             "cache key drift",
         )
     for prior, current in itertools.pairwise(rows):
@@ -195,7 +204,7 @@ def check_report(report):
         )
     if any("cache_wire" in r for r in rows):
         for r in segment:
-            if r.get("reason") != "critical_projection":
+            if not legacy_projection(r):
                 require(
                     checkpoints(r.get("cache_wire"))
                     and r["cache_wire"]["items"] == r.get("items"),
