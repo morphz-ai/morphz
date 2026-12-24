@@ -13,6 +13,7 @@ import {
 import {
   ArrowDown,
   ArrowUp,
+  BookOpen,
   ChevronRight,
   PanelLeft,
   PanelLeftClose,
@@ -137,6 +138,18 @@ function renderSidebarTemplateIcon(entry: ApplicationPresentationEntry) {
         <circle cx="8.5" cy="12" r="2.2" />
         <path d="M10.7 12h7.3M15.5 12v2.2M18 12v1.6" />
       </svg>
+    );
+  }
+  if (
+    entry.kind === "cognitive" &&
+    entry.metadata.appId === "io.morphz.reader"
+  ) {
+    return (
+      <BookOpen
+        className="sidebar-template-glyph"
+        aria-hidden="true"
+        focusable="false"
+      />
     );
   }
   return (

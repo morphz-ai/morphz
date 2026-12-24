@@ -39,7 +39,8 @@ function renderItem(
     >
       <div className="flex items-start justify-between gap-2">
         {clickable ? (
-          <button
+          <Button
+            unstyled
             type="button"
             className="min-w-0 flex-1 text-left"
             onClick={() => onAction(item.actionId!, item.id)}
@@ -64,7 +65,7 @@ function renderItem(
                 {item.excerpt}
               </div>
             )}
-          </button>
+          </Button>
         ) : (
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5">

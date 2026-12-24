@@ -36,25 +36,25 @@
     "entry": "ui/index.html",
     "mode": "multi-asset",
     "packageVersion": "1.0.0",
-    "sha256": "c9e5286b86cb07540df64efaed6909efe57a35bd1acf41b4b426bae448e2a6fa",
+    "sha256": "42b3a51c9a6625e7f865fcf2d71aaa3220e46739e1d1989f6b7ece53fc9a51d4",
     "assets": [
       {
         "path": "ui/index.html",
         "mediaType": "text/html;charset=utf-8",
-        "sha256": "c9e5286b86cb07540df64efaed6909efe57a35bd1acf41b4b426bae448e2a6fa",
-        "byteLength": 885
+        "sha256": "42b3a51c9a6625e7f865fcf2d71aaa3220e46739e1d1989f6b7ece53fc9a51d4",
+        "byteLength": 21977
       },
       {
         "path": "ui/app.css",
         "mediaType": "text/css;charset=utf-8",
-        "sha256": "2a71254fc196f2bf7ecaec9294de38969a52b707eb66ec63d08e919b636d75d9",
-        "byteLength": 1863
+        "sha256": "1d8dda08dc9fafc1d8ceeae019a041965694e118c7722619a3d6e72d8f8354d9",
+        "byteLength": 39008
       },
       {
         "path": "ui/app.js",
         "mediaType": "application/javascript;charset=utf-8",
-        "sha256": "69172eac53925ee1f4182dd1eca281dcf0d7c1c7a15c4af89fc144e66c1ae3dc",
-        "byteLength": 4194
+        "sha256": "b82040fcf60f8aa3a0a58b13b248c661cf2577ce01d2565a7576f3873d653112",
+        "byteLength": 101523
       }
     ]
   },

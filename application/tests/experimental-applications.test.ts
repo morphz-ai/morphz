@@ -6,7 +6,6 @@ import {
   cognitionApplication,
   collaboratorsApplication,
   monitorApplication,
-  readerApplication,
   scriptStudioApplication,
   terminalApplication,
   writingApplication,
@@ -35,7 +34,7 @@ test("interfacePreferences 默认关闭 experimentalApps，并支持显式开启
   assert.equal(interfacePreferences({ experimentalApps: true }).experimentalApps, true);
 });
 
-test("filterExperimentalPresentationEntries 在关闭时隐藏阅读/写作/剧本工作室/终端/Code，开启后恢复且保留其余应用", () => {
+test("filterExperimentalPresentationEntries 在关闭时隐藏写作/剧本工作室/终端/Code，开启后恢复且保留其余应用", () => {
   const state = initialWorkspace(stamp());
   const builtins = authorizedApplications(state, "local-owner", "first-project");
   const entries = normalizeApplicationPresentation(builtins);
@@ -55,7 +54,6 @@ test("filterExperimentalPresentationEntries 在关闭时隐藏阅读/写作/剧�
   const shown = filterExperimentalPresentationEntries(entries, true);
   assert.equal(shown.length, entries.length);
   for (const expApp of [
-    readerApplication,
     writingApplication,
     scriptStudioApplication,
     terminalApplication,

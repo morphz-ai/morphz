@@ -77,7 +77,6 @@ test("Dock目录保留真实内置应用，安装包只匹配当前身份", () =
     apps.map(applicationKey),
     [
       browserApplication,
-      readerApplication,
       scriptStudioApplication,
       writingApplication,
       terminalApplication,
@@ -227,5 +226,19 @@ test("Web 环境无原生浏览器时默认固定栏排除内置浏览器，但�
       applicationKey,
     ),
     [scriptStudioApplication, browserApplication].map(applicationKey),
+  );
+});
+
+test("retired legacy morphz.reader seeded in state.applications never leaks into launcher", () => {
+  const state = initialWorkspace(stamp);
+  state.applications = [{ ...readerApplication, installedBy: "local-owner" }];
+  const apps = authorizedApplications(
+    stateSchema.parse(state),
+    "local-owner",
+    "first-project",
+  );
+  assert.equal(
+    apps.some((app) => app.id === readerApplication.id),
+    false,
   );
 });
