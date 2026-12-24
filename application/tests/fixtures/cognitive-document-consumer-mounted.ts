@@ -134,6 +134,7 @@ export async function openDocumentConsumerFixture() {
     browser = await chromium.launch({
       headless: true,
       executablePath: executable,
+      args: ["--disable-gpu"],
     });
     return {
       async close() {

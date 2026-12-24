@@ -105,7 +105,11 @@ export async function pairedBrowser(): Promise<Browser> {
     existsSync(executablePath),
     "Actual Chromium is required; no skip/download.",
   );
-  return chromium.launch({ headless: true, executablePath });
+  return chromium.launch({
+    headless: true,
+    executablePath,
+    args: ["--disable-gpu"],
+  });
 }
 export async function hostReport(page: Page): Promise<PairedHostReport> {
   return page.evaluate(() => Reflect.get(window, "pairedHost").report());

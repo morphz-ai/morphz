@@ -1594,17 +1594,44 @@ async function dropPaths(
   target = page.locator(".composer textarea").first(),
 ) {
   await expect(target).toBeVisible();
+  await target.scrollIntoViewIfNeeded();
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      ),
+  );
   const bounds = await target.boundingBox();
   assert.ok(bounds);
+  const point = {
+    x: bounds.x + bounds.width / 2,
+    y: bounds.y + bounds.height / 2,
+    data: { items: [], files, dragOperationsMask: 1 },
+  };
   const session = await page.context().newCDPSession(page);
   try {
-    for (const type of ["dragEnter", "dragOver", "drop"] as const)
-      await session.send("Input.dispatchDragEvent", {
-        type,
-        x: bounds.x + bounds.width / 2,
-        y: bounds.y + bounds.height / 2,
-        data: { items: [], files, dragOperationsMask: 1 },
-      });
+    await session.send("Input.dispatchDragEvent", {
+      type: "dragEnter",
+      ...point,
+    });
+    await session.send("Input.dispatchDragEvent", {
+      type: "dragOver",
+      ...point,
+    });
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        ),
+    );
+    await session.send("Input.dispatchDragEvent", {
+      type: "dragOver",
+      ...point,
+    });
+    await session.send("Input.dispatchDragEvent", {
+      type: "drop",
+      ...point,
+    });
   } finally {
     await session.detach();
   }

@@ -442,6 +442,7 @@ export async function openNotesGuiBrowser(
     launching = chromium.launch({
       executablePath: process.env.MORPHZ_TEST_BROWSER_EXECUTABLE || undefined,
       headless: true,
+      args: ["--disable-gpu"],
     });
     browser = await launching;
     signal?.throwIfAborted();

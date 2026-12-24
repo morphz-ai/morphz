@@ -199,6 +199,7 @@ test(
       browser = await chromium.launch({
         headless: true,
         executablePath: executable || undefined,
+        args: ["--disable-gpu"],
       });
       for (const lane of migration ? ["historical", "current"] : ["current"]) {
         const session = await browser.newContext({

@@ -187,6 +187,7 @@ test(
     browser = await chromium.launch({
       headless: true,
       executablePath: browserExecutable || undefined,
+      args: ["--disable-gpu"],
     });
     async function open() {
       const page = await browser!.newPage({ offline: true });

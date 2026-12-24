@@ -324,6 +324,7 @@ wrapper.src='/document';
     browser = await chromium.launch({
       headless: true,
       executablePath: executable,
+      args: ["--disable-gpu"],
     });
     return {
       close,

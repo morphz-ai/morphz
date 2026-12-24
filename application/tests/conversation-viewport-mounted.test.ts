@@ -250,6 +250,7 @@ test(
     browser = await chromium.launch({
       headless: true,
       executablePath: executable || undefined,
+      args: ["--disable-gpu"],
     });
     const outputs = new Map<string, unknown[]>();
     for (const lane of archived ? ["current", "historical"] : ["current"]) {

@@ -147,7 +147,11 @@ export async function prepareDocumentBootstrapBrowser(): Promise<Browser> {
     existsSync(executable),
     "Actual Chromium required; no skip/download.",
   );
-  return chromium.launch({ headless: true, executablePath: executable });
+  return chromium.launch({
+    headless: true,
+    executablePath: executable,
+    args: ["--disable-gpu"],
+  });
 }
 
 type DocumentFixtureWrapper = "bootstrap" | "paired";

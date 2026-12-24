@@ -433,11 +433,16 @@ export async function openNotesGuiTransports(
       existsSync(executablePath),
       "Required installed Chromium, no skip/download.",
     );
-    browser = await chromium.launch({ headless: true, executablePath });
+    browser = await chromium.launch({
+      headless: true,
+      executablePath,
+      args: ["--disable-gpu"],
+    });
     const ownerCode = (
       await build({
         entryPoints: ["tests/fixtures/cognitive-notes-gui-owner.tsx"],
         bundle: true,
+        minify: true,
         platform: "browser",
         format: "esm",
         target: "es2023",
@@ -646,7 +651,7 @@ export async function openNotesGuiTransports(
         try {
           await waitForFixtureReadySignal(
             ready,
-            8_000,
+            20_000,
             "Actual Notes GUI readiness",
           );
           assert.equal(

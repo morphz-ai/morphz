@@ -218,6 +218,7 @@ test(
     const browser = await chromium.launch({
       headless: true,
       executablePath: executable || undefined,
+      args: ["--disable-gpu"],
     });
     closeBrowser = () => browser.close();
     observation.stage("browser.launch.end");

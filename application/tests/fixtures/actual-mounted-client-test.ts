@@ -94,6 +94,7 @@ export class ActualMountedClient {
       headless: true,
       executablePath:
         process.env.MORPHZ_TEST_BROWSER_EXECUTABLE || chromium.executablePath(),
+      args: ["--disable-gpu"],
       timeout: 15_000,
     });
     let closing: Promise<void> | undefined;

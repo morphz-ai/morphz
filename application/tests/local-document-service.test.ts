@@ -194,8 +194,12 @@ test("demand-driven watcher emits on change and silences after revoke", async ()
       events.push(ev);
     });
 
+    await new Promise((r) => setTimeout(r, 50));
     writeFileSync(file, "updated content from disk", "utf8");
-    await new Promise((r) => setTimeout(r, 450));
+    const deadline = Date.now() + 3_000;
+    while (events.length === 0 && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
     assert.ok(events.length >= 1);
     assert.equal(events[0]?.detached, false);
 

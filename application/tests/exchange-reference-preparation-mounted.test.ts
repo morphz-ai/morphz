@@ -182,8 +182,8 @@ test(
       define: { "process.env.NODE_ENV": JSON.stringify("development") },
       build: {
         write: false,
-        minify: false,
-        cssMinify: false,
+        minify: true,
+        cssMinify: true,
         lib: {
           entry: "/__reference.tsx",
           name: "ExchangeReferenceFixture",
