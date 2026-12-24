@@ -972,6 +972,13 @@ async fn typed_preview_projection_does_not_reinsert_the_full_body_in_context_or_
     assert!(packed.observations[0].truncated);
     assert!(!packed.observations[1].truncated && !packed.observations[2].truncated);
     assert_eq!(packed.sexpr.matches("MIDDLE-MARKER").count(), 2);
+    // The Desktop Application registers a typed Session input. It must
+    // receive the same priority as a standard user message.
+    let mut typed = source.clone();
+    typed.observations[1].kind = crate::event::TYPE_SESSION_MESSAGE.to_string();
+    engine.project_maintenance(&mut typed, 3, 128, Some(0));
+    assert!(!typed.observations[1].truncated);
+    assert_eq!(typed.sexpr.matches("MIDDLE-MARKER").count(), 2);
     let mut room = source.clone();
     engine.project_maintenance(&mut room, 3, 128, Some(1));
     assert_eq!(room.sexpr.matches("MIDDLE-MARKER").count(), 3);

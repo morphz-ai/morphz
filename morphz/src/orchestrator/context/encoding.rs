@@ -2025,7 +2025,11 @@ impl ContextEngine {
                 if required_ids.contains(&observation.id) {
                     // Preserve the original projection, including any format,
                     // visibility or resource limits already applied by ingress.
-                    if observation.kind == TYPE_USER_MESSAGE || observation.io_page.is_some() {
+                    if matches!(
+                        observation.kind.as_str(),
+                        TYPE_USER_MESSAGE | crate::event::TYPE_SESSION_MESSAGE
+                    ) || observation.io_page.is_some()
+                    {
                         continue;
                     }
                 } else if remaining > 0 && observation.preview.chars().count() > preview_limit {
