@@ -957,6 +957,33 @@ async fn typed_preview_projection_does_not_reinsert_the_full_body_in_context_or_
     assert_eq!(full.observations.len(), 3);
     assert_eq!(full.sexpr.matches("MIDDLE-MARKER").count(), 3);
     assert!(full.sexpr.contains("(typed-page "));
+
+    // A maintenance slice with room for the active request must not force
+    // a redundant /text recall, or hide the very page the model just read.
+    let mut source = full.clone();
+    source.activation = Some(serde_json::from_value(json!({
+        "activation_id":"a","session_id":"s","root_turn_id":"accepted","root_event_id":"accepted",
+        "thread_kind":"dialogue_turn","root_kind":"chat/user_message","root_preview":"",
+        "trigger_event_id":"recalled-page","trigger_kind":"chat/tool_output","trigger_preview":"",
+        "signal_batch":[],"supervisor_kind":"runtime"
+    })).unwrap());
+    let mut packed = source.clone();
+    engine.project_maintenance(&mut packed, 3, 128, Some(0));
+    assert!(packed.observations[0].truncated);
+    assert!(!packed.observations[1].truncated && !packed.observations[2].truncated);
+    assert_eq!(packed.sexpr.matches("MIDDLE-MARKER").count(), 2);
+    let mut room = source.clone();
+    engine.project_maintenance(&mut room, 3, 128, Some(1));
+    assert_eq!(room.sexpr.matches("MIDDLE-MARKER").count(), 3);
+    let mut restricted = source.clone();
+    restricted.observations[0].protected = true;
+    engine.project_maintenance(&mut restricted, 3, 128, Some(3));
+    assert_eq!(restricted.observations.len(), 2);
+    assert!(!restricted.observations.iter().any(|row| row.id == "adapted"));
+    engine.apply_critical_maintenance_projection(&mut source, 1, 128);
+    assert_eq!(source.observations.len(), 2);
+    assert!(!source.sexpr.contains("MIDDLE-MARKER"));
+
     for critical in [true, false] {
         let mut view = full.clone();
         if critical {

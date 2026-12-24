@@ -1960,6 +1960,19 @@ impl ContextEngine {
         max_observations: usize,
         max_preview_chars: usize,
     ) -> (usize, usize) {
+        self.project_maintenance(view, max_observations, max_preview_chars, None)
+    }
+
+    /// Keep the authorized current inputs intact until even they cannot fit.
+    /// Expand older evidence from newest to oldest within the measured budget.
+    /// None is the bounded recovery path after a provider rejection.
+    pub(crate) fn project_maintenance(
+        &self,
+        view: &mut ContextView,
+        max_observations: usize,
+        max_preview_chars: usize,
+        full_history: Option<usize>,
+    ) -> (usize, usize) {
         let total = view.observations.len();
         let mut required_ids = HashSet::<String>::new();
         if let Some(activation) = &mut view.activation {
@@ -2006,7 +2019,20 @@ impl ContextEngine {
             .cloned()
             .collect::<Vec<_>>();
         projected.sort_by_key(|observation| observation.sequence);
-        for observation in &mut projected {
+        let mut remaining = full_history.unwrap_or_default();
+        for observation in projected.iter_mut().rev() {
+            if full_history.is_some() {
+                if required_ids.contains(&observation.id) {
+                    // Preserve the original projection, including any format,
+                    // visibility or resource limits already applied by ingress.
+                    if observation.kind == TYPE_USER_MESSAGE || observation.io_page.is_some() {
+                        continue;
+                    }
+                } else if remaining > 0 && observation.preview.chars().count() > preview_limit {
+                    remaining -= 1;
+                    continue;
+                }
+            }
             let (preview, truncated) =
                 bounded_maintenance_preview(&observation.preview, preview_limit);
             if truncated {
