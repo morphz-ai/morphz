@@ -7,6 +7,10 @@ import { platformRuntimeHostFixture } from "./platform-runtime-host-fixture.js";
 import { HttpApplicationClient } from "../packages/core/src/http-application-client.js";
 import { createAppServer } from "../apps/service/src/http.js";
 import { createServer } from "node:net";
+import {
+  groupReferences,
+  isInternalContinuationSchedule,
+} from "../apps/web/src/reference-timeline.js";
 
 const stamp = "2026-10-01T12:00:00.000Z";
 const due = "2026-10-03T05:30:00.000Z";
@@ -765,6 +769,202 @@ test("托管定时日常会话投影 deferredSchedule、跳过无效查源且不
       unavailable.threads.find((t) => t.id === "routine-thread-1")
         ?.deferredSchedule,
       undefined,
+    );
+  } finally {
+    await x.f.close();
+  }
+});
+
+test("referenceScheduleInput verifies unique internal self-continuation schedules and fails closed on mismatch", async () => {
+  const x = await fixture();
+  try {
+    const inputId = x.delivery.inputId;
+    const humanRoot = x.delivery.rootId!;
+    const sessionId = x.delivery.sessionId;
+    const threadId = "thread-worker-1";
+    const threadRoot = "scheduled_root_worker_1";
+    const continuationId = "schedule-cont-1";
+    const origRequest = x.internal.request;
+    const runtimeAny = x.f.runtime as unknown as {
+      markDeliveryDirty: (d: typeof x.delivery) => void;
+      referenceOrigin: (
+        id: string,
+        access: typeof localAccess,
+      ) => Promise<{
+        projectId: string;
+        conversationId: string;
+        inputId: string;
+      } | null>;
+    };
+    runtimeAny.markDeliveryDirty(x.delivery);
+    x.internal.save();
+    runtimeAny.referenceOrigin = async (id) => ({
+      projectId: x.f.projectId,
+      conversationId: x.delivery.platformSource.conversationId,
+      inputId: id,
+    });
+
+    const makeMock = (opts: {
+      threadSession?: string;
+      threadContext?: string;
+      threadPrincipal?: string;
+      threadRoot?: string;
+      scheduleSources?: Array<{ thread_id: string; source_turn_id: string }>;
+      scheduleSourceTurnId?: string;
+    }) => {
+      x.internal.request = async (path, method) => {
+        if (path.includes(`/schedules/${continuationId}`)) {
+          return {
+            id: continuationId,
+            source_turn_id: opts.scheduleSourceTurnId ?? threadRoot,
+            thread_id: threadId,
+            intent: "继续核对",
+            revision: 2,
+            status: "dispatched",
+            not_before: due,
+            interval_seconds: null,
+            created_at: stamp,
+            updated_at: stamp,
+            dependency_thread_ids: [],
+          };
+        }
+        if (path.includes(`/threads/${threadId}`)) {
+          return {
+            snapshot: {
+              thread: {
+                id: threadId,
+                session_id: opts.threadSession ?? sessionId,
+                context_id: opts.threadContext ?? x.contextId,
+                root_turn_id: opts.threadRoot ?? threadRoot,
+                initiating_principal_id:
+                  opts.threadPrincipal ?? localAccess.principalId,
+              },
+            },
+          };
+        }
+        if (path.includes("/scheduler?")) {
+          return {
+            context_id: x.contextId,
+            schedules: opts.scheduleSources ?? [
+              { thread_id: threadId, source_turn_id: humanRoot },
+              { thread_id: threadId, source_turn_id: threadRoot },
+            ],
+          };
+        }
+        return origRequest(path, method);
+      };
+    };
+
+    // Valid internal self-continuation with unique parent origin -> marked internalContinuation.
+    makeMock({});
+    const ok = await x.f.runtime.referenceScheduleInput(
+      continuationId,
+      inputId,
+      localAccess,
+    );
+    assert.ok(ok);
+    assert.equal(ok.schedule.internalContinuation, true);
+    assert.equal(ok.source.inputId, inputId);
+
+    // groupReferences skips internalContinuation and keeps normal schedules.
+    const normalSchedule = {
+      ...ok.schedule,
+      scheduleId: "schedule-normal-1",
+      internalContinuation: undefined,
+    };
+    const groups = groupReferences(
+      new Set([inputId]),
+      undefined,
+      [],
+      [ok.schedule, normalSchedule],
+      () => undefined,
+      () => undefined,
+    );
+    assert.deepEqual(
+      groups.get(inputId)?.items.map((item) =>
+        item.kind === "schedule" ? item.id : item.kind,
+      ),
+      ["schedule-normal-1"],
+    );
+    assert.equal(
+      isInternalContinuationSchedule({
+        sourceTurnId: threadRoot,
+        rootId: threadRoot,
+        sourceRootId: humanRoot,
+      }),
+      true,
+    );
+    assert.equal(
+      isInternalContinuationSchedule({
+        sourceTurnId: humanRoot,
+        rootId: threadRoot,
+        sourceRootId: humanRoot,
+      }),
+      false,
+    );
+
+    // Wrong principal -> fail closed (null).
+    makeMock({ threadPrincipal: "other-principal" });
+    assert.equal(
+      await x.f.runtime.referenceScheduleInput(
+        continuationId,
+        inputId,
+        localAccess,
+      ),
+      null,
+    );
+
+    // Wrong session -> fail closed (null).
+    makeMock({ threadSession: "other-session" });
+    assert.equal(
+      await x.f.runtime.referenceScheduleInput(
+        continuationId,
+        inputId,
+        localAccess,
+      ),
+      null,
+    );
+
+    // Multiple conflicting origins -> fail closed (null).
+    makeMock({
+      scheduleSources: [
+        { thread_id: threadId, source_turn_id: humanRoot },
+        { thread_id: threadId, source_turn_id: "another-human-root" },
+      ],
+    });
+    assert.equal(
+      await x.f.runtime.referenceScheduleInput(
+        continuationId,
+        inputId,
+        localAccess,
+      ),
+      null,
+    );
+
+    // Unrelated origin -> fail closed (null).
+    makeMock({
+      scheduleSources: [
+        { thread_id: threadId, source_turn_id: "unrelated-root" },
+      ],
+    });
+    assert.equal(
+      await x.f.runtime.referenceScheduleInput(
+        continuationId,
+        inputId,
+        localAccess,
+      ),
+      null,
+    );
+
+    // Schedule not authored by thread's own root_turn_id -> fail closed (null).
+    makeMock({ scheduleSourceTurnId: "foreign-turn" });
+    assert.equal(
+      await x.f.runtime.referenceScheduleInput(
+        continuationId,
+        inputId,
+        localAccess,
+      ),
+      null,
     );
   } finally {
     await x.f.close();

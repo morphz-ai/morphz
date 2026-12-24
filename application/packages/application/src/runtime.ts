@@ -9529,10 +9529,83 @@ export class RuntimeBridge {
       );
     if (
       schedule.id !== scheduleId ||
-      schedule.source_turn_id !== entry.rootId ||
       (!schedule.not_before && !schedule.interval_seconds)
     )
       return null;
+    let internalContinuation = false;
+    if (schedule.source_turn_id !== entry.rootId) {
+      if (!this.canAuthorizeRequestApproval) return null;
+      const expectedContextId = this.contextId(entry.projectId);
+      try {
+        const thread = z
+          .object({
+            snapshot: z.object({
+              thread: z.object({
+                id: z.string(),
+                session_id: z.string(),
+                context_id: z.string(),
+                root_turn_id: z.string(),
+                initiating_principal_id: z.string(),
+              }),
+            }),
+          })
+          .parse(
+            await this.request(
+              `/api/sessions/${encodeURIComponent(entry.sessionId)}/threads/${encodeURIComponent(schedule.thread_id)}`,
+              "GET",
+              undefined,
+              access,
+              undefined,
+              "json",
+              true,
+            ),
+          ).snapshot.thread;
+        const principalMatches = this.usesTrustedGateway
+          ? this.runtimePrincipalMatches(
+              access.principalId,
+              thread.initiating_principal_id,
+            )
+          : thread.initiating_principal_id === access.principalId;
+        if (
+          thread.id !== schedule.thread_id ||
+          thread.session_id !== entry.sessionId ||
+          thread.context_id !== expectedContextId ||
+          !principalMatches ||
+          schedule.source_turn_id !== thread.root_turn_id
+        )
+          return null;
+        const page = z
+          .object({
+            context_id: z.literal(expectedContextId),
+            schedules: z
+              .array(
+                z.object({
+                  thread_id: z.string(),
+                  source_turn_id: z.string(),
+                }),
+              )
+              .max(200),
+          })
+          .parse(
+            await this.request(
+              `/api/admin/contexts/${encodeURIComponent(expectedContextId)}/scheduler?collection=schedules&include_terminal=true&include_job_details=false&limit=200`,
+            ),
+          );
+        const origins = new Set(
+          page.schedules
+            .filter(
+              (record) =>
+                record.thread_id === thread.id &&
+                record.source_turn_id !== thread.root_turn_id,
+            )
+            .map((record) => record.source_turn_id),
+        );
+        if (origins.size !== 1 || !origins.has(entry.rootId)) return null;
+        internalContinuation = true;
+      } catch {
+        return null;
+      }
+    }
     const source = await this.referenceOrigin(inputId, access);
     if (!source) return null;
     return {
@@ -9551,6 +9624,7 @@ export class RuntimeBridge {
         intervalSeconds: schedule.interval_seconds,
         dependencyThreadIds: schedule.dependency_thread_ids,
         updatedAt: schedule.updated_at,
+        ...(internalContinuation ? { internalContinuation: true } : {}),
       },
     };
   }

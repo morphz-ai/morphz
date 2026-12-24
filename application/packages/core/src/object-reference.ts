@@ -36,21 +36,23 @@ export const referenceCursorSchema = z
   .strict();
 export type ReferenceCursor = z.infer<typeof referenceCursorSchema>;
 
-export const scheduleReferenceSchema = runtimeScheduleSchema.pick({
-  inputId: true,
-  projectId: true,
-  conversationId: true,
-  scheduleId: true,
-  threadId: true,
-  createdAt: true,
-  revision: true,
-  intent: true,
-  status: true,
-  notBefore: true,
-  intervalSeconds: true,
-  dependencyThreadIds: true,
-  updatedAt: true,
-});
+export const scheduleReferenceSchema = runtimeScheduleSchema
+  .pick({
+    inputId: true,
+    projectId: true,
+    conversationId: true,
+    scheduleId: true,
+    threadId: true,
+    createdAt: true,
+    revision: true,
+    intent: true,
+    status: true,
+    notBefore: true,
+    intervalSeconds: true,
+    dependencyThreadIds: true,
+    updatedAt: true,
+  })
+  .extend({ internalContinuation: z.boolean().optional() });
 export type ScheduleReference = z.infer<typeof scheduleReferenceSchema>;
 
 const receipt = z.object({

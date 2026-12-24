@@ -39,7 +39,10 @@ import { useRoutines } from "./features/routines/routine-context.js";
 import { useResourceActions, useSourceOption } from "./resource-actions.js";
 import { runtimeArrangementLabel } from "./subject-schedules-model.js";
 import { RuntimeScheduleActions } from "./features/subject/RuntimeScheduleActions.js";
-import type { ResultGroup } from "./reference-timeline.js";
+import {
+  isInternalContinuationSchedule,
+  type ResultGroup,
+} from "./reference-timeline.js";
 import { t, useLocale } from "./i18n/index.js";
 
 const sourceResponse = z.object({
@@ -82,7 +85,9 @@ export function useScheduleReferences(
     active
       .filter(
         (row) =>
-          (row.notBefore || row.intervalSeconds) && visible.has(row.inputId),
+          (row.notBefore || row.intervalSeconds) &&
+          !isInternalContinuationSchedule(row) &&
+          visible.has(row.inputId),
       )
       .map((row) => [row.inputId, row.scheduleId]),
   );
@@ -152,6 +157,23 @@ export function useScheduleReferences(
             row.inputId !== locator.inputId
           )
             throw Error();
+          if (row.internalContinuation === true) {
+            try {
+              const storageKey = scope + locator.inputId;
+              const saved = z
+                .array(z.string().regex(/^[a-zA-Z0-9_-]{1,200}$/))
+                .parse(JSON.parse(localStorage.getItem(storageKey) ?? "[]"));
+              const cleaned = saved.filter((id) => id !== locator.id);
+              if (cleaned.length) {
+                localStorage.setItem(storageKey, JSON.stringify(cleaned));
+              } else {
+                localStorage.removeItem(storageKey);
+              }
+            } catch {
+              /* Storage may be disabled. */
+            }
+            continue;
+          }
           values.push(row);
           if (
             row.status === "cancelled" ||
@@ -170,12 +192,15 @@ export function useScheduleReferences(
       stale = true;
     };
   }, [scope, csrfToken, inputs, current, key]);
+  const visibleActive = active.filter(
+    (row) => !isInternalContinuationSchedule(row),
+  );
   return history?.key === key
     ? {
-        timers: [...active, ...history.values],
+        timers: [...visibleActive, ...history.values],
         unavailable: history.unavailable,
       }
-    : { timers: active, unavailable: undefined };
+    : { timers: visibleActive, unavailable: undefined };
 }
 
 function getTaskStatus(): Record<string, string> {
@@ -283,7 +308,11 @@ function ResultCard({
       : null;
   const title = currentTask?.title ?? currentProject?.title ?? item.title;
   const Icon = kind === "content" ? null : icons[kind];
-  const kindName = getReferenceKindName(kind);
+  const isDependencyWait =
+    item.kind === "schedule" && item.schedule.dependencyThreadIds.length > 0;
+  const kindName = isDependencyWait
+    ? t("common.objectResults.kind.dependencyWait")
+    : getReferenceKindName(kind);
   let label = kindName;
   let extra = "";
   const taskStatus = getTaskStatus();
@@ -404,13 +433,19 @@ function ResultCard({
         <Dialog
           size="sm"
           className="execution-control-dialog"
-          aria-label={t("common.objectResults.scheduleDialogAriaLabel")}
+          aria-label={
+            isDependencyWait
+              ? t("common.objectResults.dependencyWaitDialogAriaLabel")
+              : t("common.objectResults.scheduleDialogAriaLabel")
+          }
           onClose={() => setDetail(null)}
           lightDismiss
         >
           <DialogHeader>
             <DialogTitle>
-              {t("common.objectResults.scheduleDialogTitle")}
+              {isDependencyWait
+                ? t("common.objectResults.dependencyWaitDialogTitle")
+                : t("common.objectResults.scheduleDialogTitle")}
             </DialogTitle>
             <DialogClose
               aria-label={t("common.objectResults.close")}

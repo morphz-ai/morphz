@@ -235,7 +235,7 @@ pub(in crate::orchestrator::orchestrator) fn no_reply_tool_definition() -> crate
 {
     crate::llm::ToolDefinition {
         name: NO_REPLY_TOOL_NAME.to_string(),
-        description: format!("Sole work/control call to end silently (mode=silent) or yield with bounded fallback wait (mode=wait, default {DEFAULT_NO_REPLY_WAIT_SECS}s) for Runtime-verifiable work/schedule/group/event. Physical events wake early. Progress text may accompany; does not complete Objectives or cancel work."),
+        description: format!("Sole work/control call to end silently (mode=silent) or yield an execution Thread (mode=wait, fallback {DEFAULT_NO_REPLY_WAIT_SECS}s) only while it already owns a Runtime-verifiable background job, queued schedule, attached delegation, open group, or pending signal. Physical events wake early. Never use mode=wait in a dialogue_turn or to poll another independent Thread; use schedule_tx with after=[\"<thread_id>\"] instead. Does not complete Objectives or cancel work."),
         parameters: json!({
             "type": "object",
             "properties": {

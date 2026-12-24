@@ -4446,9 +4446,9 @@ impl Orchestrator {
                             && pending_routed_inputs == 0)
                     {
                         let reason = if thread_kind != "execution" {
-                            "no_reply(mode=wait) was rejected: the current Thread is not an Execution Thread that can suspend while waiting for a physical event. Reply to the current Session directly, or use mode=silent only when silence is genuinely intended"
+                            "no_reply(mode=wait) was rejected: the current Thread is not an Execution Thread that can suspend while waiting for a physical event. Reply to the current Session directly (or use mode=silent when intentional); if you need follow-up after another running Thread finishes, call schedule_tx with op=spawn, lifetime=detached, and after=[\"<thread_id>\"] (without delay_seconds) first, then acknowledge in this Session"
                         } else {
-                            "no_reply(mode=wait) was rejected: this Thread has no running background task, attached Sub Agent, queued schedule, open owned Thread Group, or pending event. Handle any completed or failed result and reply or continue acting, or use mode=silent only when silence is genuinely intended"
+                            "no_reply(mode=wait) was rejected: this Thread has no running background task, attached Sub Agent, queued schedule, open owned Thread Group, or pending event. To wait for another running Thread in this Context to complete, call schedule_tx with op=enqueue (on this thread_id) and after=[\"<thread_id>\"] without delay_seconds instead of polling; otherwise handle completed/failed results, reply, continue acting, or use mode=silent only when silence is genuinely intended"
                         };
                         protocol_errors += 1;
                         self.record_response_protocol_error(

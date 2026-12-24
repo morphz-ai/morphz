@@ -1048,9 +1048,13 @@ fn semantic_vm_prompt_is_a_parseable_third_profile_with_shared_rules() {
         "Every response must explicitly choose",
         "protocol.skill-discovery-contract fallback",
         "do not preload all Skills",
+        "after=[thread_id]",
     ] {
         assert!(semantic.contains(marker), "missing marker: {marker}");
     }
+    let no_reply_def = no_reply_tool_definition();
+    assert!(no_reply_def.description.contains("schedule_tx"));
+    assert!(no_reply_def.description.contains("after="));
     assert!(!semantic.contains("(operator seq"));
     assert!(!semantic.contains("(vm morphz"));
     for leaked_task_hint in ["ALPHA", "BETA", "CHARLIE", "approved-current"] {

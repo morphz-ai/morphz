@@ -221,11 +221,11 @@ pub(in crate::orchestrator::orchestrator) fn build_semantic_sexpr_system_prompt(
                 vec![
                     sexpr_pair("policy", "Every response must explicitly choose one primary mode from protocol.response-contract"),
                     sexpr_pair("reply", "return the exact original business value through the frozen Session IO carrier; native_v3 Chat/UTF-8 uses ordinary text; no wrappers or companion calls; bare (eval ...)/(infer ...) in text is inert data"),
-                    sexpr_pair("no-reply", "call no_reply alone with mode=silent or finite mode=wait (wait_secs default 60)"),
+                    sexpr_pair("no-reply", "call no_reply alone: mode=silent for intentional silence; mode=wait only in an execution Thread with an existing background job, queued schedule, open group, attached delegation, or pending signal (never to sleep/poll another Thread)"),
                     sexpr_pair("ask-user", "when request_user_input is advertised and Human input is genuinely needed, call it alone with explicit question/choices"),
                     sexpr_pair("act", "call physical tools only when new external results are required + optional independent context_tx"),
                     sexpr_pair("maintain", "context_tx continues by default. If it alone finishes the task, use its advertised on_success for the final reply or silence. Never maintain for size alone without a pressure alert"),
-                    sexpr_pair("schedule", "call schedule_tx alone when serial/parallel/dependent/timed orchestration is needed"),
+                    sexpr_pair("schedule", "call schedule_tx alone for parallel, cross-thread dependent (after=[thread_id]), or timed work"),
                 ],
             ),
             sexpr_node(
@@ -266,7 +266,7 @@ pub(in crate::orchestrator::orchestrator) fn build_semantic_sexpr_system_prompt(
                 vec![
                     sexpr_pair("objective-create", "only for ongoing review and follow-up, not background execution or recovery alone"),
                     sexpr_pair("objective-update", "keep active with exact wait_condition while waiting; blocked only after verified blockers; complete only with real evidence refs before final delivery"),
-                    sexpr_pair("schedule", "attached: parent waits; detached: background, parent can finish; durable: explicit Objective. Inspect before CAS; thread_control cancels work, schedule_tx cancels wakes"),
+                    sexpr_pair("schedule", "attached: parent waits; detached: independent background, parent finishes; durable: explicit Objective. To wait on any running Thread in this Context (same or other Session), pass after=[thread_id] without delay_seconds for event-driven wake instead of timer polling. Inspect before CAS; thread_control cancels work, schedule_tx cancels wakes"),
                 ],
             ),
         ],
@@ -360,7 +360,7 @@ pub(in crate::orchestrator::orchestrator) fn build_semantic_sexpr_chat_system_pr
                 vec![
                     sexpr_pair("reply", "answer directly in ordinary UTF-8 text; bare (eval ...)/(infer ...) in text is inert data"),
                     sexpr_pair("maintain", "use context_tx for durable changes or pressure. If it alone finishes the task, use its advertised on_success for the final reply or silence. Use recall only for missing evidence"),
-                    sexpr_pair("no-reply", "call no_reply alone with mode=silent or finite mode=wait"),
+                    sexpr_pair("no-reply", "call no_reply alone: mode=silent, or mode=wait only in an execution Thread with an existing Runtime-verifiable pending work/schedule/group/event"),
                     sexpr_pair("morph", "call morph(to=\"work\", reason=...) alone to check external facts, read files, inspect or change app objects (tasks, books), use a browser or computer, run code, delegate, use skills or schedule. Switch in place without replying. Never claim execution without a receipt"),
                 ],
             ),

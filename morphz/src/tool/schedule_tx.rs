@@ -900,7 +900,7 @@ impl Tool for ScheduleTxTool {
         });
         ToolDefinition {
             name: self.name().to_string(),
-            description: r#"Atomic schedule; call alone. For independent background work: {"operations":[{"op":"spawn","lifetime":"detached","intent":"..."}]}. Concurrent unless ordered by after; multiple spawns need unique client_id. Batch inspect only; promote (attached to Objective), pause/resume/reschedule/cancel each alone with expected_revision. Cancel work via thread_control(action=cancel), not schedule cancel."#.to_string(),
+            description: r#"Atomic schedule; call alone. Independent background work: {"operations":[{"op":"spawn","lifetime":"detached","intent":"..."}]}. To wait for an existing running Thread in this Context (same or other Session) to finish, pass after:["<thread_id>"] without delay_seconds/not_before so Runtime wakes on completion instead of timer polling. Concurrent unless ordered by after; multiple spawns need unique client_id. Batch inspect only; promote (attached to Objective), pause/resume/reschedule/cancel each alone with expected_revision. Cancel work via thread_control(action=cancel), not schedule cancel."#.to_string(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
@@ -926,7 +926,7 @@ impl Tool for ScheduleTxTool {
                                 "not_before": {"type": "string", "description": "Local RFC3339 (prefer delay_seconds)"},
                                 "delay_seconds": {"type": "integer", "minimum": 0},
                                 "every_seconds": {"type": "integer", "minimum": 1},
-                                "after": {"type": "array", "items": {"type": "string"}, "description": "Thread IDs or $client_id"},
+                                "after": {"type": "array", "items": {"type": "string"}, "description": "Existing Thread IDs in this Context (same or other Session) or $client_id; wakes automatically on terminal completion without delay_seconds"},
                                 "target": {"type": "string"},
                                 "objective": objective_binding_schema,
                                 "completion": {
