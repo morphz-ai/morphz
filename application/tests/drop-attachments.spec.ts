@@ -79,6 +79,11 @@ test.beforeEach(async ({ page }) => {
     .getByRole("navigation", { name: "主导航" })
     .getByRole("button", { name: "对话", exact: true })
     .click();
+  await expect(page.locator("html")).not.toHaveAttribute(
+    "data-startup-paint",
+    "splash",
+    { timeout: 10_000 },
+  );
 });
 
 test("消息区和输入框各自高亮；离开内容区清除提示，附件不发送也不创建内容", async ({

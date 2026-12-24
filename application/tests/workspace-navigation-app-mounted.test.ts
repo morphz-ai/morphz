@@ -341,6 +341,7 @@ test(
     browser = await chromium.launch({
       headless: true,
       executablePath: executable,
+      args: ["--disable-gpu"],
     });
     // Retain the original trustworthy loopback origin (Web Crypto/localStorage),
     // without opening a listening socket or relaxing any browser security flag.
@@ -708,8 +709,18 @@ test(
           assert.equal(clearing.chrome, "#f3f3f6");
           assert.equal(clearing.host, initial.host);
 
-          await new Promise((resolve) => setTimeout(resolve, 360));
-          const slowRefresh = await report();
+          await new Promise((resolve) => setTimeout(resolve, 300));
+          const refreshDeadline = Date.now() + 2_000;
+          let slowRefresh = await report();
+          while (
+            slowRefresh.refreshStatus === "" &&
+            Date.now() < refreshDeadline
+          ) {
+            assert.equal(slowRefresh.splash, "");
+            assert.equal(slowRefresh.refreshingShell, "true");
+            await new Promise((resolve) => setTimeout(resolve, 50));
+            slowRefresh = await report();
+          }
           assert.equal(slowRefresh.splash, "");
           assert.equal(slowRefresh.refreshingShell, "true");
           assert.equal(slowRefresh.refreshStatus, "正在同步工作空间…");
