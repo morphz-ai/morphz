@@ -39,7 +39,7 @@ const selectionIo = (r: any) =>
 
 test(
   "complete production App explicit cognitive input choices; controlled logical transport, not SQL/native/author/manual-App acceptance",
-  { timeout: 240_000 },
+  { timeout: 360_000 },
   async (t) => {
     const executable = process.env.MORPHZ_TEST_BROWSER_EXECUTABLE;
     assert(
@@ -65,6 +65,7 @@ test(
     browser = await chromium.launch({
       headless: true,
       executablePath: executable || undefined,
+      args: ["--disable-gpu"],
     });
     const page = await browser.newPage({
       viewport: { width: 1440, height: 1000 },

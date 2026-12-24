@@ -3272,7 +3272,7 @@ export class RuntimeBridge {
       url: this.config.url,
       initialCursor: () => initialCursor,
       messageLimit: 100,
-      ...(this.supportsCommentDiscussions
+      ...(scope.discussionId || this.supportsCommentDiscussions
         ? {
             readScope: {
               lane: scope.discussionId ?? "main",

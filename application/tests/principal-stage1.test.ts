@@ -177,7 +177,9 @@ test("Stage 1: cross-session chat/outbound_message renders uniquely in history &
     }
     if (req.method === "GET" && path === "/api/session-io/capabilities") {
       res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ enabled: true, client_metadata: true }));
+      res.end(
+        JSON.stringify({ enabled: true, client_metadata: true, lanes: true }),
+      );
       return;
     }
     if (req.method === "GET" && path === "/api/sessions") {
