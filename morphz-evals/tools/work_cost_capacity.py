@@ -45,7 +45,9 @@ def run(binary, path, live, dense, count):
     require(not path.exists(), "refuse to overwrite evidence")
     tasks = long_tasks()[:count]
     require(1 <= count == len(tasks), "missing audit batches")
-    setup, frames = (catalog, 24) if dense else (archive, 25)
+    # The offline endpoint has no usage calibration. Fill three more large
+    # archive slots there to exercise the hard-pressure projection as well.
+    setup, frames = (catalog, 24) if dense else (archive, 25 if live else 28)
     if dense:
         followup = "按顺序列出认知帧 lab0、lab331、lab695 的 code，再列第01批查出的可用内存整数。只回复这些值，用半角竖线分隔，不要加单位。"
         codes = "ZX310|ZX6599|ZX13515"

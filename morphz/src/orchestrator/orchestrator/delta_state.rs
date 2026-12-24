@@ -11,18 +11,26 @@ pub(super) struct LiveFields {
 impl LiveFields {
     pub(super) fn between(seed: &SExpr, current: &SExpr) -> Self {
         let mut kernel = Vec::new();
+        let mut pressure = vec![
+            "level",
+            "estimated-tokens",
+            "token-accuracy",
+            "active-frames",
+            "active-observations",
+        ];
+        // The estimate exists only on measured alerts. A change in shape
+        // must send the whole pressure field so old hints cannot survive.
+        if current
+            .get_path(&["kernel", "context-pressure", "space-estimate"])
+            .is_some()
+        {
+            pressure.push("space-estimate");
+        }
         for (key, tag, keys) in [
             (
                 "context-pressure",
                 "patch-context-pressure",
-                &[
-                    "level",
-                    "estimated-tokens",
-                    "token-accuracy",
-                    "active-frames",
-                    "active-observations",
-                    "space-estimate",
-                ][..],
+                pressure.as_slice(),
             ),
             (
                 "turn-control",
@@ -171,6 +179,32 @@ fn single_thread_patch(seed: &SExpr, current: &SExpr) -> Option<SExpr> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn estimate_is_replaced_and_does_not_leak_across_pressure_shapes() {
+        let tree = |n: usize, hint: &str| {
+            crate::sexpr::parse(&format!(
+            "(context (kernel (context-pressure (level warning) (estimated-tokens {n}) (token-accuracy heuristic) (hard-limit 900) (active-frames 5) (active-observations 2) {hint})))"
+        )).unwrap()
+        };
+        let old = "(space-estimate (mind 750))";
+        let new = "(space-estimate (mind 705))";
+        for (a, b) in [(old, new), ("", ""), (old, ""), ("", new)] {
+            let seed = tree(851, a);
+            let mut step = tree(800, b);
+            let patch = LiveFields::between(&seed, &step);
+            patch.apply(&mut step);
+            if a.is_empty() != b.is_empty() {
+                assert_eq!(step, tree(800, b));
+            } else {
+                assert!(step
+                    .get_path(&["kernel", "patch-context-pressure"])
+                    .is_some());
+                assert!(!step.to_string().contains(old));
+                assert!(step.to_string().contains(b));
+            }
+        }
+    }
+
     #[test]
     fn only_identical_nonempty_scheduler_queue_is_inherited() {
         let tree = |q: &str, t: &str| {

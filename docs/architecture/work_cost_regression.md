@@ -96,7 +96,7 @@ python3 -B morphz-evals/tools/work_cost_gate.py \
 
 ### 大量活跃认知下的容量压力
 
-`morphz-evals/tools/work_cost_capacity.py` 使用独立临时数据库与已注册的 Desktop 工具。默认通过本地模拟端点建立 25 个大档案，`--dense` 改用 696 个较小的采样记录并保护首条。两组都检查警告与紧急维护请求的分项占用、范围和无压力请求。离线模式只验证编码和事务路径，不计入模型成绩。
+`morphz-evals/tools/work_cost_capacity.py` 使用独立临时数据库与已注册的 Desktop 工具。真实任务在本地预置 25 个大档案，纯离线检查缺少模型用量校准，预置 28 个以触发紧急维护，`--dense` 改用 696 个较小的采样记录并保护首条。两组都检查警告与紧急维护请求的分项占用、范围和无压力请求。离线模式只验证编码和事务路径，不计入模型成绩。
 
 ```bash
 python3 morphz-evals/tools/work_cost_capacity.py --bin "$RUNTIME" --dense --turns 12 --out "$REPORT"
