@@ -1,4 +1,5 @@
 import {
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -34,10 +35,11 @@ function formatAnchorTime(iso: string): string {
   });
 }
 
-export function ConversationMessageNavigator({
+export const ConversationMessageNavigator = memo(
+  function ConversationMessageNavigator({
   scrollerRef,
   anchors,
-  contentVersion,
+  contentVersion: _contentVersion,
   hasEarlierHistory,
   loadingEarlier,
   onLoadEarlier,
@@ -134,9 +136,10 @@ export function ConversationMessageNavigator({
     if (rect.height <= 0) return;
     if (
       scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <=
-      10
+      80
     ) {
-      setCurrentIndex(currentAnchors.length - 1);
+      const last = currentAnchors.length - 1;
+      setCurrentIndex((prev) => (prev === last ? prev : last));
       return;
     }
     const positions = currentAnchors.map((anchor) => {
@@ -159,7 +162,7 @@ export function ConversationMessageNavigator({
     return () => {
       window.cancelAnimationFrame(frame);
     };
-  }, [visible, hostEl, contentVersion, anchorsKey, measureCurrent]);
+  }, [visible, hostEl, anchorsKey, measureCurrent]);
 
   useEffect(() => {
     const scroller = scrollerRef.current;
@@ -601,4 +604,5 @@ export function ConversationMessageNavigator({
     </div>,
     hostEl,
   );
-}
+  },
+);

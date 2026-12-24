@@ -832,7 +832,7 @@ export function CollaboratorConversationView({
       if (submitError) setSubmitError("");
       requestAnimationFrame(() => {
         const el = textareaRef.current;
-        if (!el) return;
+        if (!el || el.value !== nextText) return;
         el.focus();
         el.setSelectionRange(nextCaret, nextCaret);
       });
@@ -854,7 +854,7 @@ export function CollaboratorConversationView({
           : `${block}\n\n`;
         requestAnimationFrame(() => {
           const el = textareaRef.current;
-          if (!el) return;
+          if (!el || el.value !== next) return;
           el.focus();
           el.setSelectionRange(next.length, next.length);
           setCaretPos(next.length);

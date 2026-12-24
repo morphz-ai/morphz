@@ -220,15 +220,26 @@ export function ApplicationHost({
       return next;
     });
   }, [enabled, active?.id]);
-  const mountedInstances = state.applicationInstances.filter(
-    (i) =>
-      i.status === "open" &&
-      state.projects.some(
+  const mountedInstances = state.applicationInstances.filter((i) => {
+    if (
+      i.status !== "open" ||
+      !state.projects.some(
         (p) => p.id === i.workspaceId && !p.deletedAt && !p.archivedAt,
-      ) &&
-      ((enabled && Boolean(active) && i.workspaceId === workspaceId) ||
-        visitedInstanceIds.has(i.id)),
-  );
+      )
+    ) {
+      return false;
+    }
+    const manifest = state.applications.find(
+      (a) => a.id === i.applicationId && a.version === i.applicationVersion,
+    );
+    if (manifest?.ui.type === "sandbox") {
+      return true;
+    }
+    return (
+      (enabled && Boolean(active) && i.workspaceId === workspaceId) ||
+      visitedInstanceIds.has(i.id)
+    );
+  });
   const recent = recentContent(
     recentContentVisits,
     catalogContentEntries(state, client.contentCatalog),

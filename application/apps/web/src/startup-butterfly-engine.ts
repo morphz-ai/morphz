@@ -9,17 +9,10 @@ import {
   resolveLightSceneryBackdropIntensity,
 } from "./flower-meadow-scene.js";
 import { createNightSky } from "./night-sky-scene.js";
+import { usesSoftwareWebGL } from "./software-webgl.js";
 
 const wingImageCache = new Map<string, Promise<HTMLImageElement>>();
 const SOFTWARE_SPLASH_PIXEL_BUDGET = 320_000;
-
-function usesSoftwareWebGL(gl: WebGLRenderingContext | WebGL2RenderingContext): boolean {
-  const info = gl.getExtension("WEBGL_debug_renderer_info");
-  if (!info) return false;
-  const renderer = gl.getParameter(info.UNMASKED_RENDERER_WEBGL);
-  return typeof renderer === "string" &&
-    /swiftshader|llvmpipe|softpipe|software rasterizer/i.test(renderer);
-}
 
 function wingTextureUrls(): readonly [string, string] {
   return [

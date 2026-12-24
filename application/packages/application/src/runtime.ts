@@ -7488,14 +7488,17 @@ export class RuntimeBridge {
           return false;
         if (scope.threadId) {
           const thread = this.state.threadBindings[scope.threadId];
-          if (
-            !thread ||
-            thread.sessionId !== delivery.sessionId ||
-            thread.inputId !== delivery.inputId ||
-            thread.projectId !== source.projectId ||
-            thread.conversationId !== source.conversationId
-          )
+          if (thread) {
+            if (
+              thread.sessionId !== delivery.sessionId ||
+              thread.inputId !== delivery.inputId ||
+              thread.projectId !== source.projectId ||
+              thread.conversationId !== source.conversationId
+            )
+              return false;
+          } else if (!scope.inputId || !delivery.rootId) {
             return false;
+          }
         }
         return true;
       });

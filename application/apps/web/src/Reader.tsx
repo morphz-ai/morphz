@@ -5,6 +5,7 @@ import { scopeCloudApiUrl } from "./cloud-workspace-agent.js";
 import {
   lazy,
   memo,
+  startTransition,
   Suspense,
   useEffect,
   useId,
@@ -759,6 +760,13 @@ function ReadingBook({
   const markClass = `reader-mark-${highlightId}`;
   const contextKey = `reading-${highlightId}`;
   const lastViewport = useRef<ReadingLocation | null>(null);
+  const lastViewportMeasurement = useRef<{
+    sectionId: string;
+    scrollTop: number;
+    scrollLeft: number;
+    scope: "context" | "visible";
+    result: ReturnType<typeof readerViewport>;
+  } | null>(null);
   const selectionScrollTop = useRef(0);
   const selectionScrollLeft = useRef(0);
   const captureContext = useRef<() => ReadingFocus | null>(() => null);
@@ -780,8 +788,31 @@ function ReadingBook({
     // this book. Keep its last visible position, never measure hidden geometry
     // or fall back to a different chapter's saved progress.
     const visible = viewport.current.getClientRects().length > 0;
+    const scrollTop = viewport.current.scrollTop;
+    const scrollLeft = viewport.current.scrollLeft;
+    const cachedMeasurement = lastViewportMeasurement.current;
     const measured = visible
-      ? readerViewport(article.current, section.text, viewport.current)
+      ? cachedMeasurement &&
+        cachedMeasurement.scope === "context" &&
+        cachedMeasurement.sectionId === section.id &&
+        cachedMeasurement.scrollTop === scrollTop &&
+        cachedMeasurement.scrollLeft === scrollLeft
+        ? cachedMeasurement.result
+        : (() => {
+            const next = readerViewport(
+              article.current,
+              section.text,
+              viewport.current,
+            );
+            lastViewportMeasurement.current = {
+              sectionId: section.id,
+              scrollTop,
+              scrollLeft,
+              scope: "context",
+              result: next,
+            };
+            return next;
+          })()
       : null;
     if (measured)
       lastViewport.current = {
@@ -827,6 +858,7 @@ function ReadingBook({
     });
   };
   useLayoutEffect(() => {
+    lastViewportMeasurement.current = null;
     if (!onContext) return;
     publishContext.current();
     return () => onContext?.(contextKey, null);
@@ -838,10 +870,14 @@ function ReadingBook({
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => publishContext.current());
     };
+    const resized = () => {
+      lastViewportMeasurement.current = null;
+      changed();
+    };
     const view = viewport.current,
       root = article.current;
-    const size = new ResizeObserver(changed),
-      content = new MutationObserver(changed);
+    const size = new ResizeObserver(resized),
+      content = new MutationObserver(resized);
     if (view) {
       size.observe(view);
       view.addEventListener("scroll", changed, { passive: true });
@@ -1066,9 +1102,20 @@ function ReadingBook({
     const cachedMarks = readerScope
       ? readerBookCache.marksBySection.get(sectionMarksKey)
       : undefined;
+    const sameReadingMarks = (a: ReadingMark[], b: ReadingMark[]) =>
+      a.length === b.length &&
+      a.every(
+        (mark, i) =>
+          mark.id === b[i]!.id &&
+          mark.revision === b[i]!.revision &&
+          mark.updatedAt === b[i]!.updatedAt,
+      );
     if (cachedMarks) {
-      setVisibleMarks(applyPendingMarkOverlay(cachedMarks, section.id));
-      setVisibleMarksReady(true);
+      const nextMarks = applyPendingMarkOverlay(cachedMarks, section.id);
+      setVisibleMarks((prev) =>
+        sameReadingMarks(prev, nextMarks) ? prev : nextMarks,
+      );
+      setVisibleMarksReady((prev) => (prev ? prev : true));
     }
     const live = () =>
       !abort.signal.aborted && markReadGeneration.current === generation;
@@ -2845,21 +2892,31 @@ function ReadingBook({
               )
                 return;
               clearTimeout(timer.current);
+              const viewEl = viewport.current!;
               const position = readerViewport(
                 article.current,
                 section.text,
-                viewport.current!,
+                viewEl,
                 "visible",
               );
+              lastViewportMeasurement.current = {
+                sectionId: section.id,
+                scrollTop: viewEl.scrollTop,
+                scrollLeft: viewEl.scrollLeft,
+                scope: "visible",
+                result: position,
+              };
               if (!position) return;
               const range = {
                 sourceId: section.sourceId,
                 sectionId: section.id,
                 ...position,
               };
-              setVisibleRange((old) =>
-                JSON.stringify(old) === JSON.stringify(range) ? old : range,
-              );
+              startTransition(() => {
+                setVisibleRange((old) =>
+                  JSON.stringify(old) === JSON.stringify(range) ? old : range,
+                );
+              });
               // Reflow keeps the logical source anchor. Saving the first line
               // of every intermediate layout causes drift when panels/fonts change.
               if (paginated && pages.preservingAnchor()) return;

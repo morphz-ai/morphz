@@ -50,8 +50,14 @@ export type NavTimelineEntry = {
   extraItem?: unknown;
 };
 
+const PLAIN_TEXT_PREVIEW_CACHE_LIMIT = 512;
+const plainTextPreviewCache = new Map<string, string>();
+
 /** Collapse markdown formatting and inline app blocks into a clean single-paragraph preview. */
 export function plainTextPreview(raw: string, maxLength = 140): string {
+  const cacheKey = `${maxLength}\0${raw}`;
+  const cached = plainTextPreviewCache.get(cacheKey);
+  if (cached !== undefined) return cached;
   const stripped = stripAppInlineBlocks(raw)
     .replace(/```[\s\S]*?```/g, " ")
     .replace(/`([^`\r\n]+)`/g, "$1")
@@ -68,9 +74,17 @@ export function plainTextPreview(raw: string, maxLength = 140): string {
     .replace(/~~([^~]+)~~/g, "$1")
     .replace(/\s+/g, " ")
     .trim();
-  if (!stripped) return "";
-  if (stripped.length <= maxLength) return stripped;
-  return `${stripped.slice(0, maxLength).trimEnd()}…`;
+  const result = !stripped
+    ? ""
+    : stripped.length <= maxLength
+      ? stripped
+      : `${stripped.slice(0, maxLength).trimEnd()}…`;
+  if (plainTextPreviewCache.size >= PLAIN_TEXT_PREVIEW_CACHE_LIMIT) {
+    const oldestKey = plainTextPreviewCache.keys().next().value;
+    if (oldestKey !== undefined) plainTextPreviewCache.delete(oldestKey);
+  }
+  plainTextPreviewCache.set(cacheKey, result);
+  return result;
 }
 
 function summarizeInputTitle(

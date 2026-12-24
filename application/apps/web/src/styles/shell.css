@@ -4129,6 +4129,16 @@
     z-index: 2;
   }
 
+  .app[data-ambient-backdrop][data-ambient-software="true"]:not([data-mobile-nav-open="true"]) > .sidebar,
+  .app[data-ambient-backdrop][data-ambient-software="true"] .workspace > .workspace-canvas,
+  .app.application-browser-workspace[data-ambient-backdrop][data-ambient-software="true"] .workspace > .workspace-canvas:has(.browser-slot)::before,
+  .app[data-ambient-backdrop][data-ambient-software="true"] .workspace > .workspace-inspector,
+  .app[data-ambient-backdrop][data-ambient-software="true"] .primary-panel:not([data-dialogue-canvas]) .exchange-panel > .conversation,
+  .app[data-ambient-backdrop][data-ambient-software="true"] .primary-panel:not([data-dialogue-canvas]) .composer {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+
   @media (max-width: 560px) {
     .app:not([data-ambient-backdrop]),
     .app.sidebar-hidden:not([data-ambient-backdrop]) {
@@ -4606,7 +4616,7 @@
   .app .workspace {
     --inspector-toolbar-height: 48px;
     --inspector-controls-height: 32px;
-    --inspector-controls-space: 40px;
+    --inspector-controls-space: 48px;
   }
   .app .workspace-canvas > .topbar,
   .app[data-desktop="mac"].sidebar-hidden .topbar {

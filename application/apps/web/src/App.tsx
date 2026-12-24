@@ -4,6 +4,7 @@ import {
   CommentDiscussionMarks,
 } from "./CommentDiscussions.js";
 import { SafeMarkdown } from "./SafeMarkdown.js";
+import { isSoftwareWebGLRenderer } from "./software-webgl.js";
 import {
   Suspense,
   createElement,
@@ -2746,12 +2747,18 @@ function WorkspaceApp({
     client.boot!.runtime.configured &&
       !!state?.conversations.some((c) => c.id === conversationId),
   );
-  const replies = conversationMessages(
-    state!,
-    conversationId,
-    client.boot!.runtime,
-    stream.messages,
-    sharedDefault,
+  const replies = useMemo(
+    () =>
+      state
+        ? conversationMessages(
+            state,
+            conversationId,
+            client.boot!.runtime,
+            stream.messages,
+            sharedDefault,
+          )
+        : [],
+    [state, conversationId, client.boot?.runtime, stream.messages, sharedDefault],
   );
   const conversationFocus = {
     cognitiveObject: !historyVisible ? cognitive.value?.locator : undefined,
@@ -4235,6 +4242,10 @@ function WorkspaceApp({
       ? "dark"
       : "light"
     : undefined;
+  const ambientSoftware = useMemo(
+    () => Boolean(ambientBackdropMode) && isSoftwareWebGLRenderer(),
+    [ambientBackdropMode],
+  );
   useLayoutEffect(() => {
     syncBrowserChromeTheme(
       resolveBrowserChromeColor({
@@ -7060,6 +7071,7 @@ function WorkspaceApp({
         data-appearance={prefs.appearance}
         data-ambient-backdrop={ambientBackdropMode}
         data-ambient-theme={ambientBackdropTheme}
+        data-ambient-software={ambientSoftware ? "true" : undefined}
         data-text-size={prefs.textSize}
         data-desktop={
           /Electron\//.test(navigator.userAgent) && mac ? "mac" : undefined
@@ -7150,6 +7162,7 @@ function WorkspaceApp({
       data-appearance={prefs.appearance}
       data-ambient-backdrop={ambientBackdropMode}
       data-ambient-theme={ambientBackdropTheme}
+      data-ambient-software={ambientSoftware ? "true" : undefined}
       data-mobile-nav-open={mobileNavOpen ? "true" : undefined}
       data-text-size={prefs.textSize}
       data-desktop={

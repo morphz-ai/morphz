@@ -308,17 +308,35 @@ function getDateFormatter() {
   return formatter;
 }
 
+const CONVERSATION_DATE_CACHE_LIMIT = 512;
+const conversationDateCache = new Map<
+  string,
+  { key: string; label: string } | null
+>();
+
 /** Calendar boundaries follow the reader's local time, like message timestamps. */
 export function conversationDate(createdAt: string) {
+  if (!createdAt) return null;
+  const loc = intlLocale();
+  const cacheKey = `${loc}\0${createdAt}`;
+  if (conversationDateCache.has(cacheKey)) {
+    return conversationDateCache.get(cacheKey)!;
+  }
   const date = new Date(createdAt);
-  if (!Number.isFinite(date.getTime())) return null;
-  const key = [
-    date.getFullYear(),
-    String(date.getMonth() + 1).padStart(2, "0"),
-    String(date.getDate()).padStart(2, "0"),
-  ].join("-");
-  return {
-    key,
-    label: getDateFormatter().format(date),
-  };
+  const value = !Number.isFinite(date.getTime())
+    ? null
+    : {
+        key: [
+          date.getFullYear(),
+          String(date.getMonth() + 1).padStart(2, "0"),
+          String(date.getDate()).padStart(2, "0"),
+        ].join("-"),
+        label: getDateFormatter().format(date),
+      };
+  if (conversationDateCache.size >= CONVERSATION_DATE_CACHE_LIMIT) {
+    const oldestKey = conversationDateCache.keys().next().value;
+    if (oldestKey !== undefined) conversationDateCache.delete(oldestKey);
+  }
+  conversationDateCache.set(cacheKey, value);
+  return value;
 }

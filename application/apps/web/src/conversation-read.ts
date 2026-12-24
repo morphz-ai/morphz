@@ -212,13 +212,24 @@ export function conversationMessages(
   });
 }
 
+const TEXT_VERSION_CACHE_LIMIT = 512;
+const textVersionCache = new Map<string, string>();
+
 // A local change fingerprint, not a security hash. Do not copy reply bodies into
 // preferences, or mistake array order, progress and stream status for new prose.
 function textVersion(text: string) {
+  const cached = textVersionCache.get(text);
+  if (cached !== undefined) return cached;
   let hash = 2166136261;
   for (let i = 0; i < text.length; i++)
     hash = Math.imul(hash ^ text.charCodeAt(i), 16777619);
-  return `${text.length}:${hash >>> 0}`;
+  const result = `${text.length}:${hash >>> 0}`;
+  if (textVersionCache.size >= TEXT_VERSION_CACHE_LIMIT) {
+    const oldestKey = textVersionCache.keys().next().value;
+    if (oldestKey !== undefined) textVersionCache.delete(oldestKey);
+  }
+  textVersionCache.set(text, result);
+  return result;
 }
 
 export function replyReceipts(

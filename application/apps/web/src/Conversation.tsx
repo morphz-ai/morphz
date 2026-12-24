@@ -2,6 +2,7 @@ import {
   Fragment,
   memo,
   startTransition,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -173,6 +174,14 @@ const getDialogueStarterPrompts = () =>
     },
   ] as const;
 
+function sameRowDeps(a: readonly unknown[], b: readonly unknown[]) {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (!Object.is(a[i], b[i])) return false;
+  }
+  return true;
+}
+
 /** The conversation shares the primary column with objects and the global composer. */
 export function Conversation({
   inputs: allInputs,
@@ -183,30 +192,30 @@ export function Conversation({
   seenReplies,
   onRead,
   conversationId,
-  onRetry,
-  onEditFailedInput,
-  onDiscardFailedInput,
-  onResend,
+  onRetry: onRetryProp,
+  onEditFailedInput: onEditFailedInputProp,
+  onDiscardFailedInput: onDiscardFailedInputProp,
+  onResend: onResendProp,
   client,
-  onOpen,
-  onOpenStagedDraft,
-  onOpenScript,
-  onNotice,
+  onOpen: onOpenProp,
+  onOpenStagedDraft: onOpenStagedDraftProp,
+  onOpenScript: onOpenScriptProp,
+  onNotice: onNoticeProp,
   positions,
   revealInputId,
   sourceJump,
   onSourceJump,
-  onInspect,
-  onSupplement,
+  onInspect: onInspectProp,
+  onSupplement: onSupplementProp,
   focusedArtifactId,
   focusedApplicationId,
   focusedCognitiveObject,
-  onOpenCognitiveObject,
+  onOpenCognitiveObject: onOpenCognitiveObjectProp,
   toolbarTarget,
   searchToolbarTarget,
   onSearchEngage,
   onFocusComposer,
-  onOpenQuote,
+  onOpenQuote: onOpenQuoteProp,
   quoteReveal,
   onQuoteUnavailable,
   hasEarlierHistory,
@@ -216,7 +225,7 @@ export function Conversation({
   dialogueCanvas = false,
   onPickStarterPrompt,
   channelDeliveries,
-  onRetryChannelDelivery,
+  onRetryChannelDelivery: onRetryChannelDeliveryProp,
   retryingDeliveryIds,
   activeChannelKind,
   observationMode = false,
@@ -227,7 +236,7 @@ export function Conversation({
   unwindowedInputs = false,
   extraItems,
   afterMessages,
-  onForwardReply,
+  onForwardReply: onForwardReplyProp,
   forwardReplyLabel,
 }: {
   dialogueCanvas?: boolean;
@@ -296,7 +305,166 @@ export function Conversation({
   onSupplement?: (target: InputContinuation) => void;
   onReply?: (thread: ActivityThread) => void;
 }) {
-  useLocale();
+  const locale = useLocale();
+  const rowHandlersRef = useRef({
+    onRetry: onRetryProp,
+    onEditFailedInput: onEditFailedInputProp,
+    onDiscardFailedInput: onDiscardFailedInputProp,
+    onResend: onResendProp,
+    onOpen: onOpenProp,
+    onOpenStagedDraft: onOpenStagedDraftProp,
+    onOpenScript: onOpenScriptProp,
+    onNotice: onNoticeProp,
+    onInspect: onInspectProp,
+    onSupplement: onSupplementProp,
+    onOpenCognitiveObject: onOpenCognitiveObjectProp,
+    onOpenQuote: onOpenQuoteProp,
+    onRetryChannelDelivery: onRetryChannelDeliveryProp,
+    onForwardReply: onForwardReplyProp,
+  });
+  rowHandlersRef.current = {
+    onRetry: onRetryProp,
+    onEditFailedInput: onEditFailedInputProp,
+    onDiscardFailedInput: onDiscardFailedInputProp,
+    onResend: onResendProp,
+    onOpen: onOpenProp,
+    onOpenStagedDraft: onOpenStagedDraftProp,
+    onOpenScript: onOpenScriptProp,
+    onNotice: onNoticeProp,
+    onInspect: onInspectProp,
+    onSupplement: onSupplementProp,
+    onOpenCognitiveObject: onOpenCognitiveObjectProp,
+    onOpenQuote: onOpenQuoteProp,
+    onRetryChannelDelivery: onRetryChannelDeliveryProp,
+    onForwardReply: onForwardReplyProp,
+  };
+  const onRetry = useCallback<typeof onRetryProp>(
+    (...args) => rowHandlersRef.current.onRetry(...args),
+    [],
+  );
+  const onOpen = useCallback<typeof onOpenProp>(
+    (...args) => rowHandlersRef.current.onOpen(...args),
+    [],
+  );
+  const hasOnEditFailedInput = Boolean(onEditFailedInputProp);
+  const onEditFailedInput = useMemo(
+    () =>
+      hasOnEditFailedInput
+        ? (...args: Parameters<NonNullable<typeof onEditFailedInputProp>>) =>
+            rowHandlersRef.current.onEditFailedInput?.(...args)
+        : undefined,
+    [hasOnEditFailedInput],
+  );
+  const hasOnDiscardFailedInput = Boolean(onDiscardFailedInputProp);
+  const onDiscardFailedInput = useMemo(
+    () =>
+      hasOnDiscardFailedInput
+        ? (...args: Parameters<NonNullable<typeof onDiscardFailedInputProp>>) =>
+            rowHandlersRef.current.onDiscardFailedInput?.(...args)
+        : undefined,
+    [hasOnDiscardFailedInput],
+  );
+  const hasOnResend = Boolean(onResendProp);
+  const onResend = useMemo(
+    () =>
+      hasOnResend
+        ? (...args: Parameters<NonNullable<typeof onResendProp>>) =>
+            rowHandlersRef.current.onResend!(...args)
+        : undefined,
+    [hasOnResend],
+  );
+  const hasOnOpenStagedDraft = Boolean(onOpenStagedDraftProp);
+  const onOpenStagedDraft = useMemo(
+    () =>
+      hasOnOpenStagedDraft
+        ? (...args: Parameters<NonNullable<typeof onOpenStagedDraftProp>>) =>
+            rowHandlersRef.current.onOpenStagedDraft?.(...args)
+        : undefined,
+    [hasOnOpenStagedDraft],
+  );
+  const hasOnOpenScript = Boolean(onOpenScriptProp);
+  const onOpenScript = useMemo(
+    () =>
+      hasOnOpenScript
+        ? (...args: Parameters<NonNullable<typeof onOpenScriptProp>>) =>
+            rowHandlersRef.current.onOpenScript?.(...args)
+        : undefined,
+    [hasOnOpenScript],
+  );
+  const hasOnNotice = Boolean(onNoticeProp);
+  const onNotice = useMemo(
+    () =>
+      hasOnNotice
+        ? (...args: Parameters<NonNullable<typeof onNoticeProp>>) =>
+            rowHandlersRef.current.onNotice?.(...args)
+        : undefined,
+    [hasOnNotice],
+  );
+  const hasOnInspect = Boolean(onInspectProp);
+  const onInspect = useMemo(
+    () =>
+      hasOnInspect
+        ? (...args: Parameters<NonNullable<typeof onInspectProp>>) =>
+            rowHandlersRef.current.onInspect?.(...args)
+        : undefined,
+    [hasOnInspect],
+  );
+  const hasOnSupplement = Boolean(onSupplementProp);
+  const onSupplement = useMemo(
+    () =>
+      hasOnSupplement
+        ? (...args: Parameters<NonNullable<typeof onSupplementProp>>) =>
+            rowHandlersRef.current.onSupplement?.(...args)
+        : undefined,
+    [hasOnSupplement],
+  );
+  const hasOnOpenCognitiveObject = Boolean(onOpenCognitiveObjectProp);
+  const onOpenCognitiveObject = useMemo(
+    () =>
+      hasOnOpenCognitiveObject
+        ? (
+            ...args: Parameters<NonNullable<typeof onOpenCognitiveObjectProp>>
+          ) => rowHandlersRef.current.onOpenCognitiveObject?.(...args)
+        : undefined,
+    [hasOnOpenCognitiveObject],
+  );
+  const hasOnOpenQuote = Boolean(onOpenQuoteProp);
+  const onOpenQuote = useMemo(
+    () =>
+      hasOnOpenQuote
+        ? (...args: Parameters<NonNullable<typeof onOpenQuoteProp>>) =>
+            rowHandlersRef.current.onOpenQuote?.(...args)
+        : undefined,
+    [hasOnOpenQuote],
+  );
+  const hasOnRetryChannelDelivery = Boolean(onRetryChannelDeliveryProp);
+  const onRetryChannelDelivery = useMemo(
+    () =>
+      hasOnRetryChannelDelivery
+        ? (
+            ...args: Parameters<NonNullable<typeof onRetryChannelDeliveryProp>>
+          ) => rowHandlersRef.current.onRetryChannelDelivery?.(...args)
+        : undefined,
+    [hasOnRetryChannelDelivery],
+  );
+  const hasOnForwardReply = Boolean(onForwardReplyProp);
+  const onForwardReply = useMemo(
+    () =>
+      hasOnForwardReply
+        ? (...args: Parameters<NonNullable<typeof onForwardReplyProp>>) =>
+            rowHandlersRef.current.onForwardReply?.(...args)
+        : undefined,
+    [hasOnForwardReply],
+  );
+  const rowCacheRef = useRef<
+    Map<string, { deps: readonly unknown[]; node: ReactNode }>
+  >(new Map());
+  const pendingRowCacheRef = useRef<
+    Map<string, { deps: readonly unknown[]; node: ReactNode }>
+  >(new Map());
+  useEffect(() => {
+    rowCacheRef.current = pendingRowCacheRef.current;
+  });
   const [allHistory, setAllHistory] = useState(true);
   const personalDeskId = useMemo(
     () =>
@@ -429,40 +597,68 @@ export function Conversation({
           (!onInspect || message.kind !== "tool") &&
           (message.kind === "tool" || message.text.trim()),
       ));
-  const readScope = projectConversationReadScope({
-    inputs: allInputs,
-    messages,
-    outputs: client.boot!.outputs,
-    scriptOutputs: client.boot?.scriptOutputs ?? [],
-    scope: {
-      focus: focused
-        ? {
-            artifactId: focusedArtifactId,
-            applicationId: focusedApplicationId,
-            cognitiveObject: focusedCognitiveObject,
-          }
-        : {},
-      messageArray: "filter-always",
-    },
-  });
+  const readScope = useMemo(
+    () =>
+      projectConversationReadScope({
+        inputs: allInputs,
+        messages,
+        outputs: client.boot!.outputs,
+        scriptOutputs: client.boot?.scriptOutputs ?? [],
+        scope: {
+          focus: focused
+            ? {
+                artifactId: focusedArtifactId,
+                applicationId: focusedApplicationId,
+                cognitiveObject: focusedCognitiveObject,
+              }
+            : {},
+          messageArray: "filter-always",
+        },
+      }),
+    [
+      allInputs,
+      messages,
+      client.boot?.outputs,
+      client.boot?.scriptOutputs,
+      focused,
+      focusedArtifactId,
+      focusedApplicationId,
+      focusedCognitiveObject,
+    ],
+  );
   // Window only device-local display rows after the existing authorized focus
   // projection. The viewport and quote/reveal ports retain the original input
   // capture rather than receiving a substituted source of authority.
-  const inputs =
-    observationMode || unwindowedInputs
-      ? readScope.inputs
-      : windowedConversationInputs(
-          readScope.inputs,
-          client.boot?.localSavedInputIds ?? [],
-          client.boot?.localInputSubmissions ?? {},
-          client.olderHistoryCursor?.createdAt,
-        );
-  const inputById = new Map(inputs.map((input) => [input.id, input]));
-  const stateInputById = new Map(
-    state.inputs.map((input) => [input.id, input]),
+  const inputs = useMemo(
+    () =>
+      observationMode || unwindowedInputs
+        ? readScope.inputs
+        : windowedConversationInputs(
+            readScope.inputs,
+            client.boot?.localSavedInputIds ?? [],
+            client.boot?.localInputSubmissions ?? {},
+            client.olderHistoryCursor?.createdAt,
+          ),
+    [
+      observationMode,
+      unwindowedInputs,
+      readScope.inputs,
+      client.boot?.localSavedInputIds,
+      client.boot?.localInputSubmissions,
+      client.olderHistoryCursor?.createdAt,
+    ],
   );
-  const deliveryByInputId = new Map(
-    runtime.deliveries.map((delivery) => [delivery.inputId, delivery]),
+  const inputById = useMemo(
+    () => new Map(inputs.map((input) => [input.id, input])),
+    [inputs],
+  );
+  const stateInputById = useMemo(
+    () => new Map(state.inputs.map((input) => [input.id, input])),
+    [state.inputs],
+  );
+  const deliveryByInputId = useMemo(
+    () => new Map(runtime.deliveries.map((delivery) => [delivery.inputId, delivery])),
+    [runtime.deliveries],
   );
   const [stopStates, setStopStates] = useState<
     Record<string, { pending: boolean; error: string }>
@@ -513,64 +709,83 @@ export function Conversation({
     earlierError,
     awayFromLatest,
   } = viewport;
-  const groups = conversationGroups(inputs, readScope.messages);
-  const groupMessagesByInputId = new Map(
-    groups
-      .filter((group) => group.inputId)
-      .map((group) => [group.inputId!, group.messages]),
+  const groups = useMemo(
+    () => conversationGroups(inputs, readScope.messages),
+    [inputs, readScope.messages],
   );
-  const publishedErrorInputs = new Set(
-    readScope.messages
-      .filter(
-        (message) =>
-          message.kind === "error" &&
-          message.failure?.phase !== "diagnostic" &&
-          message.inputId,
-      )
-      .map((message) => message.inputId),
+  const groupMessagesByInputId = useMemo(
+    () =>
+      new Map(
+        groups
+          .filter((group) => group.inputId)
+          .map((group) => [group.inputId!, group.messages]),
+      ),
+    [groups],
+  );
+  const publishedErrorInputs = useMemo(
+    () =>
+      new Set(
+        readScope.messages
+          .filter(
+            (message) =>
+              message.kind === "error" &&
+              message.failure?.phase !== "diagnostic" &&
+              message.inputId,
+          )
+          .map((message) => message.inputId),
+      ),
+    [readScope.messages],
   );
   // The initiating input owns cancellation, even without a current output.
   // Background execution branches retain their separate inspector controls.
-  const responseControls = new Map(
-    groups.flatMap((group) => {
-      const delivery = group.inputId
-        ? deliveryByInputId.get(group.inputId)
-        : undefined;
-      if (
-        !delivery ||
-        !["queued", "sending", "running"].includes(delivery.state) ||
-        !(delivery.cancellable || delivery.cancelRequested)
-      )
-        return [];
-      return [[group.id, delivery] as const];
-    }),
+  const responseControls = useMemo(
+    () =>
+      new Map(
+        groups.flatMap((group) => {
+          const delivery = group.inputId
+            ? deliveryByInputId.get(group.inputId)
+            : undefined;
+          if (
+            !delivery ||
+            !["queued", "sending", "running"].includes(delivery.state) ||
+            !(delivery.cancellable || delivery.cancelRequested)
+          )
+            return [];
+          return [[group.id, delivery] as const];
+        }),
+      ),
+    [groups, deliveryByInputId],
   );
-  const items = conversationTimeline(
-    groups.flatMap((group) => [
-      ...(group.inputId && inputById.has(group.inputId)
-        ? [inputById.get(group.inputId)!]
-        : []
-      ).map((input) => ({
-        id: input.id,
-        createdAt: input.createdAt,
-        input,
-        reply: null,
-      })),
-      ...presentRuntimeErrors(group.messages)
-        .filter(
-          (m) =>
-            m.kind !== "evaluation" ||
-            (!m.evaluation?.consumed && evaluationDisplayText(m).trim()),
-        )
-        .filter((m) => !onInspect || m.kind !== "tool")
-        .filter((m) => m.kind === "tool" || m.text.trim())
-        .map((reply) => ({
-          id: reply.id,
-          createdAt: reply.createdAt,
-          input: null,
-          reply,
-        })),
-    ]),
+  const items = useMemo(
+    () =>
+      conversationTimeline(
+        groups.flatMap((group) => [
+          ...(group.inputId && inputById.has(group.inputId)
+            ? [inputById.get(group.inputId)!]
+            : []
+          ).map((input) => ({
+            id: input.id,
+            createdAt: input.createdAt,
+            input,
+            reply: null,
+          })),
+          ...presentRuntimeErrors(group.messages)
+            .filter(
+              (m) =>
+                m.kind !== "evaluation" ||
+                (!m.evaluation?.consumed && evaluationDisplayText(m).trim()),
+            )
+            .filter((m) => !onInspect || m.kind !== "tool")
+            .filter((m) => m.kind === "tool" || m.text.trim())
+            .map((reply) => ({
+              id: reply.id,
+              createdAt: reply.createdAt,
+              input: null,
+              reply,
+            })),
+        ]),
+      ),
+    [groups, inputById, onInspect],
   );
   const outputs = readScope.outputs;
   const scriptOutputs = readScope.scriptOutputs;
@@ -637,43 +852,58 @@ export function Conversation({
     [...inputById.keys()],
     runtime.activity?.schedules ?? [],
   );
-  const resultGroups = groupReferences(
-    new Set(inputById.keys()),
-    client.boot?.objectReferences,
-    outputs,
-    scheduleReferences.timers,
-    (id, revision) => client.contentVersionTitle(id, revision),
-    (id) =>
-      Number(
-        client.contentCatalog.find((c) => c.id === id)?.observedVersionRef,
-      ) || undefined,
-    scheduleReferences.unavailable,
+  const resultGroups = useMemo(
+    () =>
+      groupReferences(
+        new Set(inputById.keys()),
+        client.boot?.objectReferences,
+        outputs,
+        scheduleReferences.timers,
+        (id, revision) => client.contentVersionTitle(id, revision),
+        (id) =>
+          Number(
+            client.contentCatalog.find((c) => c.id === id)?.observedVersionRef,
+          ) || undefined,
+        scheduleReferences.unavailable,
+      ),
+    [
+      inputById,
+      client.boot?.objectReferences,
+      outputs,
+      scheduleReferences.timers,
+      scheduleReferences.unavailable,
+      client.contentCatalog,
+    ],
   );
-  const timeline = attachReferences(
-    conversationTimeline([
-      ...items.map((item) => ({
-        ...item,
-        scriptOutput: null as ScriptOutput | null,
-        extraItem: null as NonNullable<typeof extraItems>[number] | null,
-      })),
-      ...scriptOutputs.map((o) => ({
-        id: scriptOutputKey(o),
-        createdAt: o.createdAt,
-        input: null,
-        reply: null,
-        scriptOutput: o,
-        extraItem: null as NonNullable<typeof extraItems>[number] | null,
-      })),
-      ...(extraItems ?? []).map((extraItem) => ({
-        id: extraItem.id,
-        createdAt: extraItem.createdAt,
-        input: null,
-        reply: null,
-        scriptOutput: null as ScriptOutput | null,
-        extraItem,
-      })),
-    ]),
-    resultGroups,
+  const timeline = useMemo(
+    () =>
+      attachReferences(
+        conversationTimeline([
+          ...items.map((item) => ({
+            ...item,
+            scriptOutput: null as ScriptOutput | null,
+            extraItem: null as NonNullable<typeof extraItems>[number] | null,
+          })),
+          ...scriptOutputs.map((o) => ({
+            id: scriptOutputKey(o),
+            createdAt: o.createdAt,
+            input: null,
+            reply: null,
+            scriptOutput: o,
+            extraItem: null as NonNullable<typeof extraItems>[number] | null,
+          })),
+          ...(extraItems ?? []).map((extraItem) => ({
+            id: extraItem.id,
+            createdAt: extraItem.createdAt,
+            input: null,
+            reply: null,
+            scriptOutput: null as ScriptOutput | null,
+            extraItem,
+          })),
+        ]),
+        resultGroups,
+      ),
+    [items, scriptOutputs, extraItems, resultGroups],
   );
   // Published progress can precede more physical work. The exact execution
   // snapshot, not prose or a finished stream, owns that continuation cue.
@@ -765,15 +995,22 @@ export function Conversation({
       setTakeoffMessageIds((prev) => [...prev, ...newTakeoffIds]);
     }
   });
-  const receipts = replyReceipts(
-    items.flatMap((item) =>
-      item.reply ? (item.reply.representedMessages ?? [item.reply]) : [],
-    ),
-    outputs,
-    scriptOutputs,
+  const receipts = useMemo(
+    () =>
+      replyReceipts(
+        items.flatMap((item) =>
+          item.reply ? (item.reply.representedMessages ?? [item.reply]) : [],
+        ),
+        outputs,
+        scriptOutputs,
+      ),
+    [items, outputs, scriptOutputs],
   );
-  const readVersion = JSON.stringify(receipts);
-  const unread = hasUnreadReplies(seenReplies, receipts);
+  const readVersion = useMemo(() => JSON.stringify(receipts), [receipts]);
+  const unread = useMemo(
+    () => hasUnreadReplies(seenReplies, receipts),
+    [seenReplies, receipts],
+  );
   const splashActive = useStartupSplashActive();
   const deferWorkspaceMount = useStartupSplashDeferWorkspace();
   const [tailHydrated, setTailHydrated] = useState(() => !splashActive);
@@ -1003,7 +1240,28 @@ export function Conversation({
           aria-live="polite"
           aria-relevant="additions"
         >
-          {visibleTimeline.map(
+          {(() => {
+            const nextRowCache = new Map<
+              string,
+              { deps: readonly unknown[]; node: ReactNode }
+            >();
+            pendingRowCacheRef.current = nextRowCache;
+            const localSavedIds = client.boot?.localSavedInputIds;
+            const localSubmissions = client.boot?.localInputSubmissions;
+            const csrfToken = client.boot?.csrfToken;
+            const centerId = client.boot?.centerId;
+            const principalId = client.boot?.principalId;
+            const actantId = client.boot?.actantId;
+            const runtimeConnected = runtime.connected;
+            const runtimeConfigured = runtime.configured;
+            const attentionAvailable = runtime.attention?.available;
+            const attentionApprovals = runtime.attention?.approvals;
+            const activityAvailable = runtime.activity?.available;
+            const activityThreads = runtime.activity?.threads;
+            const searchGen = client.conversationSearchGeneration;
+            const online = client.online;
+            const catalog = client.contentCatalog;
+            return visibleTimeline.map(
             (
               entry,
               visibleIndex,
@@ -1013,9 +1271,9 @@ export function Conversation({
               const extraItem = "extraItem" in entry ? entry.extraItem : null;
               const date = conversationDate(createdAt);
               const previous = timeline[index - 1];
-              const dateDivider = date &&
-                date.key !==
-                  conversationDate(previous?.createdAt ?? "")?.key && (
+              const previousDateKey = conversationDate(previous?.createdAt ?? "")?.key;
+              const showDateDivider = Boolean(date && date.key !== previousDateKey);
+              const dateDivider = showDateDivider && date && (
                   <div className="conversation-date">
                     <time dateTime={date.key}>{date.label}</time>
                   </div>
@@ -1030,15 +1288,127 @@ export function Conversation({
                 previous?.reply?.inputId ??
                 previous?.references?.inputId ??
                 previous?.scriptOutput?.inputId;
+              const startsTurn =
+                !!previous &&
+                !showDateDivider &&
+                (!inputId || inputId !== previousInputId);
+              const delivery = item ? deliveryByInputId.get(item.id) : undefined;
+              const rowControl = responseControls.get(id);
+              const rowStopState = rowControl ? stopStates[rowControl.inputId] : undefined;
+              const rowWaiting = waitingResponses.get(id);
+              const rowContinuing = continuingResponses.get(id);
+              const rowDelayed = item ? delayedRepliesByInputId.get(item.id) : undefined;
+              const rowHasTakeoff = Boolean(reply && takeoffMessageIds.includes(id));
+              const rowChannelDelivery =
+                reply && channelDeliveries
+                  ? (reply.sequence != null
+                      ? channelDeliveries.get(`seq:${reply.sequence}`)
+                      : undefined) ??
+                    (reply.inputId
+                      ? channelDeliveries.get(`in:${reply.inputId}`)
+                      : undefined)
+                  : undefined;
+              const rowRetryingDelivery = Boolean(
+                rowChannelDelivery &&
+                  retryingDeliveryIds?.has(rowChannelDelivery.deliveryId),
+              );
+              const rowLocalSaved = Boolean(item && localSavedIds?.includes(item.id));
+              const rowSubmission = item ? localSubmissions?.[item.id] : undefined;
+              const rowStateInput = reply?.inputId
+                ? stateInputById.get(reply.inputId)
+                : undefined;
+              const rowHasErrorForInput = Boolean(
+                item && publishedErrorInputs.has(item.id),
+              );
+              const rowItemMessages = item
+                ? groupMessagesByInputId.get(item.id)
+                : undefined;
+              const rowDeps: readonly unknown[] = [
+                id,
+                createdAt,
+                item,
+                reply,
+                references,
+                scriptOutput,
+                extraItem,
+                showDateDivider,
+                date?.key,
+                startsTurn,
+                previous?.input?.id,
+                previous?.reply?.kind,
+                previous && "extraItem" in previous ? Boolean(previous.extraItem) : false,
+                delivery,
+                rowControl,
+                rowStopState?.pending,
+                rowStopState?.error,
+                rowWaiting?.label,
+                rowWaiting?.connected,
+                rowContinuing?.label,
+                rowContinuing?.connected,
+                rowContinuing?.inputId,
+                rowDelayed?.count,
+                rowDelayed?.firstMessageId,
+                rowDelayed?.latestMessageId,
+                rowDelayed?.createdAt,
+                rowHasTakeoff,
+                rowChannelDelivery,
+                rowRetryingDelivery,
+                activeChannelKind,
+                rowLocalSaved,
+                rowSubmission,
+                rowStateInput,
+                rowHasErrorForInput,
+                rowItemMessages,
+                streamConnected,
+                online,
+                runtimeConnected,
+                runtimeConfigured,
+                attentionAvailable,
+                attentionApprovals,
+                activityAvailable,
+                activityThreads,
+                outputs,
+                scriptOutputs,
+                state,
+                catalog,
+                csrfToken,
+                centerId,
+                principalId,
+                actantId,
+                searchGen,
+                searchProjectId,
+                conversationId,
+                observationMode,
+                observationPartnerName,
+                observationPartnerKind,
+                observationAgentName,
+                showAgentSpeaker,
+                forwardReplyLabel,
+                locale,
+                hasOnInspect,
+                hasOnOpenScript,
+                hasOnSupplement,
+                hasOnForwardReply,
+                hasOnResend,
+                hasOnEditFailedInput,
+                hasOnDiscardFailedInput,
+                hasOnRetryChannelDelivery,
+                hasOnOpenCognitiveObject,
+                hasOnNotice,
+                hasOnOpenStagedDraft,
+                hasOnOpenQuote,
+              ];
+              const cachedRow = rowCacheRef.current.get(id);
+              if (cachedRow && sameRowDeps(cachedRow.deps, rowDeps)) {
+                nextRowCache.set(id, cachedRow);
+                return cachedRow.node;
+              }
               const replySourceText = reply?.inputId
                 ? (messageSourceSummary(stateInputById.get(reply.inputId)) ??
                   reply.inputPreview ??
                   t("conversation.sourceUnavailable"))
                 : "";
-              const startsTurn =
-                !!previous &&
-                !dateDivider &&
-                (!inputId || inputId !== previousInputId);
+              const buildRow = (): ReactNode => {
               if (extraItem) {
                 return (
                   <Fragment key={id}>
@@ -2385,8 +2755,13 @@ export function Conversation({
                     )}
                 </Fragment>
               );
+              };
+              const builtNode = buildRow();
+              nextRowCache.set(id, { deps: rowDeps, node: builtNode });
+              return builtNode;
             },
-          )}
+          );
+          })()}
           {afterMessages}
         </div>
       ) : dialogueCanvas && !focused ? (
