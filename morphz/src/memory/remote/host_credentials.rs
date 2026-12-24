@@ -55,10 +55,14 @@ impl HostCredentialBackend {
         body["fence"] = json!(self.fence);
         // SecretStore runs backend operations on blocking workers. Construct
         // and drop reqwest's blocking runtime there, never on a Tokio worker.
-        let client = reqwest::blocking::Client::builder()
+        let mut client = reqwest::blocking::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(3))
-            .timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(5));
+        if crate::http_transport::is_local_or_loopback_endpoint(self.endpoint.as_str()) {
+            client = client.no_proxy();
+        }
+        let client = client
             .build()
             .map_err(|_| "credential authority client unavailable")?;
         let result = (|| {

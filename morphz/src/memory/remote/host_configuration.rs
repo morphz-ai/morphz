@@ -109,10 +109,14 @@ impl HostConfiguration {
             .name("morphz-host-config-io".into())
             .spawn(move || {
                 let initialize = || -> Result<Io, String> {
-                    let client = reqwest::blocking::Client::builder()
+                    let mut client = reqwest::blocking::Client::builder()
                         .redirect(reqwest::redirect::Policy::none())
                         .connect_timeout(Duration::from_secs(3))
-                        .timeout(Duration::from_secs(10))
+                        .timeout(Duration::from_secs(10));
+                    if crate::http_transport::is_local_or_loopback_endpoint(endpoint.as_str()) {
+                        client = client.no_proxy();
+                    }
+                    let client = client
                         .build()
                         .map_err(|_| "configuration client unavailable")?;
                     let mut io = Io {

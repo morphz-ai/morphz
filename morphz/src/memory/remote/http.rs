@@ -114,11 +114,14 @@ impl HttpRemoteStoreTransport {
         }
         let mut authorization = reqwest::header::HeaderValue::from_str(&format!("Bearer {token}"))?;
         authorization.set_sensitive(true);
-        let client = reqwest::Client::builder()
+        let mut client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(5))
-            .timeout(Duration::from_secs(15))
-            .build()?;
+            .timeout(Duration::from_secs(15));
+        if crate::http_transport::is_local_or_loopback_endpoint(endpoint.as_str()) {
+            client = client.no_proxy();
+        }
+        let client = client.build()?;
         Ok(Self {
             client,
             endpoint,

@@ -140,6 +140,7 @@ pub struct CoordinationPeerStatus {
 pub struct CognitiveCoordinationNetworkService {
     config: CognitiveCoordinationConfig,
     client: reqwest::Client,
+    direct_client: reqwest::Client,
     discovery: Option<Arc<dyn CoordinationDiscoveryProvider>>,
     identity: Option<Arc<CoordinationNodeIdentity>>,
     trust_store: Option<Arc<CoordinationTrustStore>>,
@@ -196,17 +197,24 @@ impl CognitiveCoordinationNetworkService {
             (None, None)
         };
         validate_config(&config)?;
+        let timeout = Duration::from_secs(config.request_timeout_secs.max(1));
         let client = crate::http_transport::build_client(
             crate::http_transport::client_builder(
                 crate::http_transport::HttpProxyScope::Coordination,
             )
             .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(config.request_timeout_secs.max(1))),
+            .timeout(timeout),
             crate::http_transport::HttpProxyScope::Coordination,
         )?;
+        let direct_client = reqwest::Client::builder()
+            .no_proxy()
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(timeout)
+            .build()?;
         Ok(Self {
             config,
             client,
+            direct_client,
             discovery,
             identity,
             trust_store,
@@ -698,7 +706,7 @@ impl CognitiveCoordinationNetworkService {
     ) -> Result<IdentityAdvertisement, DynError> {
         let url = format!("{}{}", peer.base_url.trim_end_matches('/'), IDENTITY_PATH);
         let response = self
-            .client
+            .client_for(&peer.base_url)
             .get(url)
             .send()
             .await
@@ -1051,7 +1059,7 @@ impl CognitiveCoordinationNetworkService {
         };
         let url = format!("{}{}", peer.base_url.trim_end_matches('/'), path);
         let response = self
-            .client
+            .client_for(&peer.base_url)
             .post(url)
             .json(&envelope)
             .send()
@@ -1117,10 +1125,19 @@ impl CognitiveCoordinationNetworkService {
         peer_secret(&peer)
     }
 
+    fn client_for(&self, base_url: &str) -> &reqwest::Client {
+        if crate::http_transport::is_local_or_loopback_endpoint(base_url) {
+            &self.direct_client
+        } else {
+            &self.client
+        }
+    }
+
     fn clone_for_task(&self) -> Self {
         Self {
             config: self.config.clone(),
             client: self.client.clone(),
+            direct_client: self.direct_client.clone(),
             discovery: self.discovery.clone(),
             identity: self.identity.clone(),
             trust_store: self.trust_store.clone(),
