@@ -341,13 +341,35 @@ impl Tool for RecallTool {
                 )?;
                 return Ok(serde_json::json!({"context_delivery":"full-event-chunk","event_id":event_reference,"typed_page":page}).to_string());
             }
-            return event_chunk(
+            let mut page = event_chunk(
                 event,
-                event_reference,
+                event_reference.clone(),
                 args.offset.unwrap_or(0),
                 args.limit.unwrap_or(4_000),
                 self.context_engine.recall_chunk_chars(),
             );
+            if let Some(route) = CURRENT_CAUSAL_ROUTE.try_with(Clone::clone).ok().flatten() {
+                let offset = page["offset"].as_u64().unwrap_or_default() as usize;
+                let end = offset + page["text"].as_str().unwrap_or_default().chars().count();
+                if end > offset {
+                    let read = crate::memory::PriorRecall {
+                        context: &context_id,
+                        route: &route,
+                        reference: &event_reference,
+                        offset,
+                        end,
+                        through: view_manifest.event_sequence_upper_bound,
+                        visibility: view_manifest.event_visibility_snapshot.as_deref(),
+                    };
+                    if let Some(covered) = self.context_engine.prior_recall_end(&read).await {
+                        page["previously_returned"] = serde_json::json!({
+                            "through_offset_exclusive":covered,
+                            "note":"This page was returned earlier in this task. Reuse verified findings unless rechecking. For new evidence use an unread range or the original source. An Event may be a file excerpt."
+                        });
+                    }
+                }
+            }
+            return Ok(serde_json::to_string_pretty(&page)?);
         }
 
         let query = args.query.unwrap_or_default();
@@ -439,14 +461,28 @@ fn non_empty(value: Option<String>) -> Option<String> {
     })
 }
 
+/// Only a successful raw page can contribute coverage. Keyword hits and
+/// typed subtree pages are different projections of the immutable source.
+pub(crate) fn recall_page_span(output: &str) -> Option<serde_json::Value> {
+    let page: serde_json::Value = serde_json::from_str(output).ok()?;
+    if page["context_delivery"] != "full-event-chunk" {
+        return None;
+    }
+    let id = page["event_id"].as_str()?;
+    let start = page["offset"].as_u64()?;
+    let end = start.checked_add(page["text"].as_str()?.chars().count() as u64)?;
+    (end > start && end <= page["total_chars"].as_u64()?)
+        .then(|| serde_json::json!({"id":id,"start":start,"end":end}))
+}
+
 fn event_chunk(
     event: Event,
     event_reference: String,
     requested_offset: usize,
     requested_limit: usize,
     max_visible_chars: usize,
-) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
-    let text = recall_event_text(&event);
+) -> serde_json::Value {
+    let text = crate::memory::recall_event_text(&event);
     let total_chars = text.chars().count();
     let offset = requested_offset.min(total_chars);
     let limit = requested_limit
@@ -464,7 +500,7 @@ fn event_chunk(
             .and_then(|io| io.get("binding"))
             .and_then(|binding| binding.get("input"))
     });
-    Ok(serde_json::to_string_pretty(&serde_json::json!({
+    serde_json::json!({
         "context_delivery": "full-event-chunk",
         "event_id": event_reference,
         "kind": event.event_type,
@@ -478,22 +514,7 @@ fn event_chunk(
         "text": chunk,
         "typed_message": typed_message,
         "format_binding": typed_message.as_ref().and(format_binding),
-    }))?)
-}
-
-fn recall_event_text(event: &Event) -> String {
-    if let Some(message) = crate::session_io::event_message(event) {
-        return message.wire_data().json();
-    }
-    event
-        .payload
-        .get("text")
-        .or_else(|| event.payload.get("delegation"))
-        .and_then(|value| value.as_str())
-        .filter(|text| !text.is_empty())
-        .map(ToOwned::to_owned)
-        .or_else(|| event.payload.get("tool_calls").map(ToString::to_string))
-        .unwrap_or_else(|| serde_json::Value::Object(event.payload.clone()).to_string())
+    })
 }
 
 /// Search only the already-authorized immutable Event. Offsets refer to the
@@ -506,7 +527,7 @@ fn event_search(
     requested_limit: usize,
     max_visible_chars: usize,
 ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
-    let text = recall_event_text(&event);
+    let text = crate::memory::recall_event_text(&event);
     let total_chars = text.chars().count();
     let offset = requested_offset.min(total_chars);
     let start_byte = text

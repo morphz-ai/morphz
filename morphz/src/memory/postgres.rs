@@ -838,6 +838,10 @@ impl PostgresStore {
                     store.migrate_tool_call_history(),
                 )
                 .await?;
+            store.run_versioned_migration(
+                "20261224_01_readable_assistant_calls",
+                store.reindex_readable_assistant_calls(),
+            ).await?;
             store
                 .run_versioned_migration(
                     "20261018_01_terminal_delivery_observations",
@@ -2240,6 +2244,36 @@ impl PostgresStore {
             }
         }
         tx.commit().await?;
+        Ok(())
+    }
+
+    async fn reindex_readable_assistant_calls(&self) -> Result<(), StoreError> {
+        // Page by the immutable primary sequence. No payloads cross into
+        // Rust, and a newer pending claim is never overwritten.
+        let mut cursor: i64 = 0;
+        let high: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(sequence),0) FROM events")
+            .fetch_one(&self.pool)
+            .await?;
+        while cursor < high {
+            let next: Option<i64> = sqlx::query_scalar(
+                r#"WITH page AS MATERIALIZED (
+                     SELECT sequence,id,context_id,topic FROM events
+                     WHERE sequence>$1 AND sequence<=$2 ORDER BY sequence LIMIT 1024
+                   ), queued AS (
+                     INSERT INTO recall_projection_outbox
+                       (context_id,document_kind,document_id,generation,document_json,
+                        status,attempts,available_at,created_at,updated_at)
+                     SELECT e.context_id,'event',e.id,e.sequence,jsonb_build_object('retired',d.retired),
+                            'pending',0,$3,$3,$3
+                     FROM page e JOIN recall_documents d ON d.context_id=e.context_id
+                       AND d.document_kind='event' AND d.document_id=e.id
+                     WHERE e.topic='chat/assistant_call'
+                     ON CONFLICT(context_id,document_kind,document_id) DO NOTHING
+                   ) SELECT MAX(sequence) FROM page"#,
+            ).bind(cursor).bind(high).bind(now_text()).fetch_one(&self.pool).await?;
+            let Some(next) = next else { break };
+            cursor = next;
+        }
         Ok(())
     }
 

@@ -2946,8 +2946,6 @@ pub(in crate::orchestrator::context) fn turn_budget_for(
     events: &[Event],
     config: &OrchestratorConfig,
 ) -> TurnBudget {
-    let checkpoint_interval = config.attempt_soft_checkpoint_interval.max(1);
-    let context_transactions_limit = config.max_context_transactions_per_turn.max(1);
     let after_cycle_boundary = events
         .iter()
         // Objective evaluations are continuations of the same user-owned work,
@@ -2993,7 +2991,17 @@ pub(in crate::orchestrator::context) fn turn_budget_for(
     // not tool calls. Multiple tools launched in parallel by one response still count once. A
     // checkpoint appears only on exact evaluation multiples; the next evaluation automatically
     // returns to `work`, so no extra state transition is required to clear a hard gate.
-    let attempt = assistant_calls.len().saturating_add(1);
+    turn_budget_from_counts(assistant_calls.len(), context_transactions_used, config)
+}
+
+pub(super) fn turn_budget_from_counts(
+    prior_attempts: usize,
+    context_transactions_used: usize,
+    config: &OrchestratorConfig,
+) -> TurnBudget {
+    let checkpoint_interval = config.attempt_soft_checkpoint_interval.max(1);
+    let context_transactions_limit = config.max_context_transactions_per_turn.max(1);
+    let attempt = prior_attempts.saturating_add(1);
     let checkpoint_due = attempt % checkpoint_interval == 0;
     let next_checkpoint_at = if checkpoint_due {
         attempt

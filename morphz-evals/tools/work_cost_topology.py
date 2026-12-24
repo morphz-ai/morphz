@@ -1046,6 +1046,84 @@ def check_final_budget(binary):
     return len(tasks) * 3
 
 
+def check_turn_progress(binary):
+    """Retiring observations must not erase control receipts or prior pages."""
+    import re
+    import sqlite3
+
+    with TemporaryDirectory() as d, environment(
+        binary, MODEL, "registered", Path(d), respond, max_requests=40
+    ) as env:
+        f = Fixture(env, Path(d), None)
+        marker = "indigoorchidcanary"
+
+        def probe(request, meta):
+            inspect(request, meta)
+            body = json.dumps(request["input"])
+            meta["wake"] = re.findall(r"\(wake \(cause ([^() ]+)", body)[-1:]
+            meta["available"] = re.findall(r"\(context-tx-available (\w+)\)", body)[-1:]
+            # A compact turn-start supersedes the preceding turn's explicit
+            # budget, which is still present in the append-only prefix.
+            changes = re.findall(r"\((?:turn-start \d+|context-transactions-used (\d+))\)", body)
+            meta["used"] = [count or "0" for count in changes[-1:]]
+
+        def tx(version, ops):
+            return ("context_tx", {"transaction": f"(context-tx (base-version {version}) (reason tidy) {ops})"})
+
+        f.meter.before_forward = probe
+        f.turn(marker, READ)
+        db = f.conn.execute("pragma database_list").fetchone()[2]
+        source = f.conn.execute("SELECT rowid FROM events WHERE topic='chat/tool_output' ORDER BY rowid DESC LIMIT 1").fetchone()[0]
+        old = f.conn.execute("SELECT rowid FROM events WHERE topic IN ('chat/user_message','chat/assistant_call') ORDER BY rowid LIMIT 2").fetchall()
+        retire = "(retire " + " ".join("@e" + str(i) for i, in old) + ")"
+        first = f.turn("cooldown", tx(0, retire), tx(1, "(create extra (note stray))"), commits=1)
+        require(first[1]["wake"] == ["context-transaction-result"]
+                and first[1]["available"] == ["false"], "standalone commit not fenced")
+        for _ in range(150):
+            if not f.conn.execute("SELECT 1 FROM recall_projection_outbox LIMIT 1").fetchone():
+                break
+            time.sleep(0.1)
+        else:
+            raise AssertionError("Recall projector did not settle")
+        f.turn("index", ("recall", {"query": marker}))
+        response = f.conn.execute("SELECT json_extract(payload,'$.text') FROM events WHERE topic='chat/tool_output' ORDER BY rowid DESC LIMIT 1").fetchone()[0]
+        ids = [m["document_id"] for m in json.loads(response)["matches"]]
+        require(len(ids) == 1 and f.conn.execute("SELECT topic FROM events WHERE id=?", (ids[0],)).fetchone()[0]
+                == "chat/user_message", "Recall matched an internal copy of the input")
+        lower = f.conn.execute("SELECT MAX(rowid) FROM events").fetchone()[0]
+
+        def clean():
+            reader = sqlite3.connect("file:" + db + "?mode=ro", uri=True)
+            try:
+                version = reader.execute("SELECT json_extract(payload,'$.after_version') FROM events WHERE topic='chat/context_tx_committed' ORDER BY rowid DESC LIMIT 1").fetchone()[0]
+                page = reader.execute("SELECT rowid FROM events WHERE topic='chat/tool_output' AND json_extract(payload,'$.tool_name')='recall' ORDER BY rowid DESC LIMIT 1").fetchone()[0]
+                calls = reader.execute("SELECT e.rowid FROM events e JOIN session_projections p ON p.event_id=e.id WHERE e.topic='chat/assistant_call' AND e.rowid>? ORDER BY e.rowid LIMIT 24", (lower,))
+                return tx(version, f"(retire @e{page}" + "".join(f" @e{i}" for i, in calls) + ")")
+            finally:
+                reader.close()
+
+        def recall(start):
+            return ("recall", {"event_id": f"@e{source}", "offset": start, "limit": 8})
+
+        actions = [step for start in (0, 8, 0, 0, 0, 0, 0, 0) for step in (recall(start), clean)]
+        wire = f.turn("retire-history", *actions, READ, commits=6)
+        require(len(wire) == 18 and wire[0]["used"] == ["0"] and
+                all(wire[2 * i]["used"] == [str(i)] for i in range(1, 7))
+                and wire[12]["available"] == ["false"], "retirement reset the turn budget")
+        pages = [json.loads(row[0]) for row in f.conn.execute(
+            "SELECT json_extract(payload,'$.text') FROM events WHERE rowid>? AND topic='chat/tool_output' AND json_extract(payload,'$.tool_name')='recall' ORDER BY rowid LIMIT 9", (lower,)
+        )]
+        require(len(pages) == 8 and all("previously_returned" not in p for p in pages[:2])
+                and all("previously_returned" in p and p["text"] == pages[0]["text"] for p in pages[2:]),
+                "repeat hints must keep the exact page available and skip new ranges")
+        require(wire[-1]["file"], "physical work blocked after ordinary maintenance limit")
+        again = f.turn("new-thread", recall(0))
+        page = f.conn.execute("SELECT json_extract(payload,'$.text') FROM events WHERE topic='chat/tool_output' ORDER BY rowid DESC LIMIT 1").fetchone()[0]
+        require(again[0]["used"] == ["0"] and "previously_returned" not in json.loads(page),
+                "independent thread inherited read hints or budget")
+        print("PASS maintenance receipts, prior-page scope and historical search")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bin", type=Path, required=True)
@@ -1056,6 +1134,7 @@ def main():
     )
     args = parser.parse_args()
     binary = args.bin.resolve()
+    check_turn_progress(binary)
     results = [check_surface(binary)]
     results.extend(run(binary, *case) for case in CASES)
     print(f"PASS {len(results)} cases, {sum(results)} physical requests.")

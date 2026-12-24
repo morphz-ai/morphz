@@ -2432,11 +2432,11 @@ impl Orchestrator {
             .and_then(|value| value.as_str())
             .map(ToOwned::to_owned);
         let context_view_manifest = persisted_context_view_manifest(assistant_call)?;
-        let context_tx_allowed = assistant_call
+        let rejection = assistant_call
             .payload
             .get("context_tx_rejection_status")
-            .and_then(|value| value.as_str())
-            != Some("budget-exhausted");
+            .and_then(|value| value.as_str());
+        let context_tx_allowed = !matches!(rejection, Some("budget-exhausted" | "cooldown"));
         let phase = assistant_call
             .payload
             .get("phase")
@@ -2471,6 +2471,7 @@ impl Orchestrator {
                 ToolExecutionOptions {
                     response_annotation_bundle: None,
                     context_tx_allowed,
+                    context_tx_cooldown: rejection == Some("cooldown"),
                     wake_on_output: true,
                     plan_execution_id: None,
                     continuation_tool_calls,

@@ -1877,6 +1877,97 @@ async fn recall_projection_has_one_logical_and_one_physical_document() {
 }
 
 #[tokio::test]
+async fn recall_upgrade_reindexes_only_readable_assistant_evidence_without_revival() {
+    let tmp = TempSqliteDb::new().unwrap();
+    let store = SqliteStore::new(tmp.path().to_str().unwrap())
+        .await
+        .unwrap();
+    store
+        .create_test_context(NewCognitiveContext {
+            id: "recall-context".into(),
+            agent_id: "recall-agent".into(),
+            title: "Recall".into(),
+        })
+        .await
+        .unwrap();
+    let event = Event::new(
+        "old-call".into(), "Agent-Morphz".into(), crate::event::TYPE_AGENT_CALL.into(),
+        "chat/assistant_call".into(),
+        serde_json::json!({
+            "context_id": "recall-context", "session_id": "recall-session",
+            "text": "actualmessage",
+            "tool_calls":[{"id":"call", "type":"function","function":{"name":"read","arguments":"realargument"}}],
+            "prompt_cache_transport_seed":{"prompt":"internalcopy"},
+            "prompt_cache_lineage_step":{"delta":"internalcopy"}
+        }).as_object().unwrap().clone()
+    );
+    store.append(event).await.unwrap();
+    assert_eq!(
+        store
+            .project_recall_outbox_batch("index", 8)
+            .await
+            .unwrap()
+            .projected,
+        1
+    );
+    sqlx::query("UPDATE recall_documents SET retired=1,searchable_text='staleshadow',preview='staleshadow',state_hash='old' WHERE document_id='old-call'")
+        .execute(&store.pool).await.unwrap();
+    assert_eq!(
+        store
+            .search_recall_documents("recall-context", "staleshadow", 10)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    sqlx::query(
+        "DELETE FROM schema_migrations WHERE version='20261224_01_readable_assistant_calls'",
+    )
+    .execute(&store.pool)
+    .await
+    .unwrap();
+    reindex_readable_assistant_calls(&store.pool).await.unwrap();
+    assert!(store
+        .search_recall_documents("recall-context", "staleshadow", 10)
+        .await
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        store
+            .project_recall_outbox_batch("index", 8)
+            .await
+            .unwrap()
+            .projected,
+        1
+    );
+    for text in ["staleshadow", "internalcopy"] {
+        assert!(store
+            .search_recall_documents("recall-context", text, 10)
+            .await
+            .unwrap()
+            .is_empty());
+    }
+    for text in ["actualmessage", "realargument"] {
+        let hits = store
+            .search_recall_documents("recall-context", text, 10)
+            .await
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].retired);
+    }
+    assert_eq!(sqlx::query_scalar::<_,String>("SELECT json_extract(payload,'$.prompt_cache_transport_seed.prompt') FROM events WHERE id='old-call'").fetch_one(&store.pool).await.unwrap(),"internalcopy");
+    reindex_readable_assistant_calls(&store.pool).await.unwrap();
+    assert_eq!(
+        store
+            .project_recall_outbox_batch("index", 8)
+            .await
+            .unwrap()
+            .projected,
+        0
+    );
+}
+
+#[tokio::test]
 async fn recall_projection_indexes_chinese_events_frames_and_nfkc() {
     let tmp_file = TempSqliteDb::new().unwrap();
     let store = SqliteStore::new(tmp_file.path().to_str().unwrap())
