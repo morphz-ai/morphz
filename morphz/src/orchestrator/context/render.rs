@@ -2690,7 +2690,7 @@ pub(in crate::orchestrator::context) fn render_protocol_with_options(
                     ),
                     pair(
                         "defaults",
-                        atom("frame (v1 N) means revision 1, created-version and updated-version N; mind frames omit (protected false), (lifecycle (state active)), empty (sources); full inbox observations omit duplicate visible-chars; observation-state emits non-defaults only"),
+                        atom("(relation S T O V) means subject S, type T, object O, created-version V; frame (v1 N) means revision 1, created-version and updated-version N; mind frames omit (protected false), (lifecycle (state active)), empty (sources); full inbox observations omit duplicate visible-chars; observation-state emits non-defaults only"),
                     ),
                 ],
             ),
@@ -2871,7 +2871,7 @@ pub(crate) fn render_chat_protocol(include_language_card: bool) -> SExpr {
                 ),
                 pair(
                     "defaults",
-                    atom("frame (v1 N) means revision 1, created-version and updated-version N; mind omits (protected false) and (lifecycle (state active)); full inbox omits duplicate visible-chars"),
+                    atom("(relation S T O V) means subject S, type T, object O, created-version V; frame (v1 N) means revision 1, created-version and updated-version N; mind omits (protected false) and (lifecycle (state active)); full inbox omits duplicate visible-chars"),
                 ),
             ],
         ),

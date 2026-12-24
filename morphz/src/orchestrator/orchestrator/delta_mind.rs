@@ -38,7 +38,7 @@ fn field<'a>(row: &'a SExpr, key: &str) -> Option<&'a str> {
 
 /// A first revision may have the lossless renderer shorthand. A partial,
 /// duplicate or mixed representation must not weaken the append proof.
-fn first_version(row: &SExpr) -> Option<u64> {
+pub(super) fn first_version(row: &SExpr) -> Option<u64> {
     let n = children(row)?
         .iter()
         .filter(|v| {
@@ -204,13 +204,9 @@ impl MindAdditions {
         }
         previous = from;
         for row in &relations[prior.relations.len()..] {
-            let version: u64 = field(row, "created-version")?.parse().ok()?;
-            if version <= from
-                || version > to
-                || version < previous
-                || form_name(row) != Some("relation")
-                || field(row, "type")? == "supersedes"
-            {
+            let edge = super::super::projection::Relation::read(row)?;
+            let version = edge.version;
+            if version <= from || version > to || version < previous || edge.kind == "supersedes" {
                 return None;
             }
             previous = version;
@@ -599,16 +595,12 @@ impl Rows {
                         })
                 }),
                 "relate" => relations.next().is_some_and(|row| {
-                    let (Some(subject), Some(kind), Some(object)) = (
-                        field(row, "subject"),
-                        field(row, "type"),
-                        field(row, "object"),
-                    ) else {
+                    let Some(edge) = super::super::projection::Relation::read(row) else {
                         return false;
                     };
-                    resolve(subject, ids) == change.target
+                    resolve(edge.subject, ids) == change.target
                         && change.detail.as_deref()
-                            == Some(format!("{kind} {}", resolve(object, ids)).as_str())
+                            == Some(format!("{} {}", edge.kind, resolve(edge.object, ids)).as_str())
                 }),
                 _ => false,
             })

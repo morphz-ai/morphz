@@ -145,6 +145,66 @@ mod tests {
     }
 }
 
+/// Exact relation syntax in an authorized Mind. Compact rows still carry
+/// both endpoints, direction, kind and creation version. Never interpret
+/// user data, frame bodies or transaction arguments as projected edges.
+pub(super) struct Relation<'a> {
+    pub subject: &'a str,
+    pub kind: &'a str,
+    pub object: &'a str,
+    pub version: u64,
+}
+
+impl<'a> Relation<'a> {
+    pub fn read(row: &'a SExpr) -> Option<Self> {
+        let SExpr::List(items) = row else { return None };
+        let [SExpr::Atom(tag), s, k, o, v] = items.as_slice() else {
+            return None;
+        };
+        if tag != "relation" {
+            return None;
+        }
+        fn named<'b>(field: &'b SExpr, name: &str) -> Option<&'b str> {
+            let SExpr::List(parts) = field else {
+                return None;
+            };
+            let [SExpr::Atom(k), SExpr::Atom(value)] = parts.as_slice() else {
+                return None;
+            };
+            (k == name).then_some(value.as_str())
+        }
+        let (subject, kind, object, ver) = match (s, k, o, v) {
+            (SExpr::Atom(s), SExpr::Atom(k), SExpr::Atom(o), SExpr::Atom(v)) => {
+                (s.as_str(), k.as_str(), o.as_str(), v.as_str())
+            }
+            _ => (
+                named(s, "subject")?,
+                named(k, "type")?,
+                named(o, "object")?,
+                named(v, "created-version")?,
+            ),
+        };
+        let version = ver.parse::<u64>().ok()?;
+        (version.to_string() == ver).then_some(Self {
+            subject,
+            kind,
+            object,
+            version,
+        })
+    }
+
+    fn compact(row: &mut SExpr) {
+        let Some(edge) = Self::read(row) else { return };
+        *row = SExpr::List(vec![
+            SExpr::Atom("relation".into()),
+            SExpr::Atom(edge.subject.into()),
+            SExpr::Atom(edge.kind.into()),
+            SExpr::Atom(edge.object.into()),
+            SExpr::Atom(edge.version.to_string()),
+        ]);
+    }
+}
+
 /// Compact first revisions and drop the renderer-derived count. Keep semantic fields,
 /// protected/retiring state, direct source edges and supersession facts.
 pub(super) fn compact_frame_metadata(view: &mut SExpr) {
@@ -153,6 +213,10 @@ pub(super) fn compact_frame_metadata(view: &mut SExpr) {
     };
     for item in rows.iter_mut().skip(1) {
         let SExpr::List(frame) = item else { continue };
+        if matches!(frame.first(),Some(SExpr::Atom(tag)) if tag=="relations") {
+            frame.iter_mut().skip(1).for_each(Relation::compact);
+            continue;
+        }
         if !matches!(frame.first(),Some(SExpr::Atom(tag)) if tag=="frame") {
             continue;
         }
@@ -174,6 +238,44 @@ pub(super) fn compact_frame_metadata(view: &mut SExpr) {
             !matches!(parts.as_slice(),[SExpr::Atom(name),SExpr::List(count)] if name=="usage" &&
                 matches!(count.as_slice(),[SExpr::Atom(field), SExpr::Atom(value)] if field=="referenced-by-active-frames" && value.parse::<usize>().is_ok()))
         });
+    }
+}
+
+#[test]
+fn direct_relations_round_trip_in_order_without_rewriting_nested_facts() {
+    let full = r#"(relation (subject "a b") (type supports) (object c) (created-version 24))"#;
+    let reversed = "(relation c supports a 25)";
+    let mut view = parse(&format!(
+        "(context (mind (frame (body (relations {full}))) (relations {full} {reversed})))"
+    ))
+    .unwrap();
+    compact_frame_metadata(&mut view);
+    compact_frame_metadata(&mut view);
+    let summary = r#"(relation "a b" supports c 24)"#;
+    assert_eq!(
+        view.to_string(),
+        format!(
+            "(context (mind (frame (body (relations {full}))) (relations {summary} {reversed})))"
+        )
+    );
+    for text in [full, summary] {
+        let row = parse(text).unwrap();
+        let edge = Relation::read(&row).unwrap();
+        assert_eq!(
+            (edge.subject, edge.kind, edge.object, edge.version),
+            ("a b", "supports", "c", 24)
+        );
+    }
+    for text in [
+        "(relation a supports c 1 2)",
+        "(relation a supports c 02)",
+        "(relation a (type supports) c 2)",
+        "(relation (subject a) (type y) (object b) (created-version 4) (hidden extra))",
+    ] {
+        let mut row = parse(text).unwrap();
+        assert!(Relation::read(&row).is_none());
+        Relation::compact(&mut row);
+        assert_eq!(row.to_string(), text);
     }
 }
 

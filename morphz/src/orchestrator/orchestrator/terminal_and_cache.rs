@@ -2148,14 +2148,26 @@ fn long_mind_parts(state_and_mind: &ModelTextPart) -> Option<(String, String, St
     let state_text = middle.strip_suffix(&rendered)?;
     let mut end = " (mind".len();
     let mut cut = 0;
+    let mut closing_version = None;
     for frame in rows
         .iter()
         .skip(1)
         .take_while(|r| form_name(r) == Some("frame"))
     {
         let next = end + 1 + frame.to_string().len();
+        // Close a crossed stride at the end of its contiguous, unedited
+        // creation batch. This avoids re-sending part of a stable batch with
+        // each new Inbox. Appends from later commits cannot extend that cut
+        // until they cross the next stride. Never infer a batch from an ID.
         if next / SEED_STRIDE > end / SEED_STRIDE {
             cut = next;
+            closing_version = delta_mind::first_version(frame);
+        } else if let Some(v) = closing_version {
+            if delta_mind::first_version(frame) == Some(v) {
+                cut = next;
+            } else {
+                closing_version = None;
+            }
         }
         end = next;
     }
@@ -2167,6 +2179,31 @@ fn long_mind_parts(state_and_mind: &ModelTextPart) -> Option<(String, String, St
         rendered[cut..].to_owned(),
         state_text.to_owned(),
     ))
+}
+
+#[test]
+fn seed_closes_only_the_remaining_whole_frames_of_the_same_creation_batch() {
+    let body = "图".repeat(SEED_STRIDE / 3);
+    let part = |tail: &str| {
+        ModelTextPart {
+        text:format!(") (observation-state) (mind (frame (id a) (v1 41) (body {body})) (frame (id b) (v1 41)) {tail} (relations (relation a extends b 41)))"),
+        cache_boundary_candidate_after:true,
+        cache_boundary_after:false,
+    }
+    };
+    let later = part("(frame (id c) (v1 42)) (frame (id placed) (v1 41))");
+    let revised = part("(frame (id c) (revision 2) (created-version 41) (updated-version 42))");
+    let (head, rest, state) = long_mind_parts(&later).unwrap();
+    assert_eq!(head, long_mind_parts(&revised).unwrap().0);
+    assert!(head.ends_with("(frame (id b) (v1 41))"));
+    assert!(rest.starts_with(" (frame (id c)"));
+    assert!(rest.contains("placed"));
+    assert_eq!(later.text, format!("){state}{head}{rest}"));
+    let smaller = ModelTextPart {
+        text: later.text.replace(&body, "small"),
+        ..later
+    };
+    assert!(long_mind_parts(&smaller).is_none());
 }
 
 // Reconstruct from this request's authorized view only. No old row, even

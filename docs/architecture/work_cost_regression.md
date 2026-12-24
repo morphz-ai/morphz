@@ -386,3 +386,5 @@ python3 -B morphz-evals/tools/work_cost.py --registered --view discovery --bin t
 以上仅度量帧 ID 与修订号，未按正文长度、来源、保护状态、退役倒计时或实际请求频率计权。**94.27% 是帧前缀保留比例，不能据此推算模型缓存命中率或费用。** 当前 [Mind 增量校验](../../morphz/src/orchestrator/orchestrator/delta_mind.rs) 要求旧帧保持为完整前缀，[长 Mind 分段](../../morphz/src/orchestrator/orchestrator/terminal_and_cache.rs) 还会影响可复用边界。
 
 未来可在重建 Seed 时对比原位修订、修订后移和追加修订记录。单独验证显式 `place` 的注意力顺序、回滚、跨线程可见性和新旧版本辨识。再按实际请求核对公共前缀、未命中 Token、维护次数和每次成功交付的总费用。
+
+长 Mind 维持原有的 32 KiB 分段步长。如果切点落入同次提交的连续初版认知帧中，首段延伸到该批末尾。不同提交、修订过的帧和缺少版本信息的帧终止这一延伸。重建仍只读取当前授权投影。测试需核对拼接后内容、下一批小量追加的边界、关系方向、历史版本与受保护帧。
