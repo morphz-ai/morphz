@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import type { PlatformActor, PlatformStore } from "../../platform/src/store.js";
 import type { CognitiveAppService } from "./cognitive-app-service.js";
 import type { UiPackageService } from "./ui-package-service.js";
+import type { CognitiveAppManagedBindings } from "./cognitive-app-bindings.js";
 import {
   installCognitiveAppPackage,
   prepareCognitiveAppPackage,
@@ -13,6 +14,7 @@ import {
 
 export const DEFAULT_BUNDLED_COGNITIVE_APP_FILES = [
   "io.morphz.sharing.morphzapp.json",
+  "io.morphz.reader.morphzapp.json",
 ] as const;
 
 export type BundledCognitiveAppsOption = "default" | false | readonly string[];
@@ -20,6 +22,8 @@ export type BundledCognitiveAppsOption = "default" | false | readonly string[];
 const DEV_FALLBACK_PATHS: Readonly<Record<string, string>> = {
   "io.morphz.sharing.morphzapp.json":
     "apps/sharing-sdk-app/dist/io.morphz.sharing.morphzapp.json",
+  "io.morphz.reader.morphzapp.json":
+    "apps/reader-sdk-app/dist/io.morphz.reader.morphzapp.json",
 };
 
 function applicationRootFromModule(): string {
@@ -113,10 +117,17 @@ export function createBundledCognitiveAppProvisioner(options: {
   platform: PlatformStore;
   cognitiveAppsService: CognitiveAppService;
   uiPackages?: UiPackageService;
+  managedBindings?: CognitiveAppManagedBindings;
   packages: readonly PreparedCognitiveAppPackage[];
 }) {
-  const { tenantId, platform, cognitiveAppsService, uiPackages, packages } =
-    options;
+  const {
+    tenantId,
+    platform,
+    cognitiveAppsService,
+    uiPackages,
+    managedBindings,
+    packages,
+  } = options;
   const checked = new Set<string>();
   const inFlight = new Map<string, Promise<void>>();
 
@@ -169,6 +180,7 @@ export function createBundledCognitiveAppProvisioner(options: {
               platform,
               cognitiveAppsService,
               ...(uiPackages ? { uiPackages } : {}),
+              ...(managedBindings ? { managedBindings, tenantId } : {}),
               actor,
               prepared,
               mode: "install",
@@ -180,6 +192,7 @@ export function createBundledCognitiveAppProvisioner(options: {
             await installCognitiveAppPackage({
               platform,
               cognitiveAppsService,
+              ...(managedBindings ? { managedBindings, tenantId } : {}),
               actor,
               prepared,
               mode: "register-installed",

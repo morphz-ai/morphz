@@ -14,6 +14,7 @@ import {
 import type { PlatformActor, PlatformStore } from "../../platform/src/store.js";
 import type { CognitiveAppService } from "./cognitive-app-service.js";
 import type { UiPackageService } from "./ui-package-service.js";
+import type { CognitiveAppManagedBindings } from "./cognitive-app-bindings.js";
 import {
   inlinePackageHtmlAssets,
   type VerifiedPackageAsset,
@@ -166,6 +167,10 @@ export function prepareCognitiveAppPackage(
     const hasComposeOp = parsedManifest.operations.some(
       (op) => op.compose !== undefined,
     );
+    const wantsCompose =
+      hasComposeOp ||
+      parsedManifest.shellSlots?.composer?.association === "app" ||
+      parsedManifest.shellSlots?.composer?.association === "object";
     const uiMode = useMultiAsset ? ("multi-asset" as const) : ("inline" as const);
     nativeV11Definition = parseCognitiveAppManifestV1({
       ...parsedManifest,
@@ -198,7 +203,7 @@ export function prepareCognitiveAppPackage(
       ...(parsedManifest.iconImage
         ? { iconImage: parsedManifest.iconImage }
         : {}),
-      permissions: hasComposeOp ? ["input.compose"] : [],
+      permissions: wantsCompose ? ["input.compose"] : [],
       harness: parsedManifest.harness,
       ui: {
         type: "sandbox",
@@ -223,11 +228,21 @@ export async function installCognitiveAppPackage(options: {
   platform: PlatformStore;
   cognitiveAppsService?: CognitiveAppService;
   uiPackages?: UiPackageService;
+  managedBindings?: CognitiveAppManagedBindings;
+  tenantId?: string;
   actor: PlatformActor;
   prepared: PreparedCognitiveAppPackage;
   mode?: "install" | "register-installed";
 }): Promise<InstalledCognitiveAppPackageResult> {
-  const { platform, cognitiveAppsService, uiPackages, actor, prepared } = options;
+  const {
+    platform,
+    cognitiveAppsService,
+    uiPackages,
+    managedBindings,
+    tenantId,
+    actor,
+    prepared,
+  } = options;
   const mode = options.mode ?? "install";
   const {
     parsedManifest,
@@ -270,6 +285,71 @@ export async function installCognitiveAppPackage(options: {
       appId: parsedManifest.id,
       version: parsedManifest.version,
     });
+  } else if (
+    registeredInCatalog &&
+    !isSandboxOnly &&
+    runtimeMode === "local-ipc" &&
+    cognitiveAppsService &&
+    definitionHash &&
+    managedBindings &&
+    tenantId &&
+    managedBindings.hasForApp(tenantId, parsedManifest.id)
+  ) {
+    const existingCatalog = await cognitiveAppsService.list(actor, {
+      limit: 100,
+    });
+    const existingVer = existingCatalog.versions.find(
+      (v) =>
+        v.appId === parsedManifest.id && v.version === parsedManifest.version,
+    );
+    let activeGrantRevision = existingVer?.grant?.revision ?? 0;
+    if (!existingVer?.grant) {
+      const granted = await cognitiveAppsService.grant(actor, {
+        appId: parsedManifest.id,
+        version: parsedManifest.version,
+        expectedRevision: 0,
+        state: "active",
+      });
+      activeGrantRevision = granted.revision;
+    } else if (existingVer.grant.state !== "active") {
+      const granted = await cognitiveAppsService.grant(actor, {
+        appId: parsedManifest.id,
+        version: parsedManifest.version,
+        expectedRevision: existingVer.grant.revision,
+        state: "active",
+      });
+      activeGrantRevision = granted.revision;
+    }
+    const existingConn = existingCatalog.connections.find(
+      (c) =>
+        c.appId === parsedManifest.id &&
+        c.serviceId === parsedManifest.id &&
+        c.dataAuthorityId === parsedManifest.id,
+    );
+    if (!existingConn) {
+      const connectionId = `conn_mgd_${createHash("sha256").update(`${tenantId}:${parsedManifest.id}`).digest("hex").slice(0, 24)}`;
+      await cognitiveAppsService.connect(actor, {
+        appId: parsedManifest.id,
+        version: parsedManifest.version,
+        expectedDefinitionHash: definitionHash,
+        expectedGrantRevision: activeGrantRevision,
+        connectionId,
+        expectedRevision: 0,
+        serviceId: parsedManifest.id,
+        dataAuthorityId: parsedManifest.id,
+      });
+    } else if (existingConn.state !== "active") {
+      await cognitiveAppsService.connect(actor, {
+        appId: parsedManifest.id,
+        version: parsedManifest.version,
+        expectedDefinitionHash: definitionHash,
+        expectedGrantRevision: activeGrantRevision,
+        connectionId: existingConn.connectionId,
+        expectedRevision: existingConn.revision,
+        serviceId: parsedManifest.id,
+        dataAuthorityId: parsedManifest.id,
+      });
+    }
   }
 
   if (registeredInCatalog && mode === "install" && uiPackages) {

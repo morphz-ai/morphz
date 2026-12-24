@@ -11,6 +11,10 @@ export const BUNDLED_COGNITIVE_APPS = [
     sourceDir: "apps/sharing-sdk-app",
     fileName: "io.morphz.sharing.morphzapp.json",
   },
+  {
+    sourceDir: "apps/reader-sdk-app",
+    fileName: "io.morphz.reader.morphzapp.json",
+  },
 ];
 
 export function packBundledApps(root = appRoot) {

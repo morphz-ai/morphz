@@ -557,6 +557,58 @@ export class CognitiveAppBlobService {
     };
   }
 
+  async readOwnedBlobBytes(
+    actor: PlatformActor,
+    input: { readonly appId: string; readonly blobId: string },
+  ): Promise<{ readonly metadata: AppBlobRecord; readonly bytes: Buffer }> {
+    const principal = await this.requireAuthorizedHuman(actor, input.appId);
+    const metadata = await this.platform.getAppBlob(actor, {
+      appId: input.appId,
+      blobId: input.blobId,
+    });
+    if (!metadata) {
+      throw new DomainError("not_found", "二进制对象不存在。");
+    }
+    const chunkSize = 4 * 1024 * 1024;
+    const chunks: Uint8Array[] = [];
+    const hash = createHash("sha256");
+    let offset = 0;
+    while (offset < metadata.byteLength) {
+      const endExclusive = Math.min(metadata.byteLength, offset + chunkSize);
+      const { version, bytes } = await this.scoped(
+        actor,
+        metadata.artifactId,
+        "read",
+        principal.principalId,
+        (credential) =>
+          this.store.readRange({
+            credential,
+            artifactId: metadata.artifactId,
+            revision: metadata.artifactRevision,
+            start: offset,
+            endExclusive,
+          }),
+      );
+      if (
+        version.sha256 !== metadata.sha256 ||
+        version.byteLength !== metadata.byteLength
+      ) {
+        throw new DomainError("invalid", "二进制对象完整性校验失败。");
+      }
+      chunks.push(bytes);
+      hash.update(bytes);
+      offset = endExclusive;
+    }
+    const combined = Buffer.concat(chunks.map((c) => Buffer.from(c)));
+    if (
+      combined.byteLength !== metadata.byteLength ||
+      hash.digest("hex") !== metadata.sha256
+    ) {
+      throw new DomainError("invalid", "二进制对象完整性校验失败。");
+    }
+    return { metadata, bytes: combined };
+  }
+
   async readBlobRange(
     actor: PlatformActor,
     input: {

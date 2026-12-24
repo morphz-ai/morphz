@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>阅读</title>
+    <link rel="stylesheet" href="./app.css" />
+  </head>
+  <body>
+    <main id="appRoot" class="reader-root">
+      <header class="reader-header">
+        <div class="reader-header-left">
+          <h1 class="reader-title">阅读</h1>
+          <span id="readerStatus" class="reader-status">正在连接…</span>
+        </div>
+        <div class="reader-header-actions">
+          <button id="btnRefresh" class="btn btn-ghost" type="button">刷新</button>
+        </div>
+      </header>
+      <section id="bookshelf" class="reader-shelf" aria-label="书架">
+        <p class="reader-empty">正在载入书架…</p>
+      </section>
+    </main>
+    <script src="./app.js" defer></script>
+  </body>
+</html>

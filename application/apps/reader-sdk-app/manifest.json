@@ -1,0 +1,1823 @@
+{
+  "format": "morphz-cognitive-app/v1.1",
+  "protocol": "morphz-domain/v1",
+  "id": "io.morphz.reader",
+  "version": "1.0.0",
+  "title": "阅读",
+  "description": "长书精读与批注应用，支持 GBK/UTF-8 TXT、EPUB、PDF、Markdown、HTML 与 DOCX，内置全书检索与 AI 共读。",
+  "icon": "book",
+  "trustTier": "air-gapped",
+  "runtimeMode": "local-ipc",
+  "capabilities": [
+    "storage:private",
+    "storage:blobs"
+  ],
+  "searchOperationId": "books.search",
+  "lifecycleHooks": {
+    "onArchive": "books.on-archive",
+    "onUnarchive": "books.on-unarchive",
+    "onDelete": "books.on-delete"
+  },
+  "shellSlots": {
+    "inspector": {
+      "enabled": true,
+      "title": "目录与笔记",
+      "icon": "outline"
+    },
+    "toolbar": {
+      "maxActions": 6
+    },
+    "composer": {
+      "association": "object"
+    }
+  },
+  "harness": null,
+  "ui": {
+    "entry": "ui/index.html",
+    "mode": "multi-asset",
+    "packageVersion": "1.0.0",
+    "sha256": "c9e5286b86cb07540df64efaed6909efe57a35bd1acf41b4b426bae448e2a6fa",
+    "assets": [
+      {
+        "path": "ui/index.html",
+        "mediaType": "text/html;charset=utf-8",
+        "sha256": "c9e5286b86cb07540df64efaed6909efe57a35bd1acf41b4b426bae448e2a6fa",
+        "byteLength": 885
+      },
+      {
+        "path": "ui/app.css",
+        "mediaType": "text/css;charset=utf-8",
+        "sha256": "2a71254fc196f2bf7ecaec9294de38969a52b707eb66ec63d08e919b636d75d9",
+        "byteLength": 1863
+      },
+      {
+        "path": "ui/app.js",
+        "mediaType": "application/javascript;charset=utf-8",
+        "sha256": "69172eac53925ee1f4182dd1eca281dcf0d7c1c7a15c4af89fc144e66c1ae3dc",
+        "byteLength": 4194
+      }
+    ]
+  },
+  "operations": [
+    {
+      "id": "books.list",
+      "title": "书籍列表",
+      "description": "按最近阅读时间键集分页列出当前用户的书架书籍。",
+      "effect": "read",
+      "scope": "workspace",
+      "authority": "foreground-delegable",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "archived": {
+            "type": "boolean"
+          },
+          "afterLastReadAt": {
+            "type": "string"
+          },
+          "afterBookId": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "integer"
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "books": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "bookId": {
+                  "type": "string"
+                },
+                "projectId": {
+                  "oneOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "blobId": {
+                  "oneOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "title": {
+                  "type": "string"
+                },
+                "author": {
+                  "type": "string"
+                },
+                "language": {
+                  "type": "string"
+                },
+                "edition": {
+                  "type": "string"
+                },
+                "format": {
+                  "type": "string"
+                },
+                "coverDataUrl": {
+                  "oneOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "pageCount": {
+                  "type": "integer"
+                },
+                "sectionCount": {
+                  "type": "integer"
+                },
+                "totalChars": {
+                  "type": "integer"
+                },
+                "hasTextLayer": {
+                  "type": "boolean"
+                },
+                "archived": {
+                  "type": "boolean"
+                },
+                "versionRef": {
+                  "type": "string"
+                },
+                "createdAt": {
+                  "type": "string"
+                },
+                "updatedAt": {
+                  "type": "string"
+                },
+                "lastReadAt": {
+                  "type": "string"
+                },
+                "progress": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "sectionId": {
+                          "type": "string"
+                        },
+                        "sectionIndex": {
+                          "type": "integer"
+                        },
+                        "charOffset": {
+                          "type": "integer"
+                        },
+                        "pageNumber": {
+                          "oneOf": [
+                            {
+                              "type": "integer"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "scrollRatio": {
+                          "type": "number"
+                        },
+                        "jumpHistory": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "sectionId": {
+                                "type": "string"
+                              },
+                              "sectionIndex": {
+                                "type": "integer"
+                              },
+                              "charOffset": {
+                                "type": "integer"
+                              },
+                              "label": {
+                                "type": "string"
+                              },
+                              "at": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "sectionId",
+                              "sectionIndex",
+                              "charOffset",
+                              "label",
+                              "at"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "updatedAt": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "sectionId",
+                        "sectionIndex",
+                        "charOffset",
+                        "updatedAt"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "bookId",
+                "title",
+                "format",
+                "sectionCount",
+                "totalChars",
+                "versionRef"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "nextCursor": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "lastReadAt": {
+                    "type": "string"
+                  },
+                  "bookId": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "lastReadAt",
+                  "bookId"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "books",
+          "nextCursor"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "books.import",
+      "title": "导入书籍",
+      "description": "从已上传的二进制对象解析书籍并建立全书索引。",
+      "effect": "write",
+      "scope": "project",
+      "authority": "human-only",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "blobId": {
+            "type": "string"
+          },
+          "fileName": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "blobId"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "bookId": {
+            "type": "string"
+          },
+          "projectId": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "blobId": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "author": {
+            "type": "string"
+          },
+          "language": {
+            "type": "string"
+          },
+          "edition": {
+            "type": "string"
+          },
+          "format": {
+            "type": "string"
+          },
+          "coverDataUrl": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pageCount": {
+            "type": "integer"
+          },
+          "sectionCount": {
+            "type": "integer"
+          },
+          "totalChars": {
+            "type": "integer"
+          },
+          "hasTextLayer": {
+            "type": "boolean"
+          },
+          "archived": {
+            "type": "boolean"
+          },
+          "versionRef": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "type": "string"
+          },
+          "lastReadAt": {
+            "type": "string"
+          },
+          "progress": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "sectionId": {
+                    "type": "string"
+                  },
+                  "sectionIndex": {
+                    "type": "integer"
+                  },
+                  "charOffset": {
+                    "type": "integer"
+                  },
+                  "pageNumber": {
+                    "oneOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "scrollRatio": {
+                    "type": "number"
+                  },
+                  "jumpHistory": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "sectionId": {
+                          "type": "string"
+                        },
+                        "sectionIndex": {
+                          "type": "integer"
+                        },
+                        "charOffset": {
+                          "type": "integer"
+                        },
+                        "label": {
+                          "type": "string"
+                        },
+                        "at": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "sectionId",
+                        "sectionIndex",
+                        "charOffset",
+                        "label",
+                        "at"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "updatedAt": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "sectionId",
+                  "sectionIndex",
+                  "charOffset",
+                  "updatedAt"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "bookId",
+          "title",
+          "format",
+          "sectionCount",
+          "totalChars",
+          "versionRef"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "books.get",
+      "title": "读取书籍详情",
+      "description": "获取书籍元数据、阅读进度、分页目录与章节列表。",
+      "effect": "read",
+      "scope": "workspace",
+      "authority": "autonomous-allowed",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "bookId": {
+            "type": "string"
+          },
+          "afterTocIndex": {
+            "type": "integer"
+          },
+          "tocLimit": {
+            "type": "integer"
+          },
+          "afterSectionIndex": {
+            "type": "integer"
+          },
+          "sectionLimit": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "bookId"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "book": {
+            "type": "object",
+            "properties": {
+              "bookId": {
+                "type": "string"
+              },
+              "projectId": {
+                "oneOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "blobId": {
+                "oneOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "title": {
+                "type": "string"
+              },
+              "author": {
+                "type": "string"
+              },
+              "language": {
+                "type": "string"
+              },
+              "edition": {
+                "type": "string"
+              },
+              "format": {
+                "type": "string"
+              },
+              "coverDataUrl": {
+                "oneOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "pageCount": {
+                "type": "integer"
+              },
+              "sectionCount": {
+                "type": "integer"
+              },
+              "totalChars": {
+                "type": "integer"
+              },
+              "hasTextLayer": {
+                "type": "boolean"
+              },
+              "archived": {
+                "type": "boolean"
+              },
+              "versionRef": {
+                "type": "string"
+              },
+              "createdAt": {
+                "type": "string"
+              },
+              "updatedAt": {
+                "type": "string"
+              },
+              "lastReadAt": {
+                "type": "string"
+              },
+              "progress": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "sectionId": {
+                        "type": "string"
+                      },
+                      "sectionIndex": {
+                        "type": "integer"
+                      },
+                      "charOffset": {
+                        "type": "integer"
+                      },
+                      "pageNumber": {
+                        "oneOf": [
+                          {
+                            "type": "integer"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "scrollRatio": {
+                        "type": "number"
+                      },
+                      "jumpHistory": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "sectionId": {
+                              "type": "string"
+                            },
+                            "sectionIndex": {
+                              "type": "integer"
+                            },
+                            "charOffset": {
+                              "type": "integer"
+                            },
+                            "label": {
+                              "type": "string"
+                            },
+                            "at": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "sectionId",
+                            "sectionIndex",
+                            "charOffset",
+                            "label",
+                            "at"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "updatedAt": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "sectionId",
+                      "sectionIndex",
+                      "charOffset",
+                      "updatedAt"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "bookId",
+              "title",
+              "format",
+              "sectionCount",
+              "totalChars",
+              "versionRef"
+            ],
+            "additionalProperties": false
+          },
+          "toc": {
+            "type": "object",
+            "properties": {
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "tocIndex": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "level": {
+                      "type": "integer"
+                    },
+                    "sectionId": {
+                      "type": "string"
+                    },
+                    "anchor": {
+                      "oneOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "pageNumber": {
+                      "oneOf": [
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "tocIndex",
+                    "title",
+                    "level",
+                    "sectionId"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "nextCursor": {
+                "oneOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "total": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "items",
+              "nextCursor",
+              "total"
+            ],
+            "additionalProperties": false
+          },
+          "sections": {
+            "type": "object",
+            "properties": {
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "sectionIndex": {
+                      "type": "integer"
+                    },
+                    "sectionId": {
+                      "type": "string"
+                    },
+                    "parentSectionId": {
+                      "oneOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "level": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "pageNumber": {
+                      "oneOf": [
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "charCount": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "sectionIndex",
+                    "sectionId",
+                    "level",
+                    "title",
+                    "charCount"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "nextCursor": {
+                "oneOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "total": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "items",
+              "nextCursor",
+              "total"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "book",
+          "toc",
+          "sections"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "books.read-section",
+      "title": "读取章节内容",
+      "description": "按字符偏移有界读取指定章节的正文、HTML 与高亮笔记。",
+      "effect": "read",
+      "scope": "workspace",
+      "authority": "autonomous-allowed",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "bookId": {
+            "type": "string"
+          },
+          "sectionId": {
+            "type": "string"
+          },
+          "offset": {
+            "type": "integer"
+          },
+          "limit": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "bookId"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "bookId": {
+            "type": "string"
+          },
+          "sectionIndex": {
+            "type": "integer"
+          },
+          "sectionId": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "level": {
+            "type": "integer"
+          },
+          "pageNumber": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "html": {
+            "type": "string"
+          },
+          "plainText": {
+            "type": "string"
+          },
+          "totalChars": {
+            "type": "integer"
+          },
+          "offset": {
+            "type": "integer"
+          },
+          "nextOffset": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "prevSection": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "sectionId": {
+                    "type": "string"
+                  },
+                  "title": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "sectionId",
+                  "title"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "nextSection": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "sectionId": {
+                    "type": "string"
+                  },
+                  "title": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "sectionId",
+                  "title"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "marks": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "markId": {
+                  "type": "string"
+                },
+                "bookId": {
+                  "type": "string"
+                },
+                "sectionId": {
+                  "type": "string"
+                },
+                "sectionIndex": {
+                  "type": "integer"
+                },
+                "kind": {
+                  "type": "string"
+                },
+                "color": {
+                  "type": "string"
+                },
+                "startOffset": {
+                  "type": "integer"
+                },
+                "endOffset": {
+                  "type": "integer"
+                },
+                "quote": {
+                  "type": "string"
+                },
+                "note": {
+                  "type": "string"
+                },
+                "createdBy": {
+                  "type": "string"
+                },
+                "createdAt": {
+                  "type": "string"
+                },
+                "updatedAt": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "markId",
+                "bookId",
+                "sectionId",
+                "kind",
+                "createdAt"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "bookId",
+          "sectionId",
+          "title",
+          "plainText",
+          "totalChars",
+          "offset"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "books.search",
+      "title": "全书检索",
+      "description": "使用 FTS5 trigram 与有界短词扫描检索书架或单本书正文。",
+      "effect": "read",
+      "scope": "workspace",
+      "authority": "autonomous-allowed",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string"
+          },
+          "bookId": {
+            "type": "string"
+          },
+          "projectId": {
+            "type": "string"
+          },
+          "includeArchived": {
+            "type": "boolean"
+          },
+          "afterBookId": {
+            "type": "string"
+          },
+          "afterSectionIndex": {
+            "type": "integer"
+          },
+          "limit": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "hits": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "objectId": {
+                  "type": "string"
+                },
+                "versionRef": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "snippet": {
+                  "type": "string"
+                },
+                "excerpt": {
+                  "type": "string"
+                },
+                "score": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "objectId",
+                "versionRef",
+                "title",
+                "excerpt",
+                "score"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "matches": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "bookId": {
+                  "type": "string"
+                },
+                "bookTitle": {
+                  "type": "string"
+                },
+                "versionRef": {
+                  "type": "string"
+                },
+                "sectionId": {
+                  "type": "string"
+                },
+                "sectionIndex": {
+                  "type": "integer"
+                },
+                "sectionTitle": {
+                  "type": "string"
+                },
+                "charOffset": {
+                  "type": "integer"
+                },
+                "snippet": {
+                  "type": "string"
+                },
+                "score": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "bookId",
+                "bookTitle",
+                "versionRef",
+                "sectionId",
+                "sectionIndex",
+                "sectionTitle",
+                "charOffset",
+                "snippet",
+                "score"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "nextCursor": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "bookId": {
+                    "type": "string"
+                  },
+                  "sectionIndex": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "bookId",
+                  "sectionIndex"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "hits",
+          "matches",
+          "nextCursor"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "books.save-progress",
+      "title": "保存阅读进度",
+      "description": "保存当前阅读章节、字符偏移、滚动比例与跳回历史。",
+      "effect": "write",
+      "scope": "project",
+      "authority": "human-only",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "bookId": {
+            "type": "string"
+          },
+          "sectionId": {
+            "type": "string"
+          },
+          "charOffset": {
+            "type": "integer"
+          },
+          "pageNumber": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "scrollRatio": {
+            "type": "number"
+          },
+          "pushJump": {
+            "type": "object",
+            "properties": {
+              "sectionId": {
+                "type": "string"
+              },
+              "sectionIndex": {
+                "type": "integer"
+              },
+              "charOffset": {
+                "type": "integer"
+              },
+              "label": {
+                "type": "string"
+              },
+              "at": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "sectionId",
+              "sectionIndex",
+              "charOffset",
+              "label",
+              "at"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "bookId",
+          "sectionId",
+          "charOffset"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "sectionId": {
+            "type": "string"
+          },
+          "sectionIndex": {
+            "type": "integer"
+          },
+          "charOffset": {
+            "type": "integer"
+          },
+          "pageNumber": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "scrollRatio": {
+            "type": "number"
+          },
+          "jumpHistory": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "sectionId": {
+                  "type": "string"
+                },
+                "sectionIndex": {
+                  "type": "integer"
+                },
+                "charOffset": {
+                  "type": "integer"
+                },
+                "label": {
+                  "type": "string"
+                },
+                "at": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "sectionId",
+                "sectionIndex",
+                "charOffset",
+                "label",
+                "at"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "updatedAt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "sectionId",
+          "sectionIndex",
+          "charOffset",
+          "updatedAt"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "books.marks.list",
+      "title": "笔记与高亮列表",
+      "description": "键集分页列出指定书籍的高亮、书签与批注。",
+      "effect": "read",
+      "scope": "workspace",
+      "authority": "autonomous-allowed",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "bookId": {
+            "type": "string"
+          },
+          "afterCreatedAt": {
+            "type": "string"
+          },
+          "afterMarkId": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "bookId"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "marks": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "markId": {
+                  "type": "string"
+                },
+                "bookId": {
+                  "type": "string"
+                },
+                "sectionId": {
+                  "type": "string"
+                },
+                "sectionIndex": {
+                  "type": "integer"
+                },
+                "kind": {
+                  "type": "string"
+                },
+                "color": {
+                  "type": "string"
+                },
+                "startOffset": {
+                  "type": "integer"
+                },
+                "endOffset": {
+                  "type": "integer"
+                },
+                "quote": {
+                  "type": "string"
+                },
+                "note": {
+                  "type": "string"
+                },
+                "createdBy": {
+                  "type": "string"
+                },
+                "createdAt": {
+                  "type": "string"
+                },
+                "updatedAt": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "markId",
+                "bookId",
+                "sectionId",
+                "kind",
+                "createdAt"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "nextCursor": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "createdAt": {
+                    "type": "string"
+                  },
+                  "markId": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "createdAt",
+                  "markId"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "marks",
+          "nextCursor"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "books.marks.create",
+      "title": "创建高亮或笔记",
+      "description": "在指定章节创建高亮、书签、笔记或 AI 共读批注。",
+      "effect": "write",
+      "scope": "project",
+      "authority": "foreground-delegable",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "bookId": {
+            "type": "string"
+          },
+          "sectionId": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "highlight",
+              "note",
+              "bookmark",
+              "agent_note"
+            ]
+          },
+          "color": {
+            "type": "string"
+          },
+          "startOffset": {
+            "type": "integer"
+          },
+          "endOffset": {
+            "type": "integer"
+          },
+          "quote": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "bookId",
+          "sectionId",
+          "kind",
+          "startOffset",
+          "endOffset",
+          "quote"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "markId": {
+            "type": "string"
+          },
+          "bookId": {
+            "type": "string"
+          },
+          "sectionId": {
+            "type": "string"
+          },
+          "sectionIndex": {
+            "type": "integer"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "color": {
+            "type": "string"
+          },
+          "startOffset": {
+            "type": "integer"
+          },
+          "endOffset": {
+            "type": "integer"
+          },
+          "quote": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "createdBy": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "markId",
+          "bookId",
+          "sectionId",
+          "kind",
+          "createdAt"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "books.marks.update",
+      "title": "更新笔记",
+      "description": "更新指定高亮或笔记的文本与配色。",
+      "effect": "write",
+      "scope": "project",
+      "authority": "human-only",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "bookId": {
+            "type": "string"
+          },
+          "markId": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "color": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "bookId",
+          "markId"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "markId": {
+            "type": "string"
+          },
+          "bookId": {
+            "type": "string"
+          },
+          "sectionId": {
+            "type": "string"
+          },
+          "sectionIndex": {
+            "type": "integer"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "color": {
+            "type": "string"
+          },
+          "startOffset": {
+            "type": "integer"
+          },
+          "endOffset": {
+            "type": "integer"
+          },
+          "quote": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "createdBy": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "markId",
+          "bookId",
+          "updatedAt"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "books.marks.delete",
+      "title": "删除笔记",
+      "description": "软删除指定的高亮或笔记。",
+      "effect": "write",
+      "scope": "project",
+      "authority": "human-only",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "bookId": {
+            "type": "string"
+          },
+          "markId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "bookId",
+          "markId"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "deleted": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "deleted"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "books.delete",
+      "title": "删除书籍",
+      "description": "软删除书籍、清理全文索引并回收关联二进制原件。",
+      "effect": "write",
+      "scope": "project",
+      "authority": "human-only",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "bookId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "bookId"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "deleted": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "deleted"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "books.on-archive",
+      "title": "归档钩子",
+      "description": "响应资料库归档事件，将书籍标记为已归档。",
+      "effect": "write",
+      "scope": "project",
+      "authority": "foreground-delegable",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "objectId": {
+            "type": "string"
+          },
+          "versionRef": {
+            "type": "string"
+          },
+          "archivedAt": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "contentId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "objectId"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "books.on-unarchive",
+      "title": "恢复归档钩子",
+      "description": "响应资料库恢复归档事件。",
+      "effect": "write",
+      "scope": "project",
+      "authority": "foreground-delegable",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "objectId": {
+            "type": "string"
+          },
+          "versionRef": {
+            "type": "string"
+          },
+          "archivedAt": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "contentId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "objectId"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "books.on-delete",
+      "title": "彻底删除钩子",
+      "description": "响应资料库彻底删除事件，清理索引并回收关联原件。",
+      "effect": "write",
+      "scope": "project",
+      "authority": "foreground-delegable",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "objectId": {
+            "type": "string"
+          },
+          "versionRef": {
+            "type": "string"
+          },
+          "archivedAt": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "contentId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "objectId"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "additionalProperties": false
+      }
+    }
+  ]
+}

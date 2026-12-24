@@ -68,6 +68,7 @@ import {
   loadBundledCognitiveAppPackages,
   type BundledCognitiveAppsOption,
 } from "./bundled-cognitive-apps.js";
+import { createReaderSdkAppServer } from "../../../apps/reader-sdk-app/server/index.js";
 import { sourceContainsSelection } from "./platform-message-source.js";
 import type { WorkspaceChangeDomain } from "../../core/src/workspace-changes.js";
 import {
@@ -741,6 +742,9 @@ export async function openApplicationDomainsHost(
   let uiPackages: UiPackageService | undefined;
   let appBlobs: CognitiveAppBlobService | undefined;
   let cognitiveHost: ReturnType<typeof createCognitiveAppHost> | undefined;
+  let readerSdkApp:
+    | Awaited<ReturnType<typeof createReaderSdkAppServer>>
+    | undefined;
   try {
     await platform.provisionTenant(tenantId);
     if (identity) await identity.bindPlatform(platform, tenantId);
@@ -1311,12 +1315,57 @@ export async function openApplicationDomainsHost(
     const bundledPackages = loadBundledCognitiveAppPackages(
       options.bundledCognitiveApps,
     );
+    const readerBundle = bundledPackages.find(
+      (pkg) => pkg.parsedManifest.id === "io.morphz.reader",
+    );
+    if (
+      readerBundle?.nativeV11Definition &&
+      appBlobs &&
+      cognitiveHost.managedBindings
+    ) {
+      readerSdkApp = await createReaderSdkAppServer({
+        manifest: readerBundle.nativeV11Definition,
+        tenantId,
+        dbPath: join(directory, "reader-sdk-app.sqlite"),
+        readOwnedBlobBytes: async ({ principalId, actantId, blobId }) =>
+          human.withSession(
+            { principalId, actantId },
+            () => {},
+            (actor) =>
+              appBlobs!.readOwnedBlobBytes(actor, {
+                appId: "io.morphz.reader",
+                blobId,
+              }),
+          ),
+        deleteOwnedBlob: async ({ principalId, actantId, blobId }) => {
+          await human.withSession(
+            { principalId, actantId },
+            () => {},
+            (actor) =>
+              appBlobs!.deleteBlob(actor, {
+                appId: "io.morphz.reader",
+                blobId,
+              }),
+          );
+        },
+      });
+      cognitiveHost.managedBindings.registerInProcess({
+        tenantId,
+        appId: "io.morphz.reader",
+        serviceId: "io.morphz.reader",
+        dataAuthorityId: "io.morphz.reader",
+        handler: readerSdkApp,
+      });
+    }
     const bundledProvisioner = bundledPackages.length
       ? createBundledCognitiveAppProvisioner({
           tenantId,
           platform,
           cognitiveAppsService: cognitiveHost.service,
           ...(uiPackages ? { uiPackages } : {}),
+          ...(cognitiveHost.managedBindings
+            ? { managedBindings: cognitiveHost.managedBindings }
+            : {}),
           packages: bundledPackages,
         })
       : undefined;
@@ -2529,6 +2578,7 @@ export async function openApplicationDomainsHost(
         metadataBackfillAbort.abort();
         await metadataBackfillTask;
         await cognitiveHost?.close();
+        readerSdkApp?.close();
         await activeAgent?.channels.stop();
         await activeAgent?.dispatcher.stop();
         await channelSupervisor.stop();
@@ -2548,6 +2598,7 @@ export async function openApplicationDomainsHost(
     };
   } catch (error) {
     await cognitiveHost?.close();
+    readerSdkApp?.close();
     await browser?.close();
     await reader?.close();
     await readerOriginals?.close();

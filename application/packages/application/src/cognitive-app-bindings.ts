@@ -785,6 +785,15 @@ export class CognitiveAppManagedBindings implements CognitiveAppBindingResolver 
     return this.#lookup(actual, storedAlias) !== null;
   }
 
+  hasForApp(tenantId: string, appId: string): boolean {
+    for (const entry of this.#entries.values()) {
+      if (entry.tenantId === tenantId && entry.appId === appId) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   prepareConnection(
     actual: CognitiveAppBindingTuple,
   ): CognitiveAppConnectionSetup {

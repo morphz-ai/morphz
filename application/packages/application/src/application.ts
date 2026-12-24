@@ -5483,6 +5483,7 @@ export class ApplicationSession {
                             objectId: string;
                             versionRef: string;
                             snippet?: string;
+                            excerpt?: string;
                           } =>
                             Boolean(
                               item &&
@@ -5497,7 +5498,11 @@ export class ApplicationSession {
                           objectId: item.objectId,
                           versionRef: item.versionRef,
                           snippet:
-                            typeof item.snippet === "string" ? item.snippet : "",
+                            typeof item.snippet === "string"
+                              ? item.snippet
+                              : typeof item.excerpt === "string"
+                                ? item.excerpt
+                                : "",
                         }));
                     }
                     return [];

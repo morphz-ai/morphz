@@ -1,0 +1,7 @@
+{
+  "name": "morphz-reader-sdk-app",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Standalone Morphz Reader cognitive app built on Cognitive App SDK v1.1"
+}
