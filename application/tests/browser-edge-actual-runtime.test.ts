@@ -1593,6 +1593,9 @@ async function dropPaths(
   files: string[],
   target = page.locator(".composer textarea").first(),
 ) {
+  await expect(page.locator(".startup-splash-overlay")).toHaveCount(0, {
+    timeout: 10_000,
+  });
   await expect(target).toBeVisible();
   await target.scrollIntoViewIfNeeded();
   await page.evaluate(
@@ -1608,6 +1611,14 @@ async function dropPaths(
     y: bounds.y + bounds.height / 2,
     data: { items: [], files, dragOperationsMask: 1 },
   };
+  await page.waitForFunction(
+    ({ x, y }) => {
+      const element = document.elementFromPoint(x, y);
+      return Boolean(element && element.closest(".primary-panel"));
+    },
+    { x: point.x, y: point.y },
+    { timeout: 10_000 },
+  );
   const session = await page.context().newCDPSession(page);
   try {
     await session.send("Input.dispatchDragEvent", {
