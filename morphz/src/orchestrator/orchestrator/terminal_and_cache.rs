@@ -964,6 +964,35 @@ pub(in crate::orchestrator::orchestrator) struct SessionDeltaContractInputs<'a> 
         &'a crate::orchestrator::context::EvaluationModelPolicy,
 }
 
+impl<'a> SessionDeltaContractInputs<'a> {
+    pub(super) fn for_view(
+        legacy_contract_digest: &'a str,
+        thread: &'a ThreadRecord,
+        context: &'a ContextView,
+        overlay: EvaluationContextOverlay<'a>,
+        response_annotations: ResponseAnnotationProtocol,
+    ) -> Result<Self, DynError> {
+        Ok(Self {
+            legacy_contract_digest,
+            agent_id: &thread.agent_id,
+            context_id: &context.context_id,
+            session_id: &context.active_session_id,
+            initiating_principal_id: thread.initiating_principal_id.as_deref(),
+            posture: overlay.posture,
+            omit_language_card: overlay.omit_language_card,
+            response_annotations,
+            harness_profile: overlay.evaluation_profile,
+            harness_binding: overlay.harness_binding,
+            runtime_directive: overlay.runtime_directive,
+            return_binding: overlay.return_binding.ok_or("Missing activation return binding")?,
+            capability_bindings: &context.capability_bindings,
+            execution_targets: &context.execution_targets,
+            execution_target_access: &context.execution_target_access,
+            evaluation_model_policy: &context.evaluation_model_policy,
+        })
+    }
+}
+
 /// Provider routing only. Seed admission, local history, target access and
 /// generation checks must always use the full session digest below. A fresh
 /// session need not evict the identical tools and system instructions of

@@ -359,7 +359,7 @@ class Accounting(unittest.TestCase):
         with self.assertRaises(ValueError):
             check_report(case)
 
-    def test_rescue_keeps_its_separate_key_and_all_charges(self):
+    def test_archived_rescue_keeps_its_separate_key_and_all_charges(self):
         case = report("discovery")
         rescue = case["turns"][2]["attempts"][0]
         rescue.update(
@@ -373,6 +373,24 @@ class Accounting(unittest.TestCase):
         case["turns"][3]["attempts"][0]["cache_key"] = "rescue"
         with self.assertRaises(ValueError):
             check_report(case)
+
+    def test_preflight_maintenance_shares_key_without_persisting_a_seed(self):
+        case = report("discovery")
+        rescue = case["turns"][2]["attempts"][0]
+        rescue.update(
+            reason="critical_projection", retry=False, delta=False,
+            admission={"full": 231_000, "encoded": 223_000},
+        )
+        data, _ = check_report(update(case))
+        self.assertEqual(data["all"]["critical"], 1)
+        self.assertEqual(data["all"]["requests"], 6)
+        self.assertEqual(data["all"]["retries"], 0)
+        for change in ({"cache_key": "rescue"}, {"seed": True}, {"delta": True}):
+            old = rescue.copy()
+            rescue.update(change)
+            with self.assertRaises(ValueError):
+                check_report(update(case))
+            rescue.update(old)
 
     def test_regression_is_checked_after_first_too(self):
         after = report("discovery")

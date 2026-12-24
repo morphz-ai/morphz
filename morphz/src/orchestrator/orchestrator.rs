@@ -124,6 +124,7 @@ mod approvals;
 mod attempt;
 mod cognitive_delegation;
 mod control_and_context;
+mod critical;
 mod helpers_and_vm;
 mod lifecycle;
 mod maintenance;
