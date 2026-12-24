@@ -3439,6 +3439,7 @@ function WorkspaceApp({
       return;
     if (
       entry.metadata.runtimeMode === "sandbox-only" ||
+      entry.metadata.runtimeMode === "local-ipc" ||
       (entry.connections.length === 1 &&
         entry.connections[0]?.serviceId === "morphz-sandbox")
     ) {

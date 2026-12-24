@@ -47,6 +47,7 @@ export async function createReaderSdkAppServer(options: {
   readonly manifest: CognitiveAppManifestV1;
   readonly tenantId?: string;
   readonly dbPath: string;
+  readonly legacyReaderDbPath?: string;
   readonly readOwnedBlobBytes: (scope: {
     principalId: string;
     actantId: string;
@@ -68,6 +69,34 @@ export async function createReaderSdkAppServer(options: {
 }): Promise<DefinedCognitiveApp & { close(): void; store: ReaderSdkStore }> {
   const tenantId = options.tenantId ?? "default";
   const store = new ReaderSdkStore(options.dbPath);
+  if (options.legacyReaderDbPath) {
+    try {
+      store.migrateFromLegacySqlite(options.legacyReaderDbPath, tenantId);
+    } catch (err) {
+      console.error("[reader-sdk-app] legacy migration failed:", err);
+    }
+  }
+  let closed = false;
+  let backfillTimer: NodeJS.Immediate | null = null;
+  const scheduleFtsBackfill = () => {
+    if (closed || backfillTimer) return;
+    backfillTimer = setImmediate(() => {
+      backfillTimer = null;
+      if (closed) return;
+      try {
+        const indexed = store.backfillMissingFtsBatch(25);
+        if (indexed > 0 && !closed) {
+          scheduleFtsBackfill();
+        }
+      } catch (err) {
+        console.error("[reader-sdk-app] FTS5 backfill batch failed:", err);
+      }
+    });
+    backfillTimer.unref?.();
+  };
+  if (store.hasPendingFtsBackfill()) {
+    scheduleFtsBackfill();
+  }
   const ledger = await createSqliteIdempotentLedger(
     join(dirname(options.dbPath), "reader-sdk-app-ledger.sqlite"),
   );
@@ -467,6 +496,11 @@ export async function createReaderSdkAppServer(options: {
     ...app,
     store,
     close() {
+      closed = true;
+      if (backfillTimer) {
+        clearImmediate(backfillTimer);
+        backfillTimer = null;
+      }
       ledger.close?.();
       store.close();
     },

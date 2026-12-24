@@ -67,14 +67,16 @@ async function openReaderFromLauncher(page: Page) {
   expect(count, `Expected exactly 1 阅读 launcher entry, found ${count}`).toBe(1);
   await expect(readerButtons.first()).toHaveAttribute(
     "aria-label",
-    /打开界面：阅读 1\.0\.0/,
+    /打开界面：阅读 1\.0\.\d+/,
   );
+  // Assert original squircle emblem icon renders as a PNG data URL (not a plain Lucide outline).
+  const iconImg = readerButtons.first().locator("img");
+  await expect(iconImg).toHaveCount(1);
+  await expect(iconImg).toHaveAttribute("src", /^data:image\/png;base64,/);
   await readerButtons.first().click();
-  // If the host presents the single-connection picker dialog, select the active connection.
+  // Single-connection local-ipc apps must direct-open without showing the connection picker dialog.
   const connDialog = page.getByRole("dialog", { name: "打开应用界面" });
-  if (await connDialog.isVisible({ timeout: 2_000 }).catch(() => false)) {
-    await connDialog.getByRole("button", { name: /打开阅读 1\.0\.0，数据连接/ }).click();
-  }
+  await expect(connDialog).toHaveCount(0);
 }
 
 test.beforeAll(async () => {

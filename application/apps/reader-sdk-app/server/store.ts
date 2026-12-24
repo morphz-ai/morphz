@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { ParsedBook } from "./parsers.js";
@@ -225,7 +225,79 @@ CREATE INDEX IF NOT EXISTS idx_reader_marks_cursor
 
 CREATE INDEX IF NOT EXISTS idx_reader_marks_section
   ON reader_marks (tenant_id, principal_id, book_id, section_id, deleted_at, start_offset);
+
+CREATE TABLE IF NOT EXISTS reader_legacy_migrations (
+  tenant_id TEXT NOT NULL,
+  principal_id TEXT NOT NULL,
+  legacy_book_id TEXT NOT NULL,
+  migrated_book_id TEXT NOT NULL,
+  migrated_at TEXT NOT NULL,
+  PRIMARY KEY (tenant_id, principal_id, legacy_book_id)
+);
 `;
+
+const LIST_COVER_MAX_CHARS = 16_000;
+const SECTION_HTML_COMBINED_MAX_BYTES = 175_000;
+const SECTION_PLAIN_SLICE_MAX_BYTES = 140_000;
+
+function escapeHtmlText(raw: string): string {
+  return raw
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;");
+}
+
+function buildFallbackParagraphHtml(plainText: string): string {
+  const blocks = plainText
+    .split(/\r?\n\s*\r?\n|\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (blocks.length === 0) return "";
+  return blocks.map((line) => `<p>${escapeHtmlText(line)}</p>`).join("\n");
+}
+
+function mapLegacyFormat(format: string): string {
+  if (format === "text" || format === "doc" || format === "rtf") return "txt";
+  return format;
+}
+
+function mapLegacyMarkColor(color: string): string {
+  switch (color) {
+    case "yellow":
+      return "amber";
+    case "green":
+      return "sage";
+    case "blue":
+      return "cyan";
+    case "pink":
+      return "rose";
+    default:
+      return "amber";
+  }
+}
+
+function clampToUtf8Bytes(input: string, maxBytes: number): string {
+  if (Buffer.byteLength(input, "utf8") <= maxBytes) return input;
+  let lo = 0;
+  let hi = input.length;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (Buffer.byteLength(input.slice(0, mid), "utf8") <= maxBytes) {
+      lo = mid;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  let end = lo;
+  // Avoid splitting a UTF-16 surrogate pair.
+  if (end > 0) {
+    const code = input.charCodeAt(end - 1);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      end -= 1;
+    }
+  }
+  return input.slice(0, Math.max(0, end));
+}
 
 function buildSnippet(text: string, needle: string, fallbackOffset = 0): {
   charOffset: number;
@@ -530,8 +602,8 @@ export class ReaderSdkStore {
     const progressStmt = this.db.prepare(
       `SELECT * FROM reader_progress WHERE tenant_id = ? AND principal_id = ? AND book_id = ?`,
     );
-    const books = pageRows.map((row) =>
-      this.mapBook(
+    const books = pageRows.map((row) => {
+      const book = this.mapBook(
         row,
         this.mapProgress(
           progressStmt.get(
@@ -540,8 +612,13 @@ export class ReaderSdkStore {
             String(row.book_id),
           ) as Record<string, unknown> | undefined,
         ),
-      ),
-    );
+      );
+      // Keep books.list comfortably under the 256 KiB SDK wire ceiling.
+      if (book.coverDataUrl && book.coverDataUrl.length > LIST_COVER_MAX_CHARS) {
+        book.coverDataUrl = null;
+      }
+      return book;
+    });
     const last = pageRows.at(-1);
     return {
       books,
@@ -669,10 +746,28 @@ export class ReaderSdkStore {
     if (!row) return null;
     const sectionIndex = Number(row.section_index);
     const plainText = String(row.plain_text);
+    const rawHtml = String(row.html);
     const offset = Math.max(0, Math.min(input.offset ?? 0, plainText.length));
     const maxChars = Math.max(1, Math.min(120_000, input.limit ?? 120_000));
-    const slice = plainText.slice(offset, offset + maxChars);
-    const nextOffset = offset + slice.length < plainText.length ? offset + slice.length : null;
+    let slice = clampToUtf8Bytes(
+      plainText.slice(offset, offset + maxChars),
+      SECTION_PLAIN_SLICE_MAX_BYTES,
+    );
+    let nextOffset =
+      offset + slice.length < plainText.length ? offset + slice.length : null;
+    const includeHtml =
+      offset === 0 &&
+      nextOffset === null &&
+      rawHtml.length > 0 &&
+      Buffer.byteLength(rawHtml, "utf8") + Buffer.byteLength(slice, "utf8") <=
+        SECTION_HTML_COMBINED_MAX_BYTES;
+    const html = includeHtml ? rawHtml : "";
+    if (!includeHtml && nextOffset === null && slice.length === 0 && plainText.length > 0) {
+      // Defensive fallback if maxChars was tiny or multibyte boundary hit zero.
+      slice = plainText.slice(offset, offset + 1);
+      nextOffset =
+        offset + slice.length < plainText.length ? offset + slice.length : null;
+    }
     const prevRow = this.db
       .prepare(
         `SELECT section_id, title FROM reader_sections
@@ -709,7 +804,7 @@ export class ReaderSdkStore {
       title: String(row.title),
       level: Number(row.level),
       pageNumber: row.page_number === null ? null : Number(row.page_number),
-      html: offset === 0 && nextOffset === null ? String(row.html) : "",
+      html,
       plainText: slice,
       totalChars: plainText.length,
       offset,
@@ -866,8 +961,9 @@ export class ReaderSdkStore {
            LIMIT ?`,
         )
         .all(ftsQuery, ...params, limit + 1) as Array<Record<string, unknown>>;
-    } else {
-      // Bounded INSTR scan for 1-2 character CJK/short queries.
+    }
+    if (charLen < 3 || (rows.length === 0 && this.hasPendingFtsBackfill())) {
+      // Bounded INSTR scan for 1-2 character CJK queries or while legacy FTS5 backfill is still running.
       const clauses = [
         "s.tenant_id = ?",
         "s.principal_id = ?",
@@ -1166,6 +1262,482 @@ export class ReaderSdkStore {
       deleted: true,
       blobId: row.blob_id === null ? null : String(row.blob_id),
     };
+  }
+
+  hasPendingFtsBackfill(): boolean {
+    const row = this.db
+      .prepare(
+        `SELECT 1 AS pending
+         FROM reader_sections s
+         JOIN reader_books b
+           ON b.tenant_id = s.tenant_id AND b.principal_id = s.principal_id AND b.book_id = s.book_id
+         LEFT JOIN reader_sections_fts_map m
+           ON m.tenant_id = s.tenant_id AND m.principal_id = s.principal_id
+          AND m.book_id = s.book_id AND m.section_index = s.section_index
+         WHERE b.deleted_at IS NULL AND m.rowid IS NULL
+         LIMIT 1`,
+      )
+      .get() as { pending: number } | undefined;
+    return Boolean(row);
+  }
+
+  backfillMissingFtsBatch(batchSize = 25): number {
+    const limit = Math.max(1, Math.min(200, Math.floor(batchSize)));
+    const rows = this.db
+      .prepare(
+        `SELECT s.tenant_id, s.principal_id, s.book_id, s.section_index, s.section_id, s.title, s.plain_text
+         FROM reader_sections s
+         JOIN reader_books b
+           ON b.tenant_id = s.tenant_id AND b.principal_id = s.principal_id AND b.book_id = s.book_id
+         LEFT JOIN reader_sections_fts_map m
+           ON m.tenant_id = s.tenant_id AND m.principal_id = s.principal_id
+          AND m.book_id = s.book_id AND m.section_index = s.section_index
+         WHERE b.deleted_at IS NULL AND m.rowid IS NULL
+         ORDER BY s.book_id ASC, s.section_index ASC
+         LIMIT ?`,
+      )
+      .all(limit) as Array<{
+      tenant_id: string;
+      principal_id: string;
+      book_id: string;
+      section_index: number;
+      section_id: string;
+      title: string;
+      plain_text: string;
+    }>;
+    if (rows.length === 0) return 0;
+
+    const insertFts = this.db.prepare(
+      `INSERT INTO reader_sections_fts (title, plain_text) VALUES (?, ?)`,
+    );
+    const insertFtsMap = this.db.prepare(
+      `INSERT INTO reader_sections_fts_map (rowid, tenant_id, principal_id, book_id, section_index, section_id)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    );
+    this.db.exec("BEGIN");
+    try {
+      for (const row of rows) {
+        const res = insertFts.run(row.title, row.plain_text) as {
+          lastInsertRowid: number | bigint;
+        };
+        insertFtsMap.run(
+          Number(res.lastInsertRowid),
+          row.tenant_id,
+          row.principal_id,
+          row.book_id,
+          Number(row.section_index),
+          row.section_id,
+        );
+      }
+      this.db.exec("COMMIT");
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
+    return rows.length;
+  }
+
+  /**
+   * Read-only, idempotent, two-phase migration from legacy `center/reader.sqlite`.
+   * Phase A copies books, sections, TOC, positions, and active marks in bounded
+   * keyset batches without inline FTS5 insertion. Callers drain FTS5 indexing via
+   * `backfillMissingFtsBatch()` so startup stays non-blocking.
+   */
+  migrateFromLegacySqlite(
+    legacyDbPath: string,
+    tenantId: string,
+  ): { migratedBooks: number; skippedBooks: number } {
+    if (!existsSync(legacyDbPath)) {
+      return { migratedBooks: 0, skippedBooks: 0 };
+    }
+    const legacy = new DatabaseSync(legacyDbPath, { readOnly: true });
+    let migratedBooks = 0;
+    let skippedBooks = 0;
+    try {
+      const requiredTables = [
+        "books",
+        "reading_sources",
+        "book_sections",
+        "book_text_chunks",
+      ];
+      const existingRows = legacy
+        .prepare(`SELECT name FROM sqlite_master WHERE type = 'table'`)
+        .all() as Array<{ name: string }>;
+      const existingTables = new Set(existingRows.map((r) => r.name));
+      if (!requiredTables.every((name) => existingTables.has(name))) {
+        return { migratedBooks: 0, skippedBooks: 0 };
+      }
+      const hasPositions = existingTables.has("reading_positions");
+      const hasMarks = existingTables.has("reading_marks");
+
+      const checkMigrated = this.db.prepare(
+        `SELECT 1 AS done FROM reader_legacy_migrations
+         WHERE tenant_id = ? AND principal_id = ? AND legacy_book_id = ?`,
+      );
+      const recordMigrated = this.db.prepare(
+        `INSERT OR IGNORE INTO reader_legacy_migrations (
+          tenant_id, principal_id, legacy_book_id, migrated_book_id, migrated_at
+        ) VALUES (?, ?, ?, ?, ?)`,
+      );
+      const insertBook = this.db.prepare(
+        `INSERT OR IGNORE INTO reader_books (
+          tenant_id, principal_id, book_id, project_id, blob_id, file_sha256, file_name,
+          title, author, language, edition, format, cover_data_url,
+          page_count, section_count, total_chars, has_text_layer,
+          archived, version_ref, created_at, updated_at, last_read_at, deleted_at
+        ) VALUES (?, ?, ?, NULL, NULL, NULL, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, 1, ?, '1', ?, ?, ?, NULL)`,
+      );
+      const insertSection = this.db.prepare(
+        `INSERT INTO reader_sections (
+          tenant_id, principal_id, book_id, section_index, section_id,
+          parent_section_id, level, title, page_number, html, plain_text, char_count
+        ) VALUES (?, ?, ?, ?, ?, NULL, 1, ?, ?, ?, ?, ?)`,
+      );
+      const insertToc = this.db.prepare(
+        `INSERT INTO reader_toc_nodes (
+          tenant_id, principal_id, book_id, toc_index, title, level, section_id, anchor, page_number
+        ) VALUES (?, ?, ?, ?, ?, 1, ?, NULL, ?)`,
+      );
+      const insertProgress = this.db.prepare(
+        `INSERT INTO reader_progress (
+          tenant_id, principal_id, book_id, section_id, section_index,
+          char_offset, page_number, scroll_ratio, jump_history_json, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, '[]', ?)`,
+      );
+      const insertMark = this.db.prepare(
+        `INSERT OR IGNORE INTO reader_marks (
+          tenant_id, principal_id, book_id, mark_id, section_id, section_index,
+          kind, color, start_offset, end_offset, quote, note, created_by, created_at, updated_at, deleted_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'human', ?, ?, NULL)`,
+      );
+
+      const selectSource = legacy.prepare(
+        `SELECT reading_source_id, language FROM reading_sources
+         WHERE tenant_id = ? AND book_id = ? AND book_revision = ? AND source_kind = 'reader_book'
+         LIMIT 1`,
+      );
+      const selectSectionsBatch = legacy.prepare(
+        `SELECT ordinal, section_id, page_number, title, source_html
+         FROM book_sections
+         WHERE tenant_id = ? AND reading_source_id = ? AND ordinal > ?
+         ORDER BY ordinal ASC
+         LIMIT 50`,
+      );
+      const selectChunks = legacy.prepare(
+        `SELECT body_text FROM book_text_chunks
+         WHERE tenant_id = ? AND reading_source_id = ? AND section_id = ?
+         ORDER BY chunk_index ASC`,
+      );
+      const selectPosition = hasPositions
+        ? legacy.prepare(
+            `SELECT section_id, start_offset, updated_at FROM reading_positions
+             WHERE tenant_id = ? AND reading_source_id = ? AND principal_id = ?
+             LIMIT 1`,
+          )
+        : null;
+      const selectMarksBatch = hasMarks
+        ? legacy.prepare(
+            `SELECT mark_id, section_id, start_offset, end_offset, quote_text, kind, color, note_text, created_at, updated_at
+             FROM reading_marks
+             WHERE tenant_id = ? AND reading_source_id = ? AND principal_id = ?
+               AND deleted_at IS NULL AND mark_id > ?
+             ORDER BY mark_id ASC
+             LIMIT 50`,
+          )
+        : null;
+
+      let afterBookId = "";
+      while (true) {
+        const bookRows = legacy
+          .prepare(
+            `SELECT book_id, owner_principal_id, title, author, edition, format,
+                    head_revision, created_at, updated_at, archived_at
+             FROM books
+             WHERE tenant_id = ? AND deleted_at IS NULL AND book_id > ?
+             ORDER BY book_id ASC
+             LIMIT 50`,
+          )
+          .all(tenantId, afterBookId) as Array<{
+          book_id: string;
+          owner_principal_id: string;
+          title: string;
+          author: string;
+          edition: string;
+          format: string;
+          head_revision: number;
+          created_at: string;
+          updated_at: string;
+          archived_at: string | null;
+        }>;
+        if (bookRows.length === 0) break;
+
+        for (const b of bookRows) {
+          afterBookId = b.book_id;
+          const already = checkMigrated.get(
+            tenantId,
+            b.owner_principal_id,
+            b.book_id,
+          ) as { done: number } | undefined;
+          if (already) {
+            skippedBooks += 1;
+            continue;
+          }
+          const src = selectSource.get(
+            tenantId,
+            b.book_id,
+            b.head_revision,
+          ) as { reading_source_id: string; language: string } | undefined;
+          if (!src) {
+            skippedBooks += 1;
+            continue;
+          }
+
+          const legacyPos = selectPosition
+            ? (selectPosition.get(
+                tenantId,
+                src.reading_source_id,
+                b.owner_principal_id,
+              ) as
+                | { section_id: string; start_offset: number; updated_at: string }
+                | undefined)
+            : undefined;
+          const lastReadAt =
+            legacyPos && legacyPos.updated_at > b.updated_at
+              ? legacyPos.updated_at
+              : b.updated_at;
+          const now = new Date().toISOString();
+          const format = mapLegacyFormat(b.format);
+          const bookId = b.book_id;
+
+          this.db.exec("BEGIN");
+          try {
+            const bookRes = insertBook.run(
+              tenantId,
+              b.owner_principal_id,
+              bookId,
+              `${b.title}.${format}`,
+              b.title,
+              b.author ?? "",
+              src.language ?? "",
+              b.edition ?? "",
+              format,
+              0,
+              0,
+              0,
+              b.archived_at ? 1 : 0,
+              b.created_at,
+              b.updated_at,
+              lastReadAt,
+            ) as { changes: number };
+
+            if (bookRes.changes === 0) {
+              // Book already existed with this ID (never overwrite or resurrect).
+              recordMigrated.run(
+                tenantId,
+                b.owner_principal_id,
+                b.book_id,
+                bookId,
+                now,
+              );
+              this.db.exec("COMMIT");
+              skippedBooks += 1;
+              continue;
+            }
+
+            const sectionMap = new Map<
+              string,
+              { sectionIndex: number; pageNumber: number | null }
+            >();
+            let firstSection: {
+              sectionId: string;
+              sectionIndex: number;
+              pageNumber: number | null;
+            } | null = null;
+            let afterOrdinal = -1;
+            let sectionCount = 0;
+            let totalChars = 0;
+            let maxPage = 0;
+
+            while (true) {
+              const secRows = selectSectionsBatch.all(
+                tenantId,
+                src.reading_source_id,
+                afterOrdinal,
+              ) as Array<{
+                ordinal: number;
+                section_id: string;
+                page_number: number | null;
+                title: string;
+                source_html: string | null;
+              }>;
+              if (secRows.length === 0) break;
+
+              for (const sec of secRows) {
+                afterOrdinal = Number(sec.ordinal);
+                const chunkRows = selectChunks.all(
+                  tenantId,
+                  src.reading_source_id,
+                  sec.section_id,
+                ) as Array<{ body_text: string }>;
+                const plainText = chunkRows.map((c) => c.body_text).join("");
+                const html =
+                  sec.source_html && sec.source_html.trim().length > 0
+                    ? sec.source_html
+                    : buildFallbackParagraphHtml(plainText);
+                const pageNumber =
+                  sec.page_number === null || sec.page_number === undefined
+                    ? null
+                    : Number(sec.page_number);
+                const sectionIndex = sectionCount;
+                insertSection.run(
+                  tenantId,
+                  b.owner_principal_id,
+                  bookId,
+                  sectionIndex,
+                  sec.section_id,
+                  sec.title,
+                  pageNumber,
+                  html,
+                  plainText,
+                  plainText.length,
+                );
+                insertToc.run(
+                  tenantId,
+                  b.owner_principal_id,
+                  bookId,
+                  sectionIndex,
+                  sec.title,
+                  sec.section_id,
+                  pageNumber,
+                );
+                sectionMap.set(sec.section_id, { sectionIndex, pageNumber });
+                if (!firstSection) {
+                  firstSection = {
+                    sectionId: sec.section_id,
+                    sectionIndex,
+                    pageNumber,
+                  };
+                }
+                sectionCount += 1;
+                totalChars += plainText.length;
+                if (pageNumber !== null && pageNumber > maxPage) {
+                  maxPage = pageNumber;
+                }
+              }
+            }
+
+            this.db
+              .prepare(
+                `UPDATE reader_books SET page_count = ?, section_count = ?, total_chars = ?
+                 WHERE tenant_id = ? AND principal_id = ? AND book_id = ?`,
+              )
+              .run(
+                maxPage,
+                sectionCount,
+                totalChars,
+                tenantId,
+                b.owner_principal_id,
+                bookId,
+              );
+
+            const posTarget =
+              legacyPos && sectionMap.has(legacyPos.section_id)
+                ? {
+                    sectionId: legacyPos.section_id,
+                    ...sectionMap.get(legacyPos.section_id)!,
+                    charOffset: Math.max(0, Math.floor(Number(legacyPos.start_offset))),
+                    updatedAt: legacyPos.updated_at,
+                  }
+                : firstSection
+                  ? {
+                      sectionId: firstSection.sectionId,
+                      sectionIndex: firstSection.sectionIndex,
+                      pageNumber: firstSection.pageNumber,
+                      charOffset: 0,
+                      updatedAt: lastReadAt,
+                    }
+                  : null;
+            if (posTarget) {
+              insertProgress.run(
+                tenantId,
+                b.owner_principal_id,
+                bookId,
+                posTarget.sectionId,
+                posTarget.sectionIndex,
+                posTarget.charOffset,
+                posTarget.pageNumber,
+                posTarget.updatedAt,
+              );
+            }
+
+            if (selectMarksBatch) {
+              let afterMarkId = "";
+              while (true) {
+                const markRows = selectMarksBatch.all(
+                  tenantId,
+                  src.reading_source_id,
+                  b.owner_principal_id,
+                  afterMarkId,
+                ) as Array<{
+                  mark_id: string;
+                  section_id: string;
+                  start_offset: number;
+                  end_offset: number;
+                  quote_text: string;
+                  kind: string;
+                  color: string;
+                  note_text: string;
+                  created_at: string;
+                  updated_at: string;
+                }>;
+                if (markRows.length === 0) break;
+                for (const m of markRows) {
+                  afterMarkId = m.mark_id;
+                  const target = sectionMap.get(m.section_id);
+                  if (!target) continue;
+                  const kind =
+                    m.kind === "highlight" || m.kind === "note" || m.kind === "bookmark"
+                      ? m.kind
+                      : "highlight";
+                  insertMark.run(
+                    tenantId,
+                    b.owner_principal_id,
+                    bookId,
+                    m.mark_id,
+                    m.section_id,
+                    target.sectionIndex,
+                    kind,
+                    mapLegacyMarkColor(m.color),
+                    Math.max(0, Math.floor(Number(m.start_offset))),
+                    Math.max(0, Math.floor(Number(m.end_offset))),
+                    (m.quote_text ?? "").slice(0, 4000),
+                    (m.note_text ?? "").slice(0, 10000),
+                    m.created_at,
+                    m.updated_at,
+                  );
+                }
+              }
+            }
+
+            recordMigrated.run(
+              tenantId,
+              b.owner_principal_id,
+              b.book_id,
+              bookId,
+              now,
+            );
+            this.db.exec("COMMIT");
+            migratedBooks += 1;
+          } catch (err) {
+            this.db.exec("ROLLBACK");
+            throw err;
+          }
+        }
+      }
+      return { migratedBooks, skippedBooks };
+    } finally {
+      legacy.close();
+    }
   }
 
   close(): void {

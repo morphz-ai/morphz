@@ -1327,6 +1327,7 @@ export async function openApplicationDomainsHost(
         manifest: readerBundle.nativeV11Definition,
         tenantId,
         dbPath: join(directory, "reader-sdk-app.sqlite"),
+        legacyReaderDbPath: join(directory, "reader.sqlite"),
         readOwnedBlobBytes: async ({ principalId, actantId, blobId }) =>
           human.withSession(
             { principalId, actantId },

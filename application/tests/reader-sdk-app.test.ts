@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { createAppServer } from "../apps/service/src/http.js";
 import { IdentityCenter } from "../apps/service/src/identity.js";
@@ -621,6 +622,267 @@ test("reader-sdk-app (4): end-to-end bundled auto-provision, blob upload, books.
     assert.ok(readFileSync(join(process.cwd(), "dist/bundled-apps/io.morphz.reader.morphzapp.json")).length > 0);
   } finally {
     await host.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("reader-sdk-app (5): legacy reader.sqlite migration, FTS5 backfill, idempotency, non-resurrection, and 256 KiB wire safety", () => {
+  const dir = mkdtempSync(join(tmpdir(), "morphz-reader-legacy-"));
+  const legacyPath = join(dir, "reader.sqlite");
+  const sdkPath = join(dir, "reader-sdk-app.sqlite");
+  const tenantId = "tenant-legacy-1";
+  const principalId = "local-owner";
+
+  // Build minimal legacy reader.sqlite fixture matching production schema.
+  const legacy = new DatabaseSync(legacyPath);
+  legacy.exec(`
+    CREATE TABLE books (
+      tenant_id TEXT NOT NULL,
+      book_id TEXT NOT NULL,
+      owner_principal_id TEXT NOT NULL,
+      title TEXT NOT NULL,
+      author TEXT NOT NULL DEFAULT '',
+      edition TEXT NOT NULL DEFAULT '',
+      format TEXT NOT NULL,
+      head_revision BIGINT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      deleted_at TEXT,
+      archived_at TEXT,
+      PRIMARY KEY (tenant_id, book_id)
+    );
+    CREATE TABLE reading_sources (
+      tenant_id TEXT NOT NULL,
+      reading_source_id TEXT NOT NULL,
+      source_app_id TEXT NOT NULL,
+      source_instance_id TEXT NOT NULL,
+      source_object_id TEXT NOT NULL,
+      source_version_ref TEXT NOT NULL,
+      source_locator_id TEXT NOT NULL,
+      source_kind TEXT NOT NULL,
+      book_id TEXT,
+      book_revision BIGINT,
+      title TEXT NOT NULL,
+      author TEXT NOT NULL DEFAULT '',
+      edition TEXT NOT NULL DEFAULT '',
+      format TEXT NOT NULL,
+      language TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      PRIMARY KEY (tenant_id, reading_source_id)
+    );
+    CREATE TABLE book_sections (
+      tenant_id TEXT NOT NULL,
+      reading_source_id TEXT NOT NULL,
+      section_id TEXT NOT NULL,
+      ordinal BIGINT NOT NULL,
+      section_kind TEXT NOT NULL,
+      page_number BIGINT,
+      title TEXT NOT NULL,
+      character_count BIGINT NOT NULL,
+      source_html TEXT,
+      PRIMARY KEY (tenant_id, reading_source_id, section_id)
+    );
+    CREATE TABLE book_text_chunks (
+      tenant_id TEXT NOT NULL,
+      reading_source_id TEXT NOT NULL,
+      section_id TEXT NOT NULL,
+      chunk_index BIGINT NOT NULL,
+      start_offset BIGINT NOT NULL,
+      end_offset BIGINT NOT NULL,
+      page_number BIGINT,
+      body_text TEXT NOT NULL,
+      extraction_kind TEXT NOT NULL,
+      PRIMARY KEY (tenant_id, reading_source_id, section_id, chunk_index)
+    );
+    CREATE TABLE reading_positions (
+      tenant_id TEXT NOT NULL,
+      reading_source_id TEXT NOT NULL,
+      principal_id TEXT NOT NULL,
+      section_id TEXT NOT NULL,
+      start_offset BIGINT NOT NULL,
+      end_offset BIGINT NOT NULL,
+      font_size BIGINT NOT NULL,
+      font_family TEXT NOT NULL,
+      theme TEXT NOT NULL,
+      revision BIGINT NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (tenant_id, reading_source_id, principal_id)
+    );
+    CREATE TABLE reading_marks (
+      tenant_id TEXT NOT NULL,
+      mark_id TEXT NOT NULL,
+      reading_source_id TEXT NOT NULL,
+      principal_id TEXT NOT NULL,
+      section_id TEXT NOT NULL,
+      start_offset BIGINT NOT NULL,
+      end_offset BIGINT NOT NULL,
+      quote_text TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      color TEXT NOT NULL,
+      note_text TEXT NOT NULL DEFAULT '',
+      revision BIGINT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      deleted_at TEXT,
+      PRIMARY KEY (tenant_id, mark_id)
+    );
+  `);
+
+  const hugeHtml = `<article><p>${"巨幅插图注解。".repeat(35_000)}</p></article>`; // > 600 KB UTF-8
+  const longCjkPlain = "司马光曰资治通鉴考异。".repeat(8_000); // ~264 KB UTF-8
+
+  legacy
+    .prepare(
+      `INSERT INTO books VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, NULL, NULL)`,
+    )
+    .run(
+      tenantId,
+      "book_legacy_1",
+      principalId,
+      "资治通鉴旧库版",
+      "司马光",
+      "胡注本",
+      "epub",
+      "2026-10-01T00:00:00.000Z",
+      "2026-10-02T00:00:00.000Z",
+    );
+  legacy
+    .prepare(
+      `INSERT INTO books VALUES (?, ?, ?, ?, '', '', 'text', 1, ?, ?, '2026-10-03T00:00:00.000Z', NULL)`,
+    )
+    .run(
+      tenantId,
+      "book_legacy_deleted",
+      principalId,
+      "已删除旧书",
+      "2026-10-01T00:00:00.000Z",
+      "2026-10-02T00:00:00.000Z",
+    );
+  legacy
+    .prepare(
+      `INSERT INTO reading_sources VALUES (?, 'rs_1', 'morphz.reader', 'inst_1', 'book_legacy_1', '1', 'loc_1', 'reader_book', 'book_legacy_1', 1, '资治通鉴旧库版', '司马光', '胡注本', 'epub', 'zh-CN', '2026-10-01T00:00:00.000Z')`,
+    )
+    .run(tenantId);
+  legacy
+    .prepare(
+      `INSERT INTO book_sections VALUES (?, 'rs_1', 'section-1', 0, 'native', 1, '卷一 威烈王', 20, '<p>威烈王二十三年，初命晋大夫。</p>')`,
+    )
+    .run(tenantId);
+  legacy
+    .prepare(
+      `INSERT INTO book_sections VALUES (?, 'rs_1', 'section-2', 1, 'native', 2, '巨幅HTML节', 100, ?)`,
+    )
+    .run(tenantId, hugeHtml);
+  legacy
+    .prepare(
+      `INSERT INTO book_sections VALUES (?, 'rs_1', 'section-3', 2, 'native', 3, '超长纯文本节', ?, '')`,
+    )
+    .run(tenantId, longCjkPlain.length);
+
+  legacy
+    .prepare(
+      `INSERT INTO book_text_chunks VALUES (?, 'rs_1', 'section-1', 0, 0, 10, 1, '威烈王二十三年，', 'native')`,
+    )
+    .run(tenantId);
+  legacy
+    .prepare(
+      `INSERT INTO book_text_chunks VALUES (?, 'rs_1', 'section-1', 1, 10, 17, 1, '初命晋大夫。', 'native')`,
+    )
+    .run(tenantId);
+  legacy
+    .prepare(
+      `INSERT INTO book_text_chunks VALUES (?, 'rs_1', 'section-2', 0, 0, 20, 2, '巨幅HTML正文摘要。', 'native')`,
+    )
+    .run(tenantId);
+  legacy
+    .prepare(
+      `INSERT INTO book_text_chunks VALUES (?, 'rs_1', 'section-3', 0, 0, ?, 3, ?, 'native')`,
+    )
+    .run(tenantId, longCjkPlain.length, longCjkPlain);
+
+  legacy
+    .prepare(
+      `INSERT INTO reading_positions VALUES (?, 'rs_1', ?, 'section-2', 5, 5, 18, 'serif', 'dark', 1, '2026-10-05T08:00:00.000Z')`,
+    )
+    .run(tenantId, principalId);
+  legacy
+    .prepare(
+      `INSERT INTO reading_marks VALUES (?, 'm_active_yellow', 'rs_1', ?, 'section-1', 0, 6, '威烈王二十三', 'note', 'yellow', '旧批注', 1, '2026-10-04T00:00:00.000Z', '2026-10-04T00:00:00.000Z', NULL)`,
+    )
+    .run(tenantId, principalId);
+  legacy
+    .prepare(
+      `INSERT INTO reading_marks VALUES (?, 'm_deleted', 'rs_1', ?, 'section-1', 0, 3, '威烈王', 'highlight', 'pink', '', 1, '2026-10-04T00:00:00.000Z', '2026-10-04T00:00:00.000Z', '2026-10-05T00:00:00.000Z')`,
+    )
+    .run(tenantId, principalId);
+  legacy.close();
+
+  const store = new ReaderSdkStore(sdkPath);
+  const scope = { tenantId, principalId };
+  try {
+    // Phase A: migration copies book/sections/chunks/pos/active-marks and skips deleted + inline FTS5
+    const firstRun = store.migrateFromLegacySqlite(legacyPath, tenantId);
+    assert.deepEqual(firstRun, { migratedBooks: 1, skippedBooks: 0 });
+    assert.equal(store.hasPendingFtsBackfill(), true);
+
+    const listed = store.listBooks(scope);
+    assert.equal(listed.books.length, 1);
+    const book = listed.books[0]!;
+    assert.equal(book.bookId, "book_legacy_1");
+    assert.equal(book.sectionCount, 3);
+    assert.equal(book.progress?.sectionId, "section-2");
+    assert.equal(book.progress?.charOffset, 5);
+    assert.equal(book.lastReadAt, "2026-10-05T08:00:00.000Z");
+
+    // Search works even before FTS5 backfill finishes via INSTR fallback
+    const preBackfill = store.search(scope, { query: "初命晋大夫" });
+    assert.equal(preBackfill.matches.length, 1);
+
+    // Phase B: backfill drains FTS5 cleanly
+    const indexed = store.backfillMissingFtsBatch(25);
+    assert.equal(indexed, 3);
+    assert.equal(store.hasPendingFtsBackfill(), false);
+
+    const postBackfill = store.search(scope, { query: "初命晋大夫" });
+    assert.equal(postBackfill.matches.length, 1);
+
+    // Marks color mapping & deleted mark excluded
+    const marks = store.listMarks(scope, "book_legacy_1");
+    assert.equal(marks.marks.length, 1);
+    assert.equal(marks.marks[0]!.color, "amber");
+    assert.equal(marks.marks[0]!.note, "旧批注");
+
+    // Oversized HTML section omits html safely under 256 KiB wire ceiling
+    const sec2 = store.readSection(scope, {
+      bookId: "book_legacy_1",
+      sectionId: "section-2",
+    })!;
+    assert.equal(sec2.html, "");
+    assert.equal(sec2.plainText, "巨幅HTML正文摘要。");
+    assert.ok(Buffer.byteLength(JSON.stringify(sec2), "utf8") < 256 * 1024);
+
+    // Oversized UTF-8 CJK plainText clamps safely and returns nextOffset
+    const sec3 = store.readSection(scope, {
+      bookId: "book_legacy_1",
+      sectionId: "section-3",
+      offset: 0,
+    })!;
+    assert.equal(sec3.html, "");
+    assert.ok(sec3.nextOffset !== null && sec3.nextOffset > 0);
+    assert.ok(Buffer.byteLength(JSON.stringify(sec3), "utf8") < 256 * 1024);
+
+    // Idempotency
+    const secondRun = store.migrateFromLegacySqlite(legacyPath, tenantId);
+    assert.deepEqual(secondRun, { migratedBooks: 0, skippedBooks: 1 });
+
+    // Non-resurrection after user deletes migrated book
+    const del = store.deleteBook(scope, "book_legacy_1");
+    assert.equal(del.deleted, true);
+    const thirdRun = store.migrateFromLegacySqlite(legacyPath, tenantId);
+    assert.deepEqual(thirdRun, { migratedBooks: 0, skippedBooks: 1 });
+    assert.equal(store.listBooks(scope).books.length, 0);
+  } finally {
+    store.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });
