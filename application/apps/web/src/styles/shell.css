@@ -4132,9 +4132,7 @@
   .app[data-ambient-backdrop][data-ambient-software="true"]:not([data-mobile-nav-open="true"]) > .sidebar,
   .app[data-ambient-backdrop][data-ambient-software="true"] .workspace > .workspace-canvas,
   .app.application-browser-workspace[data-ambient-backdrop][data-ambient-software="true"] .workspace > .workspace-canvas:has(.browser-slot)::before,
-  .app[data-ambient-backdrop][data-ambient-software="true"] .workspace > .workspace-inspector,
-  .app[data-ambient-backdrop][data-ambient-software="true"] .primary-panel:not([data-dialogue-canvas]) .exchange-panel > .conversation,
-  .app[data-ambient-backdrop][data-ambient-software="true"] .primary-panel:not([data-dialogue-canvas]) .composer {
+  .app[data-ambient-backdrop][data-ambient-software="true"] .workspace > .workspace-inspector {
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
   }

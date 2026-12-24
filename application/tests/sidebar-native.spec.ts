@@ -1,4 +1,4 @@
-import { openSettings } from "./settings-helpers.js";
+import { openSettings, selectSolidBackdrop } from "./settings-helpers.js";
 import {
   test as base,
   expect,
@@ -203,6 +203,7 @@ test("真实 Electron 外观桥接与原生材质只作用于受信主窗口", a
       "data-native-material",
       reduced ? "solid" : "sidebar",
     );
+    await selectSolidBackdrop(page);
     for (const [label, value] of [
       ["亮色", "light"],
       ["暗色", "dark"],

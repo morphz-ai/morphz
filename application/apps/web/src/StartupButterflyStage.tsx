@@ -8,6 +8,7 @@ import {
 } from "react";
 import { BrandMark } from "./BrandMark.js";
 import type { StartupButterflyHandle } from "./startup-butterfly-engine.js";
+import { isSoftwareWebGLRenderer } from "./software-webgl.js";
 import { t, useLocale } from "./i18n/index.js";
 
 export const STARTUP_SPLASH_DELAY_MS = 300;
@@ -123,7 +124,7 @@ function publishSplashOverlayActive(next: boolean) {
 
 /** Reports whether heavy workspace DOM mounting should stay deferred while the splash flies. */
 export function isWorkspaceDeferredBySplash(): boolean {
-  return splashPhaseState === "visible";
+  return splashPhaseState === "visible" && !isSoftwareWebGLRenderer();
 }
 
 function subscribeWorkspaceDefer(listener: () => void) {
@@ -369,7 +370,11 @@ export function StartupSplashOverlay({
     if (phase === "idle" || !ready) return;
 
     const beginExit = () => {
-      setPhase(splashDeferListeners.size > 0 ? "preparing" : "exiting");
+      setPhase(
+        splashDeferListeners.size > 0 && !isSoftwareWebGLRenderer()
+          ? "preparing"
+          : "exiting",
+      );
     };
 
     if (phase === "visible") {

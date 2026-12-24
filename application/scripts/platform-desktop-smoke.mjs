@@ -220,34 +220,47 @@ try {
   }, title);
   assert.equal(browserPage.url, "https://example.com/");
   assert.equal(browserPage.artifactId, null);
-  await window.getByRole("button", { name: "查看项目内容" }).click();
-  try {
-    await expect(
-      window.getByLabel("其他内容创作", { exact: true }),
-    ).toBeVisible({ timeout: 5000 });
-  } catch (error) {
-    const diagnostics = await window.evaluate(() => ({
-      text: document.body.innerText.slice(0, 2500),
-      buttons: Array.from(document.querySelectorAll("button"))
-        .map((button) => ({
-          text: button.textContent?.trim(),
-          label: button.getAttribute("aria-label"),
-        }))
-        .filter((button) => button.text || button.label)
-        .slice(0, 50),
-    }));
-    throw new Error(
-      `项目内容入口未显示创作操作：${JSON.stringify(diagnostics)}`,
-      { cause: error },
-    );
-  }
-  await window.getByLabel("其他内容创作", { exact: true }).click();
-  await window.getByRole("button", { name: "手动写文档" }).click();
+  const openProjectLibrary = async (page) => {
+    const hubLibraryTab = page
+      .locator(".project-hub")
+      .getByRole("tab", { name: /^资料/ });
+    const legacyContentButton = page.getByRole("button", {
+      name: "查看项目内容",
+    });
+    await expect(hubLibraryTab.or(legacyContentButton)).toBeVisible();
+    if (await hubLibraryTab.isVisible()) {
+      await hubLibraryTab.click();
+    } else {
+      await legacyContentButton.click();
+    }
+    try {
+      await expect(
+        page.getByRole("button", { name: "直接写文档", exact: true }),
+      ).toBeVisible({ timeout: 5000 });
+    } catch (error) {
+      const diagnostics = await page.evaluate(() => ({
+        text: document.body.innerText.slice(0, 2500),
+        buttons: Array.from(document.querySelectorAll("button"))
+          .map((button) => ({
+            text: button.textContent?.trim(),
+            label: button.getAttribute("aria-label"),
+          }))
+          .filter((button) => button.text || button.label)
+          .slice(0, 50),
+      }));
+      throw new Error(
+        `项目内容入口未显示创作操作：${JSON.stringify(diagnostics)}`,
+        { cause: error },
+      );
+    }
+  };
+  await openProjectLibrary(window);
+  await window.getByRole("button", { name: "直接写文档", exact: true }).click();
   const documentTitle = "TEST Platform 私库原件";
   await window.getByLabel("新对象标题").fill(documentTitle);
   await window
     .getByLabel("新文档正文")
-    .fill("# 原件验证\n\n重启后仍为同一文档。");
+    .fill("# 原件验证\n重启后仍为同一文档。");
   await window.getByRole("button", { name: "创建", exact: true }).click();
   await expect(
     window.getByRole("heading", { name: documentTitle, exact: true }),
@@ -263,10 +276,20 @@ try {
     .locator(".sidebar-project-list")
     .getByRole("button", { name: title, exact: true })
     .click();
-  await window.getByRole("button", { name: "查看项目内容" }).click();
+  const docHeading = window.getByRole("heading", {
+    name: documentTitle,
+    exact: true,
+  });
   await expect(
-    window.getByRole("heading", { name: documentTitle, exact: true }),
+    docHeading
+      .or(window.locator(".project-hub").getByRole("tab", { name: /^资料/ }))
+      .or(window.getByRole("button", { name: "查看项目内容" }))
+      .first(),
   ).toBeVisible();
+  if (!(await docHeading.isVisible())) {
+    await openProjectLibrary(window);
+  }
+  await expect(docHeading).toBeVisible();
   const stored = await window.evaluate(
     async ({ targetTitle, projectTitle }) => {
       const bridge = window.morphzDesktop.application;
@@ -329,8 +352,17 @@ try {
     .getByRole("button", { name: /事项/ })
     .click();
   await expect(
-    window.getByText("TEST Platform 事项入口", { exact: true }),
+    window.getByRole("button", {
+      name: "打开事项：TEST Platform 事项入口",
+      exact: true,
+    }),
   ).toBeVisible({ timeout: 10_000 });
+  await window
+    .getByRole("button", {
+      name: "版本与历史：TEST Platform 事项入口",
+      exact: true,
+    })
+    .click();
   await window.getByLabel("事项状态", { exact: true }).selectOption("active");
   try {
     await expect(window.getByLabel("事项状态", { exact: true })).toHaveValue(
@@ -365,6 +397,18 @@ try {
   await window
     .getByRole("navigation", { name: "主导航" })
     .getByRole("button", { name: /事项/ })
+    .click();
+  await expect(
+    window.getByRole("button", {
+      name: "打开事项：TEST Platform 事项入口",
+      exact: true,
+    }),
+  ).toBeVisible({ timeout: 10_000 });
+  await window
+    .getByRole("button", {
+      name: "版本与历史：TEST Platform 事项入口",
+      exact: true,
+    })
     .click();
   await expect(window.getByLabel("事项状态", { exact: true })).toHaveValue(
     "active",
@@ -429,7 +473,7 @@ try {
     );
   });
   const pdfReader = window.locator(".reading-app:visible");
-  await pdfReader
+  await window
     .getByRole("button", { name: "阅读设置", exact: true })
     .click();
   const pdfSettings = pdfReader.getByRole("complementary", {

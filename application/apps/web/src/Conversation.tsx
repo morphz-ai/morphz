@@ -756,36 +756,32 @@ export function Conversation({
       ),
     [groups, deliveryByInputId],
   );
-  const items = useMemo(
-    () =>
-      conversationTimeline(
-        groups.flatMap((group) => [
-          ...(group.inputId && inputById.has(group.inputId)
-            ? [inputById.get(group.inputId)!]
-            : []
-          ).map((input) => ({
-            id: input.id,
-            createdAt: input.createdAt,
-            input,
-            reply: null,
-          })),
-          ...presentRuntimeErrors(group.messages)
-            .filter(
-              (m) =>
-                m.kind !== "evaluation" ||
-                (!m.evaluation?.consumed && evaluationDisplayText(m).trim()),
-            )
-            .filter((m) => !onInspect || m.kind !== "tool")
-            .filter((m) => m.kind === "tool" || m.text.trim())
-            .map((reply) => ({
-              id: reply.id,
-              createdAt: reply.createdAt,
-              input: null,
-              reply,
-            })),
-        ]),
-      ),
-    [groups, inputById, onInspect],
+  const items = conversationTimeline(
+    groups.flatMap((group) => [
+      ...(group.inputId && inputById.has(group.inputId)
+        ? [inputById.get(group.inputId)!]
+        : []
+      ).map((input) => ({
+        id: input.id,
+        createdAt: input.createdAt,
+        input,
+        reply: null,
+      })),
+      ...presentRuntimeErrors(group.messages)
+        .filter(
+          (m) =>
+            m.kind !== "evaluation" ||
+            (!m.evaluation?.consumed && evaluationDisplayText(m).trim()),
+        )
+        .filter((m) => !onInspect || m.kind !== "tool")
+        .filter((m) => m.kind === "tool" || m.text.trim())
+        .map((reply) => ({
+          id: reply.id,
+          createdAt: reply.createdAt,
+          input: null,
+          reply,
+        })),
+    ]),
   );
   const outputs = readScope.outputs;
   const scriptOutputs = readScope.scriptOutputs;
@@ -995,22 +991,15 @@ export function Conversation({
       setTakeoffMessageIds((prev) => [...prev, ...newTakeoffIds]);
     }
   });
-  const receipts = useMemo(
-    () =>
-      replyReceipts(
-        items.flatMap((item) =>
-          item.reply ? (item.reply.representedMessages ?? [item.reply]) : [],
-        ),
-        outputs,
-        scriptOutputs,
-      ),
-    [items, outputs, scriptOutputs],
+  const receipts = replyReceipts(
+    items.flatMap((item) =>
+      item.reply ? (item.reply.representedMessages ?? [item.reply]) : [],
+    ),
+    outputs,
+    scriptOutputs,
   );
-  const readVersion = useMemo(() => JSON.stringify(receipts), [receipts]);
-  const unread = useMemo(
-    () => hasUnreadReplies(seenReplies, receipts),
-    [seenReplies, receipts],
-  );
+  const readVersion = JSON.stringify(receipts);
+  const unread = hasUnreadReplies(seenReplies, receipts);
   const splashActive = useStartupSplashActive();
   const deferWorkspaceMount = useStartupSplashDeferWorkspace();
   const [tailHydrated, setTailHydrated] = useState(() => !splashActive);
@@ -1259,7 +1248,6 @@ export function Conversation({
             const activityAvailable = runtime.activity?.available;
             const activityThreads = runtime.activity?.threads;
             const searchGen = client.conversationSearchGeneration;
-            const online = client.online;
             const catalog = client.contentCatalog;
             return visibleTimeline.map(
             (
@@ -1360,7 +1348,7 @@ export function Conversation({
                 rowHasErrorForInput,
                 rowItemMessages,
                 streamConnected,
-                online,
+                Boolean(item || rowControl) ? client.online : undefined,
                 runtimeConnected,
                 runtimeConfigured,
                 attentionAvailable,
@@ -1408,14 +1396,15 @@ export function Conversation({
                   reply.inputPreview ??
                   t("conversation.sourceUnavailable"))
                 : "";
-              const buildRow = (): ReactNode => {
               if (extraItem) {
-                return (
+                const node = (
                   <Fragment key={id}>
                     {dateDivider}
                     {extraItem.render()}
                   </Fragment>
                 );
+                nextRowCache.set(id, { deps: rowDeps, node });
+                return node;
               }
               if (scriptOutput) {
                 const catalogEntry = client.contentCatalog.find(
@@ -1439,7 +1428,7 @@ export function Conversation({
                       : scriptOutput.kind === "review"
                         ? t("conversation.script.review")
                         : `${scriptKindLabels[scriptOutput.itemKind!]}${scriptOutput.isEmpty ? t("conversation.script.emptySuffix") : ""}`;
-                return (
+                const node = (
                   <Fragment key={id}>
                     {dateDivider}
                     <article
@@ -1476,10 +1465,12 @@ export function Conversation({
                     </article>
                   </Fragment>
                 );
+                nextRowCache.set(id, { deps: rowDeps, node });
+                return node;
               }
               if (references) {
                 const source = inputById.get(references.inputId)!;
-                return (
+                const node = (
                   <Fragment key={id}>
                     {dateDivider}
                     <article
@@ -1508,10 +1499,9 @@ export function Conversation({
                     </article>
                   </Fragment>
                 );
+                nextRowCache.set(id, { deps: rowDeps, node });
+                return node;
               }
-              const delivery = item
-                ? runtime.deliveries.find((d) => d.inputId === item.id)
-                : undefined;
               const localInput =
                 !!item && client.boot!.localSavedInputIds.includes(item.id);
               const submission = item
@@ -1716,7 +1706,7 @@ export function Conversation({
               const isCollaboratorAuthor = Boolean(
                 item && isCollaboratorActantId(item.author.actantId),
               );
-              return (
+              const node = (
                 <Fragment key={id}>
                   {dateDivider}
                   <article
@@ -2755,10 +2745,8 @@ export function Conversation({
                     )}
                 </Fragment>
               );
-              };
-              const builtNode = buildRow();
-              nextRowCache.set(id, { deps: rowDeps, node: builtNode });
-              return builtNode;
+              nextRowCache.set(id, { deps: rowDeps, node });
+              return node;
             },
           );
           })()}

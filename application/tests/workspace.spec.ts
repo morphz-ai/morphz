@@ -26,6 +26,9 @@ test("真实对象、刷新恢复、引用批注、关联、事项和全局输�
   await page.getByRole("button", { name: "创建", exact: true }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await page.locator(".project-link").filter({ hasText: "我的项目" }).click();
+  await expect(
+    page.locator(".project-hub").getByRole("tab", { name: /^资料/ }),
+  ).toBeVisible();
   await openLibrary(page);
   await page.getByRole("button", { name: "直接写文档", exact: true }).click();
   await page.getByLabel("新对象标题", { exact: true }).fill("并发工作说明");
@@ -146,18 +149,29 @@ test("真实对象、刷新恢复、引用批注、关联、事项和全局输�
     exact: true,
   });
   if (await closeContentTab2.isVisible()) await closeContentTab2.click();
+  const myProjectOverview2 = page
+    .getByRole("banner")
+    .getByRole("button", { name: "我的项目", exact: true });
+  const myProjectLibraryTab2 = page
+    .locator(".project-hub")
+    .getByRole("tab", { name: /^资料/ });
+  await expect(myProjectLibraryTab2.or(myProjectOverview2)).toBeVisible();
+  if (
+    !(await myProjectLibraryTab2.isVisible()) &&
+    (await myProjectOverview2.isVisible())
+  )
+    await myProjectOverview2.click();
+  await expect(myProjectLibraryTab2).toBeVisible();
   await openLibrary(page);
   await seedLibraryArtifact(page, "检查文章", humanTask("核对术语与事实"));
   await page.locator("nav").getByRole("button", { name: /^事项/ }).click();
-  await expect(
-    page.getByRole("heading", { name: "检查文章", exact: true }),
-  ).toBeVisible();
-  await page
+  const taskButton = page
     .getByRole("button", { name: /^打开事项：/ })
     .filter({
       has: page.getByRole("heading", { name: "检查文章", exact: true }),
-    })
-    .click();
+    });
+  await expect(taskButton).toBeVisible();
+  await taskButton.click();
   await page
     .getByRole("button", { name: "版本与历史：检查文章", exact: true })
     .click();

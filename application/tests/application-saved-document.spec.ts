@@ -90,7 +90,9 @@ test("便笺只保存原件入口：重载继续同一文档，版本冲突不�
   expect(revised.revision).toBe(2);
   expect(revised.content.markdown).toBe("TEST 同一原件的第二版");
   expect(
-    (await source.content({ projectId: deskId, limit: 100 })).items,
+    (await source.content({ projectId: deskId, limit: 100 })).items.filter(
+      (item) => !existingIds.has(item.id),
+    ),
   ).toHaveLength(1);
 
   // Another writer changes the original. The embedded editor must keep its
@@ -114,7 +116,9 @@ test("便笺只保存原件入口：重载继续同一文档，版本冲突不�
   expect(current.revision).toBe(3);
   expect(current.content.markdown).toBe("TEST 外部保存的第三版");
   expect(
-    (await source.content({ projectId: deskId, limit: 100 })).items,
+    (await source.content({ projectId: deskId, limit: 100 })).items.filter(
+      (item) => !existingIds.has(item.id),
+    ),
   ).toHaveLength(1);
   await page.reload();
   await expect(note).toHaveValue("TEST 外部保存的第三版");

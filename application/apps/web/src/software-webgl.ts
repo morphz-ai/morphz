@@ -9,9 +9,10 @@ export function usesSoftwareWebGL(
   const info = gl.getExtension("WEBGL_debug_renderer_info");
   if (!info) return false;
   const renderer = gl.getParameter(info.UNMASKED_RENDERER_WEBGL);
-  return (
-    typeof renderer === "string" && SOFTWARE_WEBGL_RENDERER_RE.test(renderer)
-  );
+  const software =
+    typeof renderer === "string" && SOFTWARE_WEBGL_RENDERER_RE.test(renderer);
+  cachedSoftwareWebGL = software;
+  return software;
 }
 
 /** Detect CPU/software WebGL rasterizers (e.g. SwiftShader, llvmpipe) once and release immediately. */

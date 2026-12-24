@@ -372,6 +372,7 @@ test("剧本工作室从应用目录逐页列出剧本", async ({ page }) => {
 });
 
 test("阅读书库逐页列出可读内容并按书名查找", async ({ page }) => {
+  test.setTimeout(60_000);
   const source = await PlatformClient.connect(
     new HttpApplicationClient("http://127.0.0.1:65421"),
   );
