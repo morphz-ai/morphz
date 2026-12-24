@@ -1771,6 +1771,8 @@ pub(in crate::orchestrator::context) fn render_context(input: ContextRenderInput
             pair("revision", atom(frame.revision.to_string())),
         ];
         if let Some(retirement) = state.retiring.get(&frame.id) {
+            // The live tick is already in kernel.cognitive-clock. A countdown
+            // here would rewrite the shared Mind prefix on every tool result.
             fields.push(list(
                 "lifecycle",
                 vec![
@@ -1782,15 +1784,6 @@ pub(in crate::orchestrator::context) fn render_context(input: ContextRenderInput
                     pair(
                         "eligible-at-tick",
                         atom(retirement.eligible_at_tick.to_string()),
-                    ),
-                    pair(
-                        "remaining-ticks",
-                        atom(
-                            retirement
-                                .eligible_at_tick
-                                .saturating_sub(cognitive_clock.tick)
-                                .to_string(),
-                        ),
                     ),
                     pair("reason", atom(&retirement.reason)),
                 ],
