@@ -818,11 +818,15 @@ export async function mountStartupButterflyEngine(
         sky.darkSky.starMat.uniforms.uTime!.value = worldTime;
         sky.darkSky.starMat.uniforms.uBright!.value = 0.78 * sstep(0.05, 0.8, worldTime) * starBoost;
 
-        const darkComposer = ensureDarkComposer();
-        darkComposer.bloom.strength = 0.36;
         renderer.toneMappingExposure = 0.16 + 0.7 * seg(fadeElapsed, 0.0, 0.9, p3io);
         sky.nightSky.update(worldTime, camera, true, backdropIntensity);
-        darkComposer.composer.render();
+        if (softwareAmbient) {
+          renderer.render(scene, camera);
+        } else {
+          const darkComposer = ensureDarkComposer();
+          darkComposer.bloom.strength = 0.36;
+          darkComposer.composer.render();
+        }
       }
 
       if (!firstFrameNotified && document.hidden) {
@@ -2458,13 +2462,17 @@ export async function mountStartupButterflyEngine(
           ? 0.78 * sstep(0.05, 0.8, worldTime)
           : 1.0 * (0.55 + 0.45 * sstep(0.0, 0.35, worldTime))) * mainStarBoost;
 
-      const darkComposer = ensureDarkComposer();
-      darkComposer.bloom.strength = isAmbient ? 0.36 : 0.55;
       renderer.toneMappingExposure = isAmbient
         ? 0.16 + 0.7 * seg(fadeElapsed, 0.0, 0.9, p3io)
         : 0.78 + 0.22 * seg(worldTime, 0.0, 0.28, p3io);
       sky.nightSky.update(worldTime, camera, isAmbient, isAmbient ? backdropIntensity : 1);
-      darkComposer.composer.render();
+      if (softwareSplash || softwareAmbient) {
+        renderer.render(scene, camera);
+      } else {
+        const darkComposer = ensureDarkComposer();
+        darkComposer.bloom.strength = isAmbient ? 0.36 : 0.55;
+        darkComposer.composer.render();
+      }
     }
 
     if (!firstFrameNotified && document.hidden) {

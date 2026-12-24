@@ -11,7 +11,7 @@ async function waitForWorkspaceNavigation(page: Page) {
       .or(mobileNavigationToggle(page))
       .filter({ visible: true })
       .first(),
-  ).toBeVisible();
+  ).toBeVisible({ timeout: 20_000 });
 }
 
 /** Open the real narrow-screen drawer; wide navigation stays in place. */

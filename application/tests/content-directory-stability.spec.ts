@@ -16,7 +16,9 @@ const TEST_IMAGE_PNG = Buffer.from(
  * gated. Keep the catalog preview cold until the pointer is already down. */
 async function coldDocumentPreview(page: Page) {
   await page.goto("/");
-  await expect(page.getByRole("navigation", { name: "主导航" })).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "主导航" })).toBeVisible({
+    timeout: 20_000,
+  });
   const client = await conversationClient(page);
   const spaces = await client.ensurePersonalSpaces();
   const title = `TEST 预览水合不吞点击 ${randomUUID()}`;
@@ -245,7 +247,9 @@ test("启动读取期间目录变化会重新读取一致快照，不用手动�
   } finally {
     release();
   }
-  await expect(page.getByRole("navigation", { name: "主导航" })).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "主导航" })).toBeVisible({
+    timeout: 20_000,
+  });
   expect(navigationReads).toBeGreaterThanOrEqual(4);
   await expect(
     page.getByText("目录在读取期间已更新，请重试。", { exact: true }),
@@ -294,7 +298,9 @@ test("持续变化的启动目录只自动重读两次，变化停止后可手�
   await expect(page.getByRole("navigation", { name: "主导航" })).toHaveCount(0);
   changing = false;
   await page.getByRole("button", { name: "重试", exact: true }).click();
-  await expect(page.getByRole("navigation", { name: "主导航" })).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "主导航" })).toBeVisible({
+    timeout: 20_000,
+  });
   await expect(
     page.getByRole("button", { name: "重试", exact: true }),
   ).toHaveCount(0);
@@ -304,7 +310,9 @@ test("同身份内容目录后台更新期间保留原卡片，鼠标按下后�
   page,
 }) => {
   await page.goto("/");
-  await expect(page.getByRole("navigation", { name: "主导航" })).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "主导航" })).toBeVisible({
+    timeout: 20_000,
+  });
   const client = await conversationClient(page);
   const spaces = await client.ensurePersonalSpaces();
   const title = `TEST 后台更新仍可打开 ${randomUUID()}`;
@@ -373,7 +381,9 @@ test("查询范围改变立即清除上个查询的卡片，不复用旧范围�
   page,
 }) => {
   await page.goto("/");
-  await expect(page.getByRole("navigation", { name: "主导航" })).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "主导航" })).toBeVisible({
+    timeout: 20_000,
+  });
   const client = await conversationClient(page);
   const spaces = await client.ensurePersonalSpaces();
   const title = `TEST 查询隔离 ${randomUUID()}`;

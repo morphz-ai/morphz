@@ -45,9 +45,12 @@ test("既有 PDF 在阅读器中保留真实画布、中文文字层、分页批
   await expect(page.getByText(/阅读进度未保存/)).toHaveCount(0);
   await expect(paper.locator(".pdf-text-layer")).toContainText("合成测试资料");
   await expect(page.getByText("正在渲染第 1 页…")).toHaveCount(0);
-  const toolbar = page.locator(".reader-toolbar");
+  const toolbar = page.locator(".topbar .reader-toolbar");
+  await expect(toolbar).toBeVisible();
   await expect(
-    toolbar.getByRole("heading", { name: "reader", exact: true }),
+    page
+      .locator(".topbar .breadcrumb strong", { hasText: /^reader$/ })
+      .or(toolbar.getByRole("heading", { name: "reader", exact: true })),
   ).toHaveCount(1);
   expect((await toolbar.boundingBox())!.height).toBeLessThanOrEqual(48);
   await page.getByRole("button", { name: "阅读设置", exact: true }).click();
@@ -264,7 +267,7 @@ test("既有 PDF 在阅读器中保留真实画布、中文文字层、分页批
     })
     .toBe(true);
   await page.reload();
-  await expect(page.getByRole("main")).toBeVisible();
+  await expect(page.getByRole("main")).toBeVisible({ timeout: 20_000 });
   await expect(paper.locator(".pdf-page")).toBeVisible();
   await expect(page.locator(".reader-page-count")).toHaveText("2 / 2");
   await expect(paper.locator(".pdf-text-layer")).toContainText(

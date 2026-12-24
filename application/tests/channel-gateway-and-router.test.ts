@@ -3627,10 +3627,17 @@ test("WeChat ignores diagnostic response_protocol_error and non-terminal session
     assert.equal(router.runtimeListeners.size, 0);
 
     // 4) Pausing updates in-memory activeChannels to 0.
+    const latestAccount = (await session.listChannelAccounts({})).accounts.find(
+      (item) => item.accountId === account.accountId,
+    );
+    assert.ok(
+      latestAccount,
+      "expected WeChat account to remain present before pausing",
+    );
     await session.updateChannelAccount({
       accountId: account.accountId,
       commandId: randomUUID(),
-      expectedRevision: account.revision,
+      expectedRevision: latestAccount.revision,
       paused: true,
     });
     assert.equal((await readHealth()).activeChannels, 0);

@@ -7,8 +7,9 @@ export function usesSoftwareWebGL(
   gl: WebGLRenderingContext | WebGL2RenderingContext,
 ): boolean {
   const info = gl.getExtension("WEBGL_debug_renderer_info");
-  if (!info) return false;
-  const renderer = gl.getParameter(info.UNMASKED_RENDERER_WEBGL);
+  const renderer = info
+    ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL)
+    : gl.getParameter(gl.RENDERER);
   const software =
     typeof renderer === "string" && SOFTWARE_WEBGL_RENDERER_RE.test(renderer);
   cachedSoftwareWebGL = software;
@@ -28,8 +29,10 @@ export function isSoftwareWebGLRenderer(): boolean {
     canvas.height = 1;
     const gl = canvas.getContext("webgl2") ?? canvas.getContext("webgl");
     if (!gl) {
-      cachedSoftwareWebGL = false;
-      return false;
+      const noGpu =
+        typeof navigator !== "undefined" && !/jsdom/i.test(navigator.userAgent);
+      cachedSoftwareWebGL = noGpu;
+      return noGpu;
     }
     const software = usesSoftwareWebGL(gl);
     gl.getExtension("WEBGL_lose_context")?.loseContext();

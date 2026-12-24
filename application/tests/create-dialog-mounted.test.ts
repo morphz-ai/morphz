@@ -423,6 +423,7 @@ test(
     const browser = await chromium.launch({
       headless: true,
       executablePath: executable || undefined,
+      args: ["--disable-gpu"],
     });
     context.after(() => browser.close());
     let phase = "initial";

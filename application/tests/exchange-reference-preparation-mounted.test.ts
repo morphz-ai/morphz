@@ -270,6 +270,7 @@ test(
     browser = await chromium.launch({
       headless: true,
       executablePath: executable || undefined,
+      args: ["--disable-gpu"],
     });
     const errors: string[] = [],
       businessReads: string[] = [];
