@@ -79,6 +79,15 @@ test("便笺只保存原件入口：重载继续同一文档，版本冲突不�
   ).toEqual({ artifactId: contentId });
 
   await page.reload();
+  await expect(page.locator(".startup-splash-overlay")).toHaveCount(0, {
+    timeout: 15_000,
+  });
+  await page.evaluate(
+    () =>
+      new Promise<void>((done) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => done())),
+      ),
+  );
   await expect(note).toHaveValue("TEST 便笺保存的第一版");
   await note.fill("TEST 同一原件的第二版");
   await save.click();

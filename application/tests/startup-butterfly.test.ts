@@ -1220,7 +1220,13 @@ test(
       await expect(welcome).toBeVisible();
       await expect(welcome.locator('.startup-butterfly-stage[data-ready="true"]')).toBeVisible({ timeout: firstFrameTimeout(10_000) });
       await expect
-        .poll(async () => page.getByTestId("onboarding-test-app").getAttribute("data-visual-ready-count"))
+        .poll(
+          async () =>
+            page
+              .getByTestId("onboarding-test-app")
+              .getAttribute("data-visual-ready-count"),
+          { timeout: firstFrameTimeout(5_000) },
+        )
         .toBe("1");
       const welcomeBg = await welcome.evaluate((el) => getComputedStyle(el).backgroundColor);
       assert.equal(welcomeBg, "rgb(0, 0, 0)");
