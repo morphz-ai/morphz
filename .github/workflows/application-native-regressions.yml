@@ -80,7 +80,10 @@ jobs:
   remaining-browser-regressions:
     name: Actual Runtime browser prerequisites and remaining interactions
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    # Cold Rust build plus Chrome setup can take ~12m before running all eight
+    # Playwright specs without retries. Leave finite room for the full suite;
+    # test/assertion deadlines stay intact.
+    timeout-minutes: 40
     defaults:
       run:
         working-directory: application

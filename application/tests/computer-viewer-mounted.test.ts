@@ -103,6 +103,7 @@ async function mount(t: TestContext, productionStyles = false) {
   const browser = await chromium.launch({
     headless: true,
     executablePath: executablePath || undefined,
+    args: ["--disable-gpu"],
   });
   t.after(() => browser.close());
   const page = await browser.newPage({
@@ -473,11 +474,14 @@ test(
     assert.ok(
       drag?.action === "drag" && drag.end_x > drag.x && drag.end_y > drag.y,
     );
+    const handBack = stage.getByRole("button", { name: "交还" });
+    await handBack.waitFor();
+    const hb = (await handBack.boundingBox())!;
     await page.mouse.down();
     await page.mouse.move(box.x - 2, box.y - 2);
     await page.mouse.up();
     await page.mouse.click(x, y);
-    await stage.getByRole("button", { name: "交还" }).click();
+    await page.mouse.click(hb.x + hb.width / 2, hb.y + hb.height / 2);
     await stage.getByText("由 Agent 控制").waitFor();
     await page.waitForTimeout(380);
     assert.equal(

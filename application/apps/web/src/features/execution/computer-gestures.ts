@@ -287,6 +287,9 @@ export function listenComputerGestures(
   const visibility = () => {
     if (img.ownerDocument.hidden) cancel();
   };
+  const outsideDown = (e: PointerEvent) => {
+    if (e.target instanceof host.Node && !img.contains(e.target)) cancel();
+  };
   const controller = new AbortController();
   const opts = { signal: controller.signal };
   img.addEventListener("pointerdown", down, opts);
@@ -300,6 +303,10 @@ export function listenComputerGestures(
   img.addEventListener("wheel", wheel, { ...opts, passive: false });
   img.addEventListener("keydown", keydown, opts);
   img.addEventListener("blur", cancel, opts);
+  img.ownerDocument.addEventListener("pointerdown", outsideDown, {
+    ...opts,
+    capture: true,
+  });
   img.ownerDocument.addEventListener("visibilitychange", visibility, opts);
   host.addEventListener("blur", cancel, opts);
   return () => {

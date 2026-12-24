@@ -203,7 +203,6 @@ test("阅读旧交流不被新回复拉走；收起后有提示，恢复位置�
   await expect(
     page.getByRole("heading", { name: "交流阅读验证", exact: true }),
   ).toBeVisible();
-  await openLibrary(page);
   const projectId = (await presentation.client.allProjects()).find(
     (project) => project.title === "交流阅读验证",
   )!.id;
@@ -234,6 +233,8 @@ test("阅读旧交流不被新回复拉走；收起后有提示，恢复位置�
     },
   ];
   await page.reload();
+  await expect(page.locator(".project-hub")).toBeVisible();
+  await openLibrary(page);
   // Focus restores the recent exchange; reload may already retain that state.
   // Do not wait for a "show" action after the history is visibly open.
   await openInput(page);
