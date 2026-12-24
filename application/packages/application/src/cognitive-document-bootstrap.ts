@@ -27,28 +27,44 @@ export const cognitiveDocumentMultiAssetWrapperPolicy =
 /** Builds the inline bootstrap CSP, keeping default identical unless opt-in capabilities are declared. */
 export function buildCognitiveInlineCsp(
   sandboxCapabilities?: readonly CognitiveAppUiSandboxCapability[],
+  options?: { blobBaseUrl?: string },
 ): string {
-  if (!sandboxCapabilities?.length) return cognitiveDocumentBootstrapPolicy;
-  const wasm = sandboxCapabilities.includes("wasm");
-  const worker = sandboxCapabilities.includes("worker");
-  if (!wasm && !worker) return cognitiveDocumentBootstrapPolicy;
-  return `default-src 'none'; script-src 'unsafe-inline'${wasm ? " 'wasm-unsafe-eval'" : ""}; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; worker-src ${worker ? "blob:" : "'none'"}; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'`;
+  const blobUrl = options?.blobBaseUrl
+    ? options.blobBaseUrl.endsWith("/")
+      ? options.blobBaseUrl
+      : `${options.blobBaseUrl}/`
+    : undefined;
+  if (!sandboxCapabilities?.length && !blobUrl) {
+    return cognitiveDocumentBootstrapPolicy;
+  }
+  const wasm = sandboxCapabilities?.includes("wasm") ?? false;
+  const worker = sandboxCapabilities?.includes("worker") ?? false;
+  if (!wasm && !worker && !blobUrl) return cognitiveDocumentBootstrapPolicy;
+  const blobSrc = blobUrl ? ` ${blobUrl}` : "";
+  return `default-src 'none'; script-src 'unsafe-inline'${wasm ? " 'wasm-unsafe-eval'" : ""}; style-src 'unsafe-inline'; img-src data: blob:${blobSrc}; font-src data:; media-src data: blob:${blobSrc}; connect-src ${blobUrl ?? "'none'"}; worker-src ${worker ? "blob:" : "'none'"}; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'`;
 }
 
 /** Builds a token-prefix-pinned CSP for multi-asset cognitive apps running under opaque `null` origin. */
 export function buildCognitiveAssetCsp(options: {
   assetBaseUrl: string;
   sandboxCapabilities?: readonly CognitiveAppUiSandboxCapability[];
+  blobBaseUrl?: string;
   frameAncestors?: string;
 }): string {
   const base = options.assetBaseUrl.endsWith("/")
     ? options.assetBaseUrl
     : `${options.assetBaseUrl}/`;
+  const blobUrl = options.blobBaseUrl
+    ? options.blobBaseUrl.endsWith("/")
+      ? options.blobBaseUrl
+      : `${options.blobBaseUrl}/`
+    : undefined;
+  const blobSrc = blobUrl ? ` ${blobUrl}` : "";
   const caps = options.sandboxCapabilities ?? [];
   const wasm = caps.includes("wasm");
   const worker = caps.includes("worker");
   const ancestors = options.frameAncestors ?? "'self'";
-  return `default-src 'none'; script-src ${base} 'unsafe-inline'${wasm ? " 'wasm-unsafe-eval'" : ""}; style-src ${base} 'unsafe-inline'; img-src ${base} data: blob:; font-src ${base} data:; media-src ${base} data: blob:; connect-src ${base}; worker-src ${worker ? `${base} blob:` : "'none'"}; frame-src 'none'; object-src 'none'; base-uri ${base}; form-action 'none'; frame-ancestors ${ancestors}`;
+  return `default-src 'none'; script-src ${base} 'unsafe-inline'${wasm ? " 'wasm-unsafe-eval'" : ""}; style-src ${base} 'unsafe-inline'; img-src ${base} data: blob:${blobSrc}; font-src ${base} data:; media-src ${base} data: blob:${blobSrc}; connect-src ${base}${blobSrc}; worker-src ${worker ? `${base} blob:` : "'none'"}; frame-src 'none'; object-src 'none'; base-uri ${base}; form-action 'none'; frame-ancestors ${ancestors}`;
 }
 
 /** Builds the fixed MessagePort bridge script prepended to a cognitive app HTML entry document. */
@@ -313,6 +329,7 @@ export async function createCognitiveDocumentBootstrapFromBytes(
   proof: string,
   options?: {
     sandboxCapabilities?: readonly CognitiveAppUiSandboxCapability[];
+    blobBaseUrl?: string;
   },
 ): Promise<CognitiveDocumentBootstrap> {
   const bytes = parseCognitiveAppViewHtmlBytes(authorBytes);
@@ -361,7 +378,9 @@ export async function createCognitiveDocumentBootstrapFromBytes(
     html,
     authorBytes: new Uint8Array(bytes),
     authorSha256,
-    contentSecurityPolicy: buildCognitiveInlineCsp(options?.sandboxCapabilities),
+    contentSecurityPolicy: buildCognitiveInlineCsp(options?.sandboxCapabilities, {
+      blobBaseUrl: options?.blobBaseUrl,
+    }),
     permissionsPolicy: applicationViewPermissions,
   };
 }

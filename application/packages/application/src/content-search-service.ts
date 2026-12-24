@@ -34,6 +34,48 @@ export type ReaderSearchProvider = {
   >;
 };
 
+export type CognitiveAppSearchProvider = {
+  listSearchableApps(
+    actor: PlatformActor,
+    options?: { readonly appIds?: readonly string[]; readonly limit?: number },
+  ): Promise<
+    Array<{
+      readonly appId: string;
+      readonly version: string;
+      readonly definitionHash: string;
+      readonly connectionId: string;
+      readonly instanceId: string;
+      readonly searchOperationId: string;
+      readonly grantRevision: number;
+      readonly connectionRevision: number;
+    }>
+  >;
+  searchApp(
+    actor: PlatformActor,
+    app: {
+      readonly appId: string;
+      readonly version: string;
+      readonly definitionHash: string;
+      readonly connectionId: string;
+      readonly searchOperationId: string;
+      readonly grantRevision: number;
+      readonly connectionRevision: number;
+    },
+    input: {
+      readonly projectId?: string;
+      readonly query: string;
+      readonly limit: number;
+    },
+    signal?: AbortSignal,
+  ): Promise<
+    Array<{
+      readonly objectId: string;
+      readonly versionRef: string;
+      readonly snippet: string;
+    }>
+  >;
+};
+
 type SearchDomain = {
   platform: PlatformStore;
   objects: ObjectsStore;
@@ -45,6 +87,7 @@ type SearchDomain = {
   collaboratorCatalog?: { projectId: string; title: string };
   reader?: ReaderSearchProvider;
   readerInstanceId?: string;
+  cognitiveApps?: CognitiveAppSearchProvider;
 };
 
 // PostgreSQL COLLATE C and SQLite BINARY order valid text by Unicode scalar
@@ -73,6 +116,9 @@ type BodyMatch = {
   createdAt: string;
   updatedAt: string;
   isReader?: boolean;
+  appId?: string;
+  appInstanceId?: string;
+  observedVersionRef?: string;
   snippet?: string;
 };
 
@@ -289,6 +335,104 @@ export async function searchContent(
       readerBefore = { key: last.created_at, contentId: last.content_id };
     }
   }
+  if (domain.cognitiveApps) {
+    let searchableApps: Awaited<
+      ReturnType<CognitiveAppSearchProvider["listSearchableApps"]>
+    > = [];
+    try {
+      searchableApps = await domain.cognitiveApps.listSearchableApps(actor, {
+        ...(request.appIds?.length ? { appIds: request.appIds } : {}),
+        limit: 16,
+      });
+    } catch {
+      searchableApps = [];
+    }
+    const perAppResults = await Promise.all(
+      searchableApps.map(async (app) => {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 2500);
+        try {
+          const hits = await domain.cognitiveApps!.searchApp(
+            actor,
+            app,
+            {
+              ...(request.projectId ? { projectId: request.projectId } : {}),
+              query: request.query,
+              limit: 50,
+            },
+            controller.signal,
+          );
+          return { app, hits: hits.slice(0, 50) };
+        } catch {
+          return { app, hits: [] };
+        } finally {
+          clearTimeout(timer);
+        }
+      }),
+    );
+    for (const { app, hits } of perAppResults) {
+      if (!hits.length) continue;
+      const visible = await domain.platform.listContent(actor, {
+        appId: app.appId,
+        appObjectIds: hits.map((h) => h.objectId),
+        availability: "available",
+        ...(request.archived ? { archived: request.archived } : {}),
+        ...(request.projectId ? { projectId: request.projectId } : {}),
+        ...(request.kind ? { kind: request.kind } : {}),
+        ...(request.kinds ? { kinds: request.kinds } : {}),
+        limit: 50,
+      });
+      const byObject = new Map(
+        visible
+          .filter((entry) => entry.instance_id === app.instanceId)
+          .map((entry) => [entry.app_object_id, entry]),
+      );
+      for (const hit of hits) {
+        const entry = byObject.get(hit.objectId);
+        if (
+          !entry ||
+          entry.observed_version_ref !== hit.versionRef ||
+          entry.availability !== "available"
+        ) {
+          continue;
+        }
+        const titleMatch = terms.every((term) =>
+          entry.title.toLocaleLowerCase().includes(term),
+        );
+        if (titleMatch) {
+          if (
+            wantedTitleIds.has(entry.content_id) &&
+            !titleQuotes.has(entry.content_id)
+          ) {
+            titleQuotes.set(entry.content_id, hit.snippet);
+          }
+          continue;
+        }
+        if (
+          request.sort ||
+          (bodyTotal >= bodyOffset && selectedBodies.length < bodyLimit)
+        ) {
+          selectedBodies.push({
+            objectId: hit.objectId,
+            revision: 1,
+            titleMatch: 0,
+            catalogRevision: entry.revision,
+            contentId: entry.content_id,
+            projectId: entry.project_id,
+            title: entry.title,
+            kind: entry.kind as SearchHit["kind"],
+            createdAt: entry.created_at,
+            updatedAt: entry.updated_at,
+            appId: app.appId,
+            appInstanceId: app.instanceId,
+            observedVersionRef: hit.versionRef,
+            snippet: hit.snippet,
+          });
+        }
+        bodyTotal++;
+      }
+    }
+  }
   // The route may have moved while the two independent stores were queried.
   // An exact open rechecks the app version again before attaching a quote.
   await authorize();
@@ -326,6 +470,45 @@ export async function searchContent(
         // Candidates are an app-owned disposable index, never an access grant.
         // Hydrate only this page from the exact immutable original and recheck the
         // live catalog after reading it; a changed page must be searched again.
+        if (row.appId && row.appInstanceId && row.observedVersionRef !== undefined) {
+          const current = await domain.platform.content(actor, row.contentId);
+          if (
+            current.revision !== row.catalogRevision ||
+            current.app_id !== row.appId ||
+            current.instance_id !== row.appInstanceId ||
+            current.app_object_id !== row.objectId ||
+            current.observed_version_ref !== row.observedVersionRef ||
+            current.title !== row.title ||
+            current.project_id !== row.projectId ||
+            current.kind !== row.kind ||
+            current.availability !== "available"
+          ) {
+            throw new DomainError("conflict", "内容已变化，请重新搜索。");
+          }
+          const projectTitle = projectTitles.get(row.projectId)!;
+          const bodyTerms = terms.filter(
+            (term) => !row.title.toLocaleLowerCase().includes(term),
+          );
+          bodyHits[index] = {
+            artifactId: row.contentId,
+            projectId: row.projectId,
+            projectTitle,
+            title: row.title,
+            kind: row.kind,
+            revision: 1,
+            ...searchExcerpt(
+              row.snippet ?? "",
+              bodyTerms.length ? bodyTerms : terms,
+            ),
+            matchedIn:
+              request.includeTitles && row.titleMatch ? "title" : "content",
+            createdAt: row.createdAt,
+            updatedAt: row.updatedAt,
+            archivedAt: current.archived_at ?? null,
+            source: null,
+          };
+          continue;
+        }
         if (row.isReader) {
           const current = await domain.platform.content(actor, row.contentId);
           if (

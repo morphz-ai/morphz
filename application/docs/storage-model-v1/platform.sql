@@ -1266,3 +1266,26 @@ CREATE TABLE content_tags (
 CREATE INDEX content_tags_by_tag ON content_tags(tenant_id, tag_key, content_id, tag_label);
 CREATE INDEX content_tags_by_content ON content_tags(tenant_id, content_id, created_at, tag_key);
 -- END content-tags-v30
+
+-- BEGIN cognitive-app-blobs-v33
+CREATE TABLE app_blobs (
+  tenant_id TEXT NOT NULL,
+  principal_id TEXT NOT NULL,
+  app_id TEXT NOT NULL,
+  blob_id TEXT NOT NULL CHECK (length(blob_id) BETWEEN 1 AND 100),
+  file_name TEXT NOT NULL CHECK (length(file_name) BETWEEN 1 AND 255),
+  mime_type TEXT NOT NULL CHECK (length(mime_type) BETWEEN 1 AND 120),
+  store_id TEXT NOT NULL,
+  artifact_id TEXT NOT NULL,
+  artifact_revision BIGINT NOT NULL CHECK (artifact_revision > 0),
+  sha256 TEXT NOT NULL CHECK (length(sha256) = 64),
+  byte_length BIGINT NOT NULL CHECK (byte_length BETWEEN 1 AND 536870912),
+  created_at TEXT NOT NULL,
+  deleted_at TEXT,
+  PRIMARY KEY (tenant_id, principal_id, app_id, blob_id),
+  FOREIGN KEY (tenant_id) REFERENCES tenants(tenant_id)
+);
+CREATE INDEX idx_app_blobs_cursor
+  ON app_blobs(tenant_id, principal_id, app_id, created_at DESC, blob_id DESC)
+  WHERE deleted_at IS NULL;
+-- END cognitive-app-blobs-v33

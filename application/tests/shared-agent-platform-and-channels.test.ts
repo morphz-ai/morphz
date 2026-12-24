@@ -74,7 +74,7 @@ test("Platform SQLite 从 v28 迁移到 v29 保留现有通道并创建共享智
       const ver = check
         .prepare("SELECT version, schema_sha256 FROM platform_schema_version")
         .get() as { version: number; schema_sha256: string };
-      assert.equal(ver.version, 32);
+      assert.equal(ver.version, 33);
       assert.equal(ver.schema_sha256, schemaHash(platformSchemaSql));
 
       const tables = check
@@ -472,7 +472,7 @@ test("Platform SQLite 从 v30 无损迁移到 v31 并转换旧 family_member / f
     const ver = verify
       .prepare("SELECT version, schema_sha256 FROM platform_schema_version")
       .get() as { version: number; schema_sha256: string };
-    assert.equal(ver.version, 32);
+    assert.equal(ver.version, 33);
     assert.equal(ver.schema_sha256, schemaHash(platformSchemaSql));
 
     const ident = verify

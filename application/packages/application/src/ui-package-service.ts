@@ -842,6 +842,7 @@ export class UiPackageService {
       withActor?: <T>(
         work: (actor: PlatformActor) => Promise<T>,
       ) => Promise<T>;
+      origin?: string;
     },
   ) {
     let request;
@@ -857,12 +858,16 @@ export class UiPackageService {
       cas,
       async (prepared, bytes) => {
         const def = prepared.target.definition as {
+          capabilities?: readonly string[];
           ui?: {
             mode?: "inline" | "multi-asset";
             entry?: string;
             sandboxCapabilities?: readonly CognitiveAppUiSandboxCapability[];
           } | null;
         };
+        const allowBlobs =
+          Array.isArray(def.capabilities) &&
+          def.capabilities.includes("storage:blobs");
         if (def.ui?.mode === "multi-asset" && this.assetBroker) {
           const entryPath = def.ui.entry ?? "ui/index.html";
           const issued = this.assetBroker.issue({
@@ -873,6 +878,7 @@ export class UiPackageService {
             entryPath,
             proof: documentProof,
             sandboxCapabilities: def.ui.sandboxCapabilities,
+            allowBlobs,
           });
           const document = await createCognitiveMultiAssetBootstrap({
             entryBytes: bytes,
@@ -887,10 +893,17 @@ export class UiPackageService {
             contentSecurityPolicy: document.contentSecurityPolicy,
           };
         }
+        const blobBaseUrl =
+          allowBlobs && options?.origin
+            ? `${options.origin}/api/cognitive-app-blobs/`
+            : undefined;
         const document = await createCognitiveDocumentBootstrapFromBytes(
           bytes,
           documentProof,
-          { sandboxCapabilities: def.ui?.sandboxCapabilities },
+          {
+            sandboxCapabilities: def.ui?.sandboxCapabilities,
+            ...(blobBaseUrl ? { blobBaseUrl } : {}),
+          },
         );
         return {
           mime: document.mime,

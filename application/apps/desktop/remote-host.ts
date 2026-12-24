@@ -402,10 +402,19 @@ export class RemoteApplicationConnection {
         if (value) headers[name] = value;
       }
       if (headers["content-security-policy"] && options?.assetBaseUrl) {
-        const remotePrefix = `${new URL(this.origin).origin}${cognitiveAppAssetsPrefix}${token}/`;
+        const remoteOrigin = new URL(this.origin).origin;
+        const remotePrefix = `${remoteOrigin}${cognitiveAppAssetsPrefix}${token}/`;
+        const targetOrigin = options.assetBaseUrl.startsWith("morphz://app/")
+          ? "morphz://app"
+          : new URL(options.assetBaseUrl).origin;
         headers["content-security-policy"] = headers[
           "content-security-policy"
-        ].replaceAll(remotePrefix, options.assetBaseUrl);
+        ]
+          .replaceAll(remotePrefix, options.assetBaseUrl)
+          .replaceAll(
+            `${remoteOrigin}/api/cognitive-app-blobs/`,
+            `${targetOrigin}/api/cognitive-app-blobs/`,
+          );
       }
       return {
         mime: headers["content-type"] ?? "application/octet-stream",
@@ -513,11 +522,19 @@ export class RemoteApplicationConnection {
           response.status === 403 ? "forbidden" : "unavailable",
         );
       const csp = response.headers.get("content-security-policy");
+      const remoteOrigin = new URL(this.origin).origin;
+      const remoteBlobBase = `${remoteOrigin}/api/cognitive-app-blobs/`;
       const allowedDocumentPolicies = new Set([
         cognitiveDocumentBootstrapPolicy,
         buildCognitiveInlineCsp(["wasm"]),
         buildCognitiveInlineCsp(["worker"]),
         buildCognitiveInlineCsp(["wasm", "worker"]),
+        buildCognitiveInlineCsp(undefined, { blobBaseUrl: remoteBlobBase }),
+        buildCognitiveInlineCsp(["wasm"], { blobBaseUrl: remoteBlobBase }),
+        buildCognitiveInlineCsp(["worker"], { blobBaseUrl: remoteBlobBase }),
+        buildCognitiveInlineCsp(["wasm", "worker"], {
+          blobBaseUrl: remoteBlobBase,
+        }),
         cognitiveDocumentMultiAssetWrapperPolicy,
       ]);
       const allowedCsp =

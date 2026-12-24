@@ -878,10 +878,12 @@ test("Phase 1A (8): Platform SQLite v31 -> v32 migration preserves existing rows
   const dir = mkdtempSync(join(tmpdir(), "morphz-phase1a-mig-"));
   const dbPath = join(dir, "platform.sqlite");
   try {
-    const v31Sql = platformSchemaSql.replace(
-      "byte_length BIGINT NOT NULL CHECK (byte_length BETWEEN 1 AND 4000000)",
-      "byte_length BIGINT NOT NULL CHECK (byte_length BETWEEN 1 AND 1000000)",
-    );
+    const v31Sql = platformSchemaSql
+      .split("\n\n-- BEGIN cognitive-app-blobs-v33")[0]!
+      .replace(
+        "byte_length BIGINT NOT NULL CHECK (byte_length BETWEEN 1 AND 4000000)",
+        "byte_length BIGINT NOT NULL CHECK (byte_length BETWEEN 1 AND 1000000)",
+      );
     const v31Hash = schemaHash(v31Sql);
     assert.equal(
       v31Hash,
@@ -932,7 +934,7 @@ test("Phase 1A (8): Platform SQLite v31 -> v32 migration preserves existing rows
     const ver = after
       .prepare("SELECT version, schema_sha256 FROM platform_schema_version")
       .get() as { version: number; schema_sha256: string };
-    assert.equal(ver.version, 32);
+    assert.equal(ver.version, 33);
     assert.equal(ver.schema_sha256, schemaHash(platformSchemaSql));
     const oldRow = after
       .prepare(

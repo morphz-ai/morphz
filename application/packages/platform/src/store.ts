@@ -196,22 +196,28 @@ import {
 import {
   createAsyncJob,
   deleteAppPrivateStoreEntry,
+  getAppBlob,
   getAppPrivateStoreEntry,
   getAsyncJob,
   getCognitiveAppTrustPolicy,
   getTransportConfig,
+  listAppBlobs,
   listAppPrivateStoreEntries,
   listAsyncJobs,
   getUiPackageAsset,
   listUiPackageAssets,
+  putAppBlob,
   putUiPackageAsset,
   readBoundedPrivacyProjection,
   requestCancelAsyncJob,
   setAppPrivateStoreEntry,
+  softDeleteAppBlob,
   updateAsyncJob,
   upsertCognitiveAppTrustPolicy,
   upsertTransportConfig,
   v26MigrationSql,
+  type AppBlobPage,
+  type AppBlobRecord,
   type AppPrivateStoreEntry,
   type AppPrivateStorePage,
   type AppUiPackageAssetRecord,
@@ -4220,6 +4226,8 @@ export class PlatformStore {
         "793fc10d268386daabab43f8295a9038a8459d2d10b4ec8731f1131e622d66c4";
       const v31SchemaSha256 =
         "2388fc825aa8d9740a0bb3c89a64699239b001c2a97fb1e7a09b576d39c6bb36";
+      const v32SchemaSha256 =
+        "63a02980a9ff4448ad4bb81568cb996ba386ac1b35bd74619e6aa5a48d51a413";
       const v25SchemaSha256 =
         "a89e1cf1ee74728fd688636658b95b1b68bb400206737edf4dc255880ea81043";
       const v23SchemaSha256 =
@@ -4275,7 +4283,8 @@ export class PlatformStore {
           version !== 29 &&
           version !== 30 &&
           version !== 31 &&
-          version !== 32
+          version !== 32 &&
+          version !== 33
         )
           throw new PlatformStorageError(
             "conflict",
@@ -4326,7 +4335,8 @@ export class PlatformStore {
           (version === 29 && installedHash !== v29SchemaSha256) ||
           (version === 30 && installedHash !== v30SchemaSha256) ||
           (version === 31 && installedHash !== v31SchemaSha256) ||
-          (version === 32 && installedHash !== schemaSha256)
+          (version === 32 && installedHash !== v32SchemaSha256) ||
+          (version === 33 && installedHash !== schemaSha256)
         )
           throw new PlatformStorageError(
             "conflict",
@@ -5046,10 +5056,23 @@ export class PlatformStore {
           await this.migrateUiPackageByteLimit(q);
           const advanced = await q.change(
             "UPDATE platform_schema_version SET version=32,schema_sha256=? WHERE version=31 AND schema_sha256=?",
-            [schemaSha256, v31SchemaSha256],
+            [v32SchemaSha256, v31SchemaSha256],
           );
           if (advanced !== 1)
             throw new PlatformStorageError("conflict", "界面包大小上限迁移未能确认旧版本。");
+        }
+        if (version < 33) {
+          const start = platformSchemaSql.indexOf("-- BEGIN cognitive-app-blobs-v33");
+          const end = platformSchemaSql.indexOf("-- END cognitive-app-blobs-v33", start);
+          if (start < 0 || end < 0)
+            throw new Error("缺少应用二进制对象结构定义。");
+          await q.exec(platformSchemaSql.slice(start, end));
+          const advanced = await q.change(
+            "UPDATE platform_schema_version SET version=33,schema_sha256=? WHERE version=32 AND schema_sha256=?",
+            [schemaSha256, v32SchemaSha256],
+          );
+          if (advanced !== 1)
+            throw new PlatformStorageError("conflict", "应用二进制对象结构迁移未能确认旧版本。");
         }
         try {
           await verifySchemaObjects(q, this.backend.kind, platformSchemaSql, [
@@ -5067,7 +5090,7 @@ export class PlatformStore {
         );
       await q.exec(platformSchemaSql);
       await q.change(
-        "INSERT INTO platform_schema_version(version,schema_sha256) VALUES(32,?)",
+        "INSERT INTO platform_schema_version(version,schema_sha256) VALUES(33,?)",
         [schemaSha256],
       );
     });
@@ -27665,6 +27688,317 @@ export class PlatformStore {
         ),
       "read",
     );
+  }
+
+  async putAppBlob(
+    access: PlatformActor,
+    input: {
+      readonly appId: string;
+      readonly blobId: string;
+      readonly fileName: string;
+      readonly mimeType: string;
+      readonly storeId: string;
+      readonly artifactId: string;
+      readonly artifactRevision: number;
+      readonly sha256: string;
+      readonly byteLength: number;
+      readonly createdAt?: string;
+    },
+  ): Promise<AppBlobRecord> {
+    const prepared = await this.prepareCognitiveActor(access, true);
+    const createdAt = input.createdAt ?? new Date().toISOString();
+    return this.transaction((q) =>
+      putAppBlob(q, this.sdkFail, prepared.actor.tenantId, prepared.actor.principalId, {
+        ...input,
+        createdAt,
+      }),
+    );
+  }
+
+  async getAppBlob(
+    access: PlatformActor,
+    input: { readonly appId: string; readonly blobId: string },
+  ): Promise<AppBlobRecord | null> {
+    const actor = await this.authorize(access);
+    if (actor.kind === "provider")
+      throw new PlatformStorageError("forbidden", "外部提供方无权读取二进制对象。");
+    return this.transaction(
+      (q) =>
+        getAppBlob(
+          q,
+          this.sdkFail,
+          actor.tenantId,
+          actor.principalId,
+          input.appId,
+          input.blobId,
+        ),
+      "read",
+    );
+  }
+
+  async listAppBlobs(
+    access: PlatformActor,
+    input: {
+      readonly appId: string;
+      readonly afterCreatedAt?: string;
+      readonly afterBlobId?: string;
+      readonly limit?: number;
+    },
+  ): Promise<AppBlobPage> {
+    const actor = await this.authorize(access);
+    if (actor.kind === "provider")
+      throw new PlatformStorageError("forbidden", "外部提供方无权列举二进制对象。");
+    return this.transaction(
+      (q) =>
+        listAppBlobs(q, this.sdkFail, actor.tenantId, actor.principalId, input.appId, input),
+      "read",
+    );
+  }
+
+  async deleteAppBlob(
+    access: PlatformActor,
+    input: { readonly appId: string; readonly blobId: string },
+  ): Promise<AppBlobRecord | null> {
+    const prepared = await this.prepareCognitiveActor(access, true);
+    const deletedAt = new Date().toISOString();
+    return this.transaction((q) =>
+      softDeleteAppBlob(
+        q,
+        this.sdkFail,
+        prepared.actor.tenantId,
+        prepared.actor.principalId,
+        input.appId,
+        input.blobId,
+        deletedAt,
+      ),
+    );
+  }
+
+  /** Checks whether the caller has an active granted cognitive app version declaring `capability`. */
+  async hasActiveCognitiveAppCapability(
+    access: PlatformActor,
+    appId: string,
+    capability: string,
+  ): Promise<boolean> {
+    const actor = await this.authorize(access);
+    if (actor.kind === "provider") return false;
+    return this.transaction(async (q) => {
+      const rows = await q.all<{ definition_json: string }>(
+        `SELECT v.definition_json
+           FROM cognitive_app_registrations r
+           JOIN cognitive_app_versions v
+             ON v.tenant_id = r.tenant_id
+            AND v.app_id = r.app_id
+            AND v.version = r.version
+            AND v.definition_hash = r.definition_hash
+           JOIN cognitive_app_grants g
+             ON g.tenant_id = r.tenant_id
+            AND g.principal_id = r.principal_id
+            AND g.app_id = r.app_id
+            AND g.version = r.version
+          WHERE r.tenant_id = ?
+            AND r.principal_id = ?
+            AND r.app_id = ?
+            AND g.state = 'active'
+          LIMIT 20`,
+        [actor.tenantId, actor.principalId, appId],
+      );
+      for (const row of rows) {
+        try {
+          const parsed = JSON.parse(row.definition_json) as {
+            capabilities?: unknown;
+          };
+          if (
+            Array.isArray(parsed.capabilities) &&
+            parsed.capabilities.includes(capability)
+          ) {
+            return true;
+          }
+        } catch {
+          continue;
+        }
+      }
+      return false;
+    }, "read");
+  }
+
+  /** Bounded list of active granted cognitive apps declaring a `searchOperationId`. */
+  async listActiveSearchableCognitiveApps(
+    access: PlatformActor,
+    options?: { readonly appIds?: readonly string[]; readonly limit?: number },
+  ): Promise<
+    Array<{
+      readonly appId: string;
+      readonly version: string;
+      readonly definitionHash: string;
+      readonly connectionId: string;
+      readonly instanceId: string;
+      readonly searchOperationId: string;
+      readonly grantRevision: number;
+      readonly connectionRevision: number;
+    }>
+  > {
+    const actor = await this.authorize(access);
+    if (actor.kind === "provider") return [];
+    const limit = Math.max(1, Math.min(16, Math.trunc(options?.limit ?? 16)));
+    const wanted = options?.appIds?.length ? new Set(options.appIds) : null;
+    return this.transaction(async (q) => {
+      const rows = await q.all<{
+        app_id: string;
+        version: string;
+        definition_hash: string;
+        definition_json: string;
+        connection_id: string;
+        instance_id: string;
+        grant_revision: number | string;
+        connection_revision: number | string;
+      }>(
+        `SELECT r.app_id, r.version, r.definition_hash, v.definition_json,
+                c.connection_id, c.instance_id,
+                g.revision AS grant_revision, c.revision AS connection_revision
+           FROM cognitive_app_registrations r
+           JOIN cognitive_app_versions v
+             ON v.tenant_id = r.tenant_id
+            AND v.app_id = r.app_id
+            AND v.version = r.version
+            AND v.definition_hash = r.definition_hash
+           JOIN cognitive_app_grants g
+             ON g.tenant_id = r.tenant_id
+            AND g.principal_id = r.principal_id
+            AND g.app_id = r.app_id
+            AND g.version = r.version
+           JOIN cognitive_app_connections c
+             ON c.tenant_id = r.tenant_id
+            AND c.owner_principal_id = r.principal_id
+            AND c.app_id = r.app_id
+            AND c.state = 'active'
+          WHERE r.tenant_id = ?
+            AND r.principal_id = ?
+            AND g.state = 'active'
+          ORDER BY r.app_id ASC, r.version DESC
+          LIMIT 64`,
+        [actor.tenantId, actor.principalId],
+      );
+      const seen = new Set<string>();
+      const out: Array<{
+        readonly appId: string;
+        readonly version: string;
+        readonly definitionHash: string;
+        readonly connectionId: string;
+        readonly instanceId: string;
+        readonly searchOperationId: string;
+        readonly grantRevision: number;
+        readonly connectionRevision: number;
+      }> = [];
+      for (const row of rows) {
+        if (wanted && !wanted.has(row.app_id)) continue;
+        if (seen.has(row.app_id)) continue;
+        try {
+          const parsed = JSON.parse(row.definition_json) as {
+            searchOperationId?: unknown;
+          };
+          if (typeof parsed.searchOperationId !== "string" || !parsed.searchOperationId) {
+            continue;
+          }
+          seen.add(row.app_id);
+          out.push({
+            appId: row.app_id,
+            version: row.version,
+            definitionHash: row.definition_hash,
+            connectionId: row.connection_id,
+            instanceId: row.instance_id,
+            searchOperationId: parsed.searchOperationId,
+            grantRevision: safeInteger(row.grant_revision, "授权修订"),
+            connectionRevision: safeInteger(row.connection_revision, "连接修订"),
+          });
+          if (out.length >= limit) break;
+        } catch {
+          continue;
+        }
+      }
+      return out;
+    }, "read");
+  }
+
+  /** Point-lookup of an active declared lifecycle hook for a cognitive app. */
+  async findActiveCognitiveAppLifecycleHook(
+    access: PlatformActor,
+    appId: string,
+    hook: "onArchive" | "onUnarchive" | "onDelete",
+  ): Promise<{
+    readonly appId: string;
+    readonly version: string;
+    readonly definitionHash: string;
+    readonly connectionId: string;
+    readonly instanceId: string;
+    readonly operationId: string;
+    readonly grantRevision: number;
+    readonly connectionRevision: number;
+  } | null> {
+    const actor = await this.authorize(access);
+    if (actor.kind === "provider") return null;
+    return this.transaction(async (q) => {
+      const rows = await q.all<{
+        app_id: string;
+        version: string;
+        definition_hash: string;
+        definition_json: string;
+        connection_id: string;
+        instance_id: string;
+        grant_revision: number | string;
+        connection_revision: number | string;
+      }>(
+        `SELECT r.app_id, r.version, r.definition_hash, v.definition_json,
+                c.connection_id, c.instance_id,
+                g.revision AS grant_revision, c.revision AS connection_revision
+           FROM cognitive_app_registrations r
+           JOIN cognitive_app_versions v
+             ON v.tenant_id = r.tenant_id
+            AND v.app_id = r.app_id
+            AND v.version = r.version
+            AND v.definition_hash = r.definition_hash
+           JOIN cognitive_app_grants g
+             ON g.tenant_id = r.tenant_id
+            AND g.principal_id = r.principal_id
+            AND g.app_id = r.app_id
+            AND g.version = r.version
+           JOIN cognitive_app_connections c
+             ON c.tenant_id = r.tenant_id
+            AND c.owner_principal_id = r.principal_id
+            AND c.app_id = r.app_id
+            AND c.state = 'active'
+          WHERE r.tenant_id = ?
+            AND r.principal_id = ?
+            AND r.app_id = ?
+            AND g.state = 'active'
+          ORDER BY r.version DESC
+          LIMIT 5`,
+        [actor.tenantId, actor.principalId, appId],
+      );
+      for (const row of rows) {
+        try {
+          const parsed = JSON.parse(row.definition_json) as {
+            lifecycleHooks?: Record<string, unknown>;
+          };
+          const opId = parsed.lifecycleHooks?.[hook];
+          if (typeof opId === "string" && opId) {
+            return {
+              appId: row.app_id,
+              version: row.version,
+              definitionHash: row.definition_hash,
+              connectionId: row.connection_id,
+              instanceId: row.instance_id,
+              operationId: opId,
+              grantRevision: safeInteger(row.grant_revision, "授权修订"),
+              connectionRevision: safeInteger(row.connection_revision, "连接修订"),
+            };
+          }
+        } catch {
+          continue;
+        }
+      }
+      return null;
+    }, "read");
   }
 
   async getCognitiveAppTransportConfig(

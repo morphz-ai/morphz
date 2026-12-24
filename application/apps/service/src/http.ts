@@ -64,6 +64,10 @@ import {
   cognitiveAppAssetsPrefix,
   parseCognitiveAppAssetURL,
 } from "../../../packages/application/src/cognitive-app-asset-broker.js";
+import {
+  cognitiveAppBlobsPrefix,
+  parseCognitiveAppBlobURL,
+} from "../../../packages/application/src/cognitive-app-blob-service.js";
 import { BrowserTabViewers, browserEdgeProxyPath, pipeBrowserEdge } from "./browser-edge.js";
 import { mountTabSocket, tabOwner } from "./browser-view-socket.js";
 import { SessionFileDownloads, sendSessionFile } from "./session-file-downloads.js";
@@ -688,6 +692,12 @@ export function createAppServer(
         !options.bearerOnly &&
         (req.method === "GET" || req.method === "HEAD") &&
         url.pathname.startsWith(cognitiveAppAssetsPrefix);
+      const isCognitiveAppBlobRequest =
+        !options.bearerOnly &&
+        ["GET", "HEAD", "PUT", "OPTIONS"].includes(req.method ?? "") &&
+        url.pathname.startsWith(cognitiveAppBlobsPrefix);
+      const isOpaqueIframeResource =
+        isCognitiveAppAssetRequest || isCognitiveAppBlobRequest;
       const isCloudCrossSiteNavigation =
         Boolean(options.cloudProxyAuth) &&
         !url.pathname.startsWith("/api/") &&
@@ -706,11 +716,11 @@ export function createAppServer(
       if (
         (req.headers.origin &&
           !origins.has(req.headers.origin) &&
-          !(isCognitiveAppAssetRequest && req.headers.origin === "null")) ||
+          !(isOpaqueIframeResource && req.headers.origin === "null")) ||
         (req.headers["sec-fetch-site"] === "cross-site" &&
           !isCloudCrossSiteNavigation &&
           !isBrowserConnectorNavigation &&
-          !isCognitiveAppAssetRequest)
+          !isOpaqueIframeResource)
       ) {
         json(res, 403, { message: "不接受跨站请求。" });
         return;
@@ -772,6 +782,171 @@ export function createAppServer(
           Buffer.from(htmlPreviewDocument),
         );
         return;
+      }
+      if (url.pathname.startsWith(cognitiveAppBlobsPrefix)) {
+        if (req.method === "OPTIONS") {
+          res.removeHeader("Content-Security-Policy");
+          res.writeHead(204, {
+            "Access-Control-Allow-Origin": "null",
+            "Access-Control-Allow-Methods": "GET, HEAD, PUT, OPTIONS",
+            "Access-Control-Allow-Headers": "Range, Content-Type",
+            "Access-Control-Max-Age": "600",
+          });
+          res.end();
+          return;
+        }
+        let cognitiveBlob;
+        try {
+          cognitiveBlob = parseCognitiveAppBlobURL(url);
+        } catch {
+          throw new DomainError("invalid", "二进制对象请求无效。");
+        }
+        if (!cognitiveBlob) {
+          json(res, 404, { message: "二进制对象不存在。", code: "not_found" });
+          return;
+        }
+        const controller = new AbortController();
+        const abort = () => {
+          if (!res.writableEnded) controller.abort();
+        };
+        req.on("aborted", abort);
+        res.on("close", abort);
+        try {
+          if (req.aborted || res.destroyed) controller.abort();
+          if (cognitiveBlob.kind === "upload") {
+            if (req.method !== "PUT") {
+              res.writeHead(405, {
+                "Content-Type": "application/json; charset=utf-8",
+                "Access-Control-Allow-Origin": "null",
+              });
+              res.end(
+                JSON.stringify({ message: "上传接口只支持 PUT。", code: "invalid" }),
+              );
+              return;
+            }
+            const record = await application.completeCognitiveAppBlobUpload(
+              cognitiveBlob.token,
+              req,
+              typeof req.headers["content-type"] === "string"
+                ? req.headers["content-type"]
+                : undefined,
+              controller.signal,
+            );
+            res.removeHeader("Content-Security-Policy");
+            res.writeHead(200, {
+              "Content-Type": "application/json; charset=utf-8",
+              "Access-Control-Allow-Origin": "null",
+              "Cache-Control": "no-store",
+            });
+            res.end(JSON.stringify(record));
+            return;
+          }
+          if (!["GET", "HEAD"].includes(req.method ?? "")) {
+            res.writeHead(405, {
+              "Content-Type": "application/json; charset=utf-8",
+              "Access-Control-Allow-Origin": "null",
+            });
+            res.end(
+              JSON.stringify({ message: "二进制读取只支持 GET/HEAD。", code: "invalid" }),
+            );
+            return;
+          }
+          const reader = await application.openCognitiveAppBlobReader(
+            cognitiveBlob.token,
+            controller.signal,
+          );
+          const { metadata } = reader;
+          const etag = `"${metadata.sha256}"`;
+          const range = req.headers.range;
+          res.removeHeader("Content-Security-Policy");
+          if (!range && etagMatches(req.headers["if-none-match"], etag)) {
+            res.writeHead(304, {
+              ETag: etag,
+              "Cache-Control": "private, no-cache",
+              "Access-Control-Allow-Origin": "null",
+              "Access-Control-Expose-Headers":
+                "Content-Range, Accept-Ranges, Content-Length, ETag",
+              "Cross-Origin-Resource-Policy": "cross-origin",
+            });
+            res.end();
+            return;
+          }
+          const size = metadata.byteLength;
+          const match =
+            range === undefined ? null : /^bytes=(\d+)-(\d*)$/.exec(range);
+          if (
+            range !== undefined &&
+            (!match ||
+              Number(match[1]) >= size ||
+              (match[2] !== "" && Number(match[2]) < Number(match[1])))
+          ) {
+            res.writeHead(416, {
+              "Content-Range": `bytes */${size}`,
+              "Access-Control-Allow-Origin": "null",
+              "Access-Control-Expose-Headers":
+                "Content-Range, Accept-Ranges, Content-Length, ETag",
+              "Cross-Origin-Resource-Policy": "cross-origin",
+            });
+            res.end();
+            return;
+          }
+          const start = match ? Number(match[1]) : 0;
+          const end =
+            match && match[2] !== ""
+              ? Math.min(Number(match[2]) + 1, size)
+              : size;
+          res.writeHead(match ? 206 : 200, {
+            "Content-Type": metadata.mimeType,
+            "Content-Length": String(end - start),
+            "Accept-Ranges": "bytes",
+            "Cache-Control": "private, no-cache",
+            ETag: etag,
+            "Access-Control-Allow-Origin": "null",
+            "Access-Control-Expose-Headers":
+              "Content-Range, Accept-Ranges, Content-Length, ETag",
+            "Cross-Origin-Resource-Policy": "cross-origin",
+            ...(match
+              ? { "Content-Range": `bytes ${start}-${end - 1}/${size}` }
+              : {}),
+          });
+          if (req.method === "HEAD") {
+            res.end();
+            return;
+          }
+          for (
+            let offset = start;
+            offset < end && !res.destroyed;
+            offset += 1024 * 1024
+          ) {
+            const bytes = await reader.readChunk(
+              offset,
+              Math.min(offset + 1024 * 1024, end),
+            );
+            if (!res.write(bytes)) {
+              await new Promise<void>((resolve, reject) => {
+                const done = () => {
+                  res.off("drain", drained);
+                  res.off("close", closed);
+                };
+                const drained = () => {
+                  done();
+                  resolve();
+                };
+                const closed = () => {
+                  done();
+                  reject(new Error("closed"));
+                };
+                res.once("drain", drained);
+                res.once("close", closed);
+              });
+            }
+          }
+          res.end();
+          return;
+        } finally {
+          req.off("aborted", abort);
+          res.off("close", abort);
+        }
       }
       if (url.pathname.startsWith(cognitiveAppAssetsPrefix)) {
         if (!["GET", "HEAD"].includes(req.method ?? "")) {
@@ -1181,9 +1356,13 @@ export function createAppServer(
         res.on("close", abort);
         try {
           if (req.aborted || res.destroyed) controller.abort();
+          const documentOrigin = options.publicOrigin
+            ? new URL(options.publicOrigin).origin
+            : url.origin;
           const resource = await business.cognitiveAppDocumentResource(
             cognitiveDocument,
             controller.signal,
+            { origin: documentOrigin },
           );
           assertIdentity();
           if (controller.signal.aborted || req.aborted || res.destroyed) return;
@@ -3750,8 +3929,26 @@ export function createAppServer(
             case "cognitive-app-sdk.async-jobs.list":
               result = await business.cognitiveAppSdkAsyncJobsList(payload);
               break;
+            case "cognitive-app-sdk.async-jobs.get":
+              result = await business.cognitiveAppSdkAsyncJobsGet(payload);
+              break;
             case "cognitive-app-sdk.async-jobs.cancel":
               result = await business.cognitiveAppSdkAsyncJobsCancel(payload);
+              break;
+            case "cognitive-app-sdk.blobs.begin-upload":
+              result = await business.cognitiveAppBlobBeginUpload(payload);
+              break;
+            case "cognitive-app-sdk.blobs.open-read-url":
+              result = await business.cognitiveAppBlobOpenReadUrl(payload);
+              break;
+            case "cognitive-app-sdk.blobs.list":
+              result = await business.cognitiveAppBlobList(payload);
+              break;
+            case "cognitive-app-sdk.blobs.stat":
+              result = await business.cognitiveAppBlobStat(payload);
+              break;
+            case "cognitive-app-sdk.blobs.delete":
+              result = await business.cognitiveAppBlobDelete(payload);
               break;
             case "cognitive-app-sdk.transport-config.get":
               result = await business.cognitiveAppSdkTransportConfigGet(payload);

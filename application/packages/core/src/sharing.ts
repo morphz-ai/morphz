@@ -271,9 +271,33 @@ export const cognitiveAppSdkApplicationRoutes = Object.freeze({
     method: "POST",
     path: "/api/platform/cognitive-app-sdk/async-jobs/list",
   },
+  "cognitive-app-sdk.async-jobs.get": {
+    method: "POST",
+    path: "/api/platform/cognitive-app-sdk/async-jobs/get",
+  },
   "cognitive-app-sdk.async-jobs.cancel": {
     method: "POST",
     path: "/api/platform/cognitive-app-sdk/async-jobs/cancel",
+  },
+  "cognitive-app-sdk.blobs.begin-upload": {
+    method: "POST",
+    path: "/api/platform/cognitive-app-sdk/blobs/begin-upload",
+  },
+  "cognitive-app-sdk.blobs.open-read-url": {
+    method: "POST",
+    path: "/api/platform/cognitive-app-sdk/blobs/open-read-url",
+  },
+  "cognitive-app-sdk.blobs.list": {
+    method: "POST",
+    path: "/api/platform/cognitive-app-sdk/blobs/list",
+  },
+  "cognitive-app-sdk.blobs.stat": {
+    method: "POST",
+    path: "/api/platform/cognitive-app-sdk/blobs/stat",
+  },
+  "cognitive-app-sdk.blobs.delete": {
+    method: "POST",
+    path: "/api/platform/cognitive-app-sdk/blobs/delete",
   },
   "cognitive-app-sdk.transport-config.get": {
     method: "POST",

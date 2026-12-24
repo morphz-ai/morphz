@@ -573,6 +573,30 @@ const requestShape = z.discriminatedUnion("method", [
     .strict(),
   z
     .object({
+      method: z.literal("blobs"),
+      action: z.enum(["beginUpload", "openReadUrl", "list", "stat", "delete"]),
+      blobId: id.optional(),
+      fileName: z.string().min(1).max(255).refine(isPortableText).optional(),
+      mimeType: z.string().min(1).max(120).refine(isPortableText).optional(),
+      byteLength: z.number().int().min(1).max(536_870_912).optional(),
+      expectedSha256: hash.optional(),
+      afterCreatedAt: z.string().min(1).max(100).optional(),
+      afterBlobId: id.optional(),
+      limit: z.number().int().min(1).max(100).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      method: z.literal("asyncJobs"),
+      action: z.enum(["list", "get", "cancel"]),
+      jobId: id.optional(),
+      afterUpdatedAt: z.string().min(1).max(100).optional(),
+      afterJobId: id.optional(),
+      limit: z.number().int().min(1).max(100).optional(),
+    })
+    .strict(),
+  z
+    .object({
       method: z.literal("capabilityCall"),
       capability: z.enum(browserCapabilityCallTargets),
       action: opaque,
@@ -832,6 +856,8 @@ export type BrowserResultMap = {
         readonly entries: readonly PrivateStoreEntry[];
         readonly nextCursor: string | null;
       };
+  blobs: JsonValue;
+  asyncJobs: JsonValue;
   capabilityCall: JsonValue;
   setToolbarActions: { readonly updated: true };
   copyText: { readonly copied: boolean };
@@ -1102,6 +1128,8 @@ export function parseBrowserResult(
       };
     }
     case "capabilityCall":
+    case "blobs":
+    case "asyncJobs":
       return parseWireJson(raw);
     case "setToolbarActions":
       return z.object({ updated: z.literal(true) }).strict().parse(raw);

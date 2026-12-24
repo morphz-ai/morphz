@@ -80,6 +80,46 @@ export type CognitiveBrowserClient = Readonly<{
     commandId: string,
   ): Promise<BrowserResultMap["recoverReceipt"]>;
   privateStore: BrowserPrivateStoreClient;
+  blobs: {
+    beginUpload(input: {
+      fileName: string;
+      mimeType: string;
+      byteLength: number;
+      expectedSha256?: string;
+    }): Promise<{
+      blobId: string;
+      uploadToken: string;
+      uploadPath: string;
+      uploadUrl: string;
+      maxBytes: number;
+    }>;
+    openReadUrl(blobId: string): Promise<{
+      blobId: string;
+      readToken: string;
+      readPath: string;
+      readUrl: string;
+      fileName: string;
+      mimeType: string;
+      byteLength: number;
+      sha256: string;
+    }>;
+    list(params?: {
+      afterCreatedAt?: string;
+      afterBlobId?: string;
+      limit?: number;
+    }): Promise<JsonValue>;
+    stat(blobId: string): Promise<JsonValue>;
+    delete(blobId: string): Promise<{ deleted: boolean; freedBytes: number }>;
+  };
+  asyncJobs: {
+    list(params?: {
+      afterUpdatedAt?: string;
+      afterJobId?: string;
+      limit?: number;
+    }): Promise<JsonValue>;
+    get(jobId: string): Promise<JsonValue>;
+    cancel(jobId: string): Promise<JsonValue>;
+  };
   capabilityCall<T extends JsonValue = JsonValue>(
     request: Omit<BrowserRequestFor<"capabilityCall">, "method">,
   ): Promise<T>;
@@ -617,6 +657,81 @@ export function connectMorphz(): Promise<CognitiveBrowserClient> {
           readonly nextCursor: string | null;
         },
     }),
+    blobs: Object.freeze({
+      beginUpload: async (input: {
+        fileName: string;
+        mimeType: string;
+        byteLength: number;
+        expectedSha256?: string;
+      }) =>
+        (await request("blobs", {
+          action: "beginUpload",
+          ...input,
+        })) as {
+          blobId: string;
+          uploadToken: string;
+          uploadPath: string;
+          uploadUrl: string;
+          maxBytes: number;
+        },
+      openReadUrl: async (blobId: string) =>
+        (await request("blobs", {
+          action: "openReadUrl",
+          blobId,
+        })) as {
+          blobId: string;
+          readToken: string;
+          readPath: string;
+          readUrl: string;
+          fileName: string;
+          mimeType: string;
+          byteLength: number;
+          sha256: string;
+        },
+      list: async (params?: {
+        afterCreatedAt?: string;
+        afterBlobId?: string;
+        limit?: number;
+      }) =>
+        request("blobs", {
+          action: "list",
+          ...(params?.afterCreatedAt !== undefined
+            ? { afterCreatedAt: params.afterCreatedAt }
+            : {}),
+          ...(params?.afterBlobId !== undefined
+            ? { afterBlobId: params.afterBlobId }
+            : {}),
+          ...(params?.limit !== undefined ? { limit: params.limit } : {}),
+        }),
+      stat: async (blobId: string) =>
+        request("blobs", { action: "stat", blobId }),
+      delete: async (blobId: string) =>
+        (await request("blobs", { action: "delete", blobId })) as {
+          deleted: boolean;
+          freedBytes: number;
+        },
+    }),
+    asyncJobs: Object.freeze({
+      list: async (params?: {
+        afterUpdatedAt?: string;
+        afterJobId?: string;
+        limit?: number;
+      }) =>
+        request("asyncJobs", {
+          action: "list",
+          ...(params?.afterUpdatedAt !== undefined
+            ? { afterUpdatedAt: params.afterUpdatedAt }
+            : {}),
+          ...(params?.afterJobId !== undefined
+            ? { afterJobId: params.afterJobId }
+            : {}),
+          ...(params?.limit !== undefined ? { limit: params.limit } : {}),
+        }),
+      get: async (jobId: string) =>
+        request("asyncJobs", { action: "get", jobId }),
+      cancel: async (jobId: string) =>
+        request("asyncJobs", { action: "cancel", jobId }),
+    }),
     capabilityCall: async <T extends JsonValue = JsonValue>(
       input: Omit<BrowserRequestFor<"capabilityCall">, "method">,
     ): Promise<T> => (await request("capabilityCall", input)) as T,
@@ -704,6 +819,46 @@ export type BrowserConversationStreamClient = Readonly<{
 
 export type CognitiveBrowserV1Extensions = Readonly<{
   privateStore: BrowserPrivateStoreClient;
+  blobs: {
+    beginUpload(input: {
+      fileName: string;
+      mimeType: string;
+      byteLength: number;
+      expectedSha256?: string;
+    }): Promise<{
+      blobId: string;
+      uploadToken: string;
+      uploadPath: string;
+      uploadUrl: string;
+      maxBytes: number;
+    }>;
+    openReadUrl(blobId: string): Promise<{
+      blobId: string;
+      readToken: string;
+      readPath: string;
+      readUrl: string;
+      fileName: string;
+      mimeType: string;
+      byteLength: number;
+      sha256: string;
+    }>;
+    list(params?: {
+      afterCreatedAt?: string;
+      afterBlobId?: string;
+      limit?: number;
+    }): Promise<JsonValue>;
+    stat(blobId: string): Promise<JsonValue>;
+    delete(blobId: string): Promise<{ deleted: boolean; freedBytes: number }>;
+  };
+  asyncJobs: {
+    list(params?: {
+      afterUpdatedAt?: string;
+      afterJobId?: string;
+      limit?: number;
+    }): Promise<JsonValue>;
+    get(jobId: string): Promise<JsonValue>;
+    cancel(jobId: string): Promise<JsonValue>;
+  };
   conversationStream: BrowserConversationStreamClient;
   onInvalidated(listener: (event: AppInvalidationMessage) => void): () => void;
   setToolbarActions(actions: readonly DeclarativeToolbarAction[]): Promise<void>;

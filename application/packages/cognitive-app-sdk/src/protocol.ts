@@ -80,6 +80,7 @@ export type CognitiveAppCapability =
   | "tasks:read"
   | "tasks:write"
   | "storage:private"
+  | "storage:blobs"
   | "desktop:file-pick"
   | "desktop:export"
   | "workspace:fs"
@@ -737,6 +738,13 @@ export const v1UiAssetLimits = Object.freeze({
   maxAssets: 256,
 } as const);
 
+export const v1BlobLimits = Object.freeze({
+  maxBlobBytes: 512 * 1024 * 1024,
+  maxRangeChunkBytes: 1024 * 1024,
+  maxFileNameLength: 255,
+  maxBlobsPageSize: 100,
+} as const);
+
 export type CognitiveAppUiSandboxCapability = "wasm" | "worker";
 export type CognitiveAppUiMode = "inline" | "multi-asset";
 export type CognitiveAppLifecycleHooks = {
@@ -1203,6 +1211,7 @@ const capabilityEnum = z.enum([
   "tasks:read",
   "tasks:write",
   "storage:private",
+  "storage:blobs",
   "desktop:file-pick",
   "desktop:export",
   "workspace:fs",

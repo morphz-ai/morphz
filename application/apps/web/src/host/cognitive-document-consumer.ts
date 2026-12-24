@@ -170,6 +170,9 @@ export function createCognitiveDocumentConsumer(options: {
     return value;
   }
   const router = createCognitiveBrowserRouter(source, {
+    blobOrigin: window.location.href.startsWith("morphz://app/")
+      ? "morphz://app"
+      : origin,
     call: (method, parameters, callOptions) =>
       guarded(
         () => options.routerPorts.call(method, parameters, callOptions),

@@ -162,6 +162,7 @@ export function createCognitiveAppViewService(options: {
         withActor?: <T>(
           work: (actor: PlatformActor) => Promise<T>,
         ) => Promise<T>;
+        origin?: string;
       },
     ) {
       try {

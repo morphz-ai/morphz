@@ -638,6 +638,7 @@ export class LocalApplicationConnection {
       const result = await session.cognitiveAppDocumentResource(
         request,
         incoming,
+        { origin: "morphz://app" },
       );
       active();
       let bytes;
@@ -736,6 +737,22 @@ export class LocalApplicationConnection {
     } finally {
       if (id) this.requests.delete(id);
     }
+  }
+  async cognitiveAppBlobUpload(
+    uploadToken: string,
+    stream: AsyncIterable<Uint8Array>,
+    contentType?: string,
+    signal?: AbortSignal,
+  ) {
+    return this.application.completeCognitiveAppBlobUpload(
+      uploadToken,
+      stream,
+      contentType,
+      signal,
+    );
+  }
+  async cognitiveAppBlobOpenReader(readToken: string, signal?: AbortSignal) {
+    return this.application.openCognitiveAppBlobReader(readToken, signal);
   }
   async resource(
     kind: "assets" | "attachments" | "application-view",

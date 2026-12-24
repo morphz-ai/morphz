@@ -58,6 +58,7 @@ import { ImageService } from "./image-service.js";
 import { ProfileAvatarService } from "./profile-avatar-service.js";
 import { ProfileService } from "./profile-service.js";
 import { UiPackageService } from "./ui-package-service.js";
+import { CognitiveAppBlobService } from "./cognitive-app-blob-service.js";
 import {
   createCognitiveAppHost,
   type CognitiveAppHostOptions,
@@ -335,7 +336,9 @@ export async function openApplicationDomainsHost(
     throw new Error(
       "云对象 Store 需要 PostgreSQL Platform／应用私库，且不能同时配置本机界面包 Store。",
     );
-  const cloudBytes = (kind: "ui" | "reader" | "images" | "avatars") => ({
+  const cloudBytes = (
+    kind: "ui" | "reader" | "images" | "avatars" | "app-blobs",
+  ) => ({
     ...cloudStore!.bytes,
     prefix: `${cloudStore!.bytes.prefix}/${tenantId}/${kind}`,
   });
@@ -736,6 +739,7 @@ export async function openApplicationDomainsHost(
   let browser: BrowserStore | undefined;
   let readerOriginals: ManagedArtifactStore | undefined;
   let uiPackages: UiPackageService | undefined;
+  let appBlobs: CognitiveAppBlobService | undefined;
   let cognitiveHost: ReturnType<typeof createCognitiveAppHost> | undefined;
   try {
     await platform.provisionTenant(tenantId);
@@ -785,6 +789,33 @@ export async function openApplicationDomainsHost(
         root: join(directory, "ui-packages"),
       });
     }
+    appBlobs =
+      options.platform?.kind === "postgres"
+        ? cloudStore
+          ? await CognitiveAppBlobService.open({
+              tenantId,
+              platform,
+              verifier,
+              root: join(cloudStore.stagingRoot, tenantId, "app-blobs"),
+              cloud: {
+                connectionString: cloudStore.connectionString,
+                schema: cloudStore.schemas.ui,
+                bytes: cloudBytes("app-blobs"),
+                ...(cloudStore.s3Client ? { s3Client: cloudStore.s3Client } : {}),
+              },
+            })
+          : await CognitiveAppBlobService.open({
+              tenantId,
+              platform,
+              verifier,
+              root: join(directory, "app-blobs"),
+            })
+        : await CognitiveAppBlobService.open({
+            tenantId,
+            platform,
+            verifier,
+            root: join(directory, "app-blobs"),
+          });
     if (privatePostgres)
       await platform.assertEmbeddedInstanceCoverage(tenantId, instanceIds);
     let registeredRoutes: Record<keyof typeof instanceIds, string> | null =
@@ -1313,6 +1344,8 @@ export async function openApplicationDomainsHost(
         authority: human,
         service: cognitiveHost.service,
         views: cognitiveHost.views,
+        managedBindings: cognitiveHost.managedBindings,
+        ...(appBlobs ? { blobs: appBlobs } : {}),
         ...(bundledProvisioner
           ? { ensureBundledForActor: bundledProvisioner.ensureForActor }
           : {}),
@@ -2506,6 +2539,7 @@ export async function openApplicationDomainsHost(
         await contentMessageAttachments.close();
         await contentImages.close();
         await contentAvatars?.close();
+        await appBlobs?.close();
         await uiPackages?.close();
         await contentStudio.close();
         await contentObjects.close();
@@ -2520,6 +2554,7 @@ export async function openApplicationDomainsHost(
     await messageAttachments?.close();
     await images?.close();
     await avatars?.close();
+    await appBlobs?.close();
     await uiPackages?.close();
     await studio?.close();
     await objects?.close();

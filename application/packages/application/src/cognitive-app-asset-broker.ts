@@ -26,6 +26,7 @@ export type CognitiveAssetSession = {
   readonly entryPath: string;
   readonly proof: string;
   readonly sandboxCapabilities: readonly CognitiveAppUiSandboxCapability[];
+  readonly allowBlobs: boolean;
   readonly createdAt: number;
 };
 
@@ -121,6 +122,7 @@ export class CognitiveAppAssetBroker {
     entryPath: string;
     proof: string;
     sandboxCapabilities?: readonly CognitiveAppUiSandboxCapability[];
+    allowBlobs?: boolean;
   }): { readonly token: string; readonly assetBasePath: string; readonly assetEntryPath: string } {
     const withActor =
       input.withActor ??
@@ -146,6 +148,7 @@ export class CognitiveAppAssetBroker {
       sandboxCapabilities: input.sandboxCapabilities
         ? [...input.sandboxCapabilities]
         : [],
+      allowBlobs: Boolean(input.allowBlobs),
       createdAt: this.now(),
     };
     this.sessions.set(token, session);
@@ -218,9 +221,16 @@ export class CognitiveAppAssetBroker {
       "Cross-Origin-Resource-Policy": "cross-origin",
     };
     if (isEntry) {
+      const blobOrigin = baseUrl.startsWith("morphz://app/")
+        ? "morphz://app"
+        : new URL(baseUrl).origin;
+      const blobBaseUrl = session.allowBlobs
+        ? `${blobOrigin}/api/cognitive-app-blobs/`
+        : undefined;
       headers["Content-Security-Policy"] = buildCognitiveAssetCsp({
         assetBaseUrl: baseUrl,
         sandboxCapabilities: session.sandboxCapabilities,
+        ...(blobBaseUrl ? { blobBaseUrl } : {}),
         frameAncestors: options?.frameAncestors,
       });
     }

@@ -412,6 +412,7 @@ export function createCognitiveAppGateway(options: {
     receipt: Exclude<DomainReceipt, { status: "unknown" }>,
     operation: PreparedCognitiveAppCommand["operation"],
     definition: { readonly format?: string },
+    access?: PlatformActor,
   ): Promise<CognitiveAppGatewayCommandResult> {
     let recorded: CognitiveAppCommandSnapshot;
     try {
@@ -464,6 +465,30 @@ export function createCognitiveAppGateway(options: {
         );
       } catch {
         answer.contractIssue = "invalid-output";
+      }
+      if (
+        access &&
+        (operation as { readonly async?: boolean }).async === true &&
+        receipt.result !== null &&
+        typeof receipt.result === "object" &&
+        !Array.isArray(receipt.result) &&
+        typeof (receipt.result as Record<string, unknown>).jobId === "string" &&
+        typeof (platform as Partial<PlatformStore>).createCognitiveAppAsyncJob ===
+          "function"
+      ) {
+        const jobId = (receipt.result as Record<string, unknown>).jobId as string;
+        if (jobId.length >= 1 && jobId.length <= 100) {
+          try {
+            await (platform as PlatformStore).createCognitiveAppAsyncJob(access, {
+              jobId,
+              commandId: command.commandId,
+              appId: command.authority.appId,
+              projectId: command.projectId,
+            });
+          } catch {
+            /* Replay or duplicate jobId must not corrupt the committed command receipt. */
+          }
+        }
       }
     }
     return answer;
@@ -761,7 +786,7 @@ export function createCognitiveAppGateway(options: {
       return unknown(command);
     }
     if (receipt.status === "unknown") return unknown(command);
-    return terminal(command, receipt, operation, prepared.definition);
+    return terminal(command, receipt, operation, prepared.definition, access);
   }
   async function readObject(
     access: PlatformActor,
