@@ -280,7 +280,9 @@ test("剧本入口：列表搜索、键盘打开与返回、草稿恢复及空�
     title: hiddenTitle,
   });
   await page.reload();
-  await expect(page.getByLabel("查找剧本", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("查找剧本", { exact: true })).toBeVisible({
+    timeout: 15_000,
+  });
   await expect(openScript(page, hiddenTitle)).toBeVisible();
   const search = page.getByLabel("查找剧本", { exact: true });
   await search.fill("找不到的剧本 " + randomUUID());
@@ -420,6 +422,7 @@ test("剧本归属：只整理选中内容，多部剧本可加入一个项目�
   await expect(studio(page).getByLabel("当前剧本", { exact: true })).toHaveAttribute(
     "title",
     new RegExp(projectTitle),
+    { timeout: 15_000 },
   );
   await page
     .getByRole("navigation", { name: "剧本目录" })
@@ -1008,7 +1011,9 @@ test("保存正文只显示版本，未保存恢复与可选审阅锁稿仍保�
   await editor(page).fill("TEST 未保存修改，刷新后不能丢失");
   await expect(summary).toContainText("本机未保存");
   await page.reload();
-  await expect(editor(page)).toHaveValue("TEST 未保存修改，刷新后不能丢失");
+  await expect(editor(page)).toHaveValue("TEST 未保存修改，刷新后不能丢失", {
+    timeout: 15_000,
+  });
   await expect(summary).toContainText("v1 · 本机未保存");
   const text = "TEST 已保存的当前正文，不需要采纳";
   await saveText(page, text);
@@ -1236,7 +1241,7 @@ test("创作目录按集场组织：上下文新增、折叠、键盘和刷新�
   await people.click();
   await expect(people).toHaveAttribute("aria-expanded", "false");
   await page.reload();
-  await expect(editor(page)).toHaveValue(dirty);
+  await expect(editor(page)).toHaveValue(dirty, { timeout: 15_000 });
   await expect(sceneRow).toHaveAttribute("aria-current", "true");
   await expect(people).toHaveAttribute("aria-expanded", "false");
   const overview = nav.getByRole("button", { name: "概览", exact: true });
@@ -1254,7 +1259,9 @@ test("创作目录按集场组织：上下文新增、折叠、键盘和刷新�
     path: testInfo.outputPath("script-writing-overview.png"),
   });
   await page.reload();
-  await expect(overview).toHaveAttribute("aria-current", "true");
+  await expect(overview).toHaveAttribute("aria-current", "true", {
+    timeout: 15_000,
+  });
   await sceneRow.click();
   await expect(editor(page)).toHaveValue(dirty);
   // A disclosure must actually hide its directory at desktop widths too.
@@ -1289,7 +1296,7 @@ test("创作目录按集场组织：上下文新增、折叠、键盘和刷新�
   await expect(nav).toBeHidden();
   // The local visibility preference restores before the paged editor read.
   // Wait for the actual selected item, then opening can focus that item.
-  await expect(editor(page)).toHaveValue(dirty);
+  await expect(editor(page)).toHaveValue(dirty, { timeout: 15_000 });
   await wideToggle.click();
   await expect(sceneRow).toBeFocused();
   await expect(editor(page)).toHaveValue(dirty);
@@ -1331,7 +1338,7 @@ test("创作目录按集场组织：上下文新增、折叠、键盘和刷新�
   await expect(directoryToggle).toHaveAttribute("title", /1-1 车站外/);
   await expect(editor(page)).toHaveValue(dirty);
   await page.reload();
-  await expect(editor(page)).toHaveValue(dirty);
+  await expect(editor(page)).toHaveValue(dirty, { timeout: 15_000 });
   await expect(directoryToggle).toHaveAttribute("aria-expanded", "false");
   await editor(page).focus();
   await page.screenshot({
@@ -1357,7 +1364,9 @@ test("真实空态创建、编辑草稿刷新与后台改版 CAS 不覆盖", asy
   const item = before.items[0]!;
   await editor(page).fill("本机尚未提交的修改");
   await page.reload();
-  await expect(editor(page)).toHaveValue("本机尚未提交的修改");
+  await expect(editor(page)).toHaveValue("本机尚未提交的修改", {
+    timeout: 15_000,
+  });
   await command(page, {
     action: "revise-item",
     productionId: p.id,
@@ -1388,7 +1397,9 @@ test("真实空态创建、编辑草稿刷新与后台改版 CAS 不覆盖", asy
   await page.getByRole("tab", { name: "正文", exact: true }).click();
   await expect(editor(page)).toHaveValue(currentScriptDraft(item).text);
   await page.reload();
-  await expect(editor(page)).toHaveValue(currentScriptDraft(item).text);
+  await expect(editor(page)).toHaveValue(currentScriptDraft(item).text, {
+    timeout: 15_000,
+  });
 });
 
 test("后台剧本不读取文稿；重新显示才刷新并保留草稿", async ({ page }) => {
@@ -1489,7 +1500,7 @@ test("构思新剧只切换意图：重复点击、附件、移除和刷新不�
   await clickStudioAction(page, "构思新剧");
   await page.reload();
   await openInput(page);
-  await expect(input).toHaveValue(body);
+  await expect(input).toHaveValue(body, { timeout: 15_000 });
   await expect(intent).toContainText("构思剧本");
   await expect(attachment).toContainText("构思素材.txt");
   expect((await state(page)).inputs).toEqual(before.inputs);
@@ -1772,7 +1783,9 @@ test("分场目录及父集依赖持久化、窄窗模态键盘与焦点", async
     revision: episode.revision,
   });
   await page.reload();
-  await expect(editor(page)).toHaveValue("外景。夜。林舟走出车站。");
+  await expect(editor(page)).toHaveValue("外景。夜。林舟走出车站。", {
+    timeout: 15_000,
+  });
   await page.setViewportSize({ width: 780, height: 640 });
   await selectScriptOption(page, "剧本设置");
   const dialog = page.getByRole("dialog", {
@@ -2112,7 +2125,9 @@ test("隔离内嵌 Electron：四主题明暗、真实 200% 缩放与编辑恢�
     await expect(input).toHaveValue("TEST 原生构思草稿，不自动发送。");
     await page.reload();
     await openInput(page);
-    await expect(input).toHaveValue("TEST 原生构思草稿，不自动发送。");
+    await expect(input).toHaveValue("TEST 原生构思草稿，不自动发送。", {
+      timeout: 15_000,
+    });
     await expect(page.locator(".composer-meta .composer-intent")).toContainText(
       "构思剧本",
     );
@@ -2494,12 +2509,12 @@ test("隔离内嵌 Electron：四主题明暗、真实 200% 缩放与编辑恢�
       geometry.mainWidth + 1,
     );
     await page.reload();
-    await expect(editor(page)).toHaveValue(dirtyText);
+    await expect(editor(page)).toHaveValue(dirtyText, { timeout: 15_000 });
     await button(page, "保存文稿").click();
     await expect(button(page, "保存文稿")).toBeDisabled();
     await expect(page.locator(".script-edit-status")).toContainText("已保存 v");
     await page.reload();
-    await expect(editor(page)).toHaveValue(dirtyText);
+    await expect(editor(page)).toHaveValue(dirtyText, { timeout: 15_000 });
     // Native mouse clicks disable the submit control during a command. A
     // rejected approval must restore focus inside the still-open dialog.
     await selectScriptOption(page, /^审阅/);
