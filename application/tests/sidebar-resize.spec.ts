@@ -481,6 +481,7 @@ electronSidebarTest.describe(() => {
   electronSidebarTest(
     "真实 Electron 图标栏隐藏再恢复与刷新保持80，Mac系统按钮安全区和宿主工具仍可用",
     async ({ nativeSidebarWindow: { desktop, page } }) => {
+      test.skip(process.platform !== "darwin", "macOS 原生窗口专项");
       await page
         .getByRole("navigation", { name: "主导航", exact: true })
         .getByRole("button", { name: "对话", exact: true })
