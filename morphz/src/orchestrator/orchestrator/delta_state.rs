@@ -21,6 +21,7 @@ impl LiveFields {
                     "token-accuracy",
                     "active-frames",
                     "active-observations",
+                    "space-estimate",
                 ][..],
             ),
             (

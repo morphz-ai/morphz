@@ -233,7 +233,7 @@ pub(in crate::orchestrator::orchestrator) fn build_semantic_sexpr_system_prompt(
                 vec![
                     sexpr_pair("working-memory", WORKING_MEMORY),
                     sexpr_pair("context-tx", "use current kernel.version; reason required at transaction root for retire/retire-session/unprotect/unrelate/rollback/drop-checkpoint; revise replaces entire frame body; copy @eN refs unchanged"),
-                    sexpr_pair("pressure", "at warning consider useful compaction without delaying a ready answer; at critical release consumed observations before external work; derive abstraction from multiple sources rather than single-case slogans"),
+                    sexpr_pair("pressure", "at warning consider safe compaction without delaying a ready answer; at critical recover capacity before external work; derive abstractions from multiple sources"),
                     sexpr_pair("epistemic-guard", "never write assumptions as facts; never repeat recall when an active frame already holds the verified answer"),
                 ],
             ),
@@ -369,7 +369,7 @@ pub(in crate::orchestrator::orchestrator) fn build_semantic_sexpr_chat_system_pr
                 vec![
                     sexpr_pair("context-tx", "use current kernel.version; reason required at root for retire/retire-session/unprotect/unrelate/rollback/drop-checkpoint; revise replaces full frame body; copy @eN refs unchanged"),
                     sexpr_pair("working-memory", WORKING_MEMORY),
-                    sexpr_pair("pressure", "at warning consider useful compaction without delaying a ready answer; at critical compact absorbed observations via context_tx in chat posture"),
+                    sexpr_pair("pressure", "at warning consider safe compaction without delaying a ready answer; at critical recover capacity via context_tx in chat posture"),
                 ],
             ),
         ],
@@ -991,7 +991,7 @@ pub(in crate::orchestrator::orchestrator) fn compose_context_sexpr(
     // The inspector and the transport must describe the same model view.
     // Keep canonical ContextView intact, then segment only this projection.
     super::projection::ObservationFields::default().compact(&mut composed, "inbox");
-    super::projection::omit_frame_counts(&mut composed);
+    super::projection::compact_frame_metadata(&mut composed);
     super::projection::omit_diagnostics(&mut composed);
     Ok(composed)
 }
@@ -1670,7 +1670,7 @@ pub(in crate::orchestrator::orchestrator) const CRITICAL_MAINTENANCE_PROMPT: &st
 - To keep maintenance itself receivable, the Runtime may project only a bounded Inbox slice. kernel.context-pressure.active-observations is the complete active count; the current Inbox contains this batch's causal root plus the oldest unprotected maintenance candidates. Missing observations remain persisted as Events and are neither lost nor retired. After this batch commits, the Runtime reevaluates and supplies another batch if still over limit.
 - Native image attachments from the triggering tool result remain present when they are the evidence being maintained. Inspect them now and preserve task-relevant visual conclusions, not merely paths, hashes, sizes, or loaded status, before retiring their Observation.
 - Call only tools actually provided in this request. Tool schemas remain visible for cache stability, but physical work is not authorized in this phase; do not repeat the previous physical call or assume it ran.
-- Prefer one accurate context_tx that compresses Mind/Inbox while preserving the current objective, user constraints, latest reliable facts, unfinished work, and evidence required to continue. Summarize or retire stale, duplicate, or superseded content.
+- Prefer one useful context_tx. When old Inbox evidence alone cannot free enough, also consolidate redundant Mind facts via revise or a faithful successor with sources and supersedes. Preserve unique facts, constraints, current evidence and unfinished work. Partial safe relief is fine; never discard information to meet an estimate.
 - Use recall only for source evidence truly missing before maintenance, not to begin new external work. The Runtime recalculates pressure and restores applicable physical-work admission after maintenance; tool definitions stay stable.
 - objective_update remains available for a bound active Objective. If completion evidence already exists, submit completed and enter finalizing in this Activation rather than stranding completed work for Context maintenance.
 - Calling a tool not provided in this request is rejected with an explicit result under its tool_call_id."#;

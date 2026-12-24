@@ -48,6 +48,33 @@ pub(super) fn maintenance_scope(
     ))
 }
 
+/// An emergency Inbox is a page of a fresh authorized projection. Recompute
+/// its full weights before slicing. Do not import IDs or sizes from a peer's
+/// view, nor count the original tool transcript again as well as its rows.
+pub(super) fn attribute_full_view(
+    source: &mut ContextView,
+    prefix: &str,
+    overlay: EvaluationContextOverlay<'_>,
+    system: &Message,
+    tools: &[ToolDefinition],
+) -> Result<(), DynError> {
+    let full = compose_segmented_context_message(prefix, &source.sexpr, overlay)?;
+    source.attribution = attribute_prompt_components(
+        source,
+        &[system.clone(), full],
+        tools,
+        source.pressure.estimated_tokens,
+    );
+    source.pressure.active_observations = source.observations.len();
+    source.pressure.active_frames = source
+        .state
+        .frames
+        .iter()
+        .filter(|f| !source.state.retired.contains(&f.id))
+        .count();
+    Ok(())
+}
+
 /// Always start from the current visibility-checked projection. Nothing
 /// (including a read result or attachment) is recovered from older requests.
 pub(super) fn maintenance_message(

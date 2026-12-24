@@ -1783,6 +1783,13 @@ impl Orchestrator {
             recovery_observation_limit = recovery_context.observations.len().max(1);
             recovery_context.pressure = full_pressure;
             recovery_context.turn_budget = context.turn_budget.clone();
+            critical::attribute_full_view(
+                &mut recovery_context,
+                context_message_prefix,
+                measurement_overlay,
+                &measurement_messages[0],
+                &measurement_tools,
+            )?;
             critical_recovery_source = Some(recovery_context.clone());
             let (total, visible) = self.context_engine.apply_critical_maintenance_projection(
                 &mut recovery_context,
@@ -3393,6 +3400,20 @@ impl Orchestrator {
                             critical_maintenance_transaction_available(
                                 recovery_context.turn_budget.context_transactions_used,
                             );
+                        critical::attribute_full_view(
+                            &mut recovery_context,
+                            context_message_prefix,
+                            EvaluationContextOverlay {
+                                return_binding: Some(&return_binding),
+                                evaluation_profile: harness_context.as_ref().map(|h| h.profile.as_str()),
+                                harness_binding: harness_context.as_ref().map(|h| h.binding.as_str()),
+                                runtime_directive: None,
+                                omit_language_card,
+                                posture: active_posture,
+                            },
+                            &base_protocol_messages[0],
+                            &tools,
+                        )?;
                         critical_recovery_source = Some(recovery_context);
                         bounded_critical_projection = true;
                     }

@@ -55,7 +55,7 @@ Inbox observation
 
 具体目标：
 
-1. Context pressure 下优先退休已经消化、已被取代或可重新召回的 observation；
+1. Context pressure 下依据实际占用和语义价值选择整理对象。保留尚未吸收的证据。
 2. Frame 的普通退休不立即生效，而是进入一个可继续整理的窗口；
 3. 模型在整理期内可以把 Frame 精简、合并或提升为 successor；
 4. successor 已经承接旧认知时，旧 Frame 可以立即退休；
@@ -381,26 +381,35 @@ cooling_ticks = 8
 
 Runtime 不生成 `maintenance-candidates`，也不把对象按 Token 大小排序后暗示为退休目标。这样的清单会提高某些对象在模型注意力中的显著性，并把“资源占用”错误提升为“认知价值”的代理指标。
 
-Context Encoding 只提供 Context 总体容量事实：
+在 warning 或 critical 且有当前请求的计量时，负责维护的模型可从 `kernel.context-pressure` 看到总量和分项估算。以下示例省略部分明细。
 
 ```lisp
 (context-pressure
   (level warning)
-  (estimated-tokens 210000)
-  (soft-limit 196608)
+  (estimated-tokens 220000)
+  (soft-limit 209716)
   (hard-limit 262144)
   (maintenance-reserve 32768)
-  (active-frames 42)
-  (active-observations 318))
+  (active-frames 699)
+  (active-observations 3)
+  (space-estimate
+    (mind 190500) (inbox 3000) (other 26500)
+    (protected-frames 1200)
+    (visible-older-unprotected-inbox 2000)
+    (aim-if-safe 190056) (relief-to-aim 29944)
+    (frames partial (visible-range 35 4720) (notes 4720))
+    (observations all-visible (@e12 800) (@e15 1200) (@e16 1000))))
 ```
 
-模型直接依据可见的语义、时效、使用、来源和关系决定哪些内容不再需要。容量压力下，应先检查已经消化、失效或可由 Frame 承接的 Observation；Frame 只能因为重复、失效、被取代或已经形成更高抽象而进入整理，不能仅因体积较大而退休。
+`protected-frames` 和 `visible-older-unprotected-inbox` 分别是前两项中的子集。后者不包含当前根事件、触发事件或本次信号批次，也不表示这些内容都能丢弃。紧急维护分页时，总量仍覆盖同一授权视图，`inbox-page partial` 表示明细只列可见页。明细保留原顺序，放不下时标记 `partial` 并提供条目大小范围。正常推理和已由其他线程接管的预警不附加这些数字。
+
+空间目标在软限以下留出一个预警区间，余量最多取维护预留和软限一半中的较小值。此目标不参与准入、事务验收或循环条件。即使清空示例中的旧观察也只能释放约 2,000 Token，应检查 Mind 中有无能无损合并的冗余。模型仍依据语义、时效、来源和关系决定保留内容。无法安全精简时应保留独有事实、任务约束和必要证据。
 
 ### 9.3 自描述政策
 
 协议必须明确告诉模型：
 
-1. 容量压力下优先清理已经消化且不再需要的 Observation；Observation retire 立即释放容量；
+1. 根据占用和内容选择整理对象。已经消化且不再需要的 Observation 可立即退役并释放容量。
 2. 普通 Frame retire 只进入整理期，当前释放量为 0；
 3. 整理期的主要用途是 revise、merge、derive 和形成 successor；
 4. successor 完整承接后，来源 Frame 可以立即退休；
@@ -412,7 +421,7 @@ Context Encoding 只提供 Context 总体容量事实：
 
 ### 10.1 目标
 
-Token 估算用于判断整个 Context 的压力，并在事务提交后核验维护是否确实产生了容量效果。它不是 Frame 价值排序指标，不生成逐项成本清单，也不参与模型退休对象的预选择。
+Token 估算用于判断整个 Context 的压力，并在事务提交后核验维护是否确实产生了容量效果。各项占用按同一总量分摊，不能据此推断每项的缓存命中数、费用或认知价值。Runtime 不据此指定退休对象。
 
 ### 10.2 计算顺序
 
@@ -831,8 +840,8 @@ Context transaction 回执需要让模型看到真实效果：
 
 1. 完整 Context Encoding 的本地 Token 估算；
 2. transaction commit 后的总体估算差额；
-3. 明确 Observation-first 与 Frame 语义价值原则；
-4. 不生成 maintenance candidates 或逐项成本清单；
+3. 展示当前视图的 Mind、Inbox、其他占用，以及可见条目的有限明细。
+4. 保留 Frame 原顺序，避免按大小指定退休对象。
 5. SExpr VM 自描述政策更新。
 
 ### 阶段五：Dashboard 与真实模型验证
@@ -970,12 +979,12 @@ D ────────┘
 
 | 能力 | v1 实现状态 |
 |---|---|
-| Observation retire | 保持立即退休；容量压力下由自描述政策提示模型优先清理已消化且不再需要的 Observation |
+| Observation retire | 保持立即退役。已消化且不再需要的 Observation 可安全清理 |
 | Frame retire | 默认进入 `retiring` 整理期；重复请求不重置窗口 |
 | Successor 收口 | `sources + supersedes` 在同一 Context transaction 中原子退休来源 Frame |
 | Cognitive clock | Context 级持久逻辑 tick；Signal batch 原子认领时幂等推进一次 |
 | Retiring Projection | `MindState.retiring`、Snapshot、Checkpoint、重放与 Seed 边界已统一 |
-| Context Token pressure | 按完整 Context Encoding 统一估算总量；不生成维护候选或逐项成本清单；提交后回执报告总体效果 |
+| Context Token pressure | 按完整 Context Encoding 统一估算总量和分项占用。提交后回执报告总体效果 |
 | Recall by Frame ID | 返回 lifecycle、正文、sources 与有向关系边 |
 | Recall depth | 有界 BFS、稳定排序、防环、签名 cursor、节点与字符预算 |
 | Keyword recall | SQLite FTS5 trigram；PostgreSQL `pg_trgm`；Transactional Outbox 后台有界投影；能力不可用时显式 degraded 并有界回退 |

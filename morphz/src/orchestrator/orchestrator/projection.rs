@@ -145,9 +145,9 @@ mod tests {
     }
 }
 
-/// Only the renderer-derived count is redundant. Keep semantic fields,
+/// Compact first revisions and drop the renderer-derived count. Keep semantic fields,
 /// protected/retiring state, direct source edges and supersession facts.
-pub(super) fn omit_frame_counts(view: &mut SExpr) {
+pub(super) fn compact_frame_metadata(view: &mut SExpr) {
     let Some(SExpr::List(rows)) = view.get_path_mut(&["mind"]) else {
         return;
     };
@@ -155,6 +155,19 @@ pub(super) fn omit_frame_counts(view: &mut SExpr) {
         let SExpr::List(frame) = item else { continue };
         if !matches!(frame.first(),Some(SExpr::Atom(tag)) if tag=="frame") {
             continue;
+        }
+        // Lossless shorthand for the common unedited version triple. Only
+        // handle renderer-owned fields, never rewrite frame bodies or IDs.
+        if let Some([SExpr::List(rev), SExpr::List(created), SExpr::List(updated)]) =
+            frame.get(2..5)
+        {
+            if matches!(rev.as_slice(), [SExpr::Atom(k), SExpr::Atom(v)] if k == "revision" && v == "1")
+                && matches!(created.as_slice(), [SExpr::Atom(k), SExpr::Atom(v)] if k=="created-version" && v.parse::<u64>().is_ok())
+                && matches!(updated.as_slice(), [SExpr::Atom(k), v] if k=="updated-version" && v == &created[1])
+            {
+                let version = created[1].clone();
+                frame.splice(2..5, [SExpr::List(vec![SExpr::Atom("v1".into()), version])]);
+            }
         }
         frame.retain(|field| {
             let SExpr::List(parts)=field else {return true};
@@ -167,7 +180,7 @@ pub(super) fn omit_frame_counts(view: &mut SExpr) {
 #[test]
 fn strip_only_derived_metadata_not_embedded_data() {
     let mut view=parse("(context (mind (frame (id x) (usage (referenced-by-active-frames 2)) (body (usage (referenced-by-active-frames 2)))) (frame (id y) (sources x) (protected true))) (observation-state (state (ref @e1) (usage (reference-count-total 3)))))").unwrap();
-    omit_frame_counts(&mut view);
+    compact_frame_metadata(&mut view);
     let text = view.to_string();
     assert_eq!(text.matches("referenced-by-active-frames").count(), 1);
     assert!(text.contains("(body (usage (referenced-by-active-frames 2)))"));
@@ -246,4 +259,20 @@ fn dates_and_pressure_actions_survive_reduction() {
     let mut view=parse("(context (kernel (context-pressure (token-model m) (token-source s) (token-scope detailed) (token-accuracy exact) (level warning) (hard-limit 24000)) (cognitive-clock (tick 41) (last-advanced-by b)) (wake (due 10:00))) (evaluation-environment (local-time (current today) (time-zone local))))").unwrap();
     omit_diagnostics(&mut view);
     assert_eq!(view.to_string(),"(context (kernel (context-pressure (token-accuracy exact) (level warning) (hard-limit 24000)) (cognitive-clock (tick 41)) (wake (due 10:00)) (context-window (hard-limit 24000))) (evaluation-environment (local-time (current today) (time-zone local))))");
+}
+
+#[test]
+fn first_revision_short_form_preserves_nested_data_protection_and_edits() {
+    let original = "(context (mind (frame (id a) (revision 1) (created-version 7) (updated-version 7) (protected true) (body (revision 1) (created-version 7) (updated-version 7))) (frame (id b) (revision 2) (created-version 7) (updated-version 8)) (frame (id c) (revision 1) (created-version 7) (updated-version 9))))";
+    let mut view = parse(original).unwrap();
+    compact_frame_metadata(&mut view);
+    compact_frame_metadata(&mut view);
+    assert_eq!(
+        view.to_string(),
+        original.replacen(
+            "(revision 1) (created-version 7) (updated-version 7)",
+            "(v1 7)",
+            1
+        )
+    );
 }

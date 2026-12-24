@@ -1813,6 +1813,10 @@ impl Orchestrator {
                         );
                     }
                 }
+                // Attribute the measured candidate before rendering its alert. The
+                // estimate must not be computed from its own explanatory text.
+                context.attribution =
+                    attribute_prompt_components(context, messages, tools, count.tokens);
                 self.context_engine
                     .apply_prompt_token_count(context, &count)
                     .await?;
@@ -1833,8 +1837,6 @@ impl Orchestrator {
                         context_overlay,
                     )?;
                 }
-                context.attribution =
-                    attribute_prompt_components(context, messages, tools, count.tokens);
                 tracing::info!(
                     context_id = %context.context_id,
                     session_id = %context.active_session_id,

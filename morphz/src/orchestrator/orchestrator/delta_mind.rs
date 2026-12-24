@@ -36,6 +36,29 @@ fn field<'a>(row: &'a SExpr, key: &str) -> Option<&'a str> {
     Some(value)
 }
 
+/// A first revision may have the lossless renderer shorthand. A partial,
+/// duplicate or mixed representation must not weaken the append proof.
+fn first_version(row: &SExpr) -> Option<u64> {
+    let n = children(row)?
+        .iter()
+        .filter(|v| {
+            matches!(
+                form_name(v),
+                Some("created-version" | "updated-version" | "revision" | "v1")
+            )
+        })
+        .count();
+    let canonical = |s: &str| s.parse::<u64>().ok().filter(|v| v.to_string() == s);
+    if let Some(v) = field(row, "v1") {
+        return if n == 1 { canonical(v) } else { None };
+    }
+    let created = field(row, "created-version")?;
+    if n != 3 || field(row, "updated-version")? != created || field(row, "revision")? != "1" {
+        return None;
+    }
+    canonical(created)
+}
+
 struct MindRows<'a> {
     frames: &'a [SExpr],
     relations: &'a [SExpr],
@@ -148,12 +171,10 @@ impl MindAdditions {
         }
         previous = from;
         for row in frames.get(prior.frames.len()..)? {
-            let version: u64 = field(row, "created-version")?.parse().ok()?;
+            let version = first_version(row)?;
             if version <= from
                 || version > to
                 || version < previous
-                || field(row, "updated-version")? != version.to_string()
-                || field(row, "revision")? != "1"
                 || named_form(row, "protected").is_some() && field(row, "protected") != Some("true")
                 || ["lifecycle", "freshness"]
                     .iter()
@@ -595,5 +616,31 @@ impl Rows {
             && relations.next().is_none()
             && checkpoints.next().is_none()
             && protections.is_empty()
+    }
+}
+
+#[test]
+fn first_revision_proof_rejects_mixed_duplicate_and_changed_versions() {
+    use crate::sexpr::parse;
+    for fields in [
+        "(v1 7)",
+        "(revision 1) (created-version 7) (updated-version 7)",
+    ] {
+        assert_eq!(
+            first_version(&parse(&format!("(frame (id a) {fields})")).unwrap()),
+            Some(7)
+        );
+    }
+    for fields in [
+        "(v1 7) (v1 8)",
+        "(v1 7) (revision 2)",
+        "(v1 07)",
+        "(v1 7 8)",
+        "(revision 1) (created-version 7) (updated-version 8)",
+    ] {
+        assert_eq!(
+            first_version(&parse(&format!("(frame (id a) {fields})")).unwrap()),
+            None
+        );
     }
 }

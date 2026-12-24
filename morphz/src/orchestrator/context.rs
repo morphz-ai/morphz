@@ -66,6 +66,7 @@ mod read_receipt;
 mod recall_service;
 mod render;
 mod replay_and_focus;
+mod space;
 mod table;
 mod transaction;
 mod types;

@@ -1,5 +1,62 @@
 use super::*;
 
+/// Use the same already-authorized text the model receives. In particular,
+/// an Observation's representation is a tag ("full", "preview", ...),
+/// not the representation's contents. Inspect only direct structural rows.
+#[derive(Default)]
+struct VisibleWeights {
+    frames: HashMap<String, u64>,
+    inbox: HashMap<String, u64>,
+    mind_structure: u64,
+}
+
+impl VisibleWeights {
+    fn from_text(text: &str) -> Self {
+        let mut weights = Self::default();
+        let Some(i) = text
+            .rfind("\n(context ")
+            .map(|i| i + 1)
+            .or_else(|| text.starts_with("(context ").then_some(0))
+        else {
+            return weights;
+        };
+        let Ok(SExpr::List(root)) = parse(&text[i..]) else {
+            return weights;
+        };
+        for section in &root {
+            let SExpr::List(rows) = section else { continue };
+            let Some(SExpr::Atom(section)) = rows.first() else {
+                continue;
+            };
+            if !matches!(section.as_str(), "mind" | "inbox" | "observation-state") {
+                continue;
+            }
+            for row in &rows[1..] {
+                let SExpr::List(fields) = row else { continue };
+                let Some(SExpr::Atom(kind)) = fields.first() else {
+                    continue;
+                };
+                let weight = text_weight_units(&row.to_string());
+                match (section.as_str(), kind.as_str()) {
+                    ("mind", "frame") => {
+                        if let Some(SExpr::Atom(id)) = row.get_path(&["id"]) {
+                            weights.frames.insert(id.clone(), weight);
+                        }
+                    }
+                    ("mind", "relations" | "checkpoints") => weights.mind_structure += weight,
+                    ("inbox", "observation") | ("observation-state", "state") => {
+                        if let Some(SExpr::Atom(id)) = row.get_path(&["ref"]) {
+                            *weights.inbox.entry(id.clone()).or_default() += weight;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        weights
+    }
+}
+
 /// Attribute a complete candidate request to its visible components. The
 /// Provider-observed or calibrated Prompt total is distributed by local
 /// additive weights; consumers must present these component values as
@@ -31,7 +88,20 @@ pub fn attribute_prompt_components(
         weight: system_weight,
     });
 
-    let mut context_children_weight = 0u64;
+    let encoded = messages
+        .get(1)
+        .map(model_visible_message_text)
+        .unwrap_or_default();
+    let weights = VisibleWeights::from_text(&encoded);
+    let mut context_children_weight = weights.mind_structure;
+    if weights.mind_structure > 0 {
+        components.push(Weighted {
+            kind: "mind_structure".into(),
+            id: "mind-structure".into(),
+            label: "Mind relations and checkpoints".into(),
+            weight: weights.mind_structure,
+        });
+    }
     if let Some(rom) = &view.custom {
         for entry in &rom.entries {
             let weight = text_weight_units(&entry.canonical_sexpr);
@@ -55,7 +125,10 @@ pub fn attribute_prompt_components(
         .iter()
         .filter(|frame| !view.state.retired.contains(&frame.id))
     {
-        let weight = text_weight_units(&active_frame_representation(frame, &view.state));
+        let weight =
+            weights.frames.get(&frame.id).copied().unwrap_or_else(|| {
+                text_weight_units(&active_frame_representation(frame, &view.state))
+            });
         context_children_weight = context_children_weight.saturating_add(weight);
         components.push(Weighted {
             kind: "frame".to_string(),
@@ -65,7 +138,13 @@ pub fn attribute_prompt_components(
         });
     }
     for observation in &view.observations {
-        let weight = text_weight_units(&observation.representation);
+        let weight = weights
+            .inbox
+            .get(&observation.reference)
+            .copied()
+            .unwrap_or_else(|| {
+                text_weight_units(&super::render::render_inbox_observation(observation).to_string())
+            });
         context_children_weight = context_children_weight.saturating_add(weight);
         components.push(Weighted {
             kind: "observation".to_string(),
@@ -91,10 +170,7 @@ pub fn attribute_prompt_components(
             weight,
         });
     }
-    let encoded_context_weight = messages
-        .get(1)
-        .map(|message| text_weight_units(&model_visible_message_text(message)))
-        .unwrap_or(0);
+    let encoded_context_weight = text_weight_units(&encoded);
     let context_partition_weight = encoded_context_weight.max(context_children_weight);
     components.push(Weighted {
         kind: "context_structure".to_string(),
@@ -506,4 +582,13 @@ pub(in crate::orchestrator::context) fn list(key: &str, values: Vec<SExpr>) -> S
     items.push(atom(key));
     items.extend(values);
     SExpr::List(items)
+}
+
+#[test]
+fn visible_weights_measure_content_and_direct_fields_only() {
+    let w = VisibleWeights::from_text("instruction (context example)\n(context (inbox (observation (ref @e9) (body (mind (frame (id spoof))))) (observation (ref @e8))) (observation-state (state (ref @e9) (protected true))) (mind (frame (id real) (v1 7)) (relations (relation t))))");
+    assert_eq!(w.frames.len(), 1);
+    assert!(w.frames.contains_key("real"));
+    assert!(w.mind_structure > 0);
+    assert!(w.inbox["@e9"] > w.inbox["@e8"] + 40);
 }
