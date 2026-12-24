@@ -356,8 +356,13 @@ const toolbarActionShape = z
         "plus",
         "terminal",
         "globe",
+        "search",
+        "bookmark",
+        "sliders",
       ])
       .optional(),
+    variant: z.enum(["primary", "secondary", "ghost"]).optional(),
+    display: z.enum(["icon", "label", "icon-label"]).optional(),
     active: z.boolean().optional(),
     disabled: z.boolean().optional(),
   })

@@ -42,8 +42,8 @@ function buildSyntheticZizhiTxt(): Buffer {
     parts.push("");
     parts.push(body);
     parts.push("");
-    // Add enough classical paragraphs per volume to exercise multi-page column layout cleanly.
-    for (let i = 0; i < 6; i++) {
+    // Add enough classical paragraphs per volume to exercise multi-page (3+) column layout cleanly.
+    for (let i = 0; i < 12; i++) {
       parts.push(filler);
       parts.push("");
     }
@@ -136,6 +136,17 @@ test("io.morphz.reader 完整浏览器端到端与多主题视觉验收", async 
   await expect(frame.locator("#shelfView")).toBeVisible({ timeout: 15_000 });
   await expect(frame.locator("#shelfEmpty")).toBeVisible({ timeout: 10_000 });
 
+  // Verify unified Shelf topbar button variants/sizes.
+  const importBtn = page.getByRole("button", { name: "导入书籍", exact: true }).first();
+  await expect(importBtn).toHaveAttribute("data-variant", "secondary");
+  await expect(importBtn).toHaveAttribute("data-size", "sm");
+  const shelfSearchBtn = page.getByRole("button", { name: "全书检索", exact: true }).first();
+  await expect(shelfSearchBtn).toHaveAttribute("data-variant", "ghost");
+  await expect(shelfSearchBtn).toHaveAttribute("data-size", "icon-sm");
+  const shelfRefreshBtn = page.getByRole("button", { name: "刷新", exact: true }).first();
+  await expect(shelfRefreshBtn).toHaveAttribute("data-variant", "ghost");
+  await expect(shelfRefreshBtn).toHaveAttribute("data-size", "icon-sm");
+
   // Switch to Dark mode via localStorage pref + reload or check current theme first
   await page.screenshot({
     path: join(SCREENSHOT_DIR, "reader-v11-shelf-empty.png"),
@@ -161,6 +172,13 @@ test("io.morphz.reader 完整浏览器端到端与多主题视觉验收", async 
   });
   await expect(frame.locator("#footerChapterTitle")).toContainText("卷一 周纪一");
 
+  // Verify unified Read topbar icon buttons.
+  for (const label of ["书架", "搜索", "书签", "排版", "目录"]) {
+    const btn = page.getByRole("button", { name: label, exact: true }).first();
+    await expect(btn).toHaveAttribute("data-variant", "ghost");
+    await expect(btn).toHaveAttribute("data-size", "icon-sm");
+  }
+
   // Capture reading view in default (dark/scenery or current) theme
   await page.waitForTimeout(300);
   await page.screenshot({
@@ -168,8 +186,54 @@ test("io.morphz.reader 完整浏览器端到端与多主题视觉验收", async 
   });
 
   // Verify pagination controls exist and turning page works
-  const metaBefore = await frame.locator("#footerPageMeta").textContent();
-  expect(metaBefore).toContain("本章");
+  const metaBefore = (await frame.locator("#footerPageMeta").textContent()) ?? "";
+  expect(metaBefore).toContain("本章 1 /");
+  const totalPagesMatch = /本章 \d+ \/ (\d+) 页/.exec(metaBefore);
+  const totalPages = totalPagesMatch ? Number(totalPagesMatch[1]) : 1;
+  expect(totalPages, `Expected multi-page chapter for swipe test, got "${metaBefore}"`).toBeGreaterThanOrEqual(3);
+
+  // Trackpad momentum single-page test: burst of 20 decaying wheel events -> MUST advance strictly 1 page!
+  await frame.locator("#readerViewport").evaluate(async (vp) => {
+    const deltas = [
+      64, 58, 50, 44, 38, 34, 30, 26, 22, 18,
+      15, 12, 10, 8, 6, 5, 4, 3, 2, 1,
+    ];
+    for (const d of deltas) {
+      vp.dispatchEvent(
+        new WheelEvent("wheel", {
+          deltaX: d,
+          deltaY: 0,
+          deltaMode: 0,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      await new Promise((r) => setTimeout(r, 16));
+    }
+  });
+  await page.waitForTimeout(250);
+  await expect(frame.locator("#footerPageMeta")).toContainText(`本章 2 / ${totalPages} 页`);
+
+  // Explicit footer single-page buttons
+  await frame.locator("#btnFooterNext").click();
+  await expect(frame.locator("#footerPageMeta")).toContainText(`本章 3 / ${totalPages} 页`);
+  await frame.locator("#btnFooterPrev").click();
+  await expect(frame.locator("#footerPageMeta")).toContainText(`本章 2 / ${totalPages} 页`);
+
+  // Allow saveState debounce to flush, then switch away to 对话 and back to 阅读!
+  await page.waitForTimeout(600);
+  await page.getByRole("button", { name: /对话/ }).first().click();
+  await page.waitForTimeout(500);
+  await openReaderFromLauncher(page);
+  const frameAfterSwitch = readerFrame(page);
+  await expect(frameAfterSwitch.locator("#readerView")).toBeVisible({ timeout: 15_000 });
+  await expect(frameAfterSwitch.locator("#footerChapterTitle")).toContainText("卷一 周纪一", {
+    timeout: 10_000,
+  });
+  await expect(frameAfterSwitch.locator("#footerPageMeta")).toContainText(
+    `本章 2 / ${totalPages} 页`,
+    { timeout: 10_000 },
+  );
 
   // Verify Right Inspector TOC & Jump-back history
   const inspectorTab = page.getByRole("tab", { name: /目录与笔记/ }).first();

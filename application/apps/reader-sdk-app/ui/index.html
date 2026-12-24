@@ -130,7 +130,7 @@
           <div id="shelfGrid" class="shelf-grid" role="list"></div>
 
           <div id="shelfMoreWrap" class="shelf-more" hidden>
-            <button id="btnShelfMore" class="btn btn-ghost" type="button">加载更多书籍</button>
+            <button id="btnShelfMore" class="btn" type="button">加载更多书籍</button>
           </div>
         </div>
       </main>
@@ -179,14 +179,14 @@
                   lang="zh-CN"
                 ></article>
                 <div id="sectionChunkMore" class="section-chunk-more" hidden>
-                  <button id="btnLoadMoreChunk" class="btn btn-ghost btn-sm" type="button">
+                  <button id="btnLoadMoreChunk" class="btn btn-sm" type="button">
                     加载本节后文
                   </button>
                 </div>
                 <nav id="scrollChapterNav" class="scroll-chapter-nav" hidden aria-label="章节切换">
-                  <button id="btnScrollPrev" class="btn btn-ghost" type="button">上一章</button>
+                  <button id="btnScrollPrev" class="btn" type="button">上一章</button>
                   <span id="scrollChapterLabel" class="scroll-chapter-label"></span>
-                  <button id="btnScrollNext" class="btn btn-ghost" type="button">下一章</button>
+                  <button id="btnScrollNext" class="btn" type="button">下一章</button>
                 </nav>
               </div>
             </div>
@@ -207,7 +207,19 @@
             <button id="btnFooterChapter" class="footer-chapter-btn" type="button" title="打开目录与笔记">
               <span id="footerChapterTitle" class="footer-chapter-title">准备就绪</span>
             </button>
-            <span id="footerPageMeta" class="footer-meta"></span>
+            <div class="footer-page-nav">
+              <button id="btnFooterPrev" class="footer-page-btn" type="button" aria-label="上一页" title="上一页 (←)">
+                <svg class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="m15 18-6-6 6-6" />
+                </svg>
+              </button>
+              <span id="footerPageMeta" class="footer-meta"></span>
+              <button id="btnFooterNext" class="footer-page-btn" type="button" aria-label="下一页" title="下一页 (→)">
+                <svg class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="m9 18 6-6-6-6" />
+                </svg>
+              </button>
+            </div>
             <button id="btnJumpBack" class="jump-back-pill" type="button" hidden>
               <svg class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M9 14 4 9l5-5" />
@@ -317,9 +329,9 @@
           <span id="typoFontSizeVal" class="typo-value">19px</span>
         </div>
         <div class="font-size-controls">
-          <button id="btnFontDec" class="btn btn-ghost btn-sm" type="button" aria-label="减小字号">A-</button>
+          <button id="btnFontDec" class="btn btn-sm" type="button" aria-label="减小字号">A-</button>
           <input id="typoFontSizeRange" type="range" min="14" max="30" step="1" value="19" aria-label="字号滑块" />
-          <button id="btnFontInc" class="btn btn-ghost btn-sm" type="button" aria-label="增大字号">A+</button>
+          <button id="btnFontInc" class="btn btn-sm" type="button" aria-label="增大字号">A+</button>
         </div>
       </div>
 
@@ -388,7 +400,7 @@
         <p class="search-hint">支持任意长度中文精确检索，三字及以上自动走 FTS5 三元索引。</p>
       </div>
       <div id="searchMoreWrap" class="dialog-more" hidden>
-        <button id="btnSearchMore" class="btn btn-ghost btn-sm" type="button">加载更多结果</button>
+        <button id="btnSearchMore" class="btn btn-sm" type="button">加载更多结果</button>
       </div>
     </dialog>
 
@@ -409,7 +421,7 @@
       </div>
       <div id="sheetBody" class="sheet-body"></div>
       <div id="sheetMoreWrap" class="dialog-more" hidden>
-        <button id="btnSheetMore" class="btn btn-ghost btn-sm" type="button">加载更多</button>
+        <button id="btnSheetMore" class="btn btn-sm" type="button">加载更多</button>
       </div>
     </dialog>
 
@@ -420,7 +432,7 @@
       </div>
       <p id="confirmDeleteDesc" class="confirm-desc">确定删除这本书吗？关联的全文索引、批注与原始文件将被一并回收。</p>
       <div class="dialog-footer">
-        <button id="btnDeleteCancel" class="btn btn-ghost" type="button">取消</button>
+        <button id="btnDeleteCancel" class="btn" type="button">取消</button>
         <button id="btnDeleteConfirm" class="btn btn-danger" type="button">删除</button>
       </div>
     </dialog>

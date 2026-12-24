@@ -315,12 +315,21 @@
       if (isNonSave) state.inFlightNonSave++;
       const requestId = nextUuid();
       return new Promise(function (resolve, reject) {
+        const timer = setTimeout(function () {
+          const entry = pending.get(requestId);
+          if (!entry) return;
+          pending.delete(requestId);
+          entry.reject(new Error("timeout"));
+        }, 15000);
         pending.set(requestId, {
+          timer,
           resolve: function (v) {
+            clearTimeout(timer);
             if (isNonSave) state.inFlightNonSave = Math.max(0, state.inFlightNonSave - 1);
             resolve(v);
           },
           reject: function (e) {
+            clearTimeout(timer);
             if (isNonSave) state.inFlightNonSave = Math.max(0, state.inFlightNonSave - 1);
             reject(e);
           },
@@ -427,7 +436,13 @@
     activeSavePromise: null,
     inFlightNonSave: 0,
     queuedSaveState: null,
-    wheelCooldownUntil: 0,
+    wheelLocked: false,
+    wheelLockDir: 0,
+    wheelAccum: 0,
+    wheelLastAbs: 0,
+    wheelMinAbsSinceLock: Infinity,
+    wheelLastTurnAt: 0,
+    wheelIdleTimer: null,
     dragDepth: 0,
     prefsRevision: undefined,
     booting: true,
@@ -518,22 +533,55 @@
 
   // ---- Serialized View State Persistence ----
   // The host channel cancels concurrent requests on saveState CAS advancement,
-  // so debounce and serialize saveState behind in-flight requests.
-  function queueSaveState(nextState) {
-    if (!hasHostBridge) return;
-    state.queuedSaveState = nextState;
-    if (state.saveStateTimer) clearTimeout(state.saveStateTimer);
-    state.saveStateTimer = setTimeout(function () {
-      state.saveStateTimer = null;
-      flushSaveState();
-    }, 600);
+  // so debounce and serialize saveState behind in-flight requests, refreshing
+  // viewRevision once via `ready` if a conflict occurs.
+  function buildCurrentViewState(overrides) {
+    if (state.mode === "read" && state.book && state.section) {
+      const base = {
+        view: "read",
+        bookId: state.book.bookId,
+        sectionId: state.section.sectionId,
+        charOffset: currentCharOffset(),
+        scrollRatio: currentScrollRatio(),
+      };
+      return overrides ? Object.assign(base, overrides) : base;
+    }
+    return { view: "shelf" };
   }
 
-  function flushSaveState() {
+  function persistViewState(immediate, overrides) {
+    if (!hasHostBridge) return;
+    queueSaveState(buildCurrentViewState(overrides), immediate);
+  }
+
+  function queueSaveState(nextState, immediate) {
+    if (!hasHostBridge) return;
+    state.queuedSaveState = nextState;
+    if (state.saveStateTimer) {
+      clearTimeout(state.saveStateTimer);
+      state.saveStateTimer = null;
+    }
+    if (immediate) {
+      state.saveStateTimer = setTimeout(function () {
+        state.saveStateTimer = null;
+        flushSaveState();
+      }, 0);
+    } else {
+      state.saveStateTimer = setTimeout(function () {
+        state.saveStateTimer = null;
+        flushSaveState();
+      }, 220);
+    }
+  }
+
+  function flushSaveState(force) {
     if (!hasHostBridge || !state.queuedSaveState) return;
-    if (state.inFlightNonSave > 0) {
+    if (!force && state.inFlightNonSave > 0) {
       if (state.saveStateTimer) clearTimeout(state.saveStateTimer);
-      state.saveStateTimer = setTimeout(flushSaveState, 200);
+      state.saveStateTimer = setTimeout(flushSaveState, 50);
+      return;
+    }
+    if (state.activeSavePromise) {
       return;
     }
     const payload = state.queuedSaveState;
@@ -547,13 +595,39 @@
         if (saved && typeof saved.revision === "number") {
           state.viewRevision = saved.revision;
         }
-      } catch {
-        // Non-fatal: reading continues smoothly without blocking UI.
+      } catch (err) {
+        if (err && err.message === "conflict") {
+          try {
+            const readyCtx = await hostCall("ready");
+            if (
+              readyCtx &&
+              readyCtx.view &&
+              typeof readyCtx.view.revision === "number"
+            ) {
+              state.viewRevision = readyCtx.view.revision;
+              const retried = await hostCall("saveState", {
+                expectedRevision: state.viewRevision,
+                state: payload,
+              });
+              if (retried && typeof retried.revision === "number") {
+                state.viewRevision = retried.revision;
+              }
+            }
+          } catch {
+            // Non-fatal: reading continues smoothly without blocking UI.
+          }
+        }
       }
     })();
     state.activeSavePromise = saveTask;
     state.saveStateChain = saveTask.finally(function () {
       if (state.activeSavePromise === saveTask) state.activeSavePromise = null;
+      if (state.queuedSaveState && !state.saveStateTimer) {
+        state.saveStateTimer = setTimeout(function () {
+          state.saveStateTimer = null;
+          flushSaveState();
+        }, 0);
+      }
     });
   }
 
@@ -563,19 +637,77 @@
     if (state.mode === "shelf") {
       void hostCall("setToolbarActions", {
         actions: [
-          { id: "import", label: "导入书籍", kind: "button", icon: "plus", active: true },
-          { id: "search", label: "全书检索", kind: "button", icon: "outline" },
-          { id: "refresh", label: "刷新", kind: "button", icon: "refresh" },
+          {
+            id: "refresh",
+            label: "刷新",
+            kind: "button",
+            icon: "refresh",
+            variant: "ghost",
+            display: "icon",
+          },
+          {
+            id: "search",
+            label: "全书检索",
+            kind: "button",
+            icon: "search",
+            variant: "ghost",
+            display: "icon",
+          },
+          {
+            id: "import",
+            label: "导入书籍",
+            kind: "button",
+            icon: "plus",
+            variant: "secondary",
+            display: "icon-label",
+          },
         ],
       }).catch(function () {});
     } else {
+      const typoPop = el("typographyPopover");
       void hostCall("setToolbarActions", {
         actions: [
-          { id: "shelf", label: "书架", kind: "button", icon: "book" },
-          { id: "search", label: "搜索", kind: "button", icon: "outline" },
-          { id: "bookmark", label: "书签", kind: "button", icon: "layers" },
-          { id: "typography", label: "排版", kind: "button", icon: "annotations" },
-          { id: "sheet", label: "目录", kind: "button", icon: "outline" },
+          {
+            id: "shelf",
+            label: "书架",
+            kind: "button",
+            icon: "book",
+            variant: "ghost",
+            display: "icon",
+          },
+          {
+            id: "search",
+            label: "搜索",
+            kind: "button",
+            icon: "search",
+            variant: "ghost",
+            display: "icon",
+          },
+          {
+            id: "bookmark",
+            label: "书签",
+            kind: "button",
+            icon: "bookmark",
+            variant: "ghost",
+            display: "icon",
+          },
+          {
+            id: "typography",
+            label: "排版",
+            kind: "button",
+            icon: "sliders",
+            variant: "ghost",
+            display: "icon",
+            active: Boolean(typoPop && !typoPop.hidden),
+          },
+          {
+            id: "sheet",
+            label: "目录",
+            kind: "button",
+            icon: "outline",
+            variant: "ghost",
+            display: "icon",
+          },
         ],
       }).catch(function () {});
     }
@@ -632,14 +764,14 @@
 
     const headerActions = [
       {
-        id: "tab:toc",
+        id: "tab_toc",
         label: "目录",
         kind: "segmented",
         icon: "outline",
         active: state.inspectorTab === "toc",
       },
       {
-        id: "tab:marks",
+        id: "tab_marks",
         label: "笔记",
         kind: "segmented",
         icon: "annotations",
@@ -760,6 +892,10 @@
     const nextBtn = el("btnTurnNext");
     if (prevBtn) prevBtn.hidden = p.layout !== "pages";
     if (nextBtn) nextBtn.hidden = p.layout !== "pages";
+    const footerPrev = el("btnFooterPrev");
+    const footerNext = el("btnFooterNext");
+    if (footerPrev) footerPrev.hidden = p.layout !== "pages";
+    if (footerNext) footerNext.hidden = p.layout !== "pages";
 
     // Sync Typography popover controls
     el("typoFontSizeVal").textContent = `${p.fontSize}px`;
@@ -1029,6 +1165,7 @@
         state.book = null;
         state.section = null;
         switchView("shelf");
+        queueSaveState({ view: "shelf" }, true);
       }
     } catch {
       showToast("删除失败，请稍后重试。", true);
@@ -1148,11 +1285,13 @@
             ? detail.book.progress.charOffset
             : 0;
       const targetRatio =
-        opts.charOffset === undefined &&
-        detail.book.progress &&
-        typeof detail.book.progress.scrollRatio === "number"
-          ? detail.book.progress.scrollRatio
-          : null;
+        typeof opts.scrollRatio === "number"
+          ? opts.scrollRatio
+          : opts.charOffset === undefined &&
+              detail.book.progress &&
+              typeof detail.book.progress.scrollRatio === "number"
+            ? detail.book.progress.scrollRatio
+            : null;
 
       el("pdfBar").hidden = state.book.format !== "pdf";
       el("readerScanNotice").hidden = !(
@@ -1240,6 +1379,15 @@
       updateFooterAndPdfControls();
       recomputeLayout(false);
 
+      // Persist immediately so even a rapid switch away before rAF remembers the book & chapter.
+      persistViewState(true, {
+        charOffset: typeof opts.charOffset === "number" ? opts.charOffset : 0,
+        scrollRatio:
+          typeof opts.scrollRatio === "number"
+            ? opts.scrollRatio
+            : currentScrollRatio(),
+      });
+
       if (state.pendingTargetOffset !== null || state.pendingTargetRatio !== null) {
         requestAnimationFrame(function () {
           restorePosition(
@@ -1253,10 +1401,12 @@
           }
           state.pendingTargetOffset = null;
           state.pendingTargetRatio = null;
+          persistViewState(true);
         });
       } else if (opts.goToLastPage) {
         requestAnimationFrame(function () {
           setPageIndex(state.totalPages - 1, true);
+          persistViewState(true);
         });
       }
 
@@ -1265,17 +1415,6 @@
       } else if (opts.pushJump) {
         scheduleSaveProgress(opts.pushJump);
       }
-
-      queueSaveState({
-        view: "read",
-        object: {
-          objectId: state.book.bookId,
-          versionRef: state.book.versionRef,
-        },
-        bookId: state.book.bookId,
-        sectionId: sec.sectionId,
-        charOffset: typeof opts.charOffset === "number" ? opts.charOffset : 0,
-      });
 
       syncSurfaceContext(true);
       syncInspectorPanel();
@@ -1659,6 +1798,13 @@
     el("btnTurnPrev").disabled = state.pageIndex <= 0 && !sec.prevSection;
     el("btnTurnNext").disabled =
       state.pageIndex >= state.totalPages - 1 && !sec.nextSection;
+    const footerPrev = el("btnFooterPrev");
+    const footerNext = el("btnFooterNext");
+    if (footerPrev) footerPrev.disabled = state.pageIndex <= 0 && !sec.prevSection;
+    if (footerNext) {
+      footerNext.disabled =
+        state.pageIndex >= state.totalPages - 1 && !sec.nextSection;
+    }
 
     // Jump-back button
     const jb = el("btnJumpBack");
@@ -1686,6 +1832,7 @@
     if (state.prefs.layout === "pages" && state.pageIndex < state.totalPages - 1) {
       setPageIndex(state.pageIndex + 1, false);
       scheduleSaveProgress();
+      persistViewState(false);
       syncSurfaceContext(false);
     } else if (state.section.nextSection) {
       void loadSection(state.section.nextSection.sectionId, { charOffset: 0 });
@@ -1697,6 +1844,7 @@
     if (state.prefs.layout === "pages" && state.pageIndex > 0) {
       setPageIndex(state.pageIndex - 1, false);
       scheduleSaveProgress();
+      persistViewState(false);
       syncSurfaceContext(false);
     } else if (state.section.prevSection) {
       void loadSection(state.section.prevSection.sectionId, { goToLastPage: true });
@@ -1704,6 +1852,27 @@
   }
 
   // ---- Save Reading Progress (Debounced) ----
+  function flushSaveProgress() {
+    if (state.progressTimer) {
+      clearTimeout(state.progressTimer);
+      state.progressTimer = null;
+    }
+    const p = state.pendingProgressPayload;
+    state.pendingProgressPayload = null;
+    if (!p) return;
+    void invokeWrite("books.save-progress", p)
+      .then(function (progress) {
+        if (progress && Array.isArray(progress.jumpHistory)) {
+          state.jumpHistory = progress.jumpHistory;
+          updateFooterAndPdfControls();
+        }
+        if (state.book && progress) {
+          state.book.progress = progress;
+        }
+      })
+      .catch(function () {});
+  }
+
   function scheduleSaveProgress(pushJump) {
     if (!state.book || !state.section) return;
     const payload = {
@@ -1716,22 +1885,7 @@
     };
     state.pendingProgressPayload = payload;
     if (state.progressTimer) clearTimeout(state.progressTimer);
-    state.progressTimer = setTimeout(function () {
-      const p = state.pendingProgressPayload;
-      state.pendingProgressPayload = null;
-      if (!p) return;
-      void invokeWrite("books.save-progress", p)
-        .then(function (progress) {
-          if (progress && Array.isArray(progress.jumpHistory)) {
-            state.jumpHistory = progress.jumpHistory;
-            updateFooterAndPdfControls();
-          }
-          if (state.book && progress) {
-            state.book.progress = progress;
-          }
-        })
-        .catch(function () {});
-    }, pushJump ? 50 : 600);
+    state.progressTimer = setTimeout(flushSaveProgress, pushJump ? 50 : 600);
   }
 
   function makeJumpSnapshot() {
@@ -1802,22 +1956,23 @@
     if (!state.book || !state.section || !hasHostBridge) return;
     const text = String(quoteText || "").trim();
     if (!text) return;
+    const hasProjectedObject = Boolean(state.book.projectId);
+    const objectRef = hasProjectedObject
+      ? {
+          objectId: state.book.bookId,
+          versionRef: state.book.versionRef,
+        }
+      : undefined;
     try {
       await hostCall("compose", {
         text: "",
-        object: {
-          objectId: state.book.bookId,
-          versionRef: state.book.versionRef,
-        },
+        ...(objectRef ? { object: objectRef } : {}),
         quotes: [
           {
             id: nextUuid(),
             text: text.slice(0, 4000),
             label: `${state.book.title} · ${state.section.title}`.slice(0, 180),
-            object: {
-              objectId: state.book.bookId,
-              versionRef: state.book.versionRef,
-            },
+            ...(objectRef ? { object: objectRef } : {}),
             locator: {
               sectionId: state.section.sectionId,
               sectionIndex: state.section.sectionIndex,
@@ -1836,15 +1991,18 @@
   }
 
   // ---- Popovers Positioning ----
-  function hideAllPopovers() {
+  function hideAllPopovers(skipToolbarSync) {
+    const typoPop = el("typographyPopover");
+    const wasTypoOpen = Boolean(typoPop && !typoPop.hidden);
     el("selectionPopover").hidden = true;
     el("selNoteForm").hidden = true;
     el("markPopover").hidden = true;
     el("footnotePopover").hidden = true;
-    el("typographyPopover").hidden = true;
+    if (typoPop) typoPop.hidden = true;
     state.activeSelection = null;
     state.activeMark = null;
     state.activeFootnoteTarget = null;
+    if (wasTypoOpen && !skipToolbarSync) syncToolbar();
   }
 
   function positionPopoverNearRect(popover, rect) {
@@ -2145,7 +2303,7 @@
       void loadShelf(false);
     } else if (actionId === "shelf") {
       switchView("shelf");
-      queueSaveState({ view: "shelf" });
+      queueSaveState({ view: "shelf" }, true);
       void loadShelf(false);
     } else if (actionId === "search") {
       openSearchDialog();
@@ -2160,8 +2318,9 @@
     } else if (actionId === "typography") {
       const pop = el("typographyPopover");
       const nextHidden = !pop.hidden;
-      hideAllPopovers();
+      hideAllPopovers(true);
       pop.hidden = nextHidden;
+      syncToolbar();
     } else if (actionId === "sheet") {
       openSheet(state.inspectorTab);
     }
@@ -2169,10 +2328,10 @@
 
   function handleInspectorAction(actionId) {
     if (!actionId) return;
-    if (actionId === "tab:toc") {
+    if (actionId === "tab_toc") {
       state.inspectorTab = "toc";
       syncInspectorPanel();
-    } else if (actionId === "tab:marks") {
+    } else if (actionId === "tab_marks") {
       state.inspectorTab = "marks";
       syncInspectorPanel();
     } else if (actionId.startsWith("toc:page:")) {
@@ -2283,6 +2442,20 @@
     // Reader navigation
     el("btnTurnPrev").addEventListener("click", turnPrev);
     el("btnTurnNext").addEventListener("click", turnNext);
+    el("btnFooterPrev").addEventListener("click", turnPrev);
+    el("btnFooterNext").addEventListener("click", turnNext);
+    el("readerViewport").addEventListener("click", function (ev) {
+      if (state.mode !== "read" || state.prefs.layout !== "pages") return;
+      const target = ev.target;
+      if (!(target instanceof Element)) return;
+      if (target.closest("#readerPageClip")) return;
+      if (target.closest("button, a, input, textarea, .floating-popover")) return;
+      const sel = window.getSelection();
+      if (sel && !sel.isCollapsed) return;
+      const rect = el("readerViewport").getBoundingClientRect();
+      if (ev.clientX < rect.left + rect.width / 2) turnPrev();
+      else turnNext();
+    });
     el("btnScrollPrev").addEventListener("click", function () {
       if (state.section && state.section.prevSection) {
         void loadSection(state.section.prevSection.sectionId, { charOffset: 0 });
@@ -2366,26 +2539,81 @@
       function () {
         if (state.prefs.layout === "scroll" && state.mode === "read") {
           scheduleSaveProgress();
+          persistViewState(false);
           syncSurfaceContext(false);
         }
       },
       { passive: true },
     );
 
-    // Wheel turn in paginated mode (debounced)
+    // Gesture-locked single-page turn for trackpad/mouse wheel in paginated mode.
     el("readerViewport").addEventListener(
       "wheel",
       function (ev) {
         if (state.mode !== "read" || state.prefs.layout !== "pages") return;
+        if (ev.ctrlKey || ev.metaKey) return;
+        ev.preventDefault();
+
+        const scale =
+          ev.deltaMode === 1 ? 32 : ev.deltaMode === 2 ? 400 : 1;
+        const dx = ev.deltaX * scale;
+        const dy = ev.deltaY * scale;
+        const delta = Math.abs(dx) >= Math.abs(dy) ? dx : dy;
+        const abs = Math.abs(delta);
+        if (abs < 0.5) return;
+        const dir = Math.sign(delta);
         const now = Date.now();
-        if (now < state.wheelCooldownUntil) return;
-        const delta = Math.abs(ev.deltaX) > Math.abs(ev.deltaY) ? ev.deltaX : ev.deltaY;
-        if (Math.abs(delta) < 28) return;
-        state.wheelCooldownUntil = now + 260;
-        if (delta > 0) turnNext();
-        else turnPrev();
+
+        if (state.wheelIdleTimer) clearTimeout(state.wheelIdleTimer);
+        state.wheelIdleTimer = setTimeout(function () {
+          state.wheelIdleTimer = null;
+          state.wheelLocked = false;
+          state.wheelLockDir = 0;
+          state.wheelAccum = 0;
+          state.wheelLastAbs = 0;
+          state.wheelMinAbsSinceLock = Infinity;
+        }, 180);
+
+        if (state.wheelLocked) {
+          const reversed =
+            dir !== state.wheelLockDir &&
+            abs >= 16 &&
+            now - state.wheelLastTurnAt >= 260;
+          const reaccelerated =
+            state.wheelMinAbsSinceLock <= 6 &&
+            abs >= 28 &&
+            abs > state.wheelLastAbs * 2.2 &&
+            now - state.wheelLastTurnAt >= 360;
+          if (!reversed && !reaccelerated) {
+            state.wheelLastAbs = abs;
+            state.wheelMinAbsSinceLock = Math.min(
+              state.wheelMinAbsSinceLock,
+              abs,
+            );
+            return;
+          }
+          state.wheelLocked = false;
+          state.wheelAccum = 0;
+        }
+
+        if (state.wheelAccum !== 0 && Math.sign(state.wheelAccum) !== dir) {
+          state.wheelAccum = 0;
+        }
+        state.wheelAccum += delta;
+        state.wheelLastAbs = abs;
+
+        if (Math.abs(state.wheelAccum) >= 36) {
+          const turnDir = Math.sign(state.wheelAccum);
+          state.wheelLocked = true;
+          state.wheelLockDir = turnDir;
+          state.wheelMinAbsSinceLock = abs;
+          state.wheelLastTurnAt = now;
+          state.wheelAccum = 0;
+          if (turnDir > 0) turnNext();
+          else turnPrev();
+        }
       },
-      { passive: true },
+      { passive: false },
     );
 
     // Touch swipe in paginated mode
@@ -2771,6 +2999,13 @@
       } else if (ev.key === "ArrowLeft" || ev.key === "PageUp") {
         ev.preventDefault();
         turnPrev();
+      } else if (
+        ev.key === " " &&
+        !(active && active.tagName === "BUTTON")
+      ) {
+        ev.preventDefault();
+        if (ev.shiftKey) turnPrev();
+        else turnNext();
       } else if (ev.key.toLowerCase() === "b" && !ev.metaKey && !ev.ctrlKey) {
         ev.preventDefault();
         handleToolbarAction("bookmark");
@@ -2790,11 +3025,20 @@
     }
 
     document.addEventListener("visibilitychange", function () {
-      if (!document.hidden && pendingHiddenRefresh) {
+      if (document.hidden) {
+        flushSaveProgress();
+        flushSaveState(true);
+        return;
+      }
+      if (pendingHiddenRefresh) {
         pendingHiddenRefresh = false;
         if (state.mode === "shelf") void loadShelf(false);
         else if (state.book) void refreshActiveMarks();
       }
+    });
+    window.addEventListener("pagehide", function () {
+      flushSaveProgress();
+      flushSaveState(true);
     });
   }
 
@@ -2933,11 +3177,18 @@
         : typeof viewState.charOffset === "number"
           ? viewState.charOffset
           : undefined);
+    const savedScrollRatio =
+      viewState.locator && typeof viewState.locator.scrollRatio === "number"
+        ? viewState.locator.scrollRatio
+        : typeof viewState.scrollRatio === "number"
+          ? viewState.scrollRatio
+          : undefined;
     state.booting = false;
     if (savedBookId && (viewState.view === "read" || viewState.object)) {
       await openBook(savedBookId, {
         sectionId: savedSectionId,
         charOffset: savedOffset,
+        scrollRatio: savedScrollRatio,
       });
     } else {
       switchView("shelf");

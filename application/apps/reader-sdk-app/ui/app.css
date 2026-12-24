@@ -9,7 +9,7 @@
   --r-font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Noto Sans CJK SC", sans-serif;
 
   --r-radius-xs: 6px;
-  --r-radius-control: 9px;
+  --r-radius-control: 8px;
   --r-radius-card: 12px;
   --r-radius-dialog: 16px;
   --r-radius-pill: 999px;
@@ -224,7 +224,7 @@ textarea:focus-visible,
   }
 }
 
-/* Buttons */
+/* Buttons (aligned 1:1 with Morphz UI button.tsx) */
 .btn {
   display: inline-flex;
   align-items: center;
@@ -235,8 +235,9 @@ textarea:focus-visible,
   border-radius: var(--r-radius-control);
   border: 1px solid var(--r-control-border);
   background: var(--r-control-glass);
+  box-shadow: var(--r-elevation-small), var(--r-glass-rim);
   color: var(--r-ink);
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 500;
   white-space: nowrap;
   transition: background-color var(--r-motion) var(--r-ease), border-color var(--r-motion) var(--r-ease), opacity var(--r-motion) var(--r-ease);
@@ -248,14 +249,14 @@ textarea:focus-visible,
 }
 
 .btn-sm {
-  min-height: 28px;
+  min-height: 32px;
   padding: 0 10px;
-  font-size: 12px;
+  font-size: 12.5px;
 }
 
 .btn-lg {
-  min-height: 38px;
-  padding: 0 20px;
+  min-height: 36px;
+  padding: 0 18px;
   font-size: 13.5px;
 }
 
@@ -263,7 +264,7 @@ textarea:focus-visible,
   border-color: transparent;
   background: var(--r-accent);
   color: var(--r-on-accent);
-  box-shadow: var(--r-elevation-small);
+  box-shadow: var(--r-elevation-small), inset 0 1px 0 rgba(255, 255, 255, 0.28);
 }
 
 .btn-primary:hover:not(:disabled) {
@@ -272,13 +273,15 @@ textarea:focus-visible,
 }
 
 .btn-ghost {
-  border-color: var(--r-border);
+  border-color: transparent;
   background: transparent;
+  box-shadow: none;
   color: var(--r-ink-secondary);
 }
 
 .btn-ghost:hover:not(:disabled) {
   background: var(--r-hover);
+  border-color: transparent;
   color: var(--r-ink);
 }
 
@@ -296,6 +299,7 @@ textarea:focus-visible,
   border-color: transparent;
   background: var(--r-danger);
   color: var(--r-on-danger);
+  box-shadow: var(--r-elevation-small);
 }
 
 .btn-danger:hover:not(:disabled) {
@@ -313,11 +317,11 @@ textarea:focus-visible,
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 30px;
-  height: 30px;
+  width: 32px;
+  height: 32px;
   padding: 0;
   border: 0;
-  border-radius: var(--r-radius-xs);
+  border-radius: var(--r-radius-control);
   background: transparent;
   color: var(--r-ink-secondary);
   transition: background-color var(--r-motion) var(--r-ease), color var(--r-motion) var(--r-ease);
@@ -1015,6 +1019,7 @@ textarea:focus-visible,
 
 .reader-viewport[data-layout="pages"] {
   overflow: hidden;
+  overscroll-behavior-x: contain;
   touch-action: pan-y pinch-zoom;
 }
 
@@ -1284,14 +1289,14 @@ textarea:focus-visible,
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 34px;
-  height: 52px;
+  width: 36px;
+  height: 56px;
   padding: 0;
   border: 0;
   border-radius: 10px;
   background: transparent;
   color: var(--r-muted);
-  opacity: 0;
+  opacity: 0.42;
   transition: opacity var(--r-motion) var(--r-ease), background-color var(--r-motion) var(--r-ease), color var(--r-motion) var(--r-ease);
 }
 
@@ -1308,19 +1313,24 @@ textarea:focus-visible,
   right: 6px;
 }
 
+.page-turn-btn:disabled {
+  opacity: 0.15;
+  pointer-events: none;
+}
+
 .reader-stage:is(:hover, :focus-within) .page-turn-btn:not(:disabled) {
   opacity: 0.72;
 }
 
 .page-turn-btn:hover:not(:disabled) {
-  opacity: 1 !important;
+  opacity: 0.95 !important;
   background: var(--r-hover);
   color: var(--r-ink);
 }
 
 @media (hover: none) {
   .page-turn-btn:not(:disabled) {
-    opacity: 0.45;
+    opacity: 0.55;
   }
 }
 
@@ -1330,8 +1340,8 @@ textarea:focus-visible,
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 12px;
-  height: 30px;
+  gap: 10px;
+  height: 32px;
   padding: 0 20px;
   font-size: 12px;
   color: var(--r-muted);
@@ -1357,8 +1367,39 @@ textarea:focus-visible,
   color: var(--r-ink);
 }
 
+.footer-page-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.footer-page-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--r-ink-secondary);
+  transition: background-color var(--r-motion) var(--r-ease), color var(--r-motion) var(--r-ease), opacity var(--r-motion) var(--r-ease);
+}
+
+.footer-page-btn:hover:not(:disabled) {
+  background: var(--r-hover);
+  color: var(--r-ink);
+}
+
+.footer-page-btn:disabled {
+  opacity: 0.25;
+  pointer-events: none;
+}
+
 .footer-meta {
   white-space: nowrap;
+  padding: 0 2px;
 }
 
 .jump-back-pill {

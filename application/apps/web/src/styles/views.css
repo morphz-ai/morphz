@@ -27404,6 +27404,11 @@ button.needs-input::before,
   flex-shrink: 0;
 }
 
+.cognitive-document-toolbar .icon-button[aria-pressed="true"] {
+  background: var(--studio-accent-soft);
+  color: var(--studio-accent-strong);
+}
+
 .cognitive-toolbar-segment {
   display: inline-flex;
   align-items: center;

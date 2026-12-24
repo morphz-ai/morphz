@@ -11,6 +11,7 @@ import {
 import { createPortal } from "react-dom";
 import {
   Activity,
+  Bookmark,
   BookOpen,
   Code2,
   Globe,
@@ -22,6 +23,8 @@ import {
   Plus,
   RefreshCw,
   RotateCw,
+  Search,
+  SlidersHorizontal,
   Terminal,
   X,
 } from "lucide-react";
@@ -89,6 +92,9 @@ const TOOLBAR_ICONS: Record<
   plus: Plus,
   terminal: Terminal,
   globe: Globe,
+  search: Search,
+  bookmark: Bookmark,
+  sliders: SlidersHorizontal,
 };
 
 type Consumer = ReturnType<typeof createCognitiveDocumentConsumer>;
@@ -499,50 +505,49 @@ export function CognitiveDocumentView(props: CognitiveDocumentViewProps) {
       }
       i++;
       const Icon = action.icon ? TOOLBAR_ICONS[action.icon] : undefined;
-      if (action.kind === "button" && action.icon === "refresh" && !action.active) {
+      const isIconOnly =
+        action.display === "icon" ||
+        (!action.display &&
+          action.kind === "button" &&
+          action.icon === "refresh" &&
+          !action.active);
+      if (isIconOnly && Icon) {
         nodes.push(
           <Button
             key={action.id}
-            variant="ghost"
+            variant={action.variant ?? "ghost"}
             size="icon-sm"
             className="icon-button"
             aria-label={action.label}
             title={action.label}
+            aria-pressed={action.active ? true : undefined}
             disabled={action.disabled}
             onClick={() =>
               mounted.current?.consumer?.emitToolbarAction(action.id)
             }
           >
-            <RefreshCw className="h-4 w-4" aria-hidden={true} />
-          </Button>,
-        );
-      } else if (action.active) {
-        nodes.push(
-          <Button
-            key={action.id}
-            variant="primary"
-            size="sm"
-            disabled={action.disabled}
-            onClick={() =>
-              mounted.current?.consumer?.emitToolbarAction(action.id)
-            }
-          >
-            {Icon && <Icon className="h-3.5 w-3.5" aria-hidden={true} />}
-            <span>{action.label}</span>
+            <Icon className="h-4 w-4" aria-hidden={true} />
           </Button>,
         );
       } else {
+        const resolvedVariant =
+          action.variant ?? (action.active ? "primary" : "secondary");
         nodes.push(
           <Button
             key={action.id}
-            variant="secondary"
+            variant={resolvedVariant}
             size="sm"
+            aria-pressed={
+              action.active && resolvedVariant !== "primary" ? true : undefined
+            }
             disabled={action.disabled}
             onClick={() =>
               mounted.current?.consumer?.emitToolbarAction(action.id)
             }
           >
-            {Icon && <Icon className="h-3.5 w-3.5" aria-hidden={true} />}
+            {action.display !== "label" && Icon && (
+              <Icon className="h-3.5 w-3.5" aria-hidden={true} />
+            )}
             <span>{action.label}</span>
           </Button>,
         );

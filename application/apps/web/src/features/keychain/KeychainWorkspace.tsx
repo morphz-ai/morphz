@@ -286,7 +286,7 @@ export function KeychainWorkspace({
       </Tooltip>
       {importableBackends.length > 0 && (
         <Button
-          variant="secondary"
+          variant="ghost"
           size="sm"
           onClick={() => setImportOpen(true)}
         >
@@ -295,7 +295,7 @@ export function KeychainWorkspace({
         </Button>
       )}
       <Button
-        variant="primary"
+        variant="secondary"
         size="sm"
         onClick={() => setEditorMode({ kind: "create" })}
       >
