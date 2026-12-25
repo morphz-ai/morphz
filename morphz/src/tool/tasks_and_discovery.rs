@@ -837,6 +837,7 @@ impl ListSkillsTool {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn resolve_secret_target_id(
     explicit_target: Option<String>,
     tool_name: &str,

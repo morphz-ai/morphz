@@ -50,7 +50,11 @@ impl ContextEngine {
         match self.store.prior_recall_end(read).await {
             Ok(end) => end,
             Err(error) => {
-                tracing::warn!(%error, "Skipping unavailable prior Recall page hint");
+                tracing::warn!(
+                    event_code = "context.recall_service.prior_page_hint_unavailable",
+                    %error,
+                    "Skipping unavailable prior Recall page hint"
+                );
                 None
             }
         }

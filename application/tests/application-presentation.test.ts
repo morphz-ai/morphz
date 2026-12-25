@@ -7,6 +7,7 @@ import {
   cognitionApplication,
   codeApplication,
   collaboratorsApplication,
+  keychainApplication,
   terminalApplication,
   readerApplication,
   scriptStudioApplication,
@@ -116,6 +117,7 @@ test("shared presentation preserves actual bundled and legacy entries without ma
       cognitionApplication,
       codeApplication,
       collaboratorsApplication,
+      keychainApplication,
     ].map((a) => `${a.id}@${a.version}`),
   );
   const legacy = result.entries[10];

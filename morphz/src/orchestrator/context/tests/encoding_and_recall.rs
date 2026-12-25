@@ -986,7 +986,10 @@ async fn typed_preview_projection_does_not_reinsert_the_full_body_in_context_or_
     restricted.observations[0].protected = true;
     engine.project_maintenance(&mut restricted, 3, 128, Some(3));
     assert_eq!(restricted.observations.len(), 2);
-    assert!(!restricted.observations.iter().any(|row| row.id == "adapted"));
+    assert!(!restricted
+        .observations
+        .iter()
+        .any(|row| row.id == "adapted"));
     engine.apply_critical_maintenance_projection(&mut source, 1, 128);
     assert_eq!(source.observations.len(), 2);
     assert!(!source.sexpr.contains("MIDDLE-MARKER"));

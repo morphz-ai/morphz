@@ -64,8 +64,10 @@ fn delta_chat_threshold_is_a_minimum_at_a_destructive_boundary() {
         };
         let mut state = SessionPostureState::default();
         state.note_work(Some(("project", 7)));
-        let mut mind = crate::context_state::MindState::default();
-        mind.version = 8;
+        let mut mind = crate::context_state::MindState {
+            version: 8,
+            ..Default::default()
+        };
         for turn in 1..=minimum {
             assert!(state.observe(u64::from(turn)));
             assert_eq!(state.finish_dialogue(&policy, Some(("project", 7))), None);

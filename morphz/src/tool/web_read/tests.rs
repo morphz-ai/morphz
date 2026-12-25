@@ -699,7 +699,11 @@ async fn transient_connection_reset_retries_once_and_succeeds() {
         }
     });
     let tool = ReadFileTool::default().with_http_fixture(address);
-    let article = read(&tool, serde_json::json!({"url": format!("{ORIGIN}/article")})).await;
+    let article = read(
+        &tool,
+        serde_json::json!({"url": format!("{ORIGIN}/article")}),
+    )
+    .await;
     server.abort();
     assert_eq!(article["title"], "耐心阅读");
     assert_eq!(attempts.load(Ordering::SeqCst), 2);
@@ -765,7 +769,10 @@ async fn proxy_routes_public_urls_while_blocking_private_targets_before_proxy() 
             Err(err) => err,
             Ok(_) => panic!("{blocked} should be rejected"),
         };
-        assert!(err.to_string().contains("WEB_READ_PUBLIC_ONLY"), "{blocked}: {err}");
+        assert!(
+            err.to_string().contains("WEB_READ_PUBLIC_ONLY"),
+            "{blocked}: {err}"
+        );
     }
     assert_eq!(proxy_hits.load(Ordering::SeqCst), 0);
 

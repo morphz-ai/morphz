@@ -11,6 +11,7 @@ import {
   cognitionApplication,
   codeApplication,
   collaboratorsApplication,
+  keychainApplication,
   monitorApplication,
   terminalApplication,
   readerApplication,
@@ -85,6 +86,7 @@ test("Dock目录保留真实内置应用，安装包只匹配当前身份", () =
       cognitionApplication,
       codeApplication,
       collaboratorsApplication,
+      keychainApplication,
       installed("test.mine"),
     ].map(applicationKey),
   );

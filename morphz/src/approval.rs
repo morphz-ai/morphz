@@ -535,9 +535,7 @@ pub fn secret_request_from_job(
     };
     let parsed_args = match job_request.get("arguments") {
         Some(serde_json::Value::Object(map)) => Some(serde_json::Value::Object(map.clone())),
-        Some(serde_json::Value::String(raw)) => {
-            serde_json::from_str::<serde_json::Value>(raw).ok()
-        }
+        Some(serde_json::Value::String(raw)) => serde_json::from_str::<serde_json::Value>(raw).ok(),
         _ => job_request.is_object().then(|| job_request.clone()),
     };
     let args = parsed_args.as_ref().and_then(serde_json::Value::as_object);
@@ -548,8 +546,7 @@ pub fn secret_request_from_job(
         .filter(|value| crate::secret_store::validate_secret_name(value).is_ok())
         .map(ToString::to_string)
         .or_else(|| {
-            fallback_name
-                .filter(|value| crate::secret_store::validate_secret_name(value).is_ok())
+            fallback_name.filter(|value| crate::secret_store::validate_secret_name(value).is_ok())
         })?;
     let label = args
         .and_then(|map| map.get("label"))
@@ -571,7 +568,9 @@ pub fn secret_request_from_job(
     let suggested_scope = args
         .and_then(|map| map.get("suggested_scope"))
         .cloned()
-        .and_then(|value| serde_json::from_value::<crate::secret_store::SecretScopeKind>(value).ok());
+        .and_then(|value| {
+            serde_json::from_value::<crate::secret_store::SecretScopeKind>(value).ok()
+        });
     let replace_existing = args
         .and_then(|map| map.get("replace_existing"))
         .and_then(serde_json::Value::as_bool)

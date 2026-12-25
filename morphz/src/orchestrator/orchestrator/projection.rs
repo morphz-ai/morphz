@@ -193,7 +193,9 @@ impl<'a> Relation<'a> {
     }
 
     fn compact(row: &mut SExpr) {
-        let Some(edge) = Relation::read(row) else { return };
+        let Some(edge) = Relation::read(row) else {
+            return;
+        };
         *row = SExpr::List(vec![
             SExpr::Atom("relation".into()),
             SExpr::Atom(edge.subject.into()),

@@ -3007,7 +3007,7 @@ pub(super) fn turn_budget_from_counts(
     let checkpoint_interval = config.attempt_soft_checkpoint_interval.max(1);
     let context_transactions_limit = config.max_context_transactions_per_turn.max(1);
     let attempt = prior_attempts.saturating_add(1);
-    let checkpoint_due = attempt % checkpoint_interval == 0;
+    let checkpoint_due = attempt.is_multiple_of(checkpoint_interval);
     let next_checkpoint_at = if checkpoint_due {
         attempt
     } else {

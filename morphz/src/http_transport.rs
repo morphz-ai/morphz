@@ -117,15 +117,9 @@ pub fn is_local_or_loopback_endpoint(endpoint: &str) -> bool {
                 && (!normalized.contains('.')
                     || normalized == "localhost"
                     || normalized == "home.arpa"
-                    || [
-                        ".localhost",
-                        ".local",
-                        ".lan",
-                        ".home.arpa",
-                        ".internal",
-                    ]
-                    .iter()
-                    .any(|suffix| normalized.ends_with(suffix)))
+                    || [".localhost", ".local", ".lan", ".home.arpa", ".internal"]
+                        .iter()
+                        .any(|suffix| normalized.ends_with(suffix)))
         }
         None => false,
     }
@@ -261,7 +255,9 @@ mod tests {
                 let mut buf = [0u8; 1024];
                 let _ = socket.read(&mut buf).await;
                 let _ = socket
-                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                    )
                     .await;
             }
         });

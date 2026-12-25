@@ -984,7 +984,9 @@ impl<'a> SessionDeltaContractInputs<'a> {
             harness_profile: overlay.evaluation_profile,
             harness_binding: overlay.harness_binding,
             runtime_directive: overlay.runtime_directive,
-            return_binding: overlay.return_binding.ok_or("Missing activation return binding")?,
+            return_binding: overlay
+                .return_binding
+                .ok_or("Missing activation return binding")?,
             capability_bindings: &context.capability_bindings,
             execution_targets: &context.execution_targets,
             execution_target_access: &context.execution_target_access,
@@ -2183,7 +2185,7 @@ fn long_mind_parts(state_and_mind: &ModelTextPart) -> Option<(String, String, St
 
 #[test]
 fn seed_closes_only_the_remaining_whole_frames_of_the_same_creation_batch() {
-    let body = "图".repeat(SEED_STRIDE / 3);
+    let body = "\u{56fe}".repeat(SEED_STRIDE / 3);
     let part = |tail: &str| {
         ModelTextPart {
         text:format!(") (observation-state) (mind (frame (id a) (v1 41) (body {body})) (frame (id b) (v1 41)) {tail} (relations (relation a extends b 41)))"),

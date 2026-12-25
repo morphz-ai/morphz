@@ -1571,9 +1571,7 @@ impl Orchestrator {
             return Ok(PreparedPhysicalExecution::Rejected(output));
         }
         let mut lease_grant = None;
-        if artifact_transfer.is_none()
-            && tool.name() != crate::approval::REQUEST_SECRET_TOOL_NAME
-        {
+        if artifact_transfer.is_none() && tool.name() != crate::approval::REQUEST_SECRET_TOOL_NAME {
             if let (Some(current_requirement), Some(services), Some(principal_id)) = (
                 requirement.as_ref(),
                 self.durable_approvals.as_ref(),
@@ -1851,10 +1849,8 @@ impl Orchestrator {
                 }
 
                 if approval.status.is_pending() {
-                    let secret_request = crate::approval::secret_request_from_job(
-                        &requirement.action,
-                        &job.request,
-                    );
+                    let secret_request =
+                        crate::approval::secret_request_from_job(&requirement.action, &job.request);
                     let review_request = ApprovalRequest {
                         approval_id: approval.id.clone(),
                         context_id: context_id.to_string(),
