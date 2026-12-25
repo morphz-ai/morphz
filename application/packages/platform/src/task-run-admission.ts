@@ -142,6 +142,30 @@ export type CollaboratorWakeupAdmission = z.infer<
   typeof collaboratorWakeupAdmissionSchema
 >;
 
+export const routineScheduleAdmissionSchema = z.strictObject({
+  eventId: runtimeId,
+  tenantId: runtimeId,
+  routineId: runtimeId,
+  projectId: runtimeId,
+  principalId: runtimeId,
+  humanActantId: runtimeId,
+  sourceInputId: runtimeId.nullable(),
+  sessionId: runtimeId,
+  action: z.enum(["create", "update", "run"]),
+  request: z.strictObject({
+    id: runtimeId,
+    intent: z.string().trim().min(1).max(80_000),
+    model_alias: z.string().trim().min(1).max(200).nullable(),
+    reasoning_effort: z.string().trim().min(1).max(100).nullable(),
+    not_before: timestamp,
+    interval_seconds: z.number().int().min(60).max(31_536_000).nullable(),
+    dependency_thread_ids: z.array(runtimeId).max(0),
+  }),
+});
+export type RoutineScheduleAdmission = z.infer<
+  typeof routineScheduleAdmissionSchema
+>;
+
 export function taskPreparationEventId(eventId: string) {
   return `task_prepare_${eventId.slice("task_run_".length)}`;
 }
