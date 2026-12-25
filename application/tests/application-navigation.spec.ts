@@ -119,7 +119,7 @@ for (const operation of ["close", "launch"] as const) {
       } else {
         await openWorkspaceDesk(page);
         await page
-          .getByRole("button", { name: "阅读 1.0.0", exact: true })
+          .getByRole("button", { name: "写作 1.0.0", exact: true })
           .click();
         await ready;
         await page

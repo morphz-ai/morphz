@@ -8,8 +8,7 @@ import { openApplicationDomainsHost } from "../packages/application/src/applicat
 import { WorkspaceStore } from "../packages/application/src/store.js";
 
 const WEB_ROOT = resolve(process.cwd(), "dist/web");
-const SCREENSHOT_DIR =
-  "/Users/shafreeck/.gemini/antigravity/brain/4f420df9-3f7c-4819-bafd-9791c980bba6/screenshots";
+let screenshotDir = "";
 
 let tmpDir = "";
 let workspace: WorkspaceStore;
@@ -80,8 +79,9 @@ async function openReaderFromLauncher(page: Page) {
 }
 
 test.beforeAll(async () => {
-  mkdirSync(SCREENSHOT_DIR, { recursive: true });
   tmpDir = mkdtempSync(join(tmpdir(), "morphz-reader-ui-e2e-"));
+  screenshotDir = join(tmpDir, "screenshots");
+  mkdirSync(screenshotDir, { recursive: true });
   workspace = new WorkspaceStore(join(tmpDir, "workspace.sqlite"));
   domains = await openApplicationDomainsHost(tmpDir, workspace, undefined, {
     bundledCognitiveApps: "default",
@@ -149,7 +149,7 @@ test("io.morphz.reader 完整浏览器端到端与多主题视觉验收", async 
 
   // Switch to Dark mode via localStorage pref + reload or check current theme first
   await page.screenshot({
-    path: join(SCREENSHOT_DIR, "reader-v11-shelf-empty.png"),
+    path: join(screenshotDir, "reader-v11-shelf-empty.png"),
   });
 
   // Upload synthetic 12-volume classical Chinese TXT via real streaming blob pipeline
@@ -182,7 +182,7 @@ test("io.morphz.reader 完整浏览器端到端与多主题视觉验收", async 
   // Capture reading view in default (dark/scenery or current) theme
   await page.waitForTimeout(300);
   await page.screenshot({
-    path: join(SCREENSHOT_DIR, "reader-v11-read-default.png"),
+    path: join(screenshotDir, "reader-v11-read-default.png"),
   });
 
   // Verify pagination controls exist and turning page works
@@ -263,7 +263,7 @@ test("io.morphz.reader 完整浏览器端到端与多主题视觉验收", async 
   await expect(frame.locator(".search-hit").first()).toBeVisible({ timeout: 10_000 });
   await expect(frame.locator("#searchCount")).toContainText("匹配");
   await page.screenshot({
-    path: join(SCREENSHOT_DIR, "reader-v11-search-modal.png"),
+    path: join(screenshotDir, "reader-v11-search-modal.png"),
   });
   // Click the match -> jumps back into prose
   await frame.locator(".search-hit").first().click();
@@ -323,7 +323,7 @@ test("io.morphz.reader 完整浏览器端到端与多主题视觉验收", async 
   await expect(frame.locator("#readerView")).toHaveAttribute("data-paper", "paper");
   await page.waitForTimeout(200);
   await page.screenshot({
-    path: join(SCREENSHOT_DIR, "reader-v11-read-paper.png"),
+    path: join(screenshotDir, "reader-v11-read-paper.png"),
   });
   await frame.locator("#btnTypoClose").click();
 
@@ -334,7 +334,7 @@ test("io.morphz.reader 完整浏览器端到端与多主题视觉验收", async 
   });
   await page.waitForTimeout(200);
   await page.screenshot({
-    path: join(SCREENSHOT_DIR, "reader-v11-shelf-populated.png"),
+    path: join(screenshotDir, "reader-v11-shelf-populated.png"),
   });
 
   // Re-open book in Mobile viewport (390x844) & verify no horizontal overflow
@@ -344,12 +344,12 @@ test("io.morphz.reader 完整浏览器端到端与多主题视觉验收", async 
   await frame.locator("#btnFooterChapter").click();
   await expect(frame.locator("#tocSheetDialog")).toBeVisible({ timeout: 5_000 });
   await page.screenshot({
-    path: join(SCREENSHOT_DIR, "reader-v11-mobile-sheet.png"),
+    path: join(screenshotDir, "reader-v11-mobile-sheet.png"),
   });
   await frame.locator("#btnSheetClose").click();
   await page.waitForTimeout(200);
   await page.screenshot({
-    path: join(SCREENSHOT_DIR, "reader-v11-mobile-read.png"),
+    path: join(screenshotDir, "reader-v11-mobile-read.png"),
   });
 
   expect(consoleErrors, `Unexpected console/page errors: ${consoleErrors.join("\n")}`).toEqual([]);

@@ -1,6 +1,7 @@
 import { _electron, expect } from "@playwright/test";
 import {
   enableExperimentalApps,
+  openLegacyReader,
   openWorkspaceDesk,
 } from "../tests/interaction-helpers.ts";
 import assert from "node:assert/strict";
@@ -443,11 +444,7 @@ try {
   );
   assert.ok(imported.entityId);
   await enableExperimentalApps(window);
-  await openWorkspaceDesk(window);
-  await window
-    .getByRole("region", { name: "应用", exact: true })
-    .getByRole("button", { name: "阅读 1.0.0" })
-    .click();
+  await openLegacyReader(window);
   // Exercise the actual Host persistence-error path, not a manually inserted
   // banner. The alert must remain visible while PDF controls are operated.
   await window.evaluate(() => {
@@ -498,11 +495,7 @@ try {
     window.getByRole("navigation", { name: "主导航", exact: true }),
   ).toBeVisible({ timeout: 20_000 });
   await enableExperimentalApps(window);
-  await openWorkspaceDesk(window);
-  await window
-    .getByRole("region", { name: "应用", exact: true })
-    .getByRole("button", { name: "阅读 1.0.0" })
-    .click();
+  await openLegacyReader(window);
   await window.getByRole("button", { name: "阅读：TEST Desktop 原件" }).click();
   await expect(
     window.locator(".reading-app:visible .reader-pdf-page canvas"),

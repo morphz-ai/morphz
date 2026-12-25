@@ -475,6 +475,8 @@ pub struct ContextActivationCausalitySnapshot {
     pub trigger_event: Option<crate::event::Event>,
     pub root_event: Option<crate::event::Event>,
     pub root_sequence: Option<u64>,
+    #[serde(default)]
+    pub turn_selections: Option<(usize, usize)>,
 }
 
 impl ContextActivationCausalitySnapshot {
@@ -502,7 +504,13 @@ impl ContextActivationCausalitySnapshot {
             trigger_event,
             root_event,
             root_sequence,
+            turn_selections: None,
         })
+    }
+
+    pub fn with_turn_selections(mut self, turn_selections: Option<(usize, usize)>) -> Self {
+        self.turn_selections = turn_selections;
+        self
     }
 }
 
@@ -571,13 +579,17 @@ pub trait ContextRuntimeSnapshotStore: Send + Sync {
     ) -> Result<ContextRuntimeSchedulerSnapshot, Box<dyn std::error::Error + Send + Sync>>;
 
     /// Reads all persisted causal facts needed to materialize one Activation
-    /// focus from one statement snapshot.
+    /// focus from one statement snapshot. When `turn_selections_scope` is
+    /// `Some((session_id, generation, through_sequence))`, compact tool-call
+    /// selection counts for the resolved Thread are folded into the same
+    /// snapshot query so steady-state Activation Contexts keep one causal read.
     async fn read_context_activation_causality_snapshot(
         &self,
         context_id: &str,
         activation_id: &str,
         root_turn_id: &str,
         trigger_event_id: &str,
+        turn_selections_scope: Option<(&str, u64, u64)>,
     ) -> Result<ContextActivationCausalitySnapshot, Box<dyn std::error::Error + Send + Sync>>;
 
     /// Scope background jobs like the scheduler. Target authorization is

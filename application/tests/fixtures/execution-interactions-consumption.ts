@@ -81,7 +81,7 @@ const expected = parseReaderSources({
     refreshAfterMutation(): Promise<boolean>;
   };
   function createExecutionInteractions({ current, approvalSubmissions, updateApprovalSubmissions, call: applicationCall, refreshAfterMutation }: ExecutionInteractionPorts) {
-    return { cancelInput, executionSnapshot, executionResult, executionRequest, controlExecution, approvalSubmitted };
+    return { cancelInput, executionSnapshot, executionResult, executionRequest, controlExecution, fulfillSecretRequest, approvalSubmitted };
   }
   ${executionRegistration}
   const current = useRef<Boot | null>(null);
@@ -131,12 +131,13 @@ export function verifyExecutionInteractionOwner(
       "executionRequest",
       "executionResult",
       "controlExecution",
+      "fulfillSecretRequest",
       "approvalSubmitted",
     ],
   );
   assert.equal(
     factory.body!.statements.length,
-    executionNames.length + 2,
+    executionNames.length + 3,
     "only five commands and direct return, no construction work",
   );
   same(
@@ -197,6 +198,11 @@ export function verifyExecutionInteractionOwner(
     'async function executionRequest(scope: ExecutionReadScope, jobId: string) {\n    return jobSchema.parse(\n      await applicationCall(\n        "execution.request",\n        { scope, jobId },\n        { signal: AbortSignal.timeout(12000) },\n      ),\n    );\n  }',
     "exact lazy physical request read without command authority",
   );
+  assert.equal(
+    readerFunction(owner, "fulfillSecretRequest").getText(),
+    'async function fulfillSecretRequest(input: KeychainFulfillSecretRequestInput) {\n    if (!current.current)\n      throw new Error(t("execution.interactions.notReady"));\n    const csrfToken = current.current.csrfToken;\n    const key = JSON.stringify([csrfToken, input.approvalId, input.fingerprint]);\n    if (approvalSubmissions.current.has(key))\n      throw new Error(t("execution.interactions.duplicateApproval"));\n    approvalSubmissions.current.add(key);\n    updateApprovalSubmissions((version) => version + 1);\n    try {\n      const response = keychainFulfillSecretRequestResponseSchema.parse(\n        await applicationCall("keychain.fulfill-secret-request", input, {\n          identityGeneration: csrfToken,\n          signal: AbortSignal.timeout(45000),\n        }),\n      );\n      void refreshAfterMutation();\n      return response;\n    } catch (error) {\n      // Allow retry if saving the secret failed before approval resolution.\n      approvalSubmissions.current.delete(key);\n      updateApprovalSubmissions((version) => version + 1);\n      throw error;\n    }\n  }',
+    "exact keychain secret fulfillment command with retry-on-failure ledger rollback",
+  );
   for (const statement of owner.source.statements)
     assert.ok(
       isImportDeclaration(statement) ||
@@ -221,6 +227,7 @@ export function verifyExecutionInteractionOwner(
     [
       'import { z } from "zod";',
       'import {\n  executionSnapshotSchema,\n  jobSchema,\n  type ExecutionReadScope,\n  type ExecutionControl,\n} from "../../../../packages/core/src/execution.js";',
+      'import {\n  keychainFulfillSecretRequestResponseSchema,\n  type KeychainFulfillSecretRequestInput,\n} from "../../../../packages/core/src/keychain.js";',
       'import { t } from "../i18n/index.js";',
     ],
     "only original execution schemas at runtime",
@@ -439,14 +446,14 @@ export function verifyExecutionInteractionConsumption(
     );
   assert.deepEqual(
     uses.map((node) => node.name.text).sort(),
-    [...executionNames, "executionRequest"].sort(),
+    [...executionNames, "executionRequest", "fulfillSecretRequest"].sort(),
     "only five actual Client execution consumers",
   );
   const returns = workspace.body!.statements.filter(isReturnStatement);
   assert.equal(returns.length, 1);
   const result = returns[0]!.expression;
   assert.ok(result && isObjectLiteralExpression(result));
-  for (const name of [...executionNames, "executionRequest"]) {
+  for (const name of [...executionNames, "executionRequest", "fulfillSecretRequest"]) {
     const properties: Node[] = result.properties.filter(
       (node) =>
         isPropertyAssignment(node) &&

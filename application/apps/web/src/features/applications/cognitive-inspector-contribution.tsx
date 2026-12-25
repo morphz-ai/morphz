@@ -40,9 +40,10 @@ function renderItem(
       <div className="flex items-start justify-between gap-2">
         {clickable ? (
           <Button
-            unstyled
+            variant="ghost"
+            size="sm"
             type="button"
-            className="min-w-0 flex-1 text-left"
+            className="h-auto w-full min-w-0 flex-1 flex-col items-start justify-start p-0 text-left font-normal hover:bg-transparent"
             onClick={() => onAction(item.actionId!, item.id)}
           >
             <div className="flex items-center gap-1.5">

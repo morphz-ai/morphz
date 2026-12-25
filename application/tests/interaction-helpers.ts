@@ -78,6 +78,125 @@ export async function openWorkspaceDesk(page: Page) {
   await expect(page.locator("dialog[open]")).toHaveCount(0);
 }
 
+/** Open the retired legacy built-in Reader (`morphz.reader@1.0.0`) via real Platform
+ * commands without re-exposing it in user-facing app launchers. */
+export async function openLegacyReader(page: Page) {
+  await page.evaluate(async () => {
+    type AnyRecord = Record<string, unknown>;
+    const bridge = (
+      window as unknown as {
+        morphzDesktop?: {
+          application?: {
+            invoke(req: AnyRecord): Promise<
+              | { ok: true; value: AnyRecord }
+              | { ok: false; error: { message: string } }
+            >;
+          };
+        };
+      }
+    ).morphzDesktop?.application;
+    const call = async (
+      method: string,
+      path: string,
+      opts?: { post?: boolean; params?: AnyRecord; csrfToken?: string },
+    ): Promise<AnyRecord> => {
+      if (bridge) {
+        const res = await bridge.invoke({
+          id: crypto.randomUUID(),
+          method,
+          ...(opts?.csrfToken ? { identityGeneration: opts.csrfToken } : {}),
+          ...(opts?.params !== undefined ? { params: opts.params } : {}),
+        });
+        if (!res.ok) throw new Error(res.error.message);
+        return res.value;
+      }
+      const res = await fetch(path, {
+        method: opts?.post ? "POST" : "GET",
+        credentials: "same-origin",
+        headers: {
+          ...(opts?.post ? { "Content-Type": "application/json" } : {}),
+          ...(opts?.csrfToken ? { "X-Morphz-Token": opts.csrfToken } : {}),
+        },
+        ...(opts?.post && opts.params !== undefined
+          ? { body: JSON.stringify(opts.params) }
+          : {}),
+      });
+      if (!res.ok) throw new Error(`${method} failed: HTTP ${res.status}`);
+      return (await res.json()) as AnyRecord;
+    };
+    const boot = await call("platform.bootstrap", "/api/platform/bootstrap");
+    const csrfToken = String(boot.csrfToken ?? "");
+    const spacesResult = await call(
+      "spaces.ensure",
+      "/api/platform/spaces/ensure",
+      { post: true, csrfToken },
+    );
+    const deskId = String(
+      spacesResult.deskId ??
+        (spacesResult.desk as AnyRecord | undefined)?.id ??
+        (
+          (spacesResult.spaces as AnyRecord[] | undefined)?.find(
+            (s) => s.kind === "desk",
+          )?.id ?? ""
+        ),
+    );
+    if (!deskId) throw new Error("Unable to resolve personal desk workspace ID");
+    const instance = await call(
+      "app-views.launch",
+      "/api/platform/app-views/launch",
+      {
+        post: true,
+        csrfToken,
+        params: {
+          commandId: crypto.randomUUID(),
+          projectId: deskId,
+          appId: "morphz.reader",
+          packageVersion: "1.0.0",
+          state: {},
+        },
+      },
+    );
+    const instanceId = String(instance.id ?? "");
+    if (!instanceId) throw new Error("app-views.launch returned no id");
+    const prefKey =
+      Object.keys(localStorage).find((k) => k.endsWith(":preferences")) ??
+      `morphz:${String(boot.centerId)}:${String(boot.principalId)}:preferences`;
+    let existing: AnyRecord = {};
+    try {
+      const raw = localStorage.getItem(prefKey);
+      if (raw) existing = JSON.parse(raw) as AnyRecord;
+    } catch {
+      existing = {};
+    }
+    const apps =
+      existing.applications && typeof existing.applications === "object"
+        ? (existing.applications as AnyRecord)
+        : {};
+    localStorage.setItem(
+      prefKey,
+      JSON.stringify({
+        ...existing,
+        view: "desk",
+        projectId: deskId,
+        projectOpen: false,
+        artifactId: null,
+        artifactRevision: null,
+        scriptLocation: null,
+        cognitiveLocation: null,
+        readerMode: true,
+        applications: { ...apps, [deskId]: instanceId },
+      }),
+    );
+  });
+  await page.reload({ waitUntil: "domcontentloaded" });
+  const library = page.getByRole("region", { name: "阅读书库", exact: true });
+  const back = page.getByRole("button", { name: "全部读物", exact: true });
+  const readerRoot = page.locator(".reading-app:visible");
+  await expect(library.or(back).or(readerRoot).first()).toBeVisible({
+    timeout: 20_000,
+  });
+}
+
 /** Enable experimental built-in apps (Labs) via Settings -> 高级 -> 实验室. */
 export async function enableExperimentalApps(page: Page) {
   await waitForWorkspaceNavigation(page);

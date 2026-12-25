@@ -14,6 +14,7 @@ import {
 import { applicationCall } from "../../application-transport.js";
 import type { WorkspaceClient } from "../../client.js";
 import { Button, FieldError, Input, Select } from "../../components/ui/index.js";
+import { t, useLocale } from "../../i18n/index.js";
 import {
   secretBackendLabel,
   secretKindLabel,
@@ -38,6 +39,7 @@ export function SecretInputApprovalCard({
   onRecheckNotice?: (message: string) => void;
   onDone?: () => void;
 }) {
+  const locale = useLocale();
   const { approval, scope } = entry;
   const meta = approval.request.secret_request;
   const alias = secretInputAlias(approval) ?? "SECRET";
@@ -60,15 +62,18 @@ export function SecretInputApprovalCard({
 
   const scopeOptions = useMemo(() => {
     const items: { value: SecretScopeKind; label: string }[] = [
-      { value: "session", label: "当前会话" },
-      { value: "context", label: "当前项目" },
-      { value: "runtime", label: "全局运行时" },
+      { value: "session", label: t("keychain.scope.session") },
+      { value: "context", label: t("keychain.scope.context") },
+      { value: "runtime", label: t("keychain.scope.runtime") },
     ];
     if (targetId) {
-      items.push({ value: "execution_target", label: "当前执行节点" });
+      items.push({
+        value: "execution_target",
+        label: t("keychain.approval.scopeTarget"),
+      });
     }
     return items;
-  }, [targetId]);
+  }, [locale, targetId]);
 
   const initialScope: SecretScopeKind = useMemo(() => {
     const suggested = meta?.suggested_scope;
@@ -197,14 +202,16 @@ export function SecretInputApprovalCard({
     if (disabled || !canManageKeychain) return;
     setError("");
     if (mode === "provide" && !secretValue) {
-      setError("请输入要保存的密钥值。");
+      setError(t("keychain.approval.valueRequired"));
       inputRef.current?.focus();
       return;
     }
     const capturedValue = secretValue;
     setSubmitting(true);
     setStatusMessage(
-      mode === "provide" ? "正在安全保存至钥匙串并继续…" : "正在确认使用已有密钥…",
+      mode === "provide"
+        ? t("keychain.approval.submittingProvide")
+        : t("keychain.approval.submittingExisting"),
     );
     try {
       await client.fulfillSecretRequest({
@@ -225,13 +232,13 @@ export function SecretInputApprovalCard({
           : {}),
       });
       setResolved(true);
-      setStatusMessage("密钥已就绪，智能体将继续执行。");
-      onRecheckNotice?.("密钥已就绪，智能体将继续执行。");
+      setStatusMessage(t("keychain.approval.readyNotice"));
+      onRecheckNotice?.(t("keychain.approval.readyNotice"));
       onDone?.();
     } catch (cause) {
       setStatusMessage("");
       setError(
-        cause instanceof Error ? cause.message : "保存密钥失败，请重试。",
+        cause instanceof Error ? cause.message : t("keychain.approval.saveFailed"),
       );
     } finally {
       // Clear plaintext from React state immediately after submission.
@@ -245,19 +252,19 @@ export function SecretInputApprovalCard({
     if (disabled) return;
     setError("");
     setSubmitting(true);
-    setStatusMessage("正在拒绝此密钥请求…");
+    setStatusMessage(t("keychain.approval.denying"));
     try {
       await client.controlExecution({
         scope,
         action: { type: "deny", approvalId, fingerprint },
       });
       setResolved(true);
-      setStatusMessage("已拒绝此次密钥请求。");
+      setStatusMessage(t("keychain.approval.denied"));
       onDone?.();
     } catch (cause) {
       setStatusMessage("");
       setError(
-        cause instanceof Error ? cause.message : "未能提交拒绝操作，请重试。",
+        cause instanceof Error ? cause.message : t("keychain.approval.denyFailed"),
       );
     } finally {
       setSecretValue("");
@@ -282,7 +289,7 @@ export function SecretInputApprovalCard({
           )}
           {onInspect && (
             <Button variant="secondary" size="sm" onClick={onInspect}>
-              查看执行
+              {t("keychain.approval.inspectExecution")}
             </Button>
           )}
         </div>
@@ -294,13 +301,17 @@ export function SecretInputApprovalCard({
         </span>
         <div className="secret-approval-heading">
           <h4 id={formId}>
-            {label ? `需要安全输入：${label}` : "需要安全输入密钥"}
+            {label
+              ? t("keychain.approval.titleWithLabel", { label })
+              : t("keychain.approval.titleDefault")}
           </h4>
           <div className="secret-approval-meta">
             <code className="secret-alias-badge">{alias}</code>
             <span className="secret-kind-badge">{kindLabel}</span>
             {replaceExisting && (
-              <span className="secret-kind-badge is-warn">建议更新</span>
+              <span className="secret-kind-badge is-warn">
+                {t("keychain.approval.replaceBadge")}
+              </span>
             )}
           </div>
         </div>
@@ -312,13 +323,13 @@ export function SecretInputApprovalCard({
 
       <div className="secret-approval-trust-note" role="note">
         <Lock size={13} aria-hidden="true" />
-        <span>明文直接写入钥匙串，不进入对话记录，也不会发给大模型。</span>
+        <span>{t("keychain.approval.trustNote")}</span>
       </div>
 
       {!canManageKeychain ? (
         <div className="secret-approval-readonly">
           <ShieldAlert size={14} aria-hidden="true" />
-          <span>仅工作空间所有者可安全提供密钥。</span>
+          <span>{t("keychain.approval.readonlyNote")}</span>
           <div className="execution-actions approval-actions">
             <Button
               variant="secondary"
@@ -326,7 +337,7 @@ export function SecretInputApprovalCard({
               disabled={disabled}
               onClick={() => void handleDeny()}
             >
-              拒绝
+              {t("keychain.approval.deny")}
             </Button>
           </div>
         </div>
@@ -334,7 +345,9 @@ export function SecretInputApprovalCard({
         <form className="secret-approval-form" onSubmit={(e) => void handleSubmit(e)}>
           {existingChecked && existing && (
             <fieldset className="secret-mode-fieldset">
-              <legend className="visually-hidden">选择密钥提供方式</legend>
+              <legend className="visually-hidden">
+                {t("keychain.approval.modeLegend")}
+              </legend>
               <Button
                 type="button"
                 variant="ghost"
@@ -349,12 +362,12 @@ export function SecretInputApprovalCard({
                 }}
               >
                 <span>
-                  使用已保存的密钥
+                  {t("keychain.approval.useExisting")}
                   <small>
                     {secretScopeLabel(existing.scope_kind)} ·{" "}
                     {secretBackendLabel(existing.value_backend)}
                     {!existingCoversApproval
-                      ? " · 当前作用域未覆盖，需覆盖保存或调整作用域"
+                      ? t("keychain.approval.scopeNotCovered")
                       : ""}
                   </small>
                 </span>
@@ -372,7 +385,7 @@ export function SecretInputApprovalCard({
                   setError("");
                 }}
               >
-                <span>输入新值并覆盖保存</span>
+                <span>{t("keychain.approval.provideNew")}</span>
               </Button>
             </fieldset>
           )}
@@ -381,7 +394,9 @@ export function SecretInputApprovalCard({
             <>
               <div className="secret-field">
                 <label htmlFor={secretInputId}>
-                  {label || alias} 值
+                  {t("keychain.approval.valueFieldLabel", {
+                    name: label || alias,
+                  })}
                 </label>
                 <div className="secret-password-row">
                   <Input
@@ -394,7 +409,7 @@ export function SecretInputApprovalCard({
                       setSecretValue(event.target.value);
                       if (error) setError("");
                     }}
-                    placeholder="粘贴或输入密钥值"
+                    placeholder={t("keychain.editor.valuePlaceholder")}
                     autoComplete="new-password"
                     autoCorrect="off"
                     autoCapitalize="none"
@@ -409,7 +424,11 @@ export function SecretInputApprovalCard({
                     variant="secondary"
                     size="sm"
                     aria-pressed={revealed}
-                    aria-label={revealed ? "隐藏密钥值" : "显示密钥值"}
+                    aria-label={
+                      revealed
+                        ? t("keychain.action.hideValue")
+                        : t("keychain.action.showValue")
+                    }
                     aria-describedby={toggleWarningId}
                     disabled={disabled}
                     onClick={() => setRevealed((prev) => !prev)}
@@ -422,16 +441,20 @@ export function SecretInputApprovalCard({
                   </Button>
                 </div>
                 <span id={toggleWarningId} className="visually-hidden">
-                  注意：切换后将在屏幕上显示密钥明文。
+                  {t("keychain.editor.revealWarning")}
                 </span>
                 <small id={helpId} className="secret-field-hint">
-                  保存后将仅通过环境变量别名引用，不会回显。
+                  {t("keychain.approval.valueHint")}
                 </small>
               </div>
 
               <fieldset className="secret-scope-fieldset">
-                <legend>可用范围</legend>
-                <div className="secret-scope-pills" role="group" aria-label="可用范围">
+                <legend>{t("keychain.detail.scopeLabel")}</legend>
+                <div
+                  className="secret-scope-pills"
+                  role="group"
+                  aria-label={t("keychain.detail.scopeLabel")}
+                >
                   {scopeOptions.map((option) => (
                     <Button
                       key={option.value}
@@ -453,7 +476,9 @@ export function SecretInputApprovalCard({
 
               {writable.length > 1 && (
                 <div className="secret-field">
-                  <label htmlFor={`${formId}-backend`}>存储后端</label>
+                  <label htmlFor={`${formId}-backend`}>
+                    {t("keychain.detail.backendLabel")}
+                  </label>
                   <Select
                     id={`${formId}-backend`}
                     value={selectedBackend || defaultBackend}
@@ -486,14 +511,14 @@ export function SecretInputApprovalCard({
               disabled={disabled}
               onClick={() => void handleDeny()}
             >
-              拒绝
+              {t("keychain.approval.deny")}
             </Button>
             <Button type="submit" variant="primary" size="sm" disabled={disabled}>
               {submitting
-                ? "处理中…"
+                ? t("keychain.approval.submitting")
                 : mode === "use_existing"
-                  ? "确认使用并继续"
-                  : "安全保存并继续"}
+                  ? t("keychain.approval.confirmUseExisting")
+                  : t("keychain.approval.saveAndContinue")}
             </Button>
           </div>
         </form>

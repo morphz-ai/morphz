@@ -1,6 +1,6 @@
 import { expect, type Page, type Locator } from "@playwright/test";
 import { randomUUID } from "node:crypto";
-import {composerAction, openInput, openWorkspaceDesk } from "./interaction-helpers.js";
+import {composerAction, openInput, openLegacyReader, openWorkspaceDesk } from "./interaction-helpers.js";
 import { openSettings } from "./settings-helpers.js";
 import {
   mockPlatformConversation,
@@ -1043,8 +1043,7 @@ test("消息、文档、阅读选文跨页面汇总，翻章不改引用，刷�
   const experimental = labs.getByRole("switch", { name: "显示实验性应用" });
   if (!(await experimental.isChecked())) await experimental.click();
   await labs.getByRole("button", { name: "关闭设置" }).click();
-  await openWorkspaceDesk(page);
-  await page.getByRole("button", { name: /阅读 1\.0\.0/ }).click();
+  await openLegacyReader(page);
   const back = page.getByRole("button", { name: "全部读物", exact: true });
   await expect(
     back.or(page.getByRole("region", { name: "阅读书库" })),

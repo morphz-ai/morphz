@@ -4,6 +4,7 @@ import {
   navigateWorkspace,
   openExecutionPanel,
   openInput,
+  openLegacyReader,
   openWorkspaceDesk,
 } from "./interaction-helpers.js";
 import { humanTask, seedLibraryArtifact } from "./artifact-fixtures.js";
@@ -406,11 +407,7 @@ test("指针焦点抑制、三大内置应用单层顶栏融合、阅读边缘�
   }
 
   // E. 阅读器单层顶栏 + 上传图标对齐资料 + 拖选边缘可靠弹出选文操作 + 内联批注弹窗
-  await openWorkspaceDesk(page);
-  await page
-    .getByRole("region", { name: "应用", exact: true })
-    .getByRole("button", { name: "阅读 1.0.0" })
-    .click();
+  await openLegacyReader(page);
   const library = page.getByRole("region", { name: "阅读书库" });
   const backLib = page.getByRole("button", { name: "全部读物", exact: true });
   await expect(library.or(backLib)).toBeVisible();
@@ -559,16 +556,23 @@ test("全局应用保持独立不挂在项目下、阅读与写作严格隔离�
   ).toBeChecked();
   await settingsDialog.getByRole("button", { name: "关闭设置" }).click();
 
-  // 开启实验室后，在项目内从 Dock「全部应用」打开「阅读」-> 独立进入全局阅读，不得被挂到该项目下
+  // 开启实验室后，在项目内从 Dock「全部应用」打开「写作」-> 独立进入全局写作，不得被挂到该项目下
   await openInput(page);
   await page.getByRole("button", { name: "全部应用", exact: true }).click();
   const appChooser = page.getByRole("group", { name: "选择应用", exact: true });
-  await expect(appChooser.getByRole("button", { name: "打开阅读", exact: true })).toContainText("实验版");
   await expect(appChooser.getByRole("button", { name: "打开写作", exact: true })).toContainText("实验版");
   await expect(appChooser.getByRole("button", { name: "打开剧本工作室", exact: true })).toContainText("实验版");
   await expect(appChooser.getByRole("button", { name: "打开Terminal", exact: true })).toContainText("实验版");
   await expect(appChooser.getByRole("button", { name: "打开Code", exact: true })).toContainText("实验版");
-  await appChooser.getByRole("button", { name: "打开阅读", exact: true }).click();
+  await appChooser.getByRole("button", { name: "打开写作", exact: true }).click();
+  await expect(page.locator(".topbar .toolbar-title")).toHaveText("写作");
+  await expect(page.locator(".topbar .toolbar-project-title")).toHaveCount(0);
+  await expect(
+    page.locator(".topbar").getByRole("button", { name: "项目操作", exact: true }),
+  ).toHaveCount(0);
+
+  // 打开旧版内置阅读器验证阅读书库隔离契约（不重新暴露启动器入口）
+  await openLegacyReader(page);
   await expect(page.locator(".topbar .toolbar-title")).toHaveText("阅读");
   await expect(page.locator(".topbar .toolbar-project-title")).toHaveCount(0);
   await expect(

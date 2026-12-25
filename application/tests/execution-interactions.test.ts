@@ -354,6 +354,9 @@ test("constructor borrows ports without current, Set, callback, transport or ref
       "executionResult",
       ...(factory === createExecutionInteractions ? ["executionRequest"] : []),
       "controlExecution",
+      ...(factory === createExecutionInteractions
+        ? ["fulfillSecretRequest"]
+        : []),
       "approvalSubmitted",
     ]);
   }

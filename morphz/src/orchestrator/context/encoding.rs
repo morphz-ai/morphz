@@ -991,6 +991,11 @@ impl ContextEngine {
                         &current.id,
                         &current.root_turn_id,
                         &current.trigger_event_id,
+                        Some((
+                            current.session_id.as_str(),
+                            current.generation,
+                            event_sequence_upper_bound.max(current.trigger_sequence),
+                        )),
                     )
                     .await;
                 self.observability.record_storage_command(
@@ -1068,6 +1073,7 @@ impl ContextEngine {
             activation_root_event,
             activation_trigger_event,
             activation_root_sequence,
+            snapshot_turn_selections,
         ) = if let Some(current) = activation_record {
             if let Some(snapshot) = runtime_causality_snapshot.take() {
                 (
@@ -1076,6 +1082,7 @@ impl ContextEngine {
                     snapshot.root_event,
                     snapshot.trigger_event,
                     snapshot.root_sequence,
+                    snapshot.turn_selections,
                 )
             } else {
                 let activation_signals = match &self.session_store {
@@ -1143,10 +1150,11 @@ impl ContextEngine {
                     activation_root_event,
                     activation_trigger_event,
                     activation_root_sequence,
+                    None,
                 )
             }
         } else {
-            (Vec::new(), None, None, None, None)
+            (Vec::new(), None, None, None, None, None)
         };
         if !include_working_set {
             threads.extend(activation_thread.iter().cloned());
@@ -1457,17 +1465,20 @@ impl ContextEngine {
                     .collect::<Vec<_>>(),
             )
         };
-        let selections = match activation_owner {
-            Some((current, thread)) => {
-                self.store
-                    .turn_selections(
-                        current,
-                        thread,
-                        event_sequence_upper_bound.max(current.trigger_sequence),
-                    )
-                    .await?
-            }
-            None => None,
+        let selections = match snapshot_turn_selections {
+            Some(counts) => Some(counts),
+            None => match activation_owner {
+                Some((current, thread)) => {
+                    self.store
+                        .turn_selections(
+                            current,
+                            thread,
+                            event_sequence_upper_bound.max(current.trigger_sequence),
+                        )
+                        .await?
+                }
+                None => None,
+            },
         };
         let turn_budget = match selections {
             Some((attempts, transactions)) => {

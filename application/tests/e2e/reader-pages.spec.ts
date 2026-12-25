@@ -1,6 +1,6 @@
 import {
   enableExperimentalApps,
-  openWorkspaceDesk,
+  openLegacyReader,
 } from "../interaction-helpers.js";
 import { test, expect, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
@@ -43,14 +43,7 @@ async function visibleSource(page: Page, source: string) {
 async function library(page: Page) {
   await page.goto("/");
   await enableExperimentalApps(page);
-  await openWorkspaceDesk(page);
-  const exit = page.getByRole("button", { name: "返回工作空间", exact: true });
-  if (await exit.isVisible()) await exit.click();
-  await openWorkspaceDesk(page);
-  await page
-    .getByRole("region", { name: "应用", exact: true })
-    .getByRole("button", { name: "阅读 1.0.0" })
-    .click();
+  await openLegacyReader(page);
   const back = page.getByRole("button", { name: "全部读物", exact: true });
   await expect(
     page.getByRole("region", { name: "阅读书库" }).or(back),
@@ -152,8 +145,10 @@ test("EPUB 按真实文字分页，鼠标、触控板与键盘翻页可跨章，
     counter = reader.locator(".reader-page-position");
   await expect(view).toHaveAttribute("data-layout", "pages");
   await expect(counter).toContainText("本章 1 /");
-  const count = Number((await counter.innerText()).match(/\/ (\d+) 页/)![1]);
-  expect(count).toBeGreaterThan(3);
+  const initialCount = Number(
+    (await counter.innerText()).match(/\/ (\d+) 页/)![1],
+  );
+  expect(initialCount).toBeGreaterThan(3);
   expect(
     await view.evaluate((v) => v.scrollHeight - v.clientHeight),
   ).toBeLessThanOrEqual(1);
@@ -162,6 +157,14 @@ test("EPUB 按真实文字分页，鼠标、触控板与键盘翻页可跨章，
   await expect
     .poll(() => view.evaluate((v) => Math.abs(v.scrollLeft - v.clientWidth)))
     .toBeLessThan(2);
+  // Turning a page collapses the composer, increasing viewport height and
+  // reflowing the chapter page count; snapshot the settled count afterwards.
+  await expect(page.locator(".primary-panel")).toHaveAttribute(
+    "data-interaction",
+    "hidden",
+  );
+  const count = Number((await counter.innerText()).match(/\/ (\d+) 页/)![1]);
+  expect(count).toBeGreaterThan(3);
   await page.keyboard.press("ArrowRight");
   await expect(counter).toContainText("本章 3 /");
   await page.keyboard.press("Shift+Space");

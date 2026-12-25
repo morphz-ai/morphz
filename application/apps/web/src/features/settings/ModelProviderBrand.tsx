@@ -1,4 +1,9 @@
 import { Globe, Sparkles, Terminal } from "lucide-react";
+import {
+  DEFAULT_LOCALE,
+  normalizeAppLocale,
+  translate,
+} from "../../i18n/index.js";
 
 function normalizedServiceKey(id: string, label: string): string {
   const key = id.trim().toLowerCase();
@@ -16,14 +21,14 @@ export function modelServiceSubtitle(
   label: string,
   locale: string,
 ): string {
-  const isZh = locale.startsWith("zh");
+  const targetLocale = normalizeAppLocale(locale) ?? DEFAULT_LOCALE;
   switch (normalizedServiceKey(id, label)) {
     case "codex":
       return "OpenAI";
     case "kimi":
-      return isZh ? "Moonshot · 国内版" : "Moonshot";
+      return translate(targetLocale, "settings.provider.moonshotDomestic");
     case "kimi-ai":
-      return isZh ? "kimi.ai · 国际版" : "kimi.ai";
+      return translate(targetLocale, "settings.provider.kimiInternational");
     case "claude":
       return "Anthropic";
     case "antigravity":

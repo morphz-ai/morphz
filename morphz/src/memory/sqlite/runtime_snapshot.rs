@@ -739,7 +739,17 @@ impl ContextRuntimeSnapshotStore for SqliteStore {
         activation_id: &str,
         root_turn_id: &str,
         trigger_event_id: &str,
+        turn_selections_scope: Option<(&str, u64, u64)>,
     ) -> Result<ContextActivationCausalitySnapshot, Box<dyn std::error::Error + Send + Sync>> {
+        let (selection_session, selection_generation, selection_through) =
+            match turn_selections_scope {
+                Some((session_id, generation, through)) => (
+                    Some(session_id),
+                    Some(i64::try_from(generation)?),
+                    Some(i64::try_from(through)?),
+                ),
+                None => (None, None, None),
+            };
         let row = sqlx::query(
             r#"WITH first_activation AS (
                  SELECT trigger_event_id, trigger_sequence
@@ -747,6 +757,24 @@ impl ContextRuntimeSnapshotStore for SqliteStore {
                  WHERE context_id = ? AND root_turn_id = ?
                  ORDER BY created_at, id
                  LIMIT 1
+               ),
+               target_thread AS (
+                 SELECT id FROM threads WHERE context_id = ? AND root_turn_id = ?
+               ),
+               turn_selection_counts AS (
+                 SELECT COUNT(*) AS attempts,
+                        COUNT(*) FILTER (WHERE EXISTS (
+                          SELECT 1 FROM json_each(e.payload, '$.calls') c
+                          WHERE json_extract(c.value, '$.name') = 'context_tx'
+                        )) AS maintenance
+                 FROM events e
+                 JOIN target_thread tt ON e.thread_id = tt.id
+                 WHERE ? IS NOT NULL
+                   AND e.context_id = ?
+                   AND e.type = 'runtime_control' AND e.topic = 'runtime/tool_calls_selected'
+                   AND e.session_id = ? AND e.root_turn_id = ?
+                   AND json_extract(e.payload, '$.thread_generation') = ?
+                   AND e.rowid <= ?
                ),
                activation_signal_rows AS (
                  SELECT link.ordinal,
@@ -825,10 +853,20 @@ impl ContextRuntimeSnapshotStore for SqliteStore {
                    (SELECT event.rowid FROM events event
                     WHERE event.context_id = ? AND event.id = ?),
                    (SELECT trigger_sequence FROM first_activation)
-                 ) AS root_sequence"#,
+                 ) AS root_sequence,
+                 (SELECT attempts FROM turn_selection_counts) AS turn_attempts,
+                 (SELECT maintenance FROM turn_selection_counts) AS turn_maintenance"#,
         )
         .bind(context_id)
         .bind(root_turn_id)
+        .bind(context_id)
+        .bind(root_turn_id)
+        .bind(selection_session)
+        .bind(context_id)
+        .bind(selection_session)
+        .bind(root_turn_id)
+        .bind(selection_generation)
+        .bind(selection_through)
         .bind(activation_id)
         .bind(context_id)
         .bind(root_turn_id)
@@ -841,6 +879,7 @@ impl ContextRuntimeSnapshotStore for SqliteStore {
         .bind(root_turn_id)
         .fetch_one(&self.pool)
         .await?;
+        let thread = sqlite_snapshot_component::<Option<ThreadRecord>>(&row, "thread_json")?;
         let direct_root_event =
             sqlite_snapshot_component::<Option<Event>>(&row, "direct_root_event_json")?;
         let first_trigger_event =
@@ -849,13 +888,21 @@ impl ContextRuntimeSnapshotStore for SqliteStore {
             .get::<Option<i64>, _>("root_sequence")
             .map(u64::try_from)
             .transpose()?;
-        ContextActivationCausalitySnapshot::from_components(
+        let turn_selections = if turn_selections_scope.is_some() && thread.is_some() {
+            let attempts = row.get::<i64, _>("turn_attempts");
+            let maintenance = row.get::<i64, _>("turn_maintenance");
+            Some((usize::try_from(attempts)?, usize::try_from(maintenance)?))
+        } else {
+            None
+        };
+        Ok(ContextActivationCausalitySnapshot::from_components(
             sqlite_snapshot_component(&row, "activation_signals_json")?,
-            sqlite_snapshot_component(&row, "thread_json")?,
+            thread,
             sqlite_snapshot_component(&row, "trigger_event_json")?,
             direct_root_event.or(first_trigger_event),
             root_sequence,
-        )
+        )?
+        .with_turn_selections(turn_selections))
     }
 
     async fn read_context_execution_resources_snapshot(

@@ -207,9 +207,19 @@ test(
         "one correction, not a replay of the accepted input",
       );
       assert.ok(
-        JSON.stringify(f.requests[1]!.messages).includes(
-          rejection.payload.reason,
-        ),
+        f.requests[1]!.messages.some((message: any) => {
+          const text =
+            typeof message.content === "string"
+              ? message.content
+              : Array.isArray(message.content)
+                ? message.content
+                    .map((part: any) =>
+                      typeof part?.text === "string" ? part.text : "",
+                    )
+                    .join("\n")
+                : "";
+          return text.includes(rejection.payload.reason);
+        }),
       );
       assert.equal(
         JSON.stringify(f.requests[0]!.tools),

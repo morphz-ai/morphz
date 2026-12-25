@@ -1,8 +1,8 @@
 import type { Locator, Page } from "@playwright/test";
 import {
   browserApplication,
-  readerApplication,
   scriptStudioApplication,
+  writingApplication,
 } from "../packages/core/src/applications.js";
 import {
   test,
@@ -20,7 +20,7 @@ import { applicationIdentities } from "../apps/web/src/application-identity.js";
 
 const applications = [
   { app: browserApplication, identity: "browser" },
-  { app: readerApplication, identity: "reader" },
+  { app: writingApplication, identity: "writing" },
   { app: scriptStudioApplication, identity: "studio" },
 ] as const;
 const draft = "TEST 应用图标验证：原工作面草稿保留，不发送。";
@@ -166,7 +166,7 @@ test("Launcher／工作台共享三个应用身份；四主题亮暗不串色，
   await expect(panel.locator(".application-dock-pin")).toHaveCount(0);
   await openAppShortcutMenuItem(
     page,
-    panel.getByRole("button", { name: "打开阅读", exact: true }),
+    panel.getByRole("button", { name: "打开写作", exact: true }),
     "固定到 Dock",
   );
   await page.keyboard.press("Escape");
@@ -399,12 +399,12 @@ test("原中文名称和Tab／Escape／键盘固定可达；刷新保留图标�
   await expect(panel).toHaveCSS("outline-style", "none");
   await expect(panel.locator(".application-dock-pin")).toHaveCount(0);
   await page.keyboard.press("Tab");
-  const readerLaunch = panel.getByRole("button", {
-    name: "打开阅读",
+  const writingLaunch = panel.getByRole("button", {
+    name: "打开写作",
     exact: true,
   });
-  await readerLaunch.focus();
-  await expect(readerLaunch).toBeFocused();
+  await writingLaunch.focus();
+  await expect(writingLaunch).toBeFocused();
   await page.keyboard.press("Shift+F10");
   const pinMenu = page.locator('[data-app-shortcut-menu="true"]');
   await expect(pinMenu).toBeVisible();
@@ -421,10 +421,10 @@ test("原中文名称和Tab／Escape／键盘固定可达；刷新保留图标�
   await expect(await openInput(page)).toHaveValue(draft);
   const shortcut = page
     .locator(".application-dock-pins")
-    .getByRole("button", { name: "打开阅读", exact: true });
+    .getByRole("button", { name: "打开写作", exact: true });
   await expect(
     shortcut.locator(
-      'svg.application-emblem[data-application-identity="reader"]',
+      'svg.application-emblem[data-application-identity="writing"]',
     ),
   ).toBeVisible();
   await expectBox(shortcut, 32);
@@ -432,7 +432,7 @@ test("原中文名称和Tab／Escape／键盘固定可达；刷新保留图标�
   const restored = await openLauncher(page);
   await openAppShortcutMenuItem(
     page,
-    restored.getByRole("button", { name: "打开阅读", exact: true }),
+    restored.getByRole("button", { name: "打开写作", exact: true }),
     "从 Dock 移除",
   );
   await page.keyboard.press("Escape");
@@ -445,16 +445,16 @@ test("原中文名称和Tab／Escape／键盘固定可达；刷新保留图标�
   await page.keyboard.press("Tab");
   // Tab visits the tile's quiet "…" management menu trigger before moving to the next app tile.
   await page.keyboard.press("Tab");
-  const readerTile = page.getByRole("button", {
-    name: `${readerApplication.title} ${readerApplication.version}`,
+  const nextTile = page.getByRole("button", {
+    name: `${scriptStudioApplication.title} ${scriptStudioApplication.version}`,
     exact: true,
   });
-  await expect(readerTile).toBeFocused();
-  await expect(readerTile).toHaveAccessibleName(
-    `${readerApplication.title} ${readerApplication.version}`,
+  await expect(nextTile).toBeFocused();
+  await expect(nextTile).toHaveAccessibleName(
+    `${scriptStudioApplication.title} ${scriptStudioApplication.version}`,
   );
-  await expect(readerTile).toHaveCSS("outline-style", "solid");
-  await expect(readerTile).toHaveCSS("outline-width", "2px");
+  await expect(nextTile).toHaveCSS("outline-style", "solid");
+  await expect(nextTile).toHaveCSS("outline-width", "2px");
   await expect(await openInput(page)).toHaveValue(draft);
   expect(messageHost.deliveries()).toEqual(deliveries);
   await unchanged();

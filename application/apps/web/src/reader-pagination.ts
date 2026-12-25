@@ -27,12 +27,23 @@ export function useReaderPagination({
   const layout = useRef({ page: 0, count: 1, stride: 0 });
   const preserving = useRef(false),
     release = useRef(0);
-  useLayoutEffect(() => () => cancelAnimationFrame(release.current), []);
+  const turningTo = useRef<number | null>(null);
+  const clearTurnListener = useRef<(() => void) | null>(null);
+  useLayoutEffect(
+    () => () => {
+      cancelAnimationFrame(release.current);
+      clearTurnListener.current?.();
+      clearTurnListener.current = null;
+    },
+    [],
+  );
   const go = (page: number, animate = false, preserveAnchor = true) => {
     const view = viewport.current;
     if (!view || !layout.current.stride) return;
     const next = Math.max(0, Math.min(layout.current.count - 1, page));
     cancelAnimationFrame(release.current);
+    clearTurnListener.current?.();
+    clearTurnListener.current = null;
     preserving.current = preserveAnchor;
     if (preserveAnchor)
       release.current = requestAnimationFrame(() => {
@@ -41,13 +52,25 @@ export function useReaderPagination({
         });
       });
     layout.current.page = next;
+    const smooth =
+      animate && !matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (smooth) {
+      turningTo.current = next;
+      const onScrollEnd = () => {
+        if (turningTo.current === next) turningTo.current = null;
+        clearTurnListener.current = null;
+      };
+      view.addEventListener("scrollend", onScrollEnd, { once: true });
+      clearTurnListener.current = () => {
+        view.removeEventListener("scrollend", onScrollEnd);
+      };
+    } else {
+      turningTo.current = null;
+    }
     view.scrollTo({
       left: next * layout.current.stride,
       top: 0,
-      behavior:
-        animate && !matchMedia("(prefers-reduced-motion: reduce)").matches
-          ? "smooth"
-          : "instant",
+      behavior: smooth ? "smooth" : "instant",
     });
     setPages({ page: next, count: layout.current.count });
   };
@@ -98,6 +121,17 @@ export function useReaderPagination({
       );
       view.style.setProperty("--reader-flow-width", `${count * width}px`);
       layout.current = { page: layout.current.page, count, stride: width };
+      if (turningTo.current !== null) {
+        const target = Math.max(0, Math.min(count - 1, turningTo.current));
+        if (Math.abs(view.scrollLeft - target * width) <= 2) {
+          turningTo.current = null;
+          clearTurnListener.current?.();
+          clearTurnListener.current = null;
+        } else {
+          go(target, false, false);
+          return;
+        }
+      }
       if (
         saved?.sourceId === section.sourceId &&
         saved.sectionId === section.id
@@ -131,6 +165,9 @@ export function useReaderPagination({
     return () => {
       disposed = true;
       cancelAnimationFrame(frame);
+      turningTo.current = null;
+      clearTurnListener.current?.();
+      clearTurnListener.current = null;
       observer.disconnect();
       view.removeEventListener("load", schedule, true);
     };

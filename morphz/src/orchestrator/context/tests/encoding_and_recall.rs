@@ -1367,6 +1367,7 @@ async fn accepted_receipt_owners_are_paged_without_truncating_visible_sources() 
             &current.id,
             root,
             &current.trigger_event_id,
+            None,
         )
         .await
         .unwrap();

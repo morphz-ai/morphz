@@ -1,6 +1,7 @@
 import { _electron, expect } from "@playwright/test";
 import {
   enableExperimentalApps,
+  openLegacyReader,
   openWorkspaceDesk,
 } from "../tests/interaction-helpers.ts";
 import assert from "node:assert/strict";
@@ -184,11 +185,7 @@ try {
     );
   }
   await enableExperimentalApps(page);
-  await openWorkspaceDesk(page);
-  await page
-    .getByRole("region", { name: "应用", exact: true })
-    .getByRole("button", { name: "阅读 1.0.0" })
-    .click();
+  await openLegacyReader(page);
   await importReaderSmokeFile(page, {
     name: "TEST 阅读稳定性.pdf",
     mimeType: "application/pdf",
@@ -237,10 +234,7 @@ try {
     // Open/close another surface without replacing the book or its reading state.
     roundPhase.stage = "switch-reading-tab";
     await openWorkspaceDesk(page);
-    await page
-      .getByRole("region", { name: "应用", exact: true })
-      .getByRole("button", { name: "阅读 1.0.0" })
-      .click();
+    await page.getByRole("button", { name: "返回上一位置", exact: true }).click();
     await expect(
       page.locator(".reading-app:visible .pdf-page"),
     ).toHaveAttribute("aria-label", `PDF 第 ${pageNumber} 页`);

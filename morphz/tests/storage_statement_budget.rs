@@ -703,6 +703,7 @@ fn sqlite_hot_path_statement_budgets_are_enforced() {
                 "statement-budget-activation",
                 &thread.root_turn_id,
                 &signal.event_id,
+                None,
             ))
             .await
             .unwrap();

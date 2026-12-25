@@ -60,14 +60,15 @@ import {
   secretScopeShortLabel,
   writableBackends,
 } from "./keychain-helpers.js";
+import { t, useLocale } from "../../i18n/index.js";
 
-const SCOPE_FILTERS: { id: "all" | SecretScopeKind; label: string }[] = [
-  { id: "all", label: "全部" },
-  { id: "runtime", label: "全局" },
-  { id: "context", label: "项目" },
-  { id: "session", label: "会话" },
-  { id: "objective", label: "目标" },
-  { id: "execution_target", label: "节点" },
+const SCOPE_FILTER_IDS: readonly ("all" | SecretScopeKind)[] = [
+  "all",
+  "runtime",
+  "context",
+  "session",
+  "objective",
+  "execution_target",
 ];
 
 export function KeychainWorkspace({
@@ -81,6 +82,7 @@ export function KeychainWorkspace({
   toolbarTarget?: HTMLElement | null;
   onNotice?: (message: string) => void;
 }) {
+  useLocale();
   const canManage = Boolean(client.boot?.capabilities.keychain);
   const [secrets, setSecrets] = useState<ManagedSecret[]>([]);
   const [backends, setBackends] = useState<SecretBackendStatus[]>([]);
@@ -154,7 +156,9 @@ export function KeychainWorkspace({
       } catch (cause) {
         if (controller.signal.aborted) return;
         setError(
-          cause instanceof Error ? cause.message : "暂时无法读取钥匙串。",
+          cause instanceof Error
+            ? cause.message
+            : t("keychain.error.readFailed"),
         );
       } finally {
         if (abortRef.current === controller) {
@@ -193,7 +197,9 @@ export function KeychainWorkspace({
       setUsageRecords(page.recent_usage);
     } catch (cause) {
       setUsageError(
-        cause instanceof Error ? cause.message : "暂时无法读取使用记录。",
+        cause instanceof Error
+          ? cause.message
+          : t("keychain.error.readUsageFailed"),
       );
     } finally {
       setUsageLoading(false);
@@ -253,7 +259,7 @@ export function KeychainWorkspace({
       await navigator.clipboard.writeText(text);
       onNotice?.(notice);
     } catch {
-      onNotice?.("复制失败，请手动复制。");
+      onNotice?.(t("keychain.error.copyFailed"));
     }
   }
 
@@ -273,11 +279,11 @@ export function KeychainWorkspace({
           <span>{secretBackendLabel(defaultBackendStatus.id)}</span>
         </span>
       )}
-      <Tooltip label="刷新">
+      <Tooltip label={t("keychain.action.refresh")}>
         <Button
           variant="ghost"
           size="icon-sm"
-          aria-label="刷新钥匙串"
+          aria-label={t("keychain.action.refreshAria")}
           disabled={loading}
           onClick={() => void loadSecrets()}
         >
@@ -291,7 +297,7 @@ export function KeychainWorkspace({
           onClick={() => setImportOpen(true)}
         >
           <Download size={14} aria-hidden="true" />
-          <span>导入</span>
+          <span>{t("keychain.action.import")}</span>
         </Button>
       )}
       <Button
@@ -300,18 +306,21 @@ export function KeychainWorkspace({
         onClick={() => setEditorMode({ kind: "create" })}
       >
         <Plus size={14} aria-hidden="true" />
-        <span>添加密钥</span>
+        <span>{t("keychain.action.addSecret")}</span>
       </Button>
     </div>
   ) : null;
 
   if (!canManage) {
     return (
-      <section className="keychain-workspace keychain-forbidden" aria-label="钥匙串">
+      <section
+        className="keychain-workspace keychain-forbidden"
+        aria-label={t("keychain.title")}
+      >
         <div className="keychain-empty-state">
           <ShieldAlert size={28} aria-hidden="true" />
-          <h3>仅工作空间所有者可管理钥匙串</h3>
-          <p>密钥明文始终由所有者专属掌控，不对协作者、共享成员或后台任务开放。</p>
+          <h3>{t("keychain.forbidden.title")}</h3>
+          <p>{t("keychain.forbidden.desc")}</p>
         </div>
       </section>
     );
@@ -322,13 +331,13 @@ export function KeychainWorkspace({
       className={`keychain-workspace${
         mobileDetailOpen ? " is-mobile-detail" : ""
       }`}
-      aria-label="钥匙串"
+      aria-label={t("keychain.title")}
     >
       {toolbarTarget ? createPortal(toolbarContent, toolbarTarget) : (
         <header className="keychain-header">
           <div className="keychain-header-title">
             <KeyRound size={16} aria-hidden="true" />
-            <h2>钥匙串</h2>
+            <h2>{t("keychain.title")}</h2>
           </div>
           {toolbarContent}
         </header>
@@ -341,15 +350,15 @@ export function KeychainWorkspace({
       )}
 
       <div className="keychain-body">
-        <aside className="keychain-sidebar" aria-label="密钥列表">
+        <aside className="keychain-sidebar" aria-label={t("keychain.sidebar.aria")}>
           <search className="keychain-search-box">
             <Search size={14} aria-hidden="true" />
             <Input
               type="search"
               value={query}
               onChange={(event) => setQuery(event.target.value)}
-              placeholder="搜索别名或作用域"
-              aria-label="搜索密钥"
+              placeholder={t("keychain.sidebar.searchPlaceholder")}
+              aria-label={t("keychain.sidebar.searchAria")}
               autoCorrect="off"
               autoCapitalize="none"
               spellCheck={false}
@@ -357,30 +366,40 @@ export function KeychainWorkspace({
             />
           </search>
 
-          <div className="keychain-filter-strip" role="group" aria-label="按作用域筛选">
-            {SCOPE_FILTERS.map((filter) => (
+          <div
+            className="keychain-filter-strip"
+            role="group"
+            aria-label={t("keychain.sidebar.filterAria")}
+          >
+            {SCOPE_FILTER_IDS.map((filterId) => (
               <Button
-                key={filter.id}
+                key={filterId}
                 type="button"
                 variant="ghost"
                 size="xs"
                 className={`keychain-filter-pill${
-                  scopeFilter === filter.id ? " is-active" : ""
+                  scopeFilter === filterId ? " is-active" : ""
                 }`}
-                aria-pressed={scopeFilter === filter.id}
-                onClick={() => setScopeFilter(filter.id)}
+                aria-pressed={scopeFilter === filterId}
+                onClick={() => setScopeFilter(filterId)}
               >
-                {filter.label}
+                {filterId === "all"
+                  ? t("keychain.scopeShort.all")
+                  : secretScopeShortLabel(filterId)}
               </Button>
             ))}
           </div>
 
           <div className="keychain-list">
             {loading && secrets.length === 0 ? (
-              <p className="keychain-list-status">正在读取密钥目录…</p>
+              <p className="keychain-list-status">{t("keychain.sidebar.loading")}</p>
             ) : filteredSecrets.length === 0 ? (
               <div className="keychain-list-empty">
-                <p>{secrets.length === 0 ? "还没有保存任何密钥" : "没有匹配的密钥"}</p>
+                <p>
+                  {secrets.length === 0
+                    ? t("keychain.sidebar.empty")
+                    : t("keychain.sidebar.noMatch")}
+                </p>
                 {secrets.length === 0 && (
                   <Button
                     variant="secondary"
@@ -388,7 +407,7 @@ export function KeychainWorkspace({
                     onClick={() => setEditorMode({ kind: "create" })}
                   >
                     <Plus size={14} aria-hidden="true" />
-                    添加第一个密钥
+                    {t("keychain.action.addFirstSecret")}
                   </Button>
                 )}
               </div>
@@ -433,14 +452,16 @@ export function KeychainWorkspace({
                   disabled={loadingMore}
                   onClick={() => void loadSecrets(nextCursor)}
                 >
-                  {loadingMore ? "加载中…" : "加载更多"}
+                  {loadingMore
+                    ? t("keychain.action.loading")
+                    : t("keychain.action.loadMore")}
                 </Button>
               </div>
             )}
           </div>
         </aside>
 
-        <main className="keychain-detail" aria-label="密钥详情">
+        <main className="keychain-detail" aria-label={t("keychain.detail.aria")}>
           {selectedSecret ? (
             <>
               <div className="keychain-detail-top">
@@ -451,7 +472,7 @@ export function KeychainWorkspace({
                   onClick={() => setMobileDetailOpen(false)}
                 >
                   <ChevronLeft size={15} aria-hidden="true" />
-                  列表
+                  {t("keychain.action.list")}
                 </Button>
                 <div className="keychain-detail-title">
                   <span className="keychain-detail-icon" aria-hidden="true">
@@ -470,7 +491,7 @@ export function KeychainWorkspace({
                       setEditorMode({ kind: "rotate", secret: selectedSecret })
                     }
                   >
-                    更新值
+                    {t("keychain.action.rotateValue")}
                   </Button>
                   <Button
                     variant="secondary"
@@ -478,47 +499,29 @@ export function KeychainWorkspace({
                     onClick={() => setDeleteTarget(selectedSecret)}
                   >
                     <Trash2 size={14} aria-hidden="true" />
-                    删除
+                    {t("keychain.action.delete")}
                   </Button>
                 </div>
               </div>
 
               <div className="keychain-trust-banner" role="note">
                 <Lock size={14} aria-hidden="true" />
-                <span>
-                  钥匙串仅保存并展示别名与引用，明文永远不会回显到界面、对话或大模型上下文。
-                </span>
+                <span>{t("keychain.detail.trustBanner")}</span>
               </div>
 
               <dl className="keychain-meta-card">
                 <div className="keychain-meta-row">
-                  <dt>环境变量别名</dt>
+                  <dt>{t("keychain.detail.aliasLabel")}</dt>
                   <dd>
                     <code>{selectedSecret.name}</code>
                     <Button
                       variant="ghost"
                       size="icon-xs"
-                      aria-label="复制别名"
-                      onClick={() =>
-                        void copyText(selectedSecret.name, "已复制密钥别名。")
-                      }
-                    >
-                      <Copy size={13} aria-hidden="true" />
-                    </Button>
-                  </dd>
-                </div>
-                <div className="keychain-meta-row">
-                  <dt>安全引用</dt>
-                  <dd>
-                    <code>{selectedSecret.secret_ref}</code>
-                    <Button
-                      variant="ghost"
-                      size="icon-xs"
-                      aria-label="复制安全引用"
+                      aria-label={t("keychain.action.copyAliasAria")}
                       onClick={() =>
                         void copyText(
-                          selectedSecret.secret_ref,
-                          "已复制安全引用。",
+                          selectedSecret.name,
+                          t("keychain.notice.copiedAlias"),
                         )
                       }
                     >
@@ -527,7 +530,26 @@ export function KeychainWorkspace({
                   </dd>
                 </div>
                 <div className="keychain-meta-row">
-                  <dt>可用范围</dt>
+                  <dt>{t("keychain.detail.refLabel")}</dt>
+                  <dd>
+                    <code>{selectedSecret.secret_ref}</code>
+                    <Button
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label={t("keychain.action.copyRefAria")}
+                      onClick={() =>
+                        void copyText(
+                          selectedSecret.secret_ref,
+                          t("keychain.notice.copiedRef"),
+                        )
+                      }
+                    >
+                      <Copy size={13} aria-hidden="true" />
+                    </Button>
+                  </dd>
+                </div>
+                <div className="keychain-meta-row">
+                  <dt>{t("keychain.detail.scopeLabel")}</dt>
                   <dd>
                     <span>{secretScopeLabel(selectedSecret.scope_kind)}</span>
                     {selectedSecret.scope_id && (
@@ -538,20 +560,23 @@ export function KeychainWorkspace({
                   </dd>
                 </div>
                 <div className="keychain-meta-row">
-                  <dt>存储后端</dt>
+                  <dt>{t("keychain.detail.backendLabel")}</dt>
                   <dd>{secretBackendLabel(selectedSecret.value_backend)}</dd>
                 </div>
                 <div className="keychain-meta-row">
-                  <dt>创建时间</dt>
+                  <dt>{t("keychain.detail.createdAtLabel")}</dt>
                   <dd>{formatSecretTime(selectedSecret.created_at)}</dd>
                 </div>
                 <div className="keychain-meta-row">
-                  <dt>最近更新</dt>
+                  <dt>{t("keychain.detail.updatedAtLabel")}</dt>
                   <dd>{formatSecretTime(selectedSecret.updated_at)}</dd>
                 </div>
               </dl>
 
-              <section className="keychain-usage-section" aria-label="最近使用记录">
+              <section
+                className="keychain-usage-section"
+                aria-label={t("keychain.detail.usageAria")}
+              >
                 <div className="keychain-usage-header">
                   <Button
                     type="button"
@@ -568,13 +593,13 @@ export function KeychainWorkspace({
                     }}
                   >
                     <History size={14} aria-hidden="true" />
-                    <span>最近使用记录</span>
+                    <span>{t("keychain.detail.usageTitle")}</span>
                   </Button>
                   {usageOpen && (
                     <Button
                       variant="ghost"
                       size="icon-xs"
-                      aria-label="刷新使用记录"
+                      aria-label={t("keychain.action.refreshUsageAria")}
                       disabled={usageLoading}
                       onClick={() => void loadUsage()}
                     >
@@ -587,10 +612,12 @@ export function KeychainWorkspace({
                   <div className="keychain-usage-body">
                     {usageError && <FieldError>{usageError}</FieldError>}
                     {usageLoading ? (
-                      <p className="keychain-list-status">正在读取使用记录…</p>
+                      <p className="keychain-list-status">
+                        {t("keychain.detail.usageLoading")}
+                      </p>
                     ) : selectedUsage.length === 0 ? (
                       <p className="keychain-list-status">
-                        近 50 条全局审计中暂无此密钥的使用记录。
+                        {t("keychain.detail.usageEmpty")}
                       </p>
                     ) : (
                       <ul className="keychain-usage-list">
@@ -599,9 +626,13 @@ export function KeychainWorkspace({
                             <time>{formatSecretTime(record.used_at)}</time>
                             <span>
                               {record.target_id
-                                ? `节点 ${record.target_id}`
+                                ? t("keychain.detail.usageTarget", {
+                                    id: record.target_id,
+                                  })
                                 : record.session_id
-                                  ? `会话 ${record.session_id}`
+                                  ? t("keychain.detail.usageSession", {
+                                      id: record.session_id,
+                                    })
                                   : secretBackendLabel(record.value_backend)}
                             </span>
                           </li>
@@ -615,8 +646,8 @@ export function KeychainWorkspace({
           ) : (
             <div className="keychain-empty-state">
               <KeyRound size={28} aria-hidden="true" />
-              <h3>选择一个密钥查看详情</h3>
-              <p>所有值均保存在系统钥匙串或受保护的托管存储中，支持随时更新或删除。</p>
+              <h3>{t("keychain.detail.emptyTitle")}</h3>
+              <p>{t("keychain.detail.emptyDesc")}</p>
             </div>
           )}
         </main>
@@ -640,8 +671,8 @@ export function KeychainWorkspace({
             setEditorMode(null);
             onNotice?.(
               editorMode.kind === "create"
-                ? `已安全保存密钥「${saved.name}」。`
-                : `已更新密钥「${saved.name}」。`,
+                ? t("keychain.notice.created", { name: saved.name })
+                : t("keychain.notice.rotated", { name: saved.name }),
             );
           }}
         />
@@ -661,7 +692,7 @@ export function KeychainWorkspace({
             setSelectedName(saved.name);
             setMobileDetailOpen(true);
             setImportOpen(false);
-            onNotice?.(`已导入密钥「${saved.name}」。`);
+            onNotice?.(t("keychain.notice.imported", { name: saved.name }));
           }}
         />
       )}
@@ -673,7 +704,7 @@ export function KeychainWorkspace({
           onDeleted={(name) => {
             setSecrets((prev) => prev.filter((item) => item.name !== name));
             setDeleteTarget(null);
-            onNotice?.(`已从钥匙串删除「${name}」。`);
+            onNotice?.(t("keychain.notice.deleted", { name }));
           }}
         />
       )}
@@ -756,15 +787,15 @@ function SecretEditorDialog({
     setError("");
     const trimmedName = name.trim();
     if (!secretAliasRegex.test(trimmedName)) {
-      setError("别名需以英文字母或下划线开头，仅含字母、数字与下划线（最长 128 位）。");
+      setError(t("keychain.error.invalidAlias"));
       return;
     }
     if (!value) {
-      setError("请输入密钥值。");
+      setError(t("keychain.error.valueRequired"));
       return;
     }
     if (scopeKind !== "runtime" && !scopeId.trim()) {
-      setError("请选择或输入要绑定的作用域对象。");
+      setError(t("keychain.error.scopeIdRequired"));
       return;
     }
     setSaving(true);
@@ -781,7 +812,9 @@ function SecretEditorDialog({
       );
       onSaved(saved);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "保存失败，请重试。");
+      setError(
+        cause instanceof Error ? cause.message : t("keychain.error.saveFailed"),
+      );
     } finally {
       setValue("");
       setRevealed(false);
@@ -798,17 +831,17 @@ function SecretEditorDialog({
     >
       <DialogHeader>
         <DialogTitle id={formId}>
-          {isRotate ? `更新密钥：${mode.secret.name}` : "添加密钥"}
+          {isRotate
+            ? t("keychain.editor.rotateTitle", { name: mode.secret.name })
+            : t("keychain.editor.createTitle")}
         </DialogTitle>
-        <DialogClose aria-label="关闭" onClick={onClose} />
+        <DialogClose aria-label={t("keychain.action.close")} onClick={onClose} />
       </DialogHeader>
       <form onSubmit={(event) => void handleSubmit(event)}>
         <DialogBody>
-          <DialogDescription>
-            密钥值将直接写入受保护存储，保存后不会再回显明文。
-          </DialogDescription>
+          <DialogDescription>{t("keychain.editor.description")}</DialogDescription>
           <div className="secret-field">
-            <label htmlFor={aliasId}>环境变量别名</label>
+            <label htmlFor={aliasId}>{t("keychain.editor.aliasLabel")}</label>
             <Input
               id={aliasId}
               name="name"
@@ -817,7 +850,7 @@ function SecretEditorDialog({
               readOnly={isRotate}
               required
               autoFocus={!isRotate}
-              placeholder="例如 OPENAI_API_KEY"
+              placeholder={t("keychain.editor.aliasPlaceholder")}
               autoComplete="off"
               autoCorrect="off"
               autoCapitalize="none"
@@ -830,7 +863,11 @@ function SecretEditorDialog({
           </div>
 
           <div className="secret-field">
-            <label htmlFor={valueId}>{isRotate ? "新的密钥值" : "密钥值"}</label>
+            <label htmlFor={valueId}>
+              {isRotate
+                ? t("keychain.editor.newValueLabel")
+                : t("keychain.editor.valueLabel")}
+            </label>
             <div className="secret-password-row">
               <Input
                 id={valueId}
@@ -839,7 +876,7 @@ function SecretEditorDialog({
                 value={value}
                 required
                 autoFocus={isRotate}
-                placeholder="粘贴或输入密钥值"
+                placeholder={t("keychain.editor.valuePlaceholder")}
                 autoComplete="new-password"
                 autoCorrect="off"
                 autoCapitalize="none"
@@ -854,7 +891,11 @@ function SecretEditorDialog({
                 variant="secondary"
                 size="sm"
                 aria-pressed={revealed}
-                aria-label={revealed ? "隐藏密钥值" : "显示密钥值"}
+                aria-label={
+                  revealed
+                    ? t("keychain.action.hideValue")
+                    : t("keychain.action.showValue")
+                }
                 aria-describedby={toggleWarnId}
                 onClick={() => setRevealed((prev) => !prev)}
               >
@@ -866,21 +907,20 @@ function SecretEditorDialog({
               </Button>
             </div>
             <span id={toggleWarnId} className="visually-hidden">
-              注意：切换后将在屏幕上显示密钥明文。
+              {t("keychain.editor.revealWarning")}
             </span>
           </div>
 
           <fieldset className="secret-scope-fieldset">
-            <legend>可用范围</legend>
-            <div className="secret-scope-pills" role="group" aria-label="可用范围">
+            <legend>{t("keychain.detail.scopeLabel")}</legend>
+            <div
+              className="secret-scope-pills"
+              role="group"
+              aria-label={t("keychain.detail.scopeLabel")}
+            >
               {(
-                [
-                  ["runtime", "全局"],
-                  ["context", "项目"],
-                  ["session", "会话"],
-                  ["execution_target", "节点"],
-                ] as const
-              ).map(([kind, label]) => (
+                ["runtime", "context", "session", "execution_target"] as const
+              ).map((kind) => (
                 <Button
                   key={kind}
                   type="button"
@@ -892,7 +932,7 @@ function SecretEditorDialog({
                   }`}
                   onClick={() => setScopeKind(kind)}
                 >
-                  {label}
+                  {secretScopeShortLabel(kind)}
                 </Button>
               ))}
             </div>
@@ -900,7 +940,7 @@ function SecretEditorDialog({
 
           {scopeKind !== "runtime" && (
             <div className="secret-field">
-              <label htmlFor={scopeIdField}>绑定对象 ID</label>
+              <label htmlFor={scopeIdField}>{t("keychain.editor.scopeIdLabel")}</label>
               {scopeOptions.length > 0 ? (
                 <Select
                   id={scopeIdField}
@@ -908,7 +948,9 @@ function SecretEditorDialog({
                   onChange={(event) => setScopeId(event.target.value)}
                 >
                   <option value="">
-                    {scopeLoading ? "正在加载…" : "请选择"}
+                    {scopeLoading
+                      ? t("keychain.editor.scopeLoading")
+                      : t("keychain.editor.scopeSelectPlaceholder")}
                   </option>
                   {scopeOptions.map((item) => (
                     <option key={item.id} value={item.id}>
@@ -921,7 +963,11 @@ function SecretEditorDialog({
                   id={scopeIdField}
                   type="text"
                   value={scopeId}
-                  placeholder={scopeLoading ? "正在加载可选项…" : "输入对象 ID"}
+                  placeholder={
+                    scopeLoading
+                      ? t("keychain.editor.scopeOptionsLoading")
+                      : t("keychain.editor.scopeIdPlaceholder")
+                  }
                   autoCorrect="off"
                   autoCapitalize="none"
                   spellCheck={false}
@@ -933,7 +979,9 @@ function SecretEditorDialog({
 
           {writable.length > 1 && (
             <div className="secret-field">
-              <label htmlFor={backendIdField}>存储后端</label>
+              <label htmlFor={backendIdField}>
+                {t("keychain.detail.backendLabel")}
+              </label>
               <Select
                 id={backendIdField}
                 value={valueBackend}
@@ -952,10 +1000,12 @@ function SecretEditorDialog({
         </DialogBody>
         <DialogFooter>
           <Button type="button" variant="secondary" onClick={onClose}>
-            取消
+            {t("keychain.action.cancel")}
           </Button>
           <Button type="submit" variant="primary" disabled={saving}>
-            {saving ? "保存中…" : "安全保存"}
+            {saving
+              ? t("keychain.action.saving")
+              : t("keychain.action.saveSecurely")}
           </Button>
         </DialogFooter>
       </form>
@@ -998,7 +1048,9 @@ function SecretImportDialog({
       .catch((cause) => {
         if (!controller.signal.aborted) {
           setError(
-            cause instanceof Error ? cause.message : "扫描可导入别名失败。",
+            cause instanceof Error
+              ? cause.message
+              : t("keychain.error.scanImportsFailed"),
           );
         }
       })
@@ -1021,7 +1073,9 @@ function SecretImportDialog({
       );
       onImported(saved);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "导入失败，请重试。");
+      setError(
+        cause instanceof Error ? cause.message : t("keychain.error.importFailed"),
+      );
     } finally {
       setImportingName(null);
     }
@@ -1035,16 +1089,16 @@ function SecretImportDialog({
       onClose={onClose}
     >
       <DialogHeader>
-        <DialogTitle id={titleId}>导入已有密钥别名</DialogTitle>
-        <DialogClose aria-label="关闭" onClick={onClose} />
+        <DialogTitle id={titleId}>{t("keychain.import.title")}</DialogTitle>
+        <DialogClose aria-label={t("keychain.action.close")} onClick={onClose} />
       </DialogHeader>
       <DialogBody>
-        <DialogDescription>
-          仅扫描别名名称并登记到钥匙串元数据，不会在界面显示任何明文值。
-        </DialogDescription>
+        <DialogDescription>{t("keychain.import.description")}</DialogDescription>
         {importableBackends.length > 1 && (
           <div className="secret-field">
-            <label htmlFor={`${titleId}-backend`}>来源后端</label>
+            <label htmlFor={`${titleId}-backend`}>
+              {t("keychain.import.sourceBackendLabel")}
+            </label>
             <Select
               id={`${titleId}-backend`}
               value={backend}
@@ -1061,9 +1115,9 @@ function SecretImportDialog({
         {error && <FieldError>{error}</FieldError>}
         <div className="keychain-import-list">
           {loading ? (
-            <p className="keychain-list-status">正在扫描可导入的别名…</p>
+            <p className="keychain-list-status">{t("keychain.import.loading")}</p>
           ) : candidates.length === 0 ? (
-            <p className="keychain-list-status">当前后端没有尚未纳管的别名。</p>
+            <p className="keychain-list-status">{t("keychain.import.empty")}</p>
           ) : (
             candidates.map((candidate) => (
               <div key={candidate.name} className="keychain-import-row">
@@ -1074,7 +1128,9 @@ function SecretImportDialog({
                   disabled={importingName !== null}
                   onClick={() => void importCandidate(candidate)}
                 >
-                  {importingName === candidate.name ? "导入中…" : "导入"}
+                  {importingName === candidate.name
+                    ? t("keychain.action.importing")
+                    : t("keychain.action.import")}
                 </Button>
               </div>
             ))
@@ -1083,7 +1139,7 @@ function SecretImportDialog({
       </DialogBody>
       <DialogFooter>
         <Button variant="secondary" onClick={onClose}>
-          关闭
+          {t("keychain.action.close")}
         </Button>
       </DialogFooter>
     </Dialog>
@@ -1112,7 +1168,9 @@ function SecretDeleteDialog({
       );
       onDeleted(secret.name);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "删除失败，请重试。");
+      setError(
+        cause instanceof Error ? cause.message : t("keychain.error.deleteFailed"),
+      );
     } finally {
       setDeleting(false);
     }
@@ -1126,8 +1184,10 @@ function SecretDeleteDialog({
       onClose={onClose}
     >
       <DialogHeader>
-        <DialogTitle id={titleId}>删除密钥「{secret.name}」？</DialogTitle>
-        <DialogClose aria-label="关闭" onClick={onClose} />
+        <DialogTitle id={titleId}>
+          {t("keychain.delete.title", { name: secret.name })}
+        </DialogTitle>
+        <DialogClose aria-label={t("keychain.action.close")} onClick={onClose} />
       </DialogHeader>
       <DialogBody>
         <DialogDescription>
@@ -1135,9 +1195,7 @@ function SecretDeleteDialog({
         </DialogDescription>
         <div className="keychain-delete-warning" role="note">
           <ShieldAlert size={14} aria-hidden="true" />
-          <span>
-            此操作仅删除 Morphz 本地/托管存储中的密钥记录，不会在外部服务商处吊销原密钥。
-          </span>
+          <span>{t("keychain.delete.warning")}</span>
         </div>
         {error && <FieldError>{error}</FieldError>}
       </DialogBody>
@@ -1148,14 +1206,16 @@ function SecretDeleteDialog({
           disabled={deleting}
           onClick={onClose}
         >
-          取消
+          {t("keychain.action.cancel")}
         </Button>
         <Button
           variant="destructive"
           disabled={deleting}
           onClick={() => void confirmDelete()}
         >
-          {deleting ? "删除中…" : "确认删除"}
+          {deleting
+            ? t("keychain.action.deleting")
+            : t("keychain.action.confirmDelete")}
         </Button>
       </DialogFooter>
     </Dialog>

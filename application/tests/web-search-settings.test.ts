@@ -332,7 +332,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
             const migration = (await conn.query(
               "SELECT version,schema_sha256 FROM platform_schema_version",
             )).rows[0];
-            assert.equal(Number(migration.version), 31);
+            assert.equal(Number(migration.version), 33);
             assert.equal(migration.schema_sha256, schemaHash(platformSchemaSql));
             const nav = (await conn.query(
               "SELECT channels_revision FROM navigation_heads WHERE tenant_id='tenant-a'",
@@ -372,7 +372,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
             const migration = sqlite.prepare(
               "SELECT version,schema_sha256 FROM platform_schema_version",
             ).get();
-            assert.equal(migration?.version, 31);
+            assert.equal(migration?.version, 33);
             assert.equal(migration?.schema_sha256, schemaHash(platformSchemaSql));
             const nav = sqlite.prepare(
               "SELECT channels_revision FROM navigation_heads WHERE tenant_id='tenant-a'",

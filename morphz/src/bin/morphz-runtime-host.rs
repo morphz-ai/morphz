@@ -33,8 +33,16 @@ fn required(name: &str) -> Result<String, StoreError> {
         })
 }
 
-#[tokio::main]
-async fn main() {
+fn main() {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_stack_size(8 * 1024 * 1024)
+        .build()
+        .expect("build Morphz Runtime Host tokio runtime")
+        .block_on(async_main());
+}
+
+async fn async_main() {
     let options: Vec<_> = std::env::args().skip(1).collect();
     // Maintenance validation branches BEFORE config, HOME, credentials, HTTP
     // clients and Runtime startup. Only stdin and an in-memory SQLite replica.

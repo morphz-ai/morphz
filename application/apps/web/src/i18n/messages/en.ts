@@ -4,6 +4,7 @@ import { channelsEn } from "./en/channels.js";
 import { codeEn } from "./en/code.js";
 import { cognitionEn } from "./en/cognition.js";
 import { collaboratorsEn } from "./en/collaborators.js";
+import { keychainEn } from "./en/keychain.js";
 import { commonEn } from "./en/common.js";
 import { common_aEn } from "./en/common_a.js";
 import { common_bEn } from "./en/common_b.js";
@@ -27,6 +28,7 @@ export const enMessages: Readonly<Record<MessageKey, string>> = {
   ...codeEn,
   ...cognitionEn,
   ...collaboratorsEn,
+  ...keychainEn,
   ...commonEn,
   ...common_aEn,
   ...common_bEn,

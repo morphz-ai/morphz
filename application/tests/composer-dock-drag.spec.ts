@@ -11,13 +11,13 @@ import {
 } from "./interaction-helpers.js";
 import {
   browserApplication,
-  readerApplication,
   scriptStudioApplication,
+  writingApplication,
 } from "../packages/core/src/applications.js";
 import { applicationKey } from "../apps/web/src/application-dock-model.js";
 
 const browser = applicationKey(browserApplication),
-  reader = applicationKey(readerApplication),
+  writing = applicationKey(writingApplication),
   studio = applicationKey(scriptStudioApplication);
 const draft = "TEST Dock 拖拽：保留原草稿，不发送。";
 const pins = (page: Page) => page.locator(".application-dock-pins");
@@ -144,12 +144,12 @@ test("production Host drag-out unpins and Launcher drag-in adds without starting
   await drag(
     page,
     launcher.getByRole("button", {
-      name: `打开${readerApplication.title}`,
+      name: `打开${writingApplication.title}`,
       exact: true,
     }),
     { x: dock.x - 9, y: dock.y },
   );
-  expect(await order(page)).toEqual([reader, studio]);
+  expect(await order(page)).toEqual([writing, studio]);
   await page.keyboard.press("Escape");
   await expect(input).toHaveValue(draft);
   await expect(
@@ -158,7 +158,7 @@ test("production Host drag-out unpins and Launcher drag-in adds without starting
   await verify();
   await page.reload();
   const restored = await openInput(page);
-  expect(await order(page)).toEqual([reader, studio]);
+  expect(await order(page)).toEqual([writing, studio]);
   await expect(restored).toHaveValue(draft);
   await verify(true);
 });

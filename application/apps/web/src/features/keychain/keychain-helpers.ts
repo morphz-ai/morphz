@@ -3,79 +3,80 @@ import type {
   SecretKind,
   SecretScopeKind,
 } from "../../../../../packages/core/src/keychain.js";
+import { t } from "../../i18n/index.js";
 
 export function secretScopeLabel(scopeKind: SecretScopeKind): string {
   switch (scopeKind) {
     case "runtime":
-      return "全局运行时";
+      return t("keychain.scope.runtime");
     case "context":
-      return "当前项目";
+      return t("keychain.scope.context");
     case "session":
-      return "当前会话";
+      return t("keychain.scope.session");
     case "objective":
-      return "指定目标";
+      return t("keychain.scope.objective");
     case "execution_target":
-      return "执行节点";
+      return t("keychain.scope.execution_target");
   }
 }
 
 export function secretScopeShortLabel(scopeKind: SecretScopeKind): string {
   switch (scopeKind) {
     case "runtime":
-      return "全局";
+      return t("keychain.scopeShort.runtime");
     case "context":
-      return "项目";
+      return t("keychain.scopeShort.context");
     case "session":
-      return "会话";
+      return t("keychain.scopeShort.session");
     case "objective":
-      return "目标";
+      return t("keychain.scopeShort.objective");
     case "execution_target":
-      return "节点";
+      return t("keychain.scopeShort.execution_target");
   }
 }
 
 export function secretScopeDeleteImpact(scopeKind: SecretScopeKind): string {
   switch (scopeKind) {
     case "runtime":
-      return "此密钥为全局运行时作用域，删除后所有会话和项目都将无法继续引用它。";
+      return t("keychain.scopeDeleteImpact.runtime");
     case "context":
-      return "此密钥绑定在项目作用域，删除后该项目下的相关会话将无法继续引用它。";
+      return t("keychain.scopeDeleteImpact.context");
     case "session":
-      return "此密钥绑定在单个会话作用域，删除后该会话中的后续命令将无法继续引用它。";
+      return t("keychain.scopeDeleteImpact.session");
     case "objective":
-      return "此密钥绑定在特定目标作用域，删除后该目标的后续执行将无法继续引用它。";
+      return t("keychain.scopeDeleteImpact.objective");
     case "execution_target":
-      return "此密钥绑定在执行节点作用域，删除后该节点上的后续执行将无法继续引用它。";
+      return t("keychain.scopeDeleteImpact.execution_target");
   }
 }
 
 export function secretKindLabel(kind?: SecretKind | string | null): string {
   switch (kind) {
     case "api_key":
-      return "API 密钥";
+      return t("keychain.kind.api_key");
     case "password":
-      return "密码";
+      return t("keychain.kind.password");
     case "token":
-      return "访问令牌";
+      return t("keychain.kind.token");
     case "private_key":
-      return "私钥";
+      return t("keychain.kind.private_key");
     case "other":
-      return "机密凭据";
+      return t("keychain.kind.other");
     default:
-      return "密钥";
+      return t("keychain.kind.default");
   }
 }
 
 export function secretBackendLabel(backendId: string): string {
   switch (backendId) {
     case "macos_keychain":
-      return "macOS 钥匙串";
+      return t("keychain.backend.macos_keychain");
     case "windows_credential_manager":
-      return "Windows 凭据管理器";
+      return t("keychain.backend.windows_credential_manager");
     case "secret_service":
       return "Linux Secret Service";
     case "morphz_env_file":
-      return "受保护环境文件";
+      return t("keychain.backend.morphz_env_file");
     default:
       return backendId;
   }

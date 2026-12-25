@@ -1490,8 +1490,24 @@ function currentTypeFields(
 }
 export function verifyExchangeReferencePreparationModuleCurrent(text: string) {
   text = normalizeReviewedSearchQuoteCommitOwner(text);
-  // Align only reviewed i18n (bfe031052) and local-file quote support (3378ba1d9)
-  // while preserving every original preparation recipe and authority rule.
+  // Align only reviewed i18n (bfe031052), local-file quote support (3378ba1d9),
+  // and cognitive-object quote navigation (3162ef738) while preserving every
+  // original preparation recipe and authority rule.
+  const cognitiveObjectField =
+    '      openCognitiveObject?(source: Extract<TextQuote["source"], { kind: "cognitive-object" }>): Promise<void>;\n';
+  const cognitiveObjectBranch =
+    '    } else if (source.kind === "cognitive-object") {\n      if (navigation.openCognitiveObject) {\n        await navigation.openCognitiveObject(source);\n      } else {\n        setNotice(t("conversation.reference.keptWithoutPosition"));\n      }\n';
+  const hasCogField = text.includes(cognitiveObjectField);
+  const hasCogBranch = text.includes(cognitiveObjectBranch);
+  assert.equal(
+    hasCogField,
+    hasCogBranch,
+    "openCognitiveObject option field and navigation branch must be paired",
+  );
+  if (hasCogField) {
+    text = replace(text, cognitiveObjectField, "", "reviewed cognitive-object field");
+    text = replace(text, cognitiveObjectBranch, "", "reviewed cognitive-object branch");
+  }
   text = text
     .replace('import { t } from "../i18n/index.js";\n', "")
     .replace(

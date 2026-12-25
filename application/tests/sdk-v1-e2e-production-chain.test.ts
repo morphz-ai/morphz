@@ -279,7 +279,7 @@ test("Mode B Unix Socket 经 CognitiveAppBindings + CognitiveAppTransport 端到
   }
 });
 
-test("HTTP 客户端映射全部 32 个新增路由且无不支持报错", async () => {
+test("HTTP 客户端映射全部 38 个新增路由且无不支持报错", async () => {
   const seenPaths: string[] = [];
   const client = new HttpApplicationClient("http://127.0.0.1:18804", async (input) => {
     seenPaths.push(new URL(String(input)).pathname);
@@ -293,11 +293,11 @@ test("HTTP 客户端映射全部 32 个新增路由且无不支持报错", async
     ...Object.keys(cognitiveAppSdkApplicationRoutes),
     ...Object.keys(sharingApplicationRoutes),
   ] as Parameters<HttpApplicationClient["call"]>[0][];
-  assert.equal(allMethods.length, 32);
+  assert.equal(allMethods.length, 38);
   for (const method of allMethods) {
     await client.call(method, {});
   }
-  assert.equal(seenPaths.length, 32);
+  assert.equal(seenPaths.length, 38);
   assert.ok(seenPaths.includes("/api/platform/sharing/members/list"));
   assert.ok(seenPaths.includes("/api/platform/sharing/members/delete"));
   assert.ok(seenPaths.includes("/api/platform/sharing/channels/wechat/verify"));

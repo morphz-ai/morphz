@@ -32,7 +32,7 @@ import type {
 import {
   enableExperimentalApps,
   openInput,
-  openWorkspaceDesk,
+  openLegacyReader,
 } from "../interaction-helpers.js";
 
 const text = (page: Page) => page.locator(".reading-app:visible .reader-text");
@@ -154,13 +154,7 @@ async function allMarks(page: Page, artifactId: string) {
 }
 async function openReader(page: Page, title: string) {
   await enableExperimentalApps(page);
-  await openWorkspaceDesk(page);
-  const exit = page.getByRole("button", { name: "返回工作空间", exact: true });
-  if (await exit.isVisible()) await exit.click();
-  await page
-    .getByRole("region", { name: "应用", exact: true })
-    .getByRole("button", { name: "阅读 1.0.0" })
-    .click();
+  await openLegacyReader(page);
   const library = page.getByRole("region", { name: "阅读书库" });
   const back = page.getByRole("button", { name: "全部读物", exact: true });
   await expect(library.or(back)).toBeVisible();

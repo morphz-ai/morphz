@@ -5,18 +5,14 @@ import { PlatformClient } from "../apps/web/src/platform-client.js";
 import { HttpApplicationClient } from "../packages/core/src/http-application-client.js";
 import {
   enableExperimentalApps,
+  openLegacyReader,
   settleTransitions,
-  openWorkspaceDesk,
 } from "./interaction-helpers.js";
 
 async function openTestBook(page: Page, paragraphs = 80) {
   await page.goto("/");
   await enableExperimentalApps(page);
-  await openWorkspaceDesk(page);
-  await page
-    .getByRole("region", { name: "应用", exact: true })
-    .getByRole("button", { name: "阅读 1.0.0" })
-    .click();
+  await openLegacyReader(page);
   const back = page.getByRole("button", { name: "全部读物", exact: true });
   await expect(
     page.getByRole("region", { name: "阅读书库" }).or(back),
@@ -196,10 +192,7 @@ test("阅读中切到启动台再回来，保留原文位置而不是回到章�
     .getByRole("navigation", { name: "主导航" })
     .getByRole("button", { name: "对话", exact: true })
     .click();
-  await page
-    .getByRole("region", { name: "运行中的应用", exact: true })
-    .getByRole("button", { name: "阅读", exact: true })
-    .click();
+  await page.getByRole("button", { name: "返回上一位置", exact: true }).click();
   await expect(view).toBeVisible();
   await expect(page.locator(".reading-app:visible .reader-text")).toContainText(
     "第 80 段",

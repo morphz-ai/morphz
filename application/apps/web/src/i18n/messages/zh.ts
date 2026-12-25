@@ -3,6 +3,7 @@ import { channelsZh } from "./zh/channels.js";
 import { codeZh } from "./zh/code.js";
 import { cognitionZh } from "./zh/cognition.js";
 import { collaboratorsZh } from "./zh/collaborators.js";
+import { keychainZh } from "./zh/keychain.js";
 import { commonZh } from "./zh/common.js";
 import { common_aZh } from "./zh/common_a.js";
 import { common_bZh } from "./zh/common_b.js";
@@ -26,6 +27,7 @@ export const zhMessages = {
   ...codeZh,
   ...cognitionZh,
   ...collaboratorsZh,
+  ...keychainZh,
   ...commonZh,
   ...common_aZh,
   ...common_bZh,

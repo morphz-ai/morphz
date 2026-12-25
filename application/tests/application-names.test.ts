@@ -36,6 +36,8 @@ test("all registered input contracts use the canonical Host tool without retired
   assert.deepEqual(
     current.map((format) => format.version),
     [
+      "20",
+      "19",
       "18",
       "17",
       "16",

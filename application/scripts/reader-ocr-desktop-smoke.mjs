@@ -1,7 +1,7 @@
 import { _electron, expect } from "@playwright/test";
 import {
   enableExperimentalApps,
-  openWorkspaceDesk,
+  openLegacyReader,
 } from "../tests/interaction-helpers.ts";
 import {
   mkdtempSync,
@@ -121,11 +121,7 @@ try {
     page.getByRole("navigation", { name: "主导航", exact: true }),
   ).toBeVisible({ timeout: 20_000 });
   await enableExperimentalApps(page);
-  await openWorkspaceDesk(page);
-  await page
-    .getByRole("region", { name: "应用", exact: true })
-    .getByRole("button", { name: "阅读 1.0.0" })
-    .click();
+  await openLegacyReader(page);
   beginPhase("import");
   await importReaderSmokeFile(page, {
     name: "TEST OCR 本地识别.pdf",

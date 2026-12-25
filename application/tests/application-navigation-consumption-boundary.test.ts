@@ -4799,8 +4799,8 @@ nodeTest(
         verifyRawSubmissionConsumption(
           changed(
             rawSources.app,
-            "      cognitiveSurface,\n      canAuthorizeDirectories,",
-            "      cognitiveSurface: { ...cognitiveSurface },\n      canAuthorizeDirectories,",
+            "      cognitiveSurface,\n      cognitiveSurfaceContext: cognitiveView.requested",
+            "      cognitiveSurface: { ...cognitiveSurface },\n      cognitiveSurfaceContext: cognitiveView.requested",
           ),
         ),
       /exact captured submission ports/,

@@ -3082,11 +3082,12 @@ export class ChannelRouter {
     const previous = this.inFlightInboundFlushes.get(batchKey) ?? Promise.resolve();
     const next = previous.catch(() => {}).then(task);
     this.inFlightInboundFlushes.set(batchKey, next);
-    void next.finally(() => {
+    const cleanup = () => {
       if (this.inFlightInboundFlushes.get(batchKey) === next) {
         this.inFlightInboundFlushes.delete(batchKey);
       }
-    });
+    };
+    next.then(cleanup, cleanup);
     return next;
   }
 

@@ -1807,6 +1807,48 @@
         ],
         "type": "string"
       },
+      "SecretRequestMetadata": {
+        "description": "Non-sensitive, immutable metadata derived from a `request_secret` Job. Never include mutable state (like whether the secret currently exists) here, or approval fingerprints will drift once the user saves the secret.",
+        "properties": {
+          "kind": {
+            "nullable": true,
+            "type": "string"
+          },
+          "label": {
+            "nullable": true,
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "replace_existing": {
+            "default": false,
+            "type": "boolean"
+          },
+          "suggested_scope": {
+            "$ref": "#/components/schemas/SecretScopeKind",
+            "nullable": true
+          },
+          "target_id": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "SecretScopeKind": {
+        "enum": [
+          "runtime",
+          "context",
+          "session",
+          "objective",
+          "execution_target"
+        ],
+        "type": "string"
+      },
       "SendMessageRequest": {
         "additionalProperties": false,
         "properties": {
@@ -2036,6 +2078,10 @@
             "format": "uint64",
             "minimum": 0.0,
             "type": "integer"
+          },
+          "secret_request": {
+            "$ref": "#/components/schemas/SecretRequestMetadata",
+            "nullable": true
           },
           "status": {
             "$ref": "#/components/schemas/ApprovalStatus"

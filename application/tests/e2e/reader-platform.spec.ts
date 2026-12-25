@@ -1,6 +1,6 @@
 import {
   enableExperimentalApps,
-  openWorkspaceDesk,
+  openLegacyReader,
 } from "../interaction-helpers.js";
 import { test, expect, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
@@ -8,11 +8,7 @@ import { readFileSync } from "node:fs";
 
 async function openReader(page: Page, title: string) {
   await enableExperimentalApps(page);
-  await openWorkspaceDesk(page);
-  await page
-    .getByRole("region", { name: "应用", exact: true })
-    .getByRole("button", { name: "阅读 1.0.0" })
-    .click();
+  await openLegacyReader(page);
   await page.getByRole("button", { name: `阅读：${title}` }).click();
   await expect(page.locator(".reading-app:visible .reader-text")).toContainText(
     "真实阅读原文",
@@ -210,11 +206,7 @@ test("正式界面导入书籍并打开，PDF 原件按授权范围读取", asyn
   expect(Buffer.from(await response.body())).toEqual(pdf.subarray(0, 128));
   await page.reload();
   await enableExperimentalApps(page);
-  await openWorkspaceDesk(page);
-  await page
-    .getByRole("region", { name: "应用", exact: true })
-    .getByRole("button", { name: "阅读 1.0.0" })
-    .click();
+  await openLegacyReader(page);
   await page.getByRole("button", { name: "阅读：TEST PDF 原件" }).click();
   await expect(
     page.locator(".reading-app:visible .reader-pdf-page canvas"),

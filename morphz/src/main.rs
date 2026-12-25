@@ -140,8 +140,15 @@ fn init_logging(log_level: Option<&str>, silence_stderr_by_default: bool) -> Res
     Ok(())
 }
 
-#[tokio::main]
-async fn main() -> Result<(), AppError> {
+fn main() -> Result<(), AppError> {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_stack_size(8 * 1024 * 1024)
+        .build()?
+        .block_on(async_main())
+}
+
+async fn async_main() -> Result<(), AppError> {
     if morphz::execution_target::run_windows_ssh_askpass_if_requested()? {
         return Ok(());
     }

@@ -4,6 +4,8 @@ export const settingsEn: Readonly<Record<keyof typeof settingsZh, string>> = {
     // Common helpers
     "settings.listSeparator": ", ",
     "settings.semicolonSeparator": "; ",
+    "settings.provider.moonshotDomestic": "Moonshot",
+    "settings.provider.kimiInternational": "kimi.ai",
 
     // ApiConnectionEditor.tsx
     "settings.apiConnection.ariaLabel": "Edit connection: {label}",

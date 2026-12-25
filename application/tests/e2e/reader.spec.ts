@@ -17,7 +17,7 @@ import {
 import {
   enableExperimentalApps,
   openExchangeReading,
-  openWorkspaceDesk,
+  openLegacyReader,
 } from "../interaction-helpers.js";
 
 const platform = (page: Page) =>
@@ -117,11 +117,7 @@ async function setup(page: Page) {
   expect(bootstrap.ok()).toBe(true);
   expect((await bootstrap.json()).capabilities.runtime).toBe(false);
   await enableExperimentalApps(page);
-  await openWorkspaceDesk(page);
-  await page
-    .getByRole("region", { name: "应用", exact: true })
-    .getByRole("button", { name: "阅读 1.0.0" })
-    .click();
+  await openLegacyReader(page);
   const library = page.getByRole("region", { name: "阅读书库" });
   const back = page.getByRole("button", { name: "全部读物", exact: true });
   await expect(library.or(back)).toBeVisible();

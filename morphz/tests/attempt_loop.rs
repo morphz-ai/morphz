@@ -5659,13 +5659,17 @@ async fn test_context_only_call_commits_then_cooldown_forces_user_response() {
             .collect::<Vec<_>>(),
         vec!["system", "user"]
     );
+    assert!(messages[1][0]
+        .content
+        .contains("context-tx-available false"));
+    assert!(messages[1][0].content.contains("same caller and carrier"));
     assert!(messages[1][1].content.contains("(id state)"));
     assert!(messages[1][1]
         .content
-        .contains("The Runtime will reject context_tx for this request"));
-    assert!(messages[1][1]
+        .contains("(context-tx-available false)"));
+    assert!(!messages[1][1]
         .content
-        .contains("stable tool schema remains visible"));
+        .contains("The Runtime will reject context_tx"));
     let outputs = wait_for_topic(&store, "chat/tool_output", session_id).await;
     assert_eq!(outputs.len(), 1);
     assert_eq!(

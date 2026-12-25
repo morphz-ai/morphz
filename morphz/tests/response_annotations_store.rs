@@ -274,6 +274,7 @@ async fn assert_batch<S: RuntimeStore + ?Sized>(
             &activation.id,
             &activation.root_turn_id,
             &activation.trigger_event_id,
+            None,
         )
         .await?;
     assert_eq!(

@@ -58,7 +58,7 @@ const conditions = [
 ];
 const context = {
   projectId: project.id, conversationId, firstConversation, artifact, activeInstance,
-  browserPage, readingExpected, currentReading, cognitiveSurface, canAuthorizeDirectories,
+  browserPage, readingExpected, currentReading, cognitiveSurface, cognitiveSurfaceContext, canAuthorizeDirectories,
   directoryScope, directoryState, capabilities: {
     directedInput: client.boot?.capabilities.directedInput,
     conversationOnFirstInput: client.boot?.capabilities.conversationOnFirstInput,
@@ -438,6 +438,10 @@ function ownership(
       ]),
     ],
     [
+      "../../../../packages/core/src/cognitive-app-surface-context.js",
+      new Set(["parseCognitiveSurfaceContext"]),
+    ],
+    [
       "../../../../packages/cognitive-app-sdk/src/protocol.js",
       new Set(["parseWireJson"]),
     ],
@@ -549,16 +553,16 @@ function ownership(
     // branch/receipt/async/command mutation gates remain below unchanged.
     const fullSequence = transaction.tryBlock.statements;
     check(
-      fullSequence.length === 25 &&
+      fullSequence.length === 26 &&
         createHash("sha256")
           .update(
-            JSON.stringify(fullSequence.slice(0, 16).map(submissionSyntax)),
+            JSON.stringify(fullSequence.slice(0, 17).map(submissionSyntax)),
           )
           .digest("hex") ===
-          "ee01e38158987ed6ca799972ad9716bea5881591876b3052cd1b9cc87df3fd36",
+          "c055cac35cc6d211ca32cbbb030ce7b467ce7511b387946ea64ce217f92657b0",
       "exact-cognitive-source-snapshot-admission-before-first-await",
     );
-    const sequence = fullSequence.slice(16);
+    const sequence = fullSequence.slice(17);
     const fileAdmission = functions(oracle, "executionFileAdmission")[0]!.body!.statements;
     check(
       fileAdmission.every((entry, index) => same(sequence[index + 4], entry)),
@@ -601,7 +605,7 @@ function ownership(
       "type,taskId,expectedRevision,body",
       "type,artifactId,artifactRevision,quote,page,body",
       // The two mutually exclusive branches are explicit one-shot and legacy request.
-      "type,dispatchMode,executionTargetId,permissionMode,interruptIfPending,initialSessionEvaluation,model,reasoningEffort,model,reasoningEffort,projectId,conversationId,newConversation,application,artifactId,artifactRevision,selection,cognitiveObject,cognitiveApplication,reading,body,textQuotes,scriptGeneration,directories,attachments,executionFiles,taskDirectoryProofs,browser,intent,targetActantId",
+      "type,dispatchMode,executionTargetId,permissionMode,interruptIfPending,initialSessionEvaluation,model,reasoningEffort,model,reasoningEffort,projectId,conversationId,newConversation,application,artifactId,artifactRevision,selection,cognitiveObject,cognitiveApplication,cognitiveSurface,reading,body,textQuotes,scriptGeneration,directories,attachments,executionFiles,taskDirectoryProofs,browser,intent,targetActantId",
     ];
     branches.forEach((branch, index) => {
       const execute = calls(branch, "ports.execute");
@@ -839,6 +843,7 @@ function ownership(
     "parseDomainAuthority",
     "cognitiveWorkSurfaceKey",
     "inputApplicationReference",
+    "parseCognitiveSurfaceContext",
     "inputSurfaceContext",
     "JSON.parse",
     "JSON.stringify",

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Locator, Page } from "@playwright/test";
-import { readerApplication } from "../packages/core/src/applications.js";
+import { terminalApplication } from "../packages/core/src/applications.js";
 import {
   test,
   expect,
@@ -85,7 +85,7 @@ test("默认4个核心应用（对话与项目可展开）与无图钉交互、�
 
   // Unsent dialogue draft stays preserved while managing & opening pinned apps.
   const input = await openInput(page);
-  const draft = "TEST 固定阅读不丢失输入草稿";
+  const draft = "TEST 固定应用不丢失输入草稿";
   await input.fill(draft);
 
   await page.getByRole("button", { name: "全部应用", exact: true }).click();
@@ -94,11 +94,11 @@ test("默认4个核心应用（对话与项目可展开）与无图钉交互、�
   await expect(launcher.locator(".application-dock-pin")).toHaveCount(0);
 
   // Screenshot: expanded light mode with clean "全部应用" + top-layer context menu.
-  const readerTile = launcher.getByRole("button", {
-    name: "打开阅读",
+  const terminalTile = launcher.getByRole("button", {
+    name: "打开Terminal",
     exact: true,
   });
-  await readerTile.click({ button: "right" });
+  await terminalTile.click({ button: "right" });
   const shortcutMenu = page.locator('[data-app-shortcut-menu="true"]');
   await expect(shortcutMenu).toBeVisible();
   await page.screenshot({
@@ -112,31 +112,31 @@ test("默认4个核心应用（对话与项目可展开）与无图钉交互、�
   await page.keyboard.press("Escape");
   await expect(triggers).toHaveCount(5);
   await expect(
-    nav.getByRole("button", { name: readerApplication.title, exact: true }),
+    nav.getByRole("button", { name: terminalApplication.title, exact: true }),
   ).toBeVisible();
-  // Dock remained independent (browser + script-studio only; no reader yet).
+  // Dock remained independent (browser + script-studio only; no terminal yet).
   await expect(
     page
       .locator(".application-dock-pins")
-      .getByRole("button", { name: "打开阅读", exact: true }),
+      .getByRole("button", { name: "打开Terminal", exact: true }),
   ).toHaveCount(0);
 
-  // Pinned 阅读 inside sidebar renders monochrome outline SVG (NOT .application-emblem),
+  // Pinned Terminal inside sidebar renders monochrome outline SVG (NOT .application-emblem),
   // whereas Dock/Launcher keeps full-color .application-emblem.
-  const readerSidebarTrigger = nav.locator(
-    '[data-sidebar-key="morphz.reader@1.0.0"]',
+  const terminalSidebarTrigger = nav.locator(
+    '[data-sidebar-key="morphz.terminal@1.0.0"]',
   );
-  await expect(readerSidebarTrigger.locator(".application-emblem")).toHaveCount(0);
-  await expect(readerSidebarTrigger.locator("svg")).toBeVisible();
+  await expect(terminalSidebarTrigger.locator(".application-emblem")).toHaveCount(0);
+  await expect(terminalSidebarTrigger.locator("svg")).toBeVisible();
 
-  // Opening pinned 阅读 launches cleanly; returning to 对话 preserves draft.
+  // Opening pinned Terminal launches cleanly; returning to 对话 preserves draft.
   await nav
-    .getByRole("button", { name: readerApplication.title, exact: true })
+    .getByRole("button", { name: terminalApplication.title, exact: true })
     .click();
   await expect(
     page.locator(".topbar .toolbar-title"),
-  ).toHaveText(readerApplication.title);
-  await expect(readerSidebarTrigger).toHaveAttribute("aria-current", "page");
+  ).toHaveText(terminalApplication.title);
+  await expect(terminalSidebarTrigger).toHaveAttribute("aria-current", "page");
   await nav.getByRole("button", { name: "对话", exact: true }).click();
   await expect(await openInput(page)).toHaveValue(draft);
 
@@ -178,13 +178,13 @@ test("默认4个核心应用（对话与项目可展开）与无图钉交互、�
   });
 
   // Desktop mouse drag inside sidebar to reorder, then drag rightward out to remove shortcut.
-  const readerTrigger = nav.locator('[data-sidebar-key="morphz.reader@1.0.0"]');
+  const terminalTrigger = nav.locator('[data-sidebar-key="morphz.terminal@1.0.0"]');
   const firstTriggerBox = (await nav
     .locator('[data-sidebar-key="morphz.dialogue@1.0.0"]')
     .boundingBox())!;
   await mouseDragBetween(
     page,
-    readerTrigger,
+    terminalTrigger,
     {
       x: firstTriggerBox.x + firstTriggerBox.width / 2,
       y: firstTriggerBox.y + 4,
@@ -208,19 +208,19 @@ test("默认4个核心应用（对话与项目可展开）与无图钉交互、�
     .poll(async () =>
       triggers.evaluateAll((buttons) => buttons[0]?.dataset.sidebarKey),
     )
-    .toBe("morphz.reader@1.0.0");
+    .toBe("morphz.terminal@1.0.0");
 
   // Keyboard Alt+ArrowDown moves it down one slot; Alt+ArrowUp moves it back.
-  await readerTrigger.focus();
+  await terminalTrigger.focus();
   await page.keyboard.press("Alt+ArrowDown");
   await expect
     .poll(async () =>
       triggers.evaluateAll((buttons) => buttons[1]?.dataset.sidebarKey),
     )
-    .toBe("morphz.reader@1.0.0");
+    .toBe("morphz.terminal@1.0.0");
 
   // Drag rightward outside sidebar removes only the shortcut.
-  await mouseDragBetween(page, readerTrigger, { x: 460, y: 260 }, async () => {
+  await mouseDragBetween(page, terminalTrigger, { x: 460, y: 260 }, async () => {
     const ghost = page.locator('.app-drag-ghost[data-intent="remove"]');
     await expect(ghost).toBeVisible();
     await expect(ghost.locator(".app-drag-ghost-hint")).toContainText(
@@ -278,17 +278,17 @@ test("默认4个核心应用（对话与项目可展开）与无图钉交互、�
   // Desk management grid "…" menu also supports pinning without persistent thumbtacks.
   await enableExperimentalApps(page);
   await openWorkspaceDesk(page);
-  const manageReaderBtn = page.getByRole("button", {
-    name: "管理阅读快捷入口",
+  const manageTerminalBtn = page.getByRole("button", {
+    name: "管理Terminal快捷入口",
     exact: true,
   });
-  await manageReaderBtn.click();
+  await manageTerminalBtn.click();
   await page
-    .getByRole("group", { name: "阅读快捷操作", exact: true })
+    .getByRole("group", { name: "Terminal快捷操作", exact: true })
     .getByRole("button", { name: "固定到左侧栏", exact: true })
     .click();
   await expect(
-    nav.locator('[data-sidebar-key="morphz.reader@1.0.0"]'),
+    nav.locator('[data-sidebar-key="morphz.terminal@1.0.0"]'),
   ).toBeVisible();
 
   // Right-click left SidebarToggle opens 3-state display menu while left-click keeps 2-state toggle.
@@ -547,11 +547,11 @@ test("唯一对话保留显示、全部移出进入纯净空侧栏顶栏接管�
   await conversationClient(page);
   const nav = page.getByRole("navigation", { name: "主导航", exact: true });
 
-  // Pin reading so compact rail renders both core + bundled apps cleanly.
+  // Pin Terminal so compact rail renders both core + bundled apps cleanly.
   await page.getByRole("button", { name: "全部应用", exact: true }).click();
   await openAppShortcutMenuItem(
     page,
-    page.getByRole("button", { name: "打开阅读", exact: true }),
+    page.getByRole("button", { name: "打开Terminal", exact: true }),
     "固定到左侧栏",
   );
   await page.keyboard.press("Escape");
@@ -629,7 +629,7 @@ test("唯一对话保留显示、全部移出进入纯净空侧栏顶栏接管�
     "morphz.inbox@1.0.0",
     "morphz.objects@1.0.0",
     "morphz.projects@1.0.0",
-    "morphz.reader@1.0.0",
+    "morphz.terminal@1.0.0",
     "morphz.writing@1.0.0",
   ]) {
     await openAppShortcutMenuItem(

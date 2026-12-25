@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import { PlatformClient } from "../apps/web/src/platform-client.js";
 import { HttpApplicationClient } from "../packages/core/src/http-application-client.js";
-import { enableExperimentalApps, openWorkspaceDesk } from "./interaction-helpers.js";
+import { enableExperimentalApps, openLegacyReader, openWorkspaceDesk } from "./interaction-helpers.js";
 
 test("原内容界面按授权范围分页，搜索和切换范围不混入旧结果", async ({
   page,
@@ -399,8 +399,7 @@ test("阅读书库逐页列出可读内容并按书名查找", async ({ page }) 
 
   await page.goto("/");
   await enableExperimentalApps(page);
-  await openWorkspaceDesk(page);
-  await page.getByRole("button", { name: "阅读 1.0.0", exact: true }).click();
+  await openLegacyReader(page);
   const returnToLibrary = page.getByRole("button", {
     name: "全部读物",
     exact: true,

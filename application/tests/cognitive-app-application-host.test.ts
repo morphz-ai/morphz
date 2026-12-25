@@ -468,7 +468,7 @@ test("UNIT fakeService: actual HTTP rejects fatal UTF8 and bounds JSON bytes sep
       (
         await post(
           "install",
-          " ".repeat(8 * 1024 * 1024) + JSON.stringify({ definition }),
+          " ".repeat(16 * 1024 * 1024) + JSON.stringify({ definition }),
         )
       ).status,
       400,

@@ -2,6 +2,8 @@ export const settingsZh = {
     // Common helpers
     "settings.listSeparator": "、",
     "settings.semicolonSeparator": "；",
+    "settings.provider.moonshotDomestic": "Moonshot · 国内版",
+    "settings.provider.kimiInternational": "kimi.ai · 国际版",
 
     // ApiConnectionEditor.tsx
     "settings.apiConnection.ariaLabel": "编辑连接：{label}",

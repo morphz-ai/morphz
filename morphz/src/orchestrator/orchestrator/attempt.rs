@@ -1211,10 +1211,11 @@ impl Orchestrator {
             return Ok(());
         }
         // A recovered physical Job must not traverse the fresh-model poll
-        // frame. Keep the two phases in separate futures: boxing the child
-        // executor alone does not bound the caller's debug-build stack frame.
-        // This remains an inline await, with the same task, leases and errors.
-        Box::pin(async move {
+        // frame. Keep the preparation, model/protocol loop, and physical tool
+        // execution in sequential heap-boxed phases so each large debug poll
+        // frame is dropped before the next begins. This remains inline on the
+        // same task with identical leases, ordering, and error propagation.
+        let model_directive_and_phase = Box::pin(async {
         if thread_kind == "delivery" && !self.delivery_snapshot_is_current(session_id,&attempt_id).await?
         {
             tracing::info!(
@@ -1224,7 +1225,7 @@ impl Orchestrator {
                 "Completion Inbox was drained by a concurrent Delivery Thread; skipping duplicate model evaluation"
             );
             self.finish_stale_delivery(session_id, &attempt_id).await?;
-            return Ok(());
+            return Ok(None);
         }
         self.observability.record_turn_stage(
             &activation.root_turn_id,
@@ -1260,14 +1261,14 @@ impl Orchestrator {
         // excludes the same outputs from the canonical Context message.
         let delta_requested = self.client
             .prefers_structured_delta_cache_transport(Some(&activation_model_alias));
-        let mut prompt_cache_context_observations = if delta_requested {
+        let prompt_cache_context_observations = if delta_requested {
             context.observations.clone()
         } else {
             Vec::new()
         };
         // Ingress still grants no pixels. Only a successful explicit read
         // supplies reusable evidence, via its immutable tool output.
-        let mut continuation = if fresh_activation && activation.trigger_kind != "chat/steering" {
+        let continuation = if fresh_activation && activation.trigger_kind != "chat/steering" {
             ToolContinuationEnvelope::default()
         } else {
             self.tool_continuation_for_trigger(
@@ -1528,7 +1529,9 @@ impl Orchestrator {
         for tool in &mut stable_work_tools {
             if let Some(view) = self.registry.get(&tool.name).and_then(|t| t.model_projection(&projection_models)) {
                 if tool.name != view.name {
-                    return Err("Tool projection changed its identity".into());
+                    return Err(Box::<dyn std::error::Error + Send + Sync>::from(
+                        "Tool projection changed its identity",
+                    ));
                 }
                 *tool = view;
                 projected = true;
@@ -1575,7 +1578,7 @@ impl Orchestrator {
                 self.restore_work_hint(&heat_key, &thread, root, &context, accepted_sequence).await;
             }
         }
-        let (mut active_posture, mut posture_reason) = self.determine_initial_posture(
+        let (active_posture, posture_reason) = self.determine_initial_posture(
             &heat_key,
             prompt_mode,
             &thread,
@@ -1636,7 +1639,7 @@ impl Orchestrator {
             )
             .await;
         }
-        let mut stable_system_prompt =
+        let stable_system_prompt =
             format_posture_system_prompt(prompt_mode, active_posture, custom_rule)?;
         let omit_language_card = harness_context.is_none()
             && activation.trigger_kind != "chat/infer_request"
@@ -1759,7 +1762,7 @@ impl Orchestrator {
         if schedule_receipt {
             effective_phase = "schedule-receipt".to_string();
         }
-        let mut bounded_critical_projection =
+        let bounded_critical_projection =
             context.pressure.level == "critical" && !safety_refusal_recovery_active;
         let mut recovery_observation_limit = 1usize;
         let mut critical_recovery_source = None;
@@ -1837,7 +1840,7 @@ impl Orchestrator {
                     if let Some(lease) = dialogue_lease.as_mut() {
                         lease.release();
                     }
-                    return Ok(());
+                    return Ok(None);
                 }
             }
         }
@@ -2037,7 +2040,7 @@ impl Orchestrator {
         }
         // Definition bytes are route-owned and immutable. Current-phase
         // admission is enforced separately by allowed_tool_names below.
-        let mut tools = if active_posture == SessionPosture::Chat {
+        let tools = if active_posture == SessionPosture::Chat {
             stable_chat_tools
         } else {
             stable_work_tools.clone()
@@ -2132,7 +2135,7 @@ impl Orchestrator {
                     },
                 ))
                 .await?;
-                return Ok(());
+                return Ok(None);
             }
         }
         // A bound Harness entry is the root program for the current
@@ -2154,17 +2157,115 @@ impl Orchestrator {
                     )
                     .await?
                 {
-                    return Ok(());
+                    return Ok(None);
                 }
             }
         }
         // The model protocol/correction phase has a large debug poll frame.
         // A Harness root never uses it, but an inline branch still reserves
-        // that frame before dispatching the Harness. Keep the phases behind
-        // separate heap boundaries, without spawning, yielding or changing
-        // the current Evaluation's leases and error propagation.
+        // that frame before dispatching the Harness. Return owned phase state
+        // so this preparation future is dropped before the model phase starts.
         let model_directive = runtime_directive.map(|(phase, prompt)| (phase.to_owned(), prompt));
-        Box::pin(async move {
+        Ok(Some(Box::new((
+            dialogue_lease,
+            thread,
+            context_id,
+            maintenance_epoch,
+            context,
+            delta_requested,
+            prompt_cache_context_observations,
+            continuation,
+            continuation_messages,
+            repeated_reads,
+            objective_control_available,
+            objective_amend_available,
+            harness_context,
+            harness_function_sources,
+            harness_type_sources,
+            prompt_prepare_started,
+            prompt_mode,
+            custom_rule,
+            return_binding,
+            context_message_prefix,
+            stable_work_tools,
+            dialogue_version,
+            active_posture,
+            posture_reason,
+            stable_system_prompt,
+            omit_language_card,
+            retained_images,
+            work_tools_route_projected,
+            prompt_measurement,
+            effective_phase,
+            recovery_observation_limit,
+            critical_recovery_source,
+            context_tx_cooldown,
+            model_directive,
+            messages,
+            allowed_tools,
+            tools,
+            work_allowed_tools,
+            safety_refusal_recovery_limit,
+            safety_refusal_recovery_canary,
+            safety_refusal_recovery_active,
+            bounded_critical_projection,
+            projected,
+            context_tx_receipt,
+            plan_infer_tools,
+        ))))
+        })
+        .await?;
+        let Some(phase2) = model_directive_and_phase else {
+            return Ok(());
+        };
+        let (
+            mut dialogue_lease,
+            thread,
+            context_id,
+            maintenance_epoch,
+            mut context,
+            delta_requested,
+            mut prompt_cache_context_observations,
+            mut continuation,
+            continuation_messages,
+            repeated_reads,
+            objective_control_available,
+            objective_amend_available,
+            harness_context,
+            harness_function_sources,
+            harness_type_sources,
+            prompt_prepare_started,
+            prompt_mode,
+            custom_rule,
+            mut return_binding,
+            context_message_prefix,
+            mut stable_work_tools,
+            dialogue_version,
+            mut active_posture,
+            mut posture_reason,
+            mut stable_system_prompt,
+            omit_language_card,
+            retained_images,
+            mut work_tools_route_projected,
+            prompt_measurement,
+            mut effective_phase,
+            mut recovery_observation_limit,
+            mut critical_recovery_source,
+            context_tx_cooldown,
+            model_directive,
+            mut messages,
+            allowed_tools,
+            mut tools,
+            work_allowed_tools,
+            mut safety_refusal_recovery_limit,
+            mut safety_refusal_recovery_canary,
+            safety_refusal_recovery_active,
+            mut bounded_critical_projection,
+            projected,
+            context_tx_receipt,
+            plan_infer_tools,
+        ) = *phase2;
+        let tool_execution_phase = Box::pin(async {
         let delta_boundary = delta_requested.then_some((context_id.as_str(), context.state.version));
         // Rebuild borrowed views inside their owning phase. Only the short
         // directive label crosses the boundary as owned text; the Context,
@@ -2761,7 +2862,7 @@ impl Orchestrator {
                 )
                 .await?
             {
-                return Ok(());
+                return Ok(None);
             }
             let request_index = model_request_index;
             model_request_index = model_request_index.saturating_add(1);
@@ -3198,7 +3299,7 @@ impl Orchestrator {
                             Some("Public draft preserved before directed input continuation"),
                         )
                         .await?;
-                        return Ok(());
+                        return Ok(None);
                     }
                 }
             }
@@ -3252,7 +3353,8 @@ impl Orchestrator {
                                 &model_attempt_id,
                                 context.parent_session_id.as_deref(),
                             ))
-                            .await;
+                            .await
+                            .map(|()| None);
                         }
                     };
                     let restored_public_prefix = std::mem::take(&mut interrupted_public_text);
@@ -3271,7 +3373,7 @@ impl Orchestrator {
                     {
                         self.record_model_attempt_terminal_state(session_id, &model_attempt_id,
                             "completed", Some("Public draft preserved; unadmitted actions yielded to directed input")).await?;
-                        return Ok(());
+                        return Ok(None);
                     }
                     self.record_model_attempt_terminal_state(
                         session_id,
@@ -3297,7 +3399,9 @@ impl Orchestrator {
                     ).await?;
                     return Box::pin(self.publish_response_return_protocol_failure(
                         session_id, &model_attempt_id, context.parent_session_id.as_deref(),
-                    )).await;
+                    ))
+                    .await
+                    .map(|()| None);
                 }
                 Err(error) if error.is_runtime_failure() => {
                     let failure_origin = match error.origin {
@@ -3371,7 +3475,8 @@ impl Orchestrator {
                                 context.parent_session_id.as_deref(),
                                 FailedModelRequest::from_completion(&error, &request_policy),
                             ))
-                            .await;
+                            .await
+                            .map(|()| None);
                         }
                         if expanded_maintenance {
                             expanded_maintenance = false;
@@ -3607,7 +3712,8 @@ impl Orchestrator {
                             context.parent_session_id.as_deref(),
                             FailedModelRequest { configuration_snapshot: None, provider_resource_snapshot: None, policy: &request_policy },
                         ))
-                        .await;
+                        .await
+                        .map(|()| None);
                     }
                     // This is a continuation, not a fresh protocol retry: the
                     // next physical request receives the latest saved
@@ -3665,7 +3771,8 @@ impl Orchestrator {
                             context.parent_session_id.as_deref(),
                             FailedModelRequest::from_completion(&error, &request_policy),
                         ))
-                        .await;
+                        .await
+                        .map(|()| None);
                     }
 
                     let recovery_limit = safety_refusal_recovery_limit
@@ -3778,7 +3885,8 @@ impl Orchestrator {
                                 &model_attempt_id,
                                 context.parent_session_id.as_deref(),
                             )
-                            .await;
+                            .await
+                            .map(|()| None);
                     }
                     protocol_messages = base_protocol_messages.clone();
                     append_response_protocol_correction_input(
@@ -3807,7 +3915,8 @@ impl Orchestrator {
                         context.parent_session_id.as_deref(),
                         FailedModelRequest::from_completion(&error, &request_policy),
                     ))
-                    .await;
+                    .await
+                    .map(|()| None);
                 }
             };
 
@@ -3979,7 +4088,8 @@ impl Orchestrator {
                                         &model_attempt_id,
                                         context.parent_session_id.as_deref(),
                                     ))
-                                    .await;
+                                    .await
+                                    .map(|()| None);
                                 }
                             }
                         }
@@ -4427,7 +4537,8 @@ impl Orchestrator {
                                     &model_attempt_id,
                                     context.parent_session_id.as_deref(),
                                 )
-                                .await;
+                                .await
+                                .map(|()| None);
                         }
                         protocol_messages = base_protocol_messages.clone();
                         append_response_protocol_correction_input(
@@ -4481,7 +4592,8 @@ impl Orchestrator {
                                 &model_attempt_id,
                                 context.parent_session_id.as_deref(),
                             )
-                            .await;
+                            .await
+                            .map(|()| None);
                     }
                     protocol_messages = base_protocol_messages.clone();
                     append_response_protocol_correction_input(
@@ -4511,7 +4623,7 @@ impl Orchestrator {
             )
             .await?
         {
-            return Ok(());
+            return Ok(None);
         }
 
         if let Some(state) = safety_refusal_recovery_canary.take() {
@@ -4550,7 +4662,7 @@ impl Orchestrator {
                 Box::pin(self.publish_user_input_request(activation, &thread, &call, request)).await?;
                 self.record_work_activity(&heat_key, accepted_sequence, delta_boundary);
                 if let Some(lease) = dialogue_lease.as_mut() { lease.release(); }
-                return Ok(());
+                return Ok(None);
             }
             // A lifecycle control does not silence a progress explanation.
             // Preserve the model's text as progress while the independently
@@ -4686,7 +4798,7 @@ impl Orchestrator {
                 if let Some(lease) = dialogue_lease.as_mut() {
                     lease.release();
                 }
-                return Ok(());
+                return Ok(None);
             }
             self.record_terminal_response(
                 session_id,
@@ -4746,12 +4858,67 @@ impl Orchestrator {
             if let Some(lease) = dialogue_lease.as_mut() {
                 lease.release();
             }
-            return result;
+            return result.map(|()| None);
         }
 
         debug_assert_ne!(effective_phase, "final-reply");
 
-        if !response.tool_calls.iter().any(|call| call.func_name == "context_tx") {
+        Ok(Some(Box::new((
+            dialogue_lease,
+            maintenance_lease,
+            thread,
+            context_id,
+            context.state.version,
+            delta_requested,
+            context.turn_budget.context_tx_available,
+            context_tx_cooldown,
+            effective_phase,
+            response,
+            allowed_tool_names,
+            terminal_response_annotations,
+            terminal_model_attempt_id,
+            last_request_model_alias,
+            terminal_provider_continuation,
+            prompt_cache_transport_seed_to_persist,
+            prompt_cache_lineage_step_to_persist,
+            terminal_context_view_manifest,
+            harness_function_sources,
+            harness_type_sources,
+        ))))
+        })
+        .await?;
+        let Some(phase3) = tool_execution_phase else {
+            return Ok(());
+        };
+        let (
+            mut dialogue_lease,
+            mut maintenance_lease,
+            thread,
+            context_id,
+            context_version,
+            delta_requested,
+            context_tx_available,
+            context_tx_cooldown,
+            effective_phase,
+            response,
+            allowed_tool_names,
+            terminal_response_annotations,
+            terminal_model_attempt_id,
+            last_request_model_alias,
+            terminal_provider_continuation,
+            prompt_cache_transport_seed_to_persist,
+            prompt_cache_lineage_step_to_persist,
+            terminal_context_view_manifest,
+            harness_function_sources,
+            harness_type_sources,
+        ) = *phase3;
+        let delta_boundary = delta_requested.then_some((context_id.as_str(), context_version));
+
+        if !response
+            .tool_calls
+            .iter()
+            .any(|call| call.func_name == "context_tx")
+        {
             // Don't keep other threads waiting behind unrelated physical work.
             drop(maintenance_lease.take());
         }
@@ -4768,9 +4935,12 @@ impl Orchestrator {
                 .tool_calls
                 .iter()
                 .any(|call| !is_chat_cognitive_tool(&call.func_name));
-            if used_work_tools && !response.tool_calls.iter().all(|call| {
-                call.func_name == "host_morphz" && discovery_only(&call.arguments)
-            }) {
+            if used_work_tools
+                && !response
+                    .tool_calls
+                    .iter()
+                    .all(|call| call.func_name == "host_morphz" && discovery_only(&call.arguments))
+            {
                 self.record_work_activity(&heat_key, accepted_sequence, delta_boundary);
             }
             if !context_maintenance_only {
@@ -4812,7 +4982,7 @@ impl Orchestrator {
                     &effective_phase,
                     ToolExecutionOptions {
                         response_annotation_bundle: terminal_response_annotations.clone(),
-                        context_tx_allowed: context.turn_budget.context_tx_available,
+                        context_tx_allowed: context_tx_available,
                         context_tx_cooldown,
                         wake_on_output: true,
                         plan_execution_id: None,
@@ -4835,8 +5005,14 @@ impl Orchestrator {
             .await;
             let outcome = result?;
             if outcome.context_tx_succeeded {
-                if let (Some(monitor),Some(route))=(self.economics.get(),self.activation_route(&attempt_id)){
-                    monitor.committed(&route.thread_id,&route.root_turn_id,route.thread_generation);
+                if let (Some(monitor), Some(route)) =
+                    (self.economics.get(), self.activation_route(&attempt_id))
+                {
+                    monitor.committed(
+                        &route.thread_id,
+                        &route.root_turn_id,
+                        route.thread_generation,
+                    );
                 }
                 if let Some(lease) = maintenance_lease.take() {
                     lease.committed();
@@ -4876,8 +5052,6 @@ impl Orchestrator {
         }
 
         unreachable!("A tool-free response must be handled by terminal-protocol classification, correction, or the circuit breaker")
-        }).await
-        }).await
     }
 
     #[allow(clippy::too_many_arguments)]

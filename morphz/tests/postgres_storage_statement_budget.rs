@@ -496,6 +496,7 @@ fn postgres_hot_path_statement_budgets_are_enforced_when_configured() {
                 &activation_id,
                 &thread.root_turn_id,
                 &signal.event_id,
+                None,
             )
             .await
             .unwrap();

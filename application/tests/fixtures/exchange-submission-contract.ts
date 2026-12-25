@@ -176,10 +176,15 @@ const browserFilesCaptureText = cognitiveCaptureText.replace(
   "evaluation, feedback",
   "evaluation, prepareBrowserFiles, prepareBrowserDefault, feedback",
 );
-const requestSettingsCaptureText = browserFilesCaptureText.replace(
-  "evaluation, prepareBrowserFiles",
-  "evaluation, replies, lastOrdinaryInput, execution, prepareBrowserFiles",
-);
+const requestSettingsCaptureText = browserFilesCaptureText
+  .replace(
+    "currentReading, cognitiveSurface, canAuthorizeDirectories",
+    "currentReading, cognitiveSurface, cognitiveSurfaceContext, canAuthorizeDirectories",
+  )
+  .replace(
+    "evaluation, prepareBrowserFiles",
+    "evaluation, replies, lastOrdinaryInput, execution, prepareBrowserFiles",
+  );
 export const submissionAppAdapter =
   "const { send, supplement } = createExchangeSubmissionCommands({\nrender: { project, selectedConversation, selectedDraft, draft, sending, uploadingDrafts, contextKey, conversationId, workspace: state, emptyDraft, artifact, activeInstance, browserPage, readingExpected, currentReading, canAuthorizeDirectories, directoryScope, directoryState, rightInspector },\nclient, profile,\nfeedback: { sendPending, currentContext, setSending, setInputErrors, setRevealedInputs, setAnnotationRefresh },\ndictationControls,\ndrafts: { replace: setDraft, update: updateDraft },\nexchange: { setMobileCollaboration, showSentInput, requestSentInputFocus, showInput },\ninspector: { openCollaboration, closeInspector },\nonNotice: setNotice,\nfocusAfterSupplement: () => requestAnimationFrame(() => input.current?.focus({ preventScroll: true })),\n});";
 export const cognitiveSubmissionAppAdapter = submissionAppAdapter
@@ -199,6 +204,10 @@ const requestSettingsAppAdapter = browserFilesAppAdapter
   .replace("({\nrender:", "({\nlastOrdinaryInput, render:")
   .replace("render: { project,", "render: { project: codeActiveProject,")
   .replace("selectedDraft, draft,", "selectedDraft, draft: mergedComposerDraft,")
+  .replace(
+    "currentReading, cognitiveSurface, canAuthorizeDirectories",
+    "currentReading, cognitiveSurface, cognitiveSurfaceContext: cognitiveView.requested ? cognitiveSurfaceContext : null, canAuthorizeDirectories",
+  )
   .replace("evaluation: sessionEvaluation.enabled ? { prepareInput: sessionEvaluation.prepareInput } : undefined,", `
     evaluation: sessionEvaluation.enabled ? { prepareInput: sessionEvaluation.prepareInput } : undefined,
     replies,
@@ -514,6 +523,22 @@ export function verifySubmissionCommands(
           replacement: "if (captured.continuation) asAnnotation = false;" });
       }
       if (profile === "request-settings") {
+        const surfaceCtxMatches = candidate.nodes
+          .filter(isShorthandPropertyAssignment)
+          .filter(
+            (node) =>
+              isIdentifier(node.name) &&
+              node.name.text === "cognitiveSurfaceContext",
+          );
+        const surfaceCtx = surfaceCtxMatches[0];
+        assert.ok(
+          surfaceCtxMatches.length === 1 &&
+            surfaceCtx &&
+            surfaceCtx.parent === submissions[0]!.arguments[3] &&
+            source[surfaceCtx.end] === ",",
+          "one exact cognitive surface context carry inside captured submit context",
+        );
+        edits.push({ start: surfaceCtx.getStart(), end: surfaceCtx.end + 1 });
         const expected = oneFunction(parseSubmission(requestCapture), "expectedRequestCapture").body!.statements;
         const start = statements.findIndex((node) =>
           node.getText().startsWith("const ordinary ="),

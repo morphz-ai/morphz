@@ -12938,6 +12938,7 @@ where
             &activation.id,
             &activation.root_turn_id,
             &activation.trigger_event_id,
+            None,
         )
         .await
         .unwrap();

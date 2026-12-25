@@ -3,7 +3,7 @@ import { _electron, expect } from "@playwright/test";
 import {
   enableExperimentalApps,
   openExchangeReading,
-  openWorkspaceDesk,
+  openLegacyReader,
 } from "../tests/interaction-helpers.ts";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -260,11 +260,7 @@ try {
     })
     .toBe(true);
   await enableExperimentalApps(page);
-  await openWorkspaceDesk(page);
-  await page
-    .getByRole("region", { name: "应用", exact: true })
-    .getByRole("button", { name: "阅读 1.0.0" })
-    .click();
+  await openLegacyReader(page);
   await importReaderSmokeFile(page, {
     name: "TEST 流式伴读.md",
     mimeType: "text/markdown",

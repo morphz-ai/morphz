@@ -41,7 +41,7 @@ function getToolLabels(): Record<string, string> {
     list_skills: t("common.approval.tool.listSkills"),
     exec: t("common.approval.tool.exec"),
     transfer_artifact: t("common.approval.tool.transferArtifact"),
-    request_secret: "安全输入密钥",
+    request_secret: t("common.approval.tool.requestSecret"),
   };
 }
 
@@ -60,8 +60,10 @@ export function formatApprovalOperation(
     const target = action.target ? String(action.target) : "";
     if (action.tool === "request_secret" && operation === "provide_secret") {
       return {
-        label: "请求密钥",
-        text: target ? `安全输入密钥 · ${target}` : "安全输入密钥",
+        label: t("common.approval.requestSecretLabel"),
+        text: target
+          ? t("common.approval.requestSecretTarget", { target })
+          : t("common.approval.tool.requestSecret"),
       };
     }
     const mapped =

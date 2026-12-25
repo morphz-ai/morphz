@@ -107,6 +107,7 @@ impl ContextRuntimeSnapshotStore for CountingRuntimeSnapshotStore {
         activation_id: &str,
         root_turn_id: &str,
         trigger_event_id: &str,
+        turn_selections_scope: Option<(&str, u64, u64)>,
     ) -> Result<ContextActivationCausalitySnapshot, DynError> {
         self.inner
             .read_context_activation_causality_snapshot(
@@ -114,6 +115,7 @@ impl ContextRuntimeSnapshotStore for CountingRuntimeSnapshotStore {
                 activation_id,
                 root_turn_id,
                 trigger_event_id,
+                turn_selections_scope,
             )
             .await
     }

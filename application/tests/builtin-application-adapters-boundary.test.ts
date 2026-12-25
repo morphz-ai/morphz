@@ -482,11 +482,19 @@ function verify(values: typeof sources) {
           onOpenTasks={onOpenTasks}
           onNotice={onNotice}
         />
+      ):view==='keychain'?(
+        <KeychainWorkspace
+          key={JSON.stringify([client.boot?.centerId, client.boot?.principalId])}
+          client={client}
+          active={activeView}
+          toolbarTarget={toolbarTarget}
+          onNotice={onNotice}
+        />
       ):view==='writing'?`,
     )
     .replace(
       "import {WritingWorkspace}",
-      "import {ActivityMonitor} from '/src/features/monitor/ActivityMonitor.tsx';\nimport {CodeView} from '/src/features/code/CodeView.tsx';\nimport {RoutinesWorkspace} from '/src/features/routines/Routines.tsx';\nimport {CognitionView} from '/src/features/cognition/CognitionView.tsx';\nimport {CollaboratorsWorkspace} from '/src/features/collaborators/CollaboratorsWorkspace.tsx';\nimport {WritingWorkspace}",
+      "import {ActivityMonitor} from '/src/features/monitor/ActivityMonitor.tsx';\nimport {CodeView} from '/src/features/code/CodeView.tsx';\nimport {RoutinesWorkspace} from '/src/features/routines/Routines.tsx';\nimport {CognitionView} from '/src/features/cognition/CognitionView.tsx';\nimport {CollaboratorsWorkspace} from '/src/features/collaborators/CollaboratorsWorkspace.tsx';\nimport {KeychainWorkspace} from '/src/features/keychain/KeychainWorkspace.tsx';\nimport {WritingWorkspace}",
     )
     .replace(
       `                onNotice={onNotice}
@@ -584,6 +592,7 @@ function verify(values: typeof sources) {
       "../features/routines/Routines.js:RoutinesWorkspace",
       "../features/cognition/CognitionView.js:CognitionView",
       "../features/collaborators/CollaboratorsWorkspace.js:CollaboratorsWorkspace",
+      "../features/keychain/KeychainWorkspace.js:KeychainWorkspace",
       "../features/writing/WritingWorkspace.js:WritingWorkspace",
       "../BrowserHost.js:BrowserHost",
       "../Reader.js:Reader",

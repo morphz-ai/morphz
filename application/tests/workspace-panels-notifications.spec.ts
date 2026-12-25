@@ -6,6 +6,7 @@ import { openLibrary } from "./application-helpers.js";
 import {
   enableExperimentalApps,
   openInput,
+  openLegacyReader,
   openWorkspaceDesk,
 } from "./interaction-helpers.js";
 
@@ -110,11 +111,7 @@ test("Reader真实外部标注通知重读打开面板，不换正文DOM、选�
   const createdDocument = { contentId: importedReading.entityId };
   await page.goto(fixture.origin);
   await enableExperimentalApps(page);
-  await openWorkspaceDesk(page);
-  await page
-    .getByRole("region", { name: "应用", exact: true })
-    .getByRole("button", { name: "阅读 1.0.0" })
-    .click();
+  await openLegacyReader(page);
   await page.getByRole("button", { name: `阅读：${title}` }).click();
   const reading = page.locator(".reading-app:visible");
   const text = reading.locator(".reader-text");

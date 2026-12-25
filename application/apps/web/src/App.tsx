@@ -2324,7 +2324,8 @@ function WorkspaceApp({
     const slots = entry.metadata.shellSlots as
       | { composer?: { association?: string } }
       | undefined;
-    return slots?.composer?.association !== "none";
+    const association = slots?.composer?.association;
+    return association === undefined || association === "app";
   });
   const eligibleApplicationDirectory = useMemo(
     () => ({

@@ -17,6 +17,7 @@ import { humanTask, seedLibraryArtifact } from "./artifact-fixtures.js";
 import { mockPlatformConversation, test } from "./platform-conversation-fixture.js";
 import {
   enableExperimentalApps,
+  openLegacyReader,
   openWorkspaceDesk,
 } from "./interaction-helpers.js";
 
@@ -31,11 +32,7 @@ if (process.env.MORPHZ_TEST_BROWSER_EXECUTABLE) {
 async function openReaderLibrary(page: Page) {
   await page.goto("/");
   await enableExperimentalApps(page);
-  await openWorkspaceDesk(page);
-  await page
-    .getByRole("region", { name: "应用", exact: true })
-    .getByRole("button", { name: "阅读 1.0.0" })
-    .click();
+  await openLegacyReader(page);
   const library = page.getByRole("region", { name: "阅读书库" });
   const back = page.getByRole("button", { name: "全部读物", exact: true });
   await expect(library.or(back)).toBeVisible();

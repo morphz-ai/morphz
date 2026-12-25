@@ -950,15 +950,15 @@ test("应用 Dock 固定可刷新恢复，真实启动不发消息或新建 Sess
   // saved location, leaving creation and switching to the real Dock click.
   const platform = await PlatformClient.connect(httpFixtureClient());
   const { deskId } = await platform.ensurePersonalSpaces();
-  const reader = (await platform.appViews()).find(
+  const writing = (await platform.appViews()).find(
     (view) =>
-      view.workspaceId === deskId && view.applicationId === "morphz.reader",
+      view.workspaceId === deskId && view.applicationId === "morphz.writing",
   );
-  if (reader)
+  if (writing)
     await platform.saveAppView({
       commandId: crypto.randomUUID(),
-      viewId: reader.id,
-      expectedRevision: reader.revision,
+      viewId: writing.id,
+      expectedRevision: writing.revision,
       state: { artifactId: null },
     });
   const errors: string[] = [],
@@ -1157,11 +1157,11 @@ test("应用 Dock 固定可刷新恢复，真实启动不发消息或新建 Sess
   });
   await page.setViewportSize({ width: 1440, height: 850 });
   const beforePin = await expectLauncherCentered(catalog);
-  const readerTile = catalog.getByRole("button", {
-    name: "打开阅读",
+  const writingTile = catalog.getByRole("button", {
+    name: "打开写作",
     exact: true,
   });
-  await readerTile.focus();
+  await writingTile.focus();
   await page.keyboard.press("Shift+F10");
   const contextMenu = page.locator('[data-app-shortcut-menu="true"]');
   await expect(contextMenu).toBeVisible();
@@ -1177,12 +1177,12 @@ test("应用 Dock 固定可刷新恢复，真实启动不发消息或新建 Sess
     dock.getByRole("button", { name: "全部应用", exact: true }),
   ).toBeFocused();
   await expect(
-    dock.getByRole("button", { name: "打开阅读", exact: true }),
+    dock.getByRole("button", { name: "打开写作", exact: true }),
   ).toBeVisible();
   await page.reload();
   await expect(await openInput(page)).toHaveValue(draft);
   await expect(
-    dock.getByRole("button", { name: "打开阅读", exact: true }),
+    dock.getByRole("button", { name: "打开写作", exact: true }),
   ).toBeVisible();
   await dock.getByRole("button", { name: "全部应用", exact: true }).click();
   const beforeUnpin = await expectLauncherCentered(catalog);
@@ -1208,34 +1208,34 @@ test("应用 Dock 固定可刷新恢复，真实启动不发消息或新建 Sess
       response.ok(),
   );
   await dock.getByRole("button", { name: "全部应用", exact: true }).click();
-  await catalog.getByRole("button", { name: "打开阅读", exact: true }).focus();
+  await catalog.getByRole("button", { name: "打开写作", exact: true }).focus();
   await page.keyboard.press("Enter");
   await launched;
   await expect(
     page
       .getByRole("region", { name: "运行中的应用" })
-      .getByRole("button", { name: "阅读", exact: true }),
+      .getByRole("button", { name: "写作", exact: true }),
   ).toHaveAttribute("aria-pressed", "true");
   await expect(
-    page.getByRole("region", { name: "阅读书库", exact: true }),
+    page.locator('.application-pane[aria-label="写作"]'),
   ).toBeVisible();
   // A new application has its own input scene. Do not carry another scene's
   // attachments, directory authorization or unsent text into it implicitly.
   await expect(await openInput(page)).toHaveValue("");
-  const readerDraft = "TEST 阅读现场独立保存的草稿";
-  await (await openInput(page)).fill(readerDraft);
+  const writingDraft = "TEST 写作现场独立保存的草稿";
+  await (await openInput(page)).fill(writingDraft);
   const navigation = page.getByRole("navigation", { name: "主导航" });
   await navigation.getByRole("button", { name: "对话", exact: true }).click();
   await expect(await openInput(page)).toHaveValue(draft);
-  await dock.getByRole("button", { name: "打开阅读", exact: true }).click();
+  await dock.getByRole("button", { name: "打开写作", exact: true }).click();
   await expect(
     page
       .getByRole("region", { name: "运行中的应用" })
-      .getByRole("button", { name: "阅读", exact: true }),
+      .getByRole("button", { name: "写作", exact: true }),
   ).toHaveAttribute("aria-pressed", "true");
-  await expect(await openInput(page)).toHaveValue(readerDraft);
+  await expect(await openInput(page)).toHaveValue(writingDraft);
   await page.reload();
-  await expect(await openInput(page)).toHaveValue(readerDraft);
+  await expect(await openInput(page)).toHaveValue(writingDraft);
   expect(
     await (
       await page.request.get("/api/platform/conversations/navigation?limit=100")
