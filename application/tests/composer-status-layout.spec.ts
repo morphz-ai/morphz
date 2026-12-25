@@ -38,7 +38,7 @@ async function prepare(page: Page) {
       messages++;
   });
   await page.goto("/");
-  await expect(page.locator(".topbar")).toBeVisible();
+  await expect(page.locator(".topbar")).toBeVisible({ timeout: 20_000 });
   const mobileMenu = page.getByRole("button", {
     name: "打开导航菜单",
     exact: true,

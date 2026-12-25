@@ -2,7 +2,6 @@ import { _electron, expect } from "@playwright/test";
 import {
   enableExperimentalApps,
   openLegacyReader,
-  openWorkspaceDesk,
 } from "../tests/interaction-helpers.ts";
 import assert from "node:assert/strict";
 import {
@@ -233,7 +232,10 @@ try {
     ).toHaveAttribute("aria-busy", "false");
     // Open/close another surface without replacing the book or its reading state.
     roundPhase.stage = "switch-reading-tab";
-    await openWorkspaceDesk(page);
+    await page
+      .getByRole("navigation", { name: "主导航", exact: true })
+      .getByRole("button", { name: "对话", exact: true })
+      .click();
     await page.getByRole("button", { name: "返回上一位置", exact: true }).click();
     await expect(
       page.locator(".reading-app:visible .pdf-page"),

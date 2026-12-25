@@ -306,7 +306,13 @@ export async function openApplicationDomainsHost(
       stagingRoot: string;
       bytes: S3ByteLocation;
       connectionString: string;
-      schemas: { ui: string; reader: string; images: string; avatars?: string };
+      schemas: {
+        ui: string;
+        reader: string;
+        images: string;
+        avatars?: string;
+        appBlobs?: string;
+      };
       s3Client?: S3Client;
     };
     cognitiveApps?: CognitiveAppHostOptions;
@@ -793,33 +799,27 @@ export async function openApplicationDomainsHost(
         root: join(directory, "ui-packages"),
       });
     }
-    appBlobs =
-      options.platform?.kind === "postgres"
-        ? cloudStore
-          ? await CognitiveAppBlobService.open({
-              tenantId,
-              platform,
-              verifier,
-              root: join(cloudStore.stagingRoot, tenantId, "app-blobs"),
-              cloud: {
-                connectionString: cloudStore.connectionString,
-                schema: cloudStore.schemas.ui,
-                bytes: cloudBytes("app-blobs"),
-                ...(cloudStore.s3Client ? { s3Client: cloudStore.s3Client } : {}),
-              },
-            })
-          : await CognitiveAppBlobService.open({
-              tenantId,
-              platform,
-              verifier,
-              root: join(directory, "app-blobs"),
-            })
-        : await CognitiveAppBlobService.open({
+    appBlobs = cloudStore
+      ? cloudStore.schemas.appBlobs
+        ? await CognitiveAppBlobService.open({
             tenantId,
             platform,
             verifier,
-            root: join(directory, "app-blobs"),
-          });
+            root: join(cloudStore.stagingRoot, tenantId, "app-blobs"),
+            cloud: {
+              connectionString: cloudStore.connectionString,
+              schema: cloudStore.schemas.appBlobs,
+              bytes: cloudBytes("app-blobs"),
+              ...(cloudStore.s3Client ? { s3Client: cloudStore.s3Client } : {}),
+            },
+          })
+        : undefined
+      : await CognitiveAppBlobService.open({
+          tenantId,
+          platform,
+          verifier,
+          root: join(directory, "app-blobs"),
+        });
     if (privatePostgres)
       await platform.assertEmbeddedInstanceCoverage(tenantId, instanceIds);
     let registeredRoutes: Record<keyof typeof instanceIds, string> | null =

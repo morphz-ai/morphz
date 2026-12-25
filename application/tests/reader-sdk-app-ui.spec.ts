@@ -117,6 +117,8 @@ test.afterAll(async () => {
 });
 
 test("io.morphz.reader 完整浏览器端到端与多主题视觉验收", async ({ page }) => {
+  // Multi-theme full-page screenshots exceed the 30s default on software-rendered Linux CI.
+  test.setTimeout(90_000);
   const consoleErrors: string[] = [];
   page.on("console", (msg) => {
     if (msg.type() === "error") consoleErrors.push(msg.text());

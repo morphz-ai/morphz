@@ -2683,7 +2683,8 @@ async fn cloud_config_removes_local_execution_fallback_with_machine_readable_bou
         local.capabilities,
         [
             crate::tool::resource_read::HOST_CAPABILITY,
-            crate::tool::web_read::CAPABILITY
+            crate::tool::web_read::CAPABILITY,
+            crate::approval::REQUEST_SECRET_TOOL_NAME,
         ]
     );
     assert_eq!(local.metadata["availability"], "runtime_host_only");
@@ -2904,6 +2905,7 @@ async fn cloud_config_transfer_and_public_read_keep_workspace_tools_disabled() {
         [
             crate::tool::resource_read::HOST_CAPABILITY,
             crate::tool::web_read::CAPABILITY,
+            crate::approval::REQUEST_SECRET_TOOL_NAME,
             "transfer"
         ]
     );
@@ -4316,6 +4318,7 @@ async fn cloud_host_tool_executes_on_target_default_without_target_or_edge_confl
             "host_morphz".to_string(),
             crate::tool::resource_read::HOST_CAPABILITY.to_string(),
             crate::tool::web_read::CAPABILITY.to_string(),
+            crate::approval::REQUEST_SECRET_TOOL_NAME.to_string(),
             "transfer".to_string(),
         ]
     );

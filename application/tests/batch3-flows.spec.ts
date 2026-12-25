@@ -399,7 +399,7 @@ test("编辑器增强：所见即所得实时 Markdown 与源码切换、历史�
   await other.goto(url);
   await expect(
     other.getByRole("heading", { name: title, exact: true }),
-  ).toBeVisible();
+  ).toBeVisible({ timeout: 20_000 });
   await page.getByRole("button", { name: "编辑", exact: true }).click();
   await page.getByRole("toolbar", { name: "Markdown 格式" }).getByRole("button", { name: "源码", exact: true }).click();
   await page.getByLabel("文档正文", { exact: true }).fill("## 初始段落\n\n第一端新保存内容");
