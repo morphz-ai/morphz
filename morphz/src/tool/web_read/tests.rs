@@ -658,3 +658,159 @@ fn selecting_a_heading_returns_its_subsections_but_not_neighboring_sections() {
     assert!(section.body.contains("Also selected"));
     assert!(!section.body.contains("Not selected"));
 }
+
+#[tokio::test]
+async fn transient_connection_reset_retries_once_and_succeeds() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let seen = attempts.clone();
+    let server = tokio::spawn(async move {
+        while let Ok((socket, _)) = listener.accept().await {
+            let n = seen.fetch_add(1, Ordering::SeqCst);
+            if n == 0 {
+                // Close immediately without HTTP response to simulate a transient reset.
+                drop(socket);
+                continue;
+            }
+            let mut socket = tokio::io::BufReader::new(socket);
+            let mut req = Vec::new();
+            loop {
+                let mut chunk = [0; 1024];
+                let Ok(len) = socket.read(&mut chunk).await else {
+                    return;
+                };
+                if len == 0 {
+                    return;
+                }
+                req.extend_from_slice(&chunk[..len]);
+                if req.ends_with(b"\r\n\r\n") || req.len() >= 8192 {
+                    break;
+                }
+            }
+            let body = ARTICLE.as_bytes();
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let socket = socket.get_mut();
+            let _ = socket.write_all(head.as_bytes()).await;
+            let _ = socket.write_all(body).await;
+        }
+    });
+    let tool = ReadFileTool::default().with_http_fixture(address);
+    let article = read(&tool, serde_json::json!({"url": format!("{ORIGIN}/article")})).await;
+    server.abort();
+    assert_eq!(article["title"], "耐心阅读");
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn proxy_routes_public_urls_while_blocking_private_targets_before_proxy() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let proxy_hits = Arc::new(AtomicUsize::new(0));
+    let seen = proxy_hits.clone();
+    let server = tokio::spawn(async move {
+        while let Ok((socket, _)) = listener.accept().await {
+            let mut socket = tokio::io::BufReader::new(socket);
+            let mut req = Vec::new();
+            loop {
+                let mut chunk = [0; 1024];
+                let Ok(len) = socket.read(&mut chunk).await else {
+                    return;
+                };
+                if len == 0 {
+                    return;
+                }
+                req.extend_from_slice(&chunk[..len]);
+                if req.ends_with(b"\r\n\r\n") || req.len() >= 8192 {
+                    break;
+                }
+            }
+            seen.fetch_add(1, Ordering::SeqCst);
+            let req = String::from_utf8_lossy(&req);
+            assert!(
+                req.starts_with(&format!("GET {ORIGIN}/article HTTP/1.1")),
+                "unexpected proxy request: {req}"
+            );
+            let body = ARTICLE.as_bytes();
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let socket = socket.get_mut();
+            let _ = socket.write_all(head.as_bytes()).await;
+            let _ = socket.write_all(body).await;
+        }
+    });
+
+    let proxy_url = format!("http://{address}");
+    let reader = WebReader {
+        fixture: Some(http::proxy_fixture_client(&proxy_url, &["localhost"])),
+        ..Default::default()
+    };
+    let context = ApprovalContext::default();
+    let config = crate::permission::PermissionConfig {
+        network: true,
+        ..Default::default()
+    };
+    let permissions = crate::permission::PermissionBroker::new(
+        Arc::new(crate::permission::PermissionProfile::from_config(&config).unwrap()),
+        Arc::new(crate::approval::DenyAllApprovalProvider::new("test")),
+    );
+
+    for blocked in ["http://localhost/", "http://127.0.0.1/"] {
+        let err = match web_args(&serde_json::json!({"url": blocked}).to_string()) {
+            Err(err) => err,
+            Ok(_) => panic!("{blocked} should be rejected"),
+        };
+        assert!(err.to_string().contains("WEB_READ_PUBLIC_ONLY"), "{blocked}: {err}");
+    }
+    assert_eq!(proxy_hits.load(Ordering::SeqCst), 0);
+
+    let args = web_args(&serde_json::json!({"url": format!("{ORIGIN}/article")}).to_string())
+        .unwrap()
+        .unwrap();
+    let result = reader
+        .read_result(
+            args,
+            &context,
+            &permissions,
+            1024 * 1024,
+            resource_read::Decoders::default(),
+        )
+        .await
+        .unwrap();
+    server.abort();
+    let parsed: serde_json::Value = serde_json::from_str(&result.text).unwrap();
+    assert_eq!(parsed["title"], "耐心阅读");
+    assert_eq!(proxy_hits.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn public_dns_allows_only_configured_proxy_hosts_to_resolve_loopback() {
+    use reqwest::dns::{Name, Resolve};
+    let mut hosts = std::collections::HashSet::new();
+    hosts.insert("localhost".to_string());
+    let resolver = http::PublicDns::with_proxy_hosts(hosts);
+
+    let allowed: Name = "localhost".parse().unwrap();
+    let resolved: Vec<_> = resolver.resolve(allowed).await.unwrap().collect();
+    assert!(!resolved.is_empty());
+
+    let denied: Name = "example.local".parse().unwrap();
+    let err = match resolver.resolve(denied).await {
+        Err(err) => err,
+        Ok(_) => panic!("example.local should be denied"),
+    };
+    assert!(err.to_string().contains("WEB_READ_PUBLIC_ONLY"), "{err}");
+
+    let strict = http::PublicDns::strict();
+    let localhost: Name = "localhost".parse().unwrap();
+    let err = match strict.resolve(localhost).await {
+        Err(err) => err,
+        Ok(_) => panic!("localhost should be denied in strict mode"),
+    };
+    assert!(err.to_string().contains("WEB_READ_PUBLIC_ONLY"), "{err}");
+}

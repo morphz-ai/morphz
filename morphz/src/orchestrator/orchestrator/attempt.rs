@@ -1783,6 +1783,13 @@ impl Orchestrator {
             recovery_observation_limit = recovery_context.observations.len().max(1);
             recovery_context.pressure = full_pressure;
             recovery_context.turn_budget = context.turn_budget.clone();
+            critical::attribute_full_view(
+                &mut recovery_context,
+                context_message_prefix,
+                measurement_overlay,
+                &measurement_messages[0],
+                &measurement_tools,
+            )?;
             critical_recovery_source = Some(recovery_context.clone());
             let (total, visible) = self.context_engine.apply_critical_maintenance_projection(
                 &mut recovery_context,
@@ -1801,7 +1808,14 @@ impl Orchestrator {
         }
         let context_tx_cooldown = effective_phase != "final-reply"
             && context.pressure.level != "critical"
+            && context.turn_budget.context_tx_available
             && context_tx_receipt == ContextTxReceipt::Committed;
+        if context_tx_cooldown {
+            // Cooldown is transient turn state. A request directive would
+            // change the session contract and invalidate both adjacent Deltas.
+            context.turn_budget.context_tx_available = false;
+            self.context_engine.rerender_context_view(&mut context);
+        }
         // The projected wake can omit control events. A conditional return
         // uses the durable receipt itself, independently of the model's
         // maintenance policy and of which facts appear in its Inbox.
@@ -1840,9 +1854,6 @@ impl Orchestrator {
                     Some((effective_phase.as_str(), CRITICAL_MAINTENANCE_PROMPT))
                 }
                 "soft-checkpoint" => Some((effective_phase.as_str(), SOFT_CHECKPOINT_PROMPT)),
-                _ if context_tx_cooldown => {
-                    Some((effective_phase.as_str(), CONTEXT_TX_COOLDOWN_PROMPT))
-                }
                 _ => None,
             }
         };
@@ -1931,7 +1942,7 @@ impl Orchestrator {
                     objective_amend_available,
                 );
             }
-            if !context.turn_budget.context_tx_available {
+            if !context.turn_budget.context_tx_available && !context_tx_cooldown {
                 tracing::warn!(
                     session_id,
                     used = context.turn_budget.context_transactions_used,
@@ -2102,6 +2113,7 @@ impl Orchestrator {
                     ToolExecutionOptions {
                         response_annotation_bundle: None,
                         context_tx_allowed: false,
+                        context_tx_cooldown: false,
                         wake_on_output: true,
                         plan_execution_id: None,
                         continuation_tool_calls: None,
@@ -2184,97 +2196,30 @@ impl Orchestrator {
                 context_message_prefix, &context.sexpr, request_overlay, true,
             )?;
         }
-        let mut request_prompt_measurement = if bounded_critical_projection {
-            self.count_projected_prompt_tokens(&context, &messages, &tools)
-                .await
+        let initial_request_policy = self
+            .effective_model_request_policy(session_id, &attempt_id)
+            .await?;
+        let split_state = delta_requested && self.client.separates_delta_state(&activation_model_alias);
+        let mut expanded_maintenance = false;
+        let mut request_prompt_measurement = if let Some(source) = critical_recovery_source.as_ref() {
+            let scope = (split_state && initial_request_policy.model_alias == activation_model_alias
+                && effective_phase == "critical-maintenance").then(|| critical::maintenance_scope(
+                    &initial_request_policy, &thread, source, request_overlay, response_annotations,
+                    &messages[0], &tools,
+                )).transpose()?;
+            let packed = Box::pin(self.pack_maintenance_request(
+                source, &messages, &tools, &initial_request_policy.model_alias, context_message_prefix,
+                request_overlay, scope.as_deref(), prompt_measurement.as_ref(),
+            )).await?;
+            recovery_observation_limit = packed.limit;
+            expanded_maintenance = packed.expanded;
+            context = packed.view;
+            messages = packed.messages;
+            packed.measurement
         } else {
             prompt_measurement.clone()
         };
         let mut full_tokens = prompt_measurement.as_ref().map(|c|c.tokens as u64);
-        if bounded_critical_projection {
-            let recovery_prompt_limit = context
-                .pressure
-                .hard_limit
-                .saturating_sub(context.pressure.maintenance_reserve)
-                .max(1);
-            // Pack the maintenance projection by the physical token budget,
-            // not by an arbitrary observation-count ceiling. Find the largest
-            // deterministic prefix that fits below hard-limit minus the
-            // configured maintenance/output reserve.
-            let source = critical_recovery_source
-                .as_ref()
-                .expect("critical recovery source must exist");
-            let total_candidates = source.observations.len().max(1);
-            let mut low = 1usize;
-            let mut high = total_candidates;
-            let mut best: Option<(usize, ContextView, Vec<Message>, PromptTokenCount)> = None;
-            while low <= high {
-                let candidate_limit = low + (high - low) / 2;
-                let mut candidate = source.clone();
-                self.context_engine.apply_critical_maintenance_projection(
-                    &mut candidate,
-                    candidate_limit,
-                    CRITICAL_MAINTENANCE_PREVIEW_CHARS,
-                );
-                let mut candidate_messages = messages.clone();
-                candidate_messages[1] = compose_segmented_context_message(
-                    context_message_prefix,
-                    &candidate.sexpr,
-                    request_overlay,
-                )?;
-                let candidate_measurement = self
-                    .count_projected_prompt_tokens(&candidate, &candidate_messages, &tools)
-                    .await;
-                match candidate_measurement {
-                    Some(measurement) if measurement.tokens < recovery_prompt_limit => {
-                        best = Some((candidate_limit, candidate, candidate_messages, measurement));
-                        low = candidate_limit.saturating_add(1);
-                    }
-                    Some(_) => {
-                        if candidate_limit == 1 {
-                            break;
-                        }
-                        high = candidate_limit - 1;
-                    }
-                    None => {
-                        // Without a counter, retain the current projection and
-                        // let the Provider remain the physical-limit authority.
-                        break;
-                    }
-                }
-            }
-            if let Some((limit, packed_context, packed_messages, measurement)) = best {
-                recovery_observation_limit = limit;
-                context = packed_context;
-                messages = packed_messages;
-                request_prompt_measurement = Some(measurement);
-            }
-            if request_prompt_measurement
-                .as_ref()
-                .is_some_and(|measurement| measurement.tokens >= recovery_prompt_limit)
-            {
-                // Local counting is deliberately advisory: it can trigger a
-                // bounded maintenance projection, but it must not pretend to
-                // be the Provider's physical context-limit authority. Submit
-                // the smallest useful projection and only enter the durable
-                // ContextLimit recovery path when the Provider confirms that
-                // the request is still too large.
-                tracing::warn!(
-                    context_id = %context_id,
-                    session_id,
-                    estimated_tokens = request_prompt_measurement
-                        .as_ref()
-                        .map(|measurement| measurement.tokens)
-                        .unwrap_or_default(),
-                    advisory_input_budget = recovery_prompt_limit,
-                    event_code = "orchestrator.context_pressure.minimum_projection_over_budget",
-                    "Minimum critical-maintenance Projection still exceeds the local estimated budget; submitting for final Provider adjudication"
-                );
-            }
-        }
-        let initial_request_policy = self
-            .effective_model_request_policy(session_id, &attempt_id)
-            .await?;
         self.observability.record_turn_stage(
             &activation.root_turn_id,
             Some(&context_id),
@@ -2290,7 +2235,6 @@ impl Orchestrator {
         let mut full_fallback = None;
         // A Chat evaluation also replaces the seed's state. Only the Inbox and
         // Mind additions accumulate. Preserve the stored lineage for recovery.
-        let split_state = delta_requested && self.client.separates_delta_state(&activation_model_alias);
         let transport_shape_is_safe = delta_requested
             && initial_request_policy.model_alias == activation_model_alias
             && request_prompt_measurement.is_some()
@@ -2346,24 +2290,9 @@ impl Orchestrator {
                 )
             };
             let (current_context_message, receipt_tail) = delta_context_projection(&messages[1])?;
-            let contract_inputs = SessionDeltaContractInputs {
-                legacy_contract_digest: &legacy_contract_digest,
-                agent_id: &thread.agent_id,
-                context_id: &context_id,
-                session_id,
-                initiating_principal_id: thread.initiating_principal_id.as_deref(),
-                posture: active_posture,
-                omit_language_card,
-                response_annotations,
-                harness_profile: harness_context.as_ref().map(|item| item.profile.as_str()),
-                harness_binding: harness_context.as_ref().map(|item| item.binding.as_str()),
-                runtime_directive: model_directive.as_ref().map(|(phase, prompt)| (phase.as_str(), *prompt)),
-                return_binding: &return_binding,
-                capability_bindings: &context.capability_bindings,
-                execution_targets: &context.execution_targets,
-                execution_target_access: &context.execution_target_access,
-                evaluation_model_policy: &context.evaluation_model_policy,
-            };
+            let contract_inputs = SessionDeltaContractInputs::for_view(
+                &legacy_contract_digest, &thread, &context, request_overlay, response_annotations,
+            )?;
             let session_contract_digest = session_delta_contract_digest(&contract_inputs);
             let session_contract_digest = bind_user_text_projection(
                 session_contract_digest, &context.observations, &mut prompt_cache_context_observations,
@@ -3219,7 +3148,11 @@ impl Orchestrator {
                         retained_images: &physical.retained,
                         peer_activations: &context.concurrent_activations,
                         cost_view: Some(crate::context_economics::View {
-                            full: if full_fallback.is_some() {full_tokens} else {request_prompt_measurement.as_ref().map(|c|c.tokens as u64)},
+                            full: if full_fallback.is_some() || bounded_critical_projection {
+                                full_tokens
+                            } else {
+                                request_prompt_measurement.as_ref().map(|c| c.tokens as u64)
+                            },
                             encoded: request_prompt_measurement.as_ref().map(|c|c.tokens as u64),
                             delta: full_fallback.is_some(),
                             work: active_posture == SessionPosture::Work,
@@ -3235,7 +3168,9 @@ impl Orchestrator {
                             critical_at: context.pressure.hard_limit.saturating_sub(context.pressure.maintenance_reserve) as u64,
                             // Reclaiming a frozen Activation starts a new physical
                             // attempt even when the local loop restarts at zero.
-                            retry: model_attempt_id != attempt_id || bounded_critical_projection,
+                            // A preflight maintenance projection can be the
+                            // first and only physical request for this attempt.
+                            retry: model_attempt_id != attempt_id,
                         }),
                         messages: physical.messages,
                         tools: tools.clone(),
@@ -3425,7 +3360,9 @@ impl Orchestrator {
                     maintenance_assignment = Some(crate::context_economics::MaintenanceAssignment::Critical);
 
                     if bounded_critical_projection {
-                        if recovery_observation_limit <= 1 {
+                        // Even a one-observation view can still be reduced if
+                        // the current user message was sent intact.
+                        if recovery_observation_limit <= 1 && !expanded_maintenance {
                             return Box::pin(self.publish_runtime_failure(
                                 session_id,
                                 &model_attempt_id,
@@ -3436,7 +3373,11 @@ impl Orchestrator {
                             ))
                             .await;
                         }
-                        recovery_observation_limit = (recovery_observation_limit / 2).max(1);
+                        if expanded_maintenance {
+                            expanded_maintenance = false;
+                        } else {
+                            recovery_observation_limit = (recovery_observation_limit / 2).max(1);
+                        }
                     } else {
                         let mut recovery_context = self
                             .build_activation_context(
@@ -3459,6 +3400,20 @@ impl Orchestrator {
                             critical_maintenance_transaction_available(
                                 recovery_context.turn_budget.context_transactions_used,
                             );
+                        critical::attribute_full_view(
+                            &mut recovery_context,
+                            context_message_prefix,
+                            EvaluationContextOverlay {
+                                return_binding: Some(&return_binding),
+                                evaluation_profile: harness_context.as_ref().map(|h| h.profile.as_str()),
+                                harness_binding: harness_context.as_ref().map(|h| h.binding.as_str()),
+                                runtime_directive: None,
+                                omit_language_card,
+                                posture: active_posture,
+                            },
+                            &base_protocol_messages[0],
+                            &tools,
+                        )?;
                         critical_recovery_source = Some(recovery_context);
                         bounded_critical_projection = true;
                     }
@@ -3501,18 +3456,22 @@ impl Orchestrator {
                     delta_reason = DeltaReason::Recovery;
                     prompt_cache_transport_seed_to_persist = None;
                     prompt_cache_lineage_step_to_persist = None;
+                    let recovery_system = Message {
+                        role: "system".to_string(),
+                        content: stable_system_prompt.to_string(),
+                        name: None,
+                        tool_call_id: None,
+                        tool_calls: None,
+                    };
+                    let scope = (split_state && request_policy.model_alias == activation_model_alias
+                        && effective_phase == "critical-maintenance").then(|| critical::maintenance_scope(
+                            &request_policy, &thread, &context, recovery_overlay, response_annotations,
+                            &recovery_system, &tools,
+                        )).transpose()?;
                     base_protocol_messages = vec![
-                        Message {
-                            role: "system".to_string(),
-                            content: stable_system_prompt.to_string(),
-                            name: None,
-                            tool_call_id: None,
-                            tool_calls: None,
-                        },
-                        compose_segmented_context_message(
-                            context_message_prefix,
-                            &context.sexpr,
-                            recovery_overlay,
+                        recovery_system,
+                        critical::maintenance_message(
+                            context_message_prefix, &context, recovery_overlay, scope.as_deref(),
                         )?,
                     ];
                     protocol_messages = base_protocol_messages.clone();
@@ -4340,6 +4299,7 @@ impl Orchestrator {
                         ToolExecutionOptions {
                             response_annotation_bundle: annotation_bundle.clone(),
                             context_tx_allowed: false,
+                            context_tx_cooldown: false,
                             wake_on_output: false,
                             plan_execution_id: None,
                             continuation_tool_calls:
@@ -4446,9 +4406,9 @@ impl Orchestrator {
                             && pending_routed_inputs == 0)
                     {
                         let reason = if thread_kind != "execution" {
-                            "no_reply(mode=wait) was rejected: the current Thread is not an Execution Thread that can suspend while waiting for a physical event. Reply to the current Session directly, or use mode=silent only when silence is genuinely intended"
+                            "no_reply(mode=wait) was rejected: the current Thread is not an Execution Thread that can suspend while waiting for a physical event. Reply to the current Session directly (or use mode=silent when intentional); if you need follow-up after another running Thread finishes, call schedule_tx with op=spawn, lifetime=detached, and after=[\"<thread_id>\"] (without delay_seconds) first, then acknowledge in this Session"
                         } else {
-                            "no_reply(mode=wait) was rejected: this Thread has no running background task, attached Sub Agent, queued schedule, open owned Thread Group, or pending event. Handle any completed or failed result and reply or continue acting, or use mode=silent only when silence is genuinely intended"
+                            "no_reply(mode=wait) was rejected: this Thread has no running background task, attached Sub Agent, queued schedule, open owned Thread Group, or pending event. To wait for another running Thread in this Context to complete, call schedule_tx with op=enqueue (on this thread_id) and after=[\"<thread_id>\"] without delay_seconds instead of polling; otherwise handle completed/failed results, reply, continue acting, or use mode=silent only when silence is genuinely intended"
                         };
                         protocol_errors += 1;
                         self.record_response_protocol_error(
@@ -4852,8 +4812,8 @@ impl Orchestrator {
                     &effective_phase,
                     ToolExecutionOptions {
                         response_annotation_bundle: terminal_response_annotations.clone(),
-                        context_tx_allowed: context.turn_budget.context_tx_available
-                            && !context_tx_cooldown,
+                        context_tx_allowed: context.turn_budget.context_tx_available,
+                        context_tx_cooldown,
                         wake_on_output: true,
                         plan_execution_id: None,
                         continuation_tool_calls: terminal_response_annotations
@@ -5132,9 +5092,9 @@ impl Orchestrator {
     }
 
     // Work warmth is a routing hint only. A process restart loses the map,
-    // but not the per-root decisions. Match the last decision against the
-    // latest input route even if a peer retired that input. Neither read
-    // walks past a newer decision, input, principal or lane.
+    // but not the per-root decisions. Anchor on the latest accepted user
+    // input, not the last thread to emit a posture. A detached callback can
+    // finish later. Never search past a newer input, principal or lane.
     async fn restore_work_hint(
         &self,
         key: &str,
@@ -5155,33 +5115,78 @@ impl Orchestrator {
             .and_then(|io| io.pointer("/request/lane/id"))
             .and_then(|id| id.as_str());
         let through = context.event_sequence_upper_bound.min(accepted - 1);
-        let Ok(mut rows) = self
+        use crate::memory::prompt_cache_page::{PromptCacheRead, PromptCacheWindow};
+        // The route is metadata only, including when the input was retired.
+        // Keep both seeks within the same admission frontier and snapshot.
+        let read = PromptCacheRead {
+            session_id: &thread.session_id,
+            through,
+            visibility_snapshot: context.event_visibility_snapshot.as_deref(),
+            max_bytes: context.pressure.hard_limit.saturating_mul(4),
+            window: PromptCacheWindow::LatestUserRoute,
+        };
+        let Ok(Some(routes)) = self.store.read_prompt_cache_events(read).await else {
+            return;
+        };
+        let [route] = routes.as_slice() else { return };
+        let Some(previous_sequence) = route.sequence else {
+            return;
+        };
+        if previous_sequence >= through
+            || route.topic != "chat/user_message"
+            || !matches!(
+                route.event_type.as_str(),
+                crate::event::TYPE_USER_MESSAGE | crate::event::TYPE_SESSION_MESSAGE
+            )
+            || route.payload.get("context_id").and_then(|v| v.as_str()) != Some(&context.context_id)
+            || route.payload.get("principal_id").and_then(|v| v.as_str()) != Some(principal)
+            || route.payload.get("lane_id") != Some(&json!(lane))
+        {
+            return;
+        }
+        let previous = route.id.as_str();
+        if !context.state.retired.contains(previous)
+            && !context.observations.iter().any(|input| {
+                input.sequence == previous_sequence
+                    && input.id == previous
+                    && input.topic == "chat/user_message"
+                    && input.session_id.as_deref() == Some(&thread.session_id)
+                    && input.principal_id.as_deref() == Some(principal)
+                    && input
+                        .session_io
+                        .as_ref()
+                        .and_then(|io| io.request.lane.as_ref())
+                        .map(|l| l.id.as_str())
+                        == lane
+            })
+        {
+            return;
+        }
+        let previous_thread = crate::memory::stable_thread_id(previous);
+        let Ok(Some(decisions)) = self
             .store
-            .query(QueryFilter {
-                session_id: Some(thread.session_id.clone()),
-                topic: Some("runtime/turn_posture".into()),
-                through_sequence: Some(through),
-                event_visibility_snapshot: context.event_visibility_snapshot.clone(),
-                latest_k: Some(1),
-                ..Default::default()
+            .read_prompt_cache_events(PromptCacheRead {
+                window: PromptCacheWindow::UserPosture {
+                    context_id: &context.context_id,
+                    thread_id: &previous_thread,
+                    after: previous_sequence,
+                },
+                ..read
             })
             .await
         else {
             return;
         };
-        let Some(e) = rows.pop() else { return };
+        let [e] = decisions.as_slice() else { return };
         let p = &e.payload;
-        let Some(previous) = p.get("root_turn_id").and_then(|v| v.as_str()) else {
-            return;
-        };
         if e.actor != "Runtime-Orchestrator"
             || e.event_type != "runtime_control"
             || e.topic != "runtime/turn_posture"
             || p.get("session_id").and_then(|v| v.as_str()) != Some(&thread.session_id)
             || p.get("context_id").and_then(|v| v.as_str()) != Some(&context.context_id)
             || p.get("principal_id").and_then(|v| v.as_str()) != Some(principal)
-            || p.get("thread_id").and_then(|v| v.as_str())
-                != Some(&crate::memory::stable_thread_id(previous))
+            || p.get("root_turn_id").and_then(|v| v.as_str()) != Some(previous)
+            || p.get("thread_id").and_then(|v| v.as_str()) != Some(&previous_thread)
             || p.get("posture").and_then(|v| v.as_str()) != Some("work")
             || !matches!(
                 p.get("reason").and_then(|v| v.as_str()),
@@ -5195,62 +5200,6 @@ impl Orchestrator {
         {
             return;
         }
-        let previous_sequence = if context.state.retired.contains(previous) {
-            use crate::memory::prompt_cache_page::{PromptCacheRead, PromptCacheWindow};
-            // Only the route can outlive the observation. Never fetch its
-            // text, attachments, annotations or any former tool authority.
-            let Ok(Some(routes)) = self
-                .store
-                .read_prompt_cache_events(PromptCacheRead {
-                    session_id: &thread.session_id,
-                    through,
-                    visibility_snapshot: context.event_visibility_snapshot.as_deref(),
-                    max_bytes: context.pressure.hard_limit.saturating_mul(4),
-                    window: PromptCacheWindow::LatestUserRoute,
-                })
-                .await
-            else {
-                return;
-            };
-            let [route] = routes.as_slice() else { return };
-            let Some(sequence) = route.sequence else {
-                return;
-            };
-            if route.id != previous
-                || route.topic != "chat/user_message"
-                || !matches!(
-                    route.event_type.as_str(),
-                    crate::event::TYPE_USER_MESSAGE | crate::event::TYPE_SESSION_MESSAGE
-                )
-                || route.payload.get("context_id").and_then(|v| v.as_str())
-                    != Some(&context.context_id)
-                || route.payload.get("principal_id").and_then(|v| v.as_str()) != Some(principal)
-                || route.payload.get("lane_id") != Some(&json!(lane))
-            {
-                return;
-            }
-            sequence
-        } else {
-            let Some(input) = context.observations.iter().rev().find(|o| {
-                o.sequence < accepted
-                    && o.topic == "chat/user_message"
-                    && o.session_id.as_deref() == Some(&thread.session_id)
-            }) else {
-                return;
-            };
-            if input.id != previous
-                || input.principal_id.as_deref() != Some(principal)
-                || input
-                    .session_io
-                    .as_ref()
-                    .and_then(|io| io.request.lane.as_ref())
-                    .map(|l| l.id.as_str())
-                    != lane
-            {
-                return;
-            }
-            input.sequence
-        };
         if e.sequence
             .is_none_or(|n| n <= previous_sequence || n > through)
         {

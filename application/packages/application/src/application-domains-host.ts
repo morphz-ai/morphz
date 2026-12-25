@@ -58,6 +58,7 @@ import { ImageService } from "./image-service.js";
 import { ProfileAvatarService } from "./profile-avatar-service.js";
 import { ProfileService } from "./profile-service.js";
 import { UiPackageService } from "./ui-package-service.js";
+import { CognitiveAppBlobService } from "./cognitive-app-blob-service.js";
 import {
   createCognitiveAppHost,
   type CognitiveAppHostOptions,
@@ -67,6 +68,7 @@ import {
   loadBundledCognitiveAppPackages,
   type BundledCognitiveAppsOption,
 } from "./bundled-cognitive-apps.js";
+import { createReaderSdkAppServer } from "../../../apps/reader-sdk-app/server/index.js";
 import { sourceContainsSelection } from "./platform-message-source.js";
 import type { WorkspaceChangeDomain } from "../../core/src/workspace-changes.js";
 import {
@@ -316,6 +318,8 @@ export async function openApplicationDomainsHost(
       externalEndpoint?: ChannelGatewayEndpoint;
       receiptTimeoutMs?: number;
       retryDelaysMs?: readonly number[];
+      inboundMediaCoalesceMs?: number;
+      inboundMediaMaxWaitMs?: number;
       readOwnerApproval?: (centerId: string, principalId: string) => Promise<unknown>;
     };
   } = {},
@@ -333,7 +337,9 @@ export async function openApplicationDomainsHost(
     throw new Error(
       "云对象 Store 需要 PostgreSQL Platform／应用私库，且不能同时配置本机界面包 Store。",
     );
-  const cloudBytes = (kind: "ui" | "reader" | "images" | "avatars") => ({
+  const cloudBytes = (
+    kind: "ui" | "reader" | "images" | "avatars" | "app-blobs",
+  ) => ({
     ...cloudStore!.bytes,
     prefix: `${cloudStore!.bytes.prefix}/${tenantId}/${kind}`,
   });
@@ -734,7 +740,11 @@ export async function openApplicationDomainsHost(
   let browser: BrowserStore | undefined;
   let readerOriginals: ManagedArtifactStore | undefined;
   let uiPackages: UiPackageService | undefined;
+  let appBlobs: CognitiveAppBlobService | undefined;
   let cognitiveHost: ReturnType<typeof createCognitiveAppHost> | undefined;
+  let readerSdkApp:
+    | Awaited<ReturnType<typeof createReaderSdkAppServer>>
+    | undefined;
   try {
     await platform.provisionTenant(tenantId);
     if (identity) await identity.bindPlatform(platform, tenantId);
@@ -783,6 +793,33 @@ export async function openApplicationDomainsHost(
         root: join(directory, "ui-packages"),
       });
     }
+    appBlobs =
+      options.platform?.kind === "postgres"
+        ? cloudStore
+          ? await CognitiveAppBlobService.open({
+              tenantId,
+              platform,
+              verifier,
+              root: join(cloudStore.stagingRoot, tenantId, "app-blobs"),
+              cloud: {
+                connectionString: cloudStore.connectionString,
+                schema: cloudStore.schemas.ui,
+                bytes: cloudBytes("app-blobs"),
+                ...(cloudStore.s3Client ? { s3Client: cloudStore.s3Client } : {}),
+              },
+            })
+          : await CognitiveAppBlobService.open({
+              tenantId,
+              platform,
+              verifier,
+              root: join(directory, "app-blobs"),
+            })
+        : await CognitiveAppBlobService.open({
+            tenantId,
+            platform,
+            verifier,
+            root: join(directory, "app-blobs"),
+          });
     if (privatePostgres)
       await platform.assertEmbeddedInstanceCoverage(tenantId, instanceIds);
     let registeredRoutes: Record<keyof typeof instanceIds, string> | null =
@@ -1278,11 +1315,58 @@ export async function openApplicationDomainsHost(
     const bundledPackages = loadBundledCognitiveAppPackages(
       options.bundledCognitiveApps,
     );
+    const readerBundle = bundledPackages.find(
+      (pkg) => pkg.parsedManifest.id === "io.morphz.reader",
+    );
+    if (
+      readerBundle?.nativeV11Definition &&
+      appBlobs &&
+      cognitiveHost.managedBindings
+    ) {
+      readerSdkApp = await createReaderSdkAppServer({
+        manifest: readerBundle.nativeV11Definition,
+        tenantId,
+        dbPath: join(directory, "reader-sdk-app.sqlite"),
+        legacyReaderDbPath: join(directory, "reader.sqlite"),
+        readOwnedBlobBytes: async ({ principalId, actantId, blobId }) =>
+          human.withSession(
+            { principalId, actantId },
+            () => {},
+            (actor) =>
+              appBlobs!.readOwnedBlobBytes(actor, {
+                appId: "io.morphz.reader",
+                blobId,
+              }),
+          ),
+        deleteOwnedBlob: async ({ principalId, actantId, blobId }) => {
+          await human.withSession(
+            { principalId, actantId },
+            () => {},
+            (actor) =>
+              appBlobs!.deleteBlob(actor, {
+                appId: "io.morphz.reader",
+                blobId,
+              }),
+          );
+        },
+      });
+      cognitiveHost.managedBindings.registerInProcess({
+        tenantId,
+        appId: "io.morphz.reader",
+        serviceId: "io.morphz.reader",
+        dataAuthorityId: "io.morphz.reader",
+        handler: readerSdkApp,
+      });
+    }
     const bundledProvisioner = bundledPackages.length
       ? createBundledCognitiveAppProvisioner({
           tenantId,
           platform,
           cognitiveAppsService: cognitiveHost.service,
+          ...(uiPackages ? { uiPackages } : {}),
+          ...(cognitiveHost.managedBindings
+            ? { managedBindings: cognitiveHost.managedBindings }
+            : {}),
           packages: bundledPackages,
         })
       : undefined;
@@ -1310,6 +1394,8 @@ export async function openApplicationDomainsHost(
         authority: human,
         service: cognitiveHost.service,
         views: cognitiveHost.views,
+        managedBindings: cognitiveHost.managedBindings,
+        ...(appBlobs ? { blobs: appBlobs } : {}),
         ...(bundledProvisioner
           ? { ensureBundledForActor: bundledProvisioner.ensureForActor }
           : {}),
@@ -2406,6 +2492,8 @@ export async function openApplicationDomainsHost(
           approvalChallenges: workspace,
           receiptTimeoutMs: options.channels?.receiptTimeoutMs,
           retryDelaysMs: options.channels?.retryDelaysMs,
+          inboundMediaCoalesceMs: options.channels?.inboundMediaCoalesceMs,
+          inboundMediaMaxWaitMs: options.channels?.inboundMediaMaxWaitMs,
           ownerApproval: !identity
             ? async (principalId) => {
                 const settings = sharedComposerPreferencesSchema.safeParse(
@@ -2491,6 +2579,7 @@ export async function openApplicationDomainsHost(
         metadataBackfillAbort.abort();
         await metadataBackfillTask;
         await cognitiveHost?.close();
+        readerSdkApp?.close();
         await activeAgent?.channels.stop();
         await activeAgent?.dispatcher.stop();
         await channelSupervisor.stop();
@@ -2501,6 +2590,7 @@ export async function openApplicationDomainsHost(
         await contentMessageAttachments.close();
         await contentImages.close();
         await contentAvatars?.close();
+        await appBlobs?.close();
         await uiPackages?.close();
         await contentStudio.close();
         await contentObjects.close();
@@ -2509,12 +2599,14 @@ export async function openApplicationDomainsHost(
     };
   } catch (error) {
     await cognitiveHost?.close();
+    readerSdkApp?.close();
     await browser?.close();
     await reader?.close();
     await readerOriginals?.close();
     await messageAttachments?.close();
     await images?.close();
     await avatars?.close();
+    await appBlobs?.close();
     await uiPackages?.close();
     await studio?.close();
     await objects?.close();

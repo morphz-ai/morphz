@@ -4,6 +4,7 @@ import {
   cognitionApplication,
   codeApplication,
   collaboratorsApplication,
+  keychainApplication,
   monitorApplication,
   terminalApplication,
   readerApplication,
@@ -24,7 +25,6 @@ export function authorizedApplications(
 ) {
   const builtins = [
     browserApplication,
-    readerApplication,
     scriptStudioApplication,
     writingApplication,
     terminalApplication,
@@ -33,8 +33,12 @@ export function authorizedApplications(
     cognitionApplication,
     codeApplication,
     collaboratorsApplication,
+    keychainApplication,
   ];
   const builtinKeys = new Set(builtins.map(applicationKey));
+  // Legacy built-in Reader remains seeded by Platform for read-only Library
+  // compatibility, but is superseded by standalone io.morphz.reader in launchers.
+  const retiredBuiltinIds = new Set([readerApplication.id]);
   const instances = state.applicationInstances.filter(
     (i) => i.workspaceId === workspaceId && i.status === "open",
   );
@@ -43,6 +47,7 @@ export function authorizedApplications(
     ...state.applications.filter(
       (app) =>
         !builtinKeys.has(applicationKey(app)) &&
+        !retiredBuiltinIds.has(app.id) &&
         (app.installedBy === principalId ||
           instances.some(
             (i) =>

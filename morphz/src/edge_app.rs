@@ -1535,6 +1535,7 @@ mod tests {
             },
             requested: crate::approval::CapabilityDelta::default(),
             justification: "test fail-fast".to_string(),
+            secret_request: None,
             lease_offer: None,
         };
         let err = runtime

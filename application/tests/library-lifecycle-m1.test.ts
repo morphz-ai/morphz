@@ -151,7 +151,7 @@ test("M1.1: Platform v17->v18 迁移自动升级并从 work_relations 回填 sou
       const ver = inspect
         .prepare("SELECT version FROM platform_schema_version")
         .get() as { version: number };
-      assert.equal(Number(ver.version), 31);
+      assert.equal(Number(ver.version), 33);
     } finally {
       inspect.close();
     }
@@ -227,7 +227,7 @@ test("M1.1b: Platform v18->v19 迁移保留 pinned_at 并补齐 starred_at 与 c
       const ver = inspect
         .prepare("SELECT MAX(version) AS version FROM platform_schema_version")
         .get() as { version: number };
-      assert.equal(Number(ver.version), 31);
+      assert.equal(Number(ver.version), 33);
       const idx = inspect
         .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'content_starred_live'")
         .get() as { name: string } | undefined;
@@ -271,7 +271,7 @@ test("M1.1c: Platform v19->v20 迁移补齐三条 library-hardening-v20 索引�
       const ver = inspect
         .prepare("SELECT MAX(version) AS version FROM platform_schema_version")
         .get() as { version: number };
-      assert.equal(Number(ver.version), 31);
+      assert.equal(Number(ver.version), 33);
 
       const expectedIndexes = [
         "project_app_links_active_by_resource",
@@ -1514,7 +1514,7 @@ test("M1.1d: Platform v20->v21 迁移补充 source_app_id、回填历史写作�
       const ver = inspect
         .prepare("SELECT MAX(version) AS version FROM platform_schema_version")
         .get() as { version: number };
-      assert.equal(Number(ver.version), 31);
+      assert.equal(Number(ver.version), 33);
 
       const expectedIndexes = [
         "content_source_app_live_by_updated",
@@ -2270,7 +2270,7 @@ test("M1.1d: Platform v20->v21 迁移补充 source_app_id、回填历史写作�
       const ver = inspect
         .prepare("SELECT MAX(version) AS version FROM platform_schema_version")
         .get() as { version: number };
-      assert.equal(Number(ver.version), 31);
+      assert.equal(Number(ver.version), 33);
 
       const expectedIndexes = [
         "content_source_app_live_by_updated",

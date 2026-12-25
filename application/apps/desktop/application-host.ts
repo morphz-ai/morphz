@@ -74,6 +74,14 @@ import {
   type CognitiveAppDocumentResourceRequest,
 } from "../../packages/core/src/cognitive-app-document-resource.js";
 import { cognitiveDocumentBootstrapPolicy } from "../../packages/application/src/cognitive-document-bootstrap.js";
+import {
+  cognitiveAppAssetsPrefix,
+  parseCognitiveAppAssetURL,
+} from "../../packages/application/src/cognitive-app-asset-broker.js";
+import {
+  cognitiveAppBlobsPrefix,
+  parseCognitiveAppBlobURL,
+} from "../../packages/application/src/cognitive-app-blob-service.js";
 
 const authSchema = z
   .object({
@@ -585,6 +593,31 @@ export async function openEmbeddedApplication(
 export function embeddedResources(
   webRoot: string,
   connection: {
+    cognitiveAppAssetResource?(
+      token: string,
+      assetPath: string,
+      signal?: AbortSignal,
+      options?: { assetBaseUrl?: string; frameAncestors?: string },
+    ):
+      | { mime: string; bytes: Uint8Array; headers: Record<string, string> }
+      | Promise<{ mime: string; bytes: Uint8Array; headers: Record<string, string> }>;
+    cognitiveAppBlobUpload?(
+      uploadToken: string,
+      stream: AsyncIterable<Uint8Array>,
+      contentType?: string,
+      signal?: AbortSignal,
+    ): Promise<unknown>;
+    cognitiveAppBlobOpenReader?(
+      readToken: string,
+      signal?: AbortSignal,
+    ): Promise<{
+      metadata: {
+        mimeType: string;
+        byteLength: number;
+        sha256: string;
+      };
+      readChunk(start: number, endExclusive: number): Promise<Uint8Array>;
+    }>;
     cognitiveAppDocumentResource?(
       request: CognitiveAppDocumentResourceRequest,
       signal?: AbortSignal,
@@ -630,6 +663,135 @@ export function embeddedResources(
         url.password
       )
         return new Response("Forbidden", { status: 403, headers });
+      const isBlobRequest = url.pathname.startsWith(cognitiveAppBlobsPrefix);
+      if (isBlobRequest) {
+        if (request.method === "OPTIONS") {
+          return new Response(null, {
+            status: 204,
+            headers: {
+              "Access-Control-Allow-Origin": "null",
+              "Access-Control-Allow-Methods": "GET, HEAD, PUT, OPTIONS",
+              "Access-Control-Allow-Headers": "Range, Content-Type",
+              "Access-Control-Max-Age": "600",
+            },
+          });
+        }
+        let cognitiveBlob;
+        try {
+          cognitiveBlob = parseCognitiveAppBlobURL(url);
+        } catch {
+          throw new ApplicationRequestError(400, "二进制对象请求无效。", "invalid");
+        }
+        if (!cognitiveBlob) {
+          throw new ApplicationRequestError(404, "二进制对象不存在。", "not_found");
+        }
+        if (cognitiveBlob.kind === "upload") {
+          if (request.method !== "PUT") {
+            return new Response("Method not allowed", { status: 405, headers });
+          }
+          if (!connection.cognitiveAppBlobUpload || !request.body) {
+            throw new ApplicationRequestError(503, "应用二进制上传不可用。", "unavailable");
+          }
+          const webReader = request.body.getReader();
+          async function* bodyStream(): AsyncGenerator<Uint8Array> {
+            while (true) {
+              const { done, value } = await webReader.read();
+              if (done) break;
+              if (value) yield value;
+            }
+          }
+          const record = await connection.cognitiveAppBlobUpload(
+            cognitiveBlob.token,
+            bodyStream(),
+            request.headers.get("content-type") ?? undefined,
+            request.signal,
+          );
+          return new Response(JSON.stringify(record), {
+            status: 200,
+            headers: {
+              "Content-Type": "application/json; charset=utf-8",
+              "Access-Control-Allow-Origin": "null",
+              "Cache-Control": "no-store",
+            },
+          });
+        }
+        if (!["GET", "HEAD"].includes(request.method)) {
+          return new Response("Method not allowed", { status: 405, headers });
+        }
+        if (!connection.cognitiveAppBlobOpenReader) {
+          throw new ApplicationRequestError(503, "应用二进制读取不可用。", "unavailable");
+        }
+        const blobReader = await connection.cognitiveAppBlobOpenReader(
+          cognitiveBlob.token,
+          request.signal,
+        );
+        const { metadata } = blobReader;
+        const size = metadata.byteLength;
+        const range = request.headers.get("range");
+        const match = range === null ? null : /^bytes=(\d+)-(\d*)$/.exec(range);
+        const start = match ? Number(match[1]) : 0;
+        const inclusiveEnd =
+          match && match[2] !== "" ? Number(match[2]) : size - 1;
+        if (
+          range !== null &&
+          (!match ||
+            !Number.isSafeInteger(start) ||
+            !Number.isSafeInteger(inclusiveEnd) ||
+            start >= size ||
+            inclusiveEnd < start)
+        ) {
+          return new Response(null, {
+            status: 416,
+            headers: {
+              "Content-Range": `bytes */${size}`,
+              "Access-Control-Allow-Origin": "null",
+              "Access-Control-Expose-Headers":
+                "Content-Range, Accept-Ranges, Content-Length, ETag",
+              "Cross-Origin-Resource-Policy": "cross-origin",
+            },
+          });
+        }
+        const end = Math.min(inclusiveEnd + 1, size);
+        let offset = start;
+        const body =
+          request.method === "HEAD"
+            ? null
+            : new ReadableStream<Uint8Array>({
+                async pull(controller) {
+                  try {
+                    if (request.signal.aborted)
+                      throw request.signal.reason ?? new Error("读取已取消。");
+                    if (offset >= end) {
+                      controller.close();
+                      return;
+                    }
+                    const next = Math.min(offset + 1024 * 1024, end);
+                    const bytes = await blobReader.readChunk(offset, next);
+                    offset = next;
+                    controller.enqueue(new Uint8Array(bytes));
+                  } catch (error) {
+                    controller.error(error);
+                  }
+                },
+              });
+        return new Response(body, {
+          status: match ? 206 : 200,
+          headers: {
+            "Content-Type": metadata.mimeType,
+            "Content-Length": String(end - start),
+            "Accept-Ranges": "bytes",
+            "Cache-Control": "private, no-cache",
+            ETag: `"${metadata.sha256}"`,
+            "Access-Control-Allow-Origin": "null",
+            "Access-Control-Expose-Headers":
+              "Content-Range, Accept-Ranges, Content-Length, ETag",
+            "Cross-Origin-Resource-Policy": "cross-origin",
+            ...(match
+              ? { "Content-Range": `bytes ${start}-${end - 1}/${size}` }
+              : {}),
+          },
+        });
+      }
       if (!["GET", "HEAD"].includes(request.method))
         return new Response("Method not allowed", { status: 405, headers });
       if (url.pathname === htmlPreviewDocumentPath)
@@ -640,6 +802,32 @@ export function embeddedResources(
             "Content-Type": "text/html; charset=utf-8",
           },
         });
+      let cognitiveAsset;
+      try {
+        cognitiveAsset = parseCognitiveAppAssetURL(url);
+      } catch {
+        throw new ApplicationRequestError(400, "认知应用资源请求无效。", "invalid");
+      }
+      if (cognitiveAsset) {
+        if (request.signal.aborted)
+          throw new ApplicationRequestError(408, "资源读取已取消。", "cancelled");
+        if (!connection.cognitiveAppAssetResource)
+          throw new ApplicationRequestError(503, "认知应用资源尚不可用。", "unavailable");
+        const resource = await connection.cognitiveAppAssetResource(
+          cognitiveAsset.token,
+          cognitiveAsset.assetPath,
+          request.signal,
+          {
+            assetBaseUrl: `morphz://app${cognitiveAppAssetsPrefix}${cognitiveAsset.token}/`,
+          },
+        );
+        if (request.signal.aborted)
+          throw new ApplicationRequestError(408, "资源读取已取消。", "cancelled");
+        return new Response(
+          request.method === "HEAD" ? null : new Uint8Array(resource.bytes),
+          { headers: resource.headers },
+        );
+      }
       let cognitiveDocument;
       try {
         cognitiveDocument = parseCognitiveAppDocumentResourceURL(url);
@@ -692,7 +880,8 @@ export function embeddedResources(
               ...headers,
               "Content-Type": cognitiveAppDocumentResourceMime,
               "Content-Length": String(bytes.byteLength),
-              "Content-Security-Policy": cognitiveDocumentBootstrapPolicy,
+              "Content-Security-Policy":
+                resource.contentSecurityPolicy ?? cognitiveDocumentBootstrapPolicy,
               "Permissions-Policy": applicationViewPermissions,
             },
           },

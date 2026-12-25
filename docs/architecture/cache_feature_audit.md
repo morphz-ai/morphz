@@ -218,5 +218,6 @@ python3 -B morphz-evals/tools/work_cost_topology.py --bin target/release/morphz 
 | `WorkTools` | exec terminal eval dev_server run_program check_task_after kill_task task_status list_tasks | 后台任务归属、启动、完成、超时和续接。 |
 | `WorkTools` | inspect_target list_targets resolve_target browser_use computer_use | 执行节点、控制授权及多模态输出。心跳与权限变化须区分。 |
 | `WorkTools` | mobile_compute mobile_capture mobile_sensors mobile_system | 移动执行节点的沙盒、采集、传感器和系统操作。核对工具定义与节点授权，采集结果按可见性和媒体顺序进入上下文。 |
+| `WorkTools` | request_secret | 用户通过钥匙串单独输入凭据。核对工作模式工具定义稳定，消息与图片标识均不携带凭据值。 |
 | `WorkTools` | diagnostics harness_list harness_select host_morphz list_secrets list_skills | 工具参数、能力发现、宿主及配置边界。名称相同仍需对比实际定义。 |
 <!-- /cache-inventory -->

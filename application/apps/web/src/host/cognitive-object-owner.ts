@@ -10,6 +10,7 @@ import {
 } from "../../../../packages/core/src/cognitive-app-view-api.js";
 import {
   canonicalJsonBytes,
+  domainObjectContentBytes,
   parseObjectReadResponse,
   type DomainObjectReadResponse,
 } from "../../../../packages/cognitive-app-sdk/src/domain-wire.js";
@@ -237,11 +238,7 @@ export function createCognitiveObjectOwner(ports: CognitiveObjectOwnerPorts) {
       );
       const content = original.content;
       check(
-        new TextEncoder().encode(
-          content.format === "json"
-            ? JSON.stringify(content.value)
-            : content.text,
-        ).byteLength <= maxBytes,
+        domainObjectContentBytes(content) <= maxBytes,
         502,
       );
       const current = await get(locator, signal);

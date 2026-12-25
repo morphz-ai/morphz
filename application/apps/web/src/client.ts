@@ -179,6 +179,7 @@ const bootSchema = z.object({
     localFiles: z.boolean().default(false),
     agentDirectories: z.boolean().default(false),
     modelSettings: z.boolean().default(false),
+    keychain: z.boolean().optional(),
     sessionEvaluationSettings: z.boolean().optional(),
     webSearchSettings: z.literal(true).optional(),
     requestApprovalSettings: z.boolean().optional(),
@@ -3198,6 +3199,7 @@ export function useWorkspace() {
     executionResult: executionInteractions.executionResult,
     executionRequest: executionInteractions.executionRequest,
     controlExecution: executionInteractions.controlExecution,
+    fulfillSecretRequest: executionInteractions.fulfillSecretRequest,
     approvalSubmitted: executionInteractions.approvalSubmitted,
   };
 }

@@ -1335,14 +1335,24 @@ pub(in crate::runtime) fn register_default_tools(dependencies: DefaultToolDepend
             context_engine
                 .session_store()
                 .expect("Runtime ContextEngine requires a SessionStore"),
-            thread_store,
-            target_store,
-            target_authorizations,
+            Arc::clone(&thread_store),
+            Arc::clone(&target_store),
+            Arc::clone(&target_authorizations),
         ),
     ));
     if policy.context_only {
         return;
     }
+    registry.register(Arc::new(
+        RequestSecretTool::new(Arc::clone(secret_store)).with_target_scope(
+            context_engine
+                .session_store()
+                .expect("Runtime ContextEngine requires a SessionStore"),
+            thread_store,
+            target_store,
+            target_authorizations,
+        ),
+    ));
     registry.register(Arc::new(WriteFileTool::new_with_runtime(
         Arc::clone(permissions),
         Arc::clone(bus),

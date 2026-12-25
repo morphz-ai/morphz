@@ -235,7 +235,7 @@ pub(in crate::orchestrator::orchestrator) fn no_reply_tool_definition() -> crate
 {
     crate::llm::ToolDefinition {
         name: NO_REPLY_TOOL_NAME.to_string(),
-        description: format!("Sole work/control call to end silently (mode=silent) or yield with bounded fallback wait (mode=wait, default {DEFAULT_NO_REPLY_WAIT_SECS}s) for Runtime-verifiable work/schedule/group/event. Physical events wake early. Progress text may accompany; does not complete Objectives or cancel work."),
+        description: format!("Sole work/control call to end silently (mode=silent) or yield an execution Thread (mode=wait, fallback {DEFAULT_NO_REPLY_WAIT_SECS}s) only while it already owns a Runtime-verifiable background job, queued schedule, attached delegation, open group, or pending signal. Physical events wake early. Never use mode=wait in a dialogue_turn or to poll another independent Thread; use schedule_tx with after=[\"<thread_id>\"] instead. Does not complete Objectives or cancel work."),
         parameters: json!({
             "type": "object",
             "properties": {
@@ -962,6 +962,35 @@ pub(in crate::orchestrator::orchestrator) struct SessionDeltaContractInputs<'a> 
         &'a [crate::orchestrator::context::ExecutionTargetAccessView],
     pub(in crate::orchestrator::orchestrator) evaluation_model_policy:
         &'a crate::orchestrator::context::EvaluationModelPolicy,
+}
+
+impl<'a> SessionDeltaContractInputs<'a> {
+    pub(super) fn for_view(
+        legacy_contract_digest: &'a str,
+        thread: &'a ThreadRecord,
+        context: &'a ContextView,
+        overlay: EvaluationContextOverlay<'a>,
+        response_annotations: ResponseAnnotationProtocol,
+    ) -> Result<Self, DynError> {
+        Ok(Self {
+            legacy_contract_digest,
+            agent_id: &thread.agent_id,
+            context_id: &context.context_id,
+            session_id: &context.active_session_id,
+            initiating_principal_id: thread.initiating_principal_id.as_deref(),
+            posture: overlay.posture,
+            omit_language_card: overlay.omit_language_card,
+            response_annotations,
+            harness_profile: overlay.evaluation_profile,
+            harness_binding: overlay.harness_binding,
+            runtime_directive: overlay.runtime_directive,
+            return_binding: overlay.return_binding.ok_or("Missing activation return binding")?,
+            capability_bindings: &context.capability_bindings,
+            execution_targets: &context.execution_targets,
+            execution_target_access: &context.execution_target_access,
+            evaluation_model_policy: &context.evaluation_model_policy,
+        })
+    }
 }
 
 /// Provider routing only. Seed admission, local history, target access and
@@ -2119,14 +2148,26 @@ fn long_mind_parts(state_and_mind: &ModelTextPart) -> Option<(String, String, St
     let state_text = middle.strip_suffix(&rendered)?;
     let mut end = " (mind".len();
     let mut cut = 0;
+    let mut closing_version = None;
     for frame in rows
         .iter()
         .skip(1)
         .take_while(|r| form_name(r) == Some("frame"))
     {
         let next = end + 1 + frame.to_string().len();
+        // Close a crossed stride at the end of its contiguous, unedited
+        // creation batch. This avoids re-sending part of a stable batch with
+        // each new Inbox. Appends from later commits cannot extend that cut
+        // until they cross the next stride. Never infer a batch from an ID.
         if next / SEED_STRIDE > end / SEED_STRIDE {
             cut = next;
+            closing_version = delta_mind::first_version(frame);
+        } else if let Some(v) = closing_version {
+            if delta_mind::first_version(frame) == Some(v) {
+                cut = next;
+            } else {
+                closing_version = None;
+            }
         }
         end = next;
     }
@@ -2138,6 +2179,31 @@ fn long_mind_parts(state_and_mind: &ModelTextPart) -> Option<(String, String, St
         rendered[cut..].to_owned(),
         state_text.to_owned(),
     ))
+}
+
+#[test]
+fn seed_closes_only_the_remaining_whole_frames_of_the_same_creation_batch() {
+    let body = "图".repeat(SEED_STRIDE / 3);
+    let part = |tail: &str| {
+        ModelTextPart {
+        text:format!(") (observation-state) (mind (frame (id a) (v1 41) (body {body})) (frame (id b) (v1 41)) {tail} (relations (relation a extends b 41)))"),
+        cache_boundary_candidate_after:true,
+        cache_boundary_after:false,
+    }
+    };
+    let later = part("(frame (id c) (v1 42)) (frame (id placed) (v1 41))");
+    let revised = part("(frame (id c) (revision 2) (created-version 41) (updated-version 42))");
+    let (head, rest, state) = long_mind_parts(&later).unwrap();
+    assert_eq!(head, long_mind_parts(&revised).unwrap().0);
+    assert!(head.ends_with("(frame (id b) (v1 41))"));
+    assert!(rest.starts_with(" (frame (id c)"));
+    assert!(rest.contains("placed"));
+    assert_eq!(later.text, format!("){state}{head}{rest}"));
+    let smaller = ModelTextPart {
+        text: later.text.replace(&body, "small"),
+        ..later
+    };
+    assert!(long_mind_parts(&smaller).is_none());
 }
 
 // Reconstruct from this request's authorized view only. No old row, even

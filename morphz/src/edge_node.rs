@@ -427,14 +427,17 @@ impl EdgeGatewayClient {
         if !(base_url.starts_with("http://") || base_url.starts_with("https://")) {
             return Err("Edge server URL must start with http:// or https://".into());
         }
+        let mut http = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(15))
+            .timeout(Duration::from_secs(30))
+            .tcp_keepalive(Some(Duration::from_secs(30)))
+            .pool_idle_timeout(Some(Duration::from_secs(60)));
+        if crate::http_transport::is_local_or_loopback_endpoint(&base_url) {
+            http = http.no_proxy();
+        }
         Ok(Self {
             base_url,
-            http: reqwest::Client::builder()
-                .connect_timeout(Duration::from_secs(15))
-                .timeout(Duration::from_secs(30))
-                .tcp_keepalive(Some(Duration::from_secs(30)))
-                .pool_idle_timeout(Some(Duration::from_secs(60)))
-                .build()?,
+            http: http.build()?,
             connection: Arc::new(tokio::sync::RwLock::new(None)),
             connection_refresh: Arc::new(tokio::sync::Mutex::new(())),
         })

@@ -117,7 +117,7 @@ export function verifyCognitiveAppUiBytes(input: {
       entry.artifactRevision === 1 &&
         Number.isSafeInteger(entry.byteLength) &&
         entry.byteLength > 0 &&
-        entry.byteLength <= 1_000_000 &&
+        entry.byteLength <= 4_000_000 &&
         /^[a-f0-9]{64}$/.test(entry.sha256) &&
         Number.isFinite(Date.parse(entry.installedAt)) &&
         stored.storeId === entry.storeId &&

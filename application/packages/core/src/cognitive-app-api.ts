@@ -148,6 +148,15 @@ const schemas = {
         .int()
         .min(1)
         .max(256 * 1024),
+      view: z.enum(["auto", "json", "text", "entries"]).optional(),
+      entry: z.string().max(4096).refine(isPortableText).optional(),
+      offset: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
+      limit: z
+        .number()
+        .int()
+        .min(1)
+        .max(256 * 1024)
+        .optional(),
     })
     .strict(),
   commandStatus: commandTarget,
@@ -215,7 +224,7 @@ export function parseCognitiveAppRequest<M extends CognitiveAppMethod>(
     const manifest = applicationManifestSchema.parse(install.manifest);
     if (
       manifest.ui.type !== "sandbox" ||
-      new TextEncoder().encode(manifest.ui.html).byteLength > 1_000_000
+      new TextEncoder().encode(manifest.ui.html).byteLength > 4_000_000
     )
       throw new Error("UI installation requires bounded HTML bytes.");
     return {
@@ -287,6 +296,18 @@ const metadataShape = z
     runtimeMode: z.enum(["sandbox-only", "local-ipc", "remote-https"]).optional(),
     capabilities: z.array(opaque).max(32).optional(),
     shellSlots: z.unknown().optional(),
+    handlesMediaTypes: z.array(opaque).max(32).optional(),
+    searchOperationId: opaque.optional(),
+    lifecycleHooks: z
+      .object({
+        onArchive: opaque.optional(),
+        onUnarchive: opaque.optional(),
+        onDelete: opaque.optional(),
+      })
+      .strict()
+      .optional(),
+    uiMode: z.enum(["inline", "multi-asset"]).optional(),
+    sandboxCapabilities: z.array(z.enum(["wasm", "worker"])).max(2).optional(),
     // Compact author declarations, not operation Schemas or authority. Older
     // definitions omit this field so their canonical bytes remain unchanged.
     creationIntents: z

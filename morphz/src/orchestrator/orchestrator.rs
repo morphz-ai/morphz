@@ -124,6 +124,7 @@ mod approvals;
 mod attempt;
 mod cognitive_delegation;
 mod control_and_context;
+mod critical;
 mod helpers_and_vm;
 mod lifecycle;
 mod maintenance;
@@ -181,7 +182,7 @@ pub(in crate::orchestrator::orchestrator) use self::prompts::{
     should_dispatch_runtime_harness_entry, stable_harness_entry_call_id,
     stamp_response_annotation_route, validate_harness_entry_program, ContextTxReceipt,
     EvaluationContextOverlay, RenderedHarnessContext, SafetyRefusalRecoveryState, SessionPosture,
-    SystemPromptMode, ToolExecutionOptions, CONTEXT_TX_COOLDOWN_PROMPT,
+    SystemPromptMode, ToolExecutionOptions,
     CRITICAL_MAINTENANCE_PREVIEW_CHARS, CRITICAL_MAINTENANCE_PROMPT,
     CRITICAL_MAINTENANCE_TRANSACTION_SAFETY_LIMIT, DEFAULT_NO_REPLY_WAIT_SECS,
     EMPTY_RESPONSE_DETAIL, MAINTENANCE_BUDGET_EXHAUSTED_PROMPT, MAX_RESPONSE_PROTOCOL_RETRIES,

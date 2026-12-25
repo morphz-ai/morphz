@@ -1416,6 +1416,31 @@ export class HttpApplicationClient {
         path = "/api/" + method.replace(".", "/");
         post(params);
         break;
+      case "keychain.read":
+        path = "/api/keychain" + (params ? "?" + query(fields(params)) : "");
+        break;
+      case "keychain.scope-options":
+        path = "/api/keychain/scope-options?" + query(fields(params));
+        break;
+      case "keychain.inspect":
+        path = "/api/keychain/inspect?" + query(fields(params));
+        break;
+      case "keychain.put":
+        path = "/api/keychain/secrets";
+        post(params);
+        break;
+      case "keychain.import":
+        path = "/api/keychain/import";
+        post(params);
+        break;
+      case "keychain.delete":
+        path = "/api/keychain/delete";
+        post(params);
+        break;
+      case "keychain.fulfill-secret-request":
+        path = "/api/keychain/fulfill-request";
+        post(params);
+        break;
       case "asset.add":
         path = "/api/assets";
         post();

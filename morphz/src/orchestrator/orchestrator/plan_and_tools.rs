@@ -1008,6 +1008,7 @@ impl Orchestrator {
             ToolExecutionOptions {
                 response_annotation_bundle: None,
                 context_tx_allowed: false,
+                context_tx_cooldown: false,
                 wake_on_output: false,
                 plan_execution_id: Some(plan.id.clone()),
                 continuation_tool_calls: None,
@@ -1473,6 +1474,7 @@ impl Orchestrator {
         });
         let requirement_result = if crate::browser_edge::is_browser_program(&target.id, tool.name())
             || crate::browser_use::browser_edge_action(&target.id, tool.name())
+            || tool.name() == crate::approval::REQUEST_SECRET_TOOL_NAME
         {
             tool.approval_requirement(&invocation.tool_arguments)
         } else if full_access {
@@ -1569,7 +1571,9 @@ impl Orchestrator {
             return Ok(PreparedPhysicalExecution::Rejected(output));
         }
         let mut lease_grant = None;
-        if artifact_transfer.is_none() {
+        if artifact_transfer.is_none()
+            && tool.name() != crate::approval::REQUEST_SECRET_TOOL_NAME
+        {
             if let (Some(current_requirement), Some(services), Some(principal_id)) = (
                 requirement.as_ref(),
                 self.durable_approvals.as_ref(),
@@ -1777,7 +1781,8 @@ impl Orchestrator {
                     &requirement,
                     CapabilityLeaseOfferScope {
                         initiating_principal_id: route.initiating_principal_id.as_deref(),
-                        allow_lease: artifact_transfer.is_none(),
+                        allow_lease: artifact_transfer.is_none()
+                            && tool.name() != crate::approval::REQUEST_SECRET_TOOL_NAME,
                         agent_id,
                         thread: &thread,
                         objective_scope_id: objective_scope_id.as_deref(),
@@ -1799,7 +1804,11 @@ impl Orchestrator {
                     action: action.clone(),
                     requested: requested.clone(),
                     justification: requirement.justification.clone(),
-                    pending_status: services.broker.pending_approval_status(),
+                    pending_status: if tool.name() == crate::approval::REQUEST_SECRET_TOOL_NAME {
+                        ApprovalStatus::PendingHuman
+                    } else {
+                        services.broker.pending_approval_status()
+                    },
                 };
                 let request_event = restore_approval_request_event(
                     self.store.as_ref(),
@@ -1842,6 +1851,10 @@ impl Orchestrator {
                 }
 
                 if approval.status.is_pending() {
+                    let secret_request = crate::approval::secret_request_from_job(
+                        &requirement.action,
+                        &job.request,
+                    );
                     let review_request = ApprovalRequest {
                         approval_id: approval.id.clone(),
                         context_id: context_id.to_string(),
@@ -1855,6 +1868,7 @@ impl Orchestrator {
                         action: requirement.action.clone(),
                         requested: requirement.requested.clone(),
                         justification: requirement.justification.clone(),
+                        secret_request,
                         lease_offer: lease_offer.clone(),
                     };
                     let mut decision = None;
@@ -2403,11 +2417,16 @@ impl Orchestrator {
         let mut context_tx_batch_status = None;
         if !options.context_tx_allowed && !context_tx_calls.is_empty() {
             rejected_context_tx_ids.extend(context_tx_calls.into_iter().map(|call| call.id));
-            context_tx_batch_status = Some("budget-exhausted".to_string());
-            context_tx_batch_error = Some(format!(
+            if options.context_tx_cooldown {
+                context_tx_batch_status = Some("cooldown".to_string());
+                context_tx_batch_error = Some("CONTEXT_TX_COOLDOWN: the previous maintenance committed. Reply now if ready or perform necessary work. No additional maintenance was applied.".to_string());
+            } else {
+                context_tx_batch_status = Some("budget-exhausted".to_string());
+                context_tx_batch_error = Some(format!(
                 "Tool execution rejected: CONTEXT_TX_BUDGET_EXHAUSTED: the current user turn has reached its limit of {} Context transactions. Physical tools, ordinary text, and no_reply remain available; continue necessary work with the existing Mind and avoid consecutive housekeeping transactions.",
                 self.orchestrator_config.max_context_transactions_per_turn.max(1)
             ));
+            }
         } else {
             match context_tx_calls.len() {
                 0 => {}
@@ -2484,6 +2503,10 @@ impl Orchestrator {
         }
         if !rejected_context_tx_ids.is_empty() {
             match context_tx_batch_status.as_deref() {
+                Some("cooldown") => tracing::info!(
+                    session_id, attempt_id, event_code = "orchestrator.assistant_response.context_tx_cooldown",
+                    "Rejected consecutive standalone housekeeping"
+                ),
                 Some("budget-exhausted") => tracing::warn!(
                     session_id,
                     attempt_id,
@@ -3618,6 +3641,11 @@ impl Orchestrator {
                                                         ]
                                                         .into_iter()
                                                         .collect::<serde_json::Map<_, _>>();
+                                                        if call.func_name == "recall" && tool_status == "success" {
+                                                            if let Some(span) = crate::context_tools::recall_page_span(&output_text) {
+                                                                payload.insert("recall_page".into(), span);
+                                                            }
+                                                        }
                                                         if !model_attachments.is_empty() {
                                                             payload.insert(
                                                                 "model_attachments".to_string(),

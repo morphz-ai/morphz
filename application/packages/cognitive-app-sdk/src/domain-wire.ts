@@ -6,11 +6,13 @@ import {
   parseOperationResources,
   parseProtocolValue,
   parseWireJson,
-  type JsonValue,
   type OperationDefinition,
+  type ExtendedOperationScope,
+  type JsonValue,
   type OperationResourceReference,
-  type OperationScope,
 } from "./protocol.js";
+
+type Effect = OperationDefinition["effect"];
 
 // This is the author wire contract, not authentication, transport or a dispatcher.
 export const domainWireLimits = Object.freeze({
@@ -20,7 +22,6 @@ export const domainWireLimits = Object.freeze({
   receiptSummaryBytes: 64 * 1024,
   objectReadBytes: 256 * 1024,
 } as const);
-type Effect = OperationDefinition["effect"];
 const internalId = z.string().regex(/^[A-Za-z0-9_-]{1,100}$/);
 const portableText = z.string().refine(isPortableText, {
   error: "Persistent text must contain no NUL or unpaired UTF-16 surrogate.",
@@ -169,12 +170,29 @@ const invokeRequestShape = z
     parameters: z.unknown(),
   })
   .strict();
+export const objectReadViews = Object.freeze([
+  "auto",
+  "json",
+  "text",
+  "entries",
+] as const);
+export type ObjectReadView = (typeof objectReadViews)[number];
+
 const objectReadRequestShape = z
   .object({
     protocol: z.literal(domainProtocol),
     delegation: objectDelegationShape,
     object: resourceShape,
     maxBytes: z.number().int().min(1).max(domainWireLimits.objectReadBytes),
+    view: z.enum(objectReadViews).optional(),
+    entry: portableText.max(4096).optional(),
+    offset: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
+    limit: z
+      .number()
+      .int()
+      .min(1)
+      .max(domainWireLimits.objectReadBytes)
+      .optional(),
   })
   .strict();
 const receiptReadRequestShape = z
@@ -271,8 +289,39 @@ export type DomainReadBinding = Pick<
 >;
 const objectContentShape = z.discriminatedUnion("format", [
   z.object({ format: z.literal("json"), value: z.unknown() }).strict(),
-  z.object({ format: z.literal("markdown"), text: z.string() }).strict(),
-  z.object({ format: z.literal("text"), text: z.string() }).strict(),
+  z
+    .object({
+      format: z.literal("markdown"),
+      text: z.string(),
+      offset: z.number().int().min(0).optional(),
+      end: z.number().int().min(0).optional(),
+      totalCharacters: z.number().int().min(0).optional(),
+      hasMore: z.boolean().optional(),
+      location: z.unknown().optional(),
+      metadata: z.unknown().optional(),
+    })
+    .strict(),
+  z
+    .object({
+      format: z.literal("text"),
+      text: z.string(),
+      offset: z.number().int().min(0).optional(),
+      end: z.number().int().min(0).optional(),
+      totalCharacters: z.number().int().min(0).optional(),
+      hasMore: z.boolean().optional(),
+      location: z.unknown().optional(),
+      metadata: z.unknown().optional(),
+    })
+    .strict(),
+  z
+    .object({
+      format: z.literal("entries"),
+      entries: z.array(z.unknown()).max(200),
+      offset: z.number().int().min(0).optional(),
+      hasMore: z.boolean().optional(),
+      totalEntries: z.number().int().min(0).optional(),
+    })
+    .strict(),
 ]);
 const objectReadResponseShape = z
   .object({
@@ -284,13 +333,43 @@ const objectReadResponseShape = z
     content: objectContentShape,
   })
   .strict();
+export type DomainObjectTextContent = {
+  readonly format: "markdown" | "text";
+  readonly text: string;
+  readonly offset?: number;
+  readonly end?: number;
+  readonly totalCharacters?: number;
+  readonly hasMore?: boolean;
+  readonly location?: JsonValue;
+  readonly metadata?: JsonValue;
+};
+export type DomainObjectEntriesContent = {
+  readonly format: "entries";
+  readonly entries: readonly JsonValue[];
+  readonly offset?: number;
+  readonly hasMore?: boolean;
+  readonly totalEntries?: number;
+};
+export type DomainObjectContent =
+  | { readonly format: "json"; readonly value: JsonValue }
+  | DomainObjectTextContent
+  | DomainObjectEntriesContent;
 export type DomainObjectReadResponse = Readonly<
   Omit<z.infer<typeof objectReadResponseShape>, "content">
 > & {
-  readonly content:
-    | { readonly format: "json"; readonly value: JsonValue }
-    | { readonly format: "markdown" | "text"; readonly text: string };
+  readonly content: DomainObjectContent;
 };
+
+/** Computes the exact UTF-8 payload byte size used by objectRead budget checks. */
+export function domainObjectContentBytes(content: DomainObjectContent): number {
+  const serialized =
+    content.format === "json"
+      ? JSON.stringify(content.value)
+      : content.format === "entries"
+        ? JSON.stringify(content.entries)
+        : content.text;
+  return new TextEncoder().encode(serialized).byteLength;
+}
 
 function check(condition: unknown, message: string): asserts condition {
   if (!condition) throw new CognitiveAppProtocolError(message);
@@ -356,7 +435,7 @@ export function parseDescribeResponse(
 export function parseInvokeRequest(
   input: unknown,
   effect: Effect,
-  scope: OperationScope,
+  scope: ExtendedOperationScope,
 ): DomainInvokeRequest {
   z.enum(["read", "write", "execute"]).parse(effect);
   parseWireJson(input);
@@ -458,16 +537,51 @@ export function parseObjectReadResponse(
     match(response.authority, request.delegation.authority, "Object authority");
     match(response.object, request.object, "Exact object");
   }
-  const content =
-    response.content.format === "json"
-      ? {
-          format: "json" as const,
-          value: parseProtocolValue(response.content.value),
-        }
-      : response.content;
-  const contentBytes = new TextEncoder().encode(
-    content.format === "json" ? JSON.stringify(content.value) : content.text,
-  ).byteLength;
+  let content: DomainObjectContent;
+  if (response.content.format === "json") {
+    content = {
+      format: "json" as const,
+      value: parseProtocolValue(response.content.value),
+    };
+  } else if (response.content.format === "entries") {
+    content = {
+      format: "entries" as const,
+      entries: response.content.entries.map((item) => parseWireJson(item)),
+      ...(response.content.offset !== undefined
+        ? { offset: response.content.offset }
+        : {}),
+      ...(response.content.hasMore !== undefined
+        ? { hasMore: response.content.hasMore }
+        : {}),
+      ...(response.content.totalEntries !== undefined
+        ? { totalEntries: response.content.totalEntries }
+        : {}),
+    };
+  } else {
+    content = {
+      format: response.content.format,
+      text: response.content.text,
+      ...(response.content.offset !== undefined
+        ? { offset: response.content.offset }
+        : {}),
+      ...(response.content.end !== undefined
+        ? { end: response.content.end }
+        : {}),
+      ...(response.content.totalCharacters !== undefined
+        ? { totalCharacters: response.content.totalCharacters }
+        : {}),
+      ...(response.content.hasMore !== undefined
+        ? { hasMore: response.content.hasMore }
+        : {}),
+      ...(response.content.location !== undefined
+        ? { location: parseWireJson(response.content.location) }
+        : {}),
+      ...(response.content.metadata !== undefined
+        ? { metadata: parseWireJson(response.content.metadata) }
+        : {}),
+    };
+  }
+  const contentBytes = domainObjectContentBytes(content);
   check(
     contentBytes <= (request?.maxBytes ?? domainWireLimits.objectReadBytes),
     "Exact object content exceeds its UTF-8 byte budget.",
@@ -491,7 +605,7 @@ export function parseReceiptReadRequest(
 export function canonicalInvokeIdentityBytes(
   input: unknown,
   effect: Effect,
-  scope: OperationScope,
+  scope: ExtendedOperationScope,
 ): Uint8Array {
   const request = parseInvokeRequest(input, effect, scope);
   const { authority, actor, projectId, operationId, resources } =

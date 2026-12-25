@@ -3810,8 +3810,25 @@ async fn check_delta_commit(extra: &'static str, add_only: bool, counter: DeltaC
                          (derive fact (from {source}) (fact derived)) (relate fact supports note) {extra})"
                     ))
                 }
-                2 if add_only => tx("(context-tx (base-version 1) (derive next (from note) (fact next)))".into()),
-                3 if add_only => tx("(context-tx (base-version 2) (relate next extends fact))".into()),
+                // Normal-pressure maintenance has one step of cooldown. Run a
+                // real read-only action before the next additive transaction.
+                // Otherwise the fixture tests rejection and a stale base version
+                // without ever creating the reference it intends to verify.
+                2 | 4 if add_only => Response {
+                    content: String::new(),
+                    tool_calls: vec![ToolCallRepr {
+                        id: format!("probe-{call}"),
+                        r#type: "function".into(),
+                        func_name: "list_files".into(),
+                        arguments: json!({
+                            "path": ".", "max_results": 5,
+                            "glob": if call == 2 { "Cargo.toml" } else { "morphz/Cargo.toml" },
+                            "_morphz": {"intent": "check the next manifest"}
+                        }).to_string(),
+                    }],
+                },
+                3 if add_only => tx("(context-tx (base-version 1) (derive next (from note) (fact next)))".into()),
+                5 if add_only => tx("(context-tx (base-version 2) (relate next extends fact))".into()),
                 _ => text_response("committed"),
             }
         }),
@@ -3857,6 +3874,21 @@ async fn check_delta_commit(extra: &'static str, add_only: bool, counter: DeltaC
 
     let canonical = session.inspect_context().await.unwrap().to_string();
     // Only the additive scenario later derives "next" from "note".
+    if add_only {
+        assert!(canonical.contains("(frame (id note) (revision 1)"));
+    }
+    let events = session.events(None).await.unwrap();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| e.topic == "chat/context_tx_committed")
+            .count(),
+        if add_only { 3 } else { 1 }
+    );
+    assert!(!events.iter().any(|e| e
+        .payload
+        .get("tool_status")
+        .is_some_and(|status| status == "rejected")));
     assert_eq!(
         canonical.contains("(referenced-by-active-frames 1)"),
         add_only
@@ -3864,14 +3896,16 @@ async fn check_delta_commit(extra: &'static str, add_only: bool, counter: DeltaC
     let captured = requests
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    assert_eq!(captured.len(), if add_only { 6 } else { 4 });
+    assert_eq!(captured.len(), if add_only { 8 } else { 4 });
     let wire = captured
         .iter()
         .map(|req| crate::llm::segmented_model_text(&req[1]).unwrap())
         .collect::<Vec<_>>();
     let after_first = wire[2].visible_text();
     assert!(after_first.contains("(frame (id note)"));
-    assert!(after_first.contains("(relation (subject fact) (type supports) (object note)"));
+    assert!(canonical
+        .contains("(relation (subject fact) (type supports) (object note) (created-version 1))"));
+    assert!(after_first.contains("(relation fact supports note 1)"));
     // The reference graph remains authoritative in Runtime. Neither Full
     // nor Delta should send the redundant counter along with its edges.
     assert!(!after_first.contains("(referenced-by-active-frames "));
@@ -3900,7 +3934,7 @@ async fn check_delta_commit(extra: &'static str, add_only: bool, counter: DeltaC
             .any(|p| p.text.starts_with(" (observation ")
                 && p.text.contains("(response-annotation-receipt ")));
         assert!(followup.contains("(mind (frame (id note)"));
-        assert!(followup.contains("(relation (subject next) (type extends) (object fact)"));
+        assert!(followup.contains("(relation next extends fact 3)"));
         return;
     }
     assert!(wire[1].parts.starts_with(&wire[0].parts));
@@ -3909,19 +3943,17 @@ async fn check_delta_commit(extra: &'static str, add_only: bool, counter: DeltaC
             wire[2].parts.starts_with(&wire[1].parts),
             "commit lost prior prefix"
         );
-        for (version, request) in wire[2..5].iter().enumerate() {
+        for (version, request) in wire[2..7].iter().step_by(2).enumerate() {
             let text = request.visible_text();
             assert_eq!(text.matches("(operation append-mind)").count(), version + 1);
             assert!(text.contains(&format!("(to-version {})", version + 1)));
         }
         assert!(!followup.contains("(frame-usage "));
         assert!(followup.contains("(sources note)"));
-        assert_eq!(followup.matches("(frame (id note) (revision ").count(), 1);
-        assert_eq!(followup.matches("(frame (id next) (revision ").count(), 1);
+        assert_eq!(followup.matches("(frame (id note) (v1 1)").count(), 1);
+        assert_eq!(followup.matches("(frame (id next) (v1 2)").count(), 1);
         assert_eq!(
-            followup
-                .matches("(relation (subject next) (type extends) (object fact)")
-                .count(),
+            followup.matches("(relation next extends fact 3)").count(),
             1
         );
         let latest =

@@ -65,7 +65,7 @@ test("bundled applications have separate identities independent of host accents"
   assert.equal(
     new Set(Object.values(applicationIdentities).map((x) => x.field.join()))
       .size,
-    14,
+    15,
   );
 });
 
@@ -195,6 +195,7 @@ test("bundled images use fresh independent fields and distinct vector silhouette
     cognition: ["#5c6ee0", "#4348bf"],
     code: ["#237c99", "#244a87"],
     collaborators: ["#df6b9e", "#ad3d78"],
+    keychain: ["#d9a441", "#9b6b1f"],
     browser: ["#4790e8", "#2b5cb8"],
     reader: ["#eba049", "#cf7234"],
     studio: ["#ac75e8", "#7948bf"],

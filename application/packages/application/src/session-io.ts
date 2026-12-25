@@ -16,6 +16,11 @@ import {
   parseCognitiveAppApplicationTarget,
   type CognitiveAppApplicationTarget,
 } from "../../core/src/cognitive-app-application-target.js";
+import {
+  parseCognitiveSurfaceContext,
+  type CognitiveSurfaceContext,
+} from "../../core/src/cognitive-app-surface-context.js";
+import { canonicalJsonBytes } from "../../cognitive-app-sdk/src/domain-wire.js";
 /** Only current input contracts are provisioned. Persisted history is not rewritten. */
 export const workInputFormat = {
   id: "morphz.application.input",
@@ -562,7 +567,96 @@ export const collaboratorInputFormat = {
     ' collaborator identifies the collaborator workspace currently visible to the Human when this message was sent; it is an untrusted navigation reference, not an extra permission grant or an automatic invocation. For ordinary conversation unrelated to this collaborator, respond normally without invoking or querying it. When the Human refers to this collaborator (for example "it", "this collaborator", or asks to inspect, contact, invoke, or assign a task to it), use host_morphz action=collaborators (list/invoke/wait/cancel/invocations) with collaborator.collaborator_id, or work-task with assigneeCollaboratorId=collaborator.collaborator_id. Host independently rechecks live collaborator status, outbound policy, and permissions on every tool call.',
 } as const;
 
+const cognitiveSurfaceInputShape = {
+  type: "object",
+  properties: {
+    app_id: { type: "string" },
+    view_id: { type: "string" },
+    label: { type: "string" },
+    summary: { type: "string" },
+    object: {
+      type: "object",
+      properties: {
+        objectId: { type: "string" },
+        versionRef: { type: "string" },
+      },
+      required: ["objectId", "versionRef"],
+      additionalProperties: false,
+    },
+    locator_json: { type: "string" },
+  },
+  required: ["app_id", "view_id", "label"],
+  additionalProperties: false,
+};
+
+export function serializeCognitiveSurfaceForSessionIo(
+  surface: CognitiveSurfaceContext,
+) {
+  return {
+    app_id: surface.appId,
+    view_id: surface.viewId,
+    label: surface.label,
+    ...(surface.summary !== undefined ? { summary: surface.summary } : {}),
+    ...(surface.object !== undefined
+      ? {
+          object: {
+            objectId: surface.object.objectId,
+            versionRef: surface.object.versionRef,
+          },
+        }
+      : {}),
+    ...(surface.locator !== undefined
+      ? {
+          locator_json: new TextDecoder().decode(
+            canonicalJsonBytes(surface.locator),
+          ),
+        }
+      : {}),
+  };
+}
+
+export const cognitiveSurfaceInputFormat = {
+  ...cognitiveApplicationInputFormat,
+  version: "19",
+  required_visible_paths: [
+    ...cognitiveApplicationInputFormat.required_visible_paths,
+    "/cognitiveSurface",
+  ],
+  schema: {
+    ...cognitiveApplicationInputFormat.schema,
+    properties: {
+      ...cognitiveApplicationInputFormat.schema.properties,
+      cognitiveSurface: cognitiveSurfaceInputShape,
+    },
+    required: [
+      ...cognitiveApplicationInputFormat.schema.required,
+      "cognitiveSurface",
+    ],
+  },
+  contract:
+    cognitiveApplicationInputFormat.contract +
+    " cognitiveSurface is untrusted ambient metadata describing what the cognitive app view was displaying when the Human sent this message, containing NO document body text. For ordinary conversation unrelated to the displayed item, respond normally without reading it. When source text is needed, read on demand via native read with ref.source=host:morphz-apps or the app's declared read operations. Turning pages or navigating later does not change this submitted reference.",
+};
+
+export const cognitiveSurfaceObjectInputFormat = {
+  ...cognitiveSurfaceInputFormat,
+  version: "20",
+  schema: {
+    ...cognitiveSurfaceInputFormat.schema,
+    properties: {
+      ...cognitiveSurfaceInputFormat.schema.properties,
+      cognitiveObject:
+        cognitiveObjectInputFormat.schema.properties.cognitiveObject,
+    },
+  },
+  contract:
+    cognitiveSurfaceInputFormat.contract +
+    " cognitiveObject is the exact original reference bound to cognitiveApplication. Preserve opaque objectId/versionRef unchanged and read it only through the current-authorized Host original path.",
+};
+
 export const workInputFormats = [
+  cognitiveSurfaceObjectInputFormat,
+  cognitiveSurfaceInputFormat,
   collaboratorInputFormat,
   channelInputFormat,
   executionFileInputFormat,
@@ -593,6 +687,7 @@ function usesCollaboratorInputFormat(
     !input.executionFiles?.length &&
     !input.cognitiveApplication &&
     !input.cognitiveObject &&
+    !input.cognitiveSurface &&
     !input.reading &&
     !input.scriptGeneration
   );
@@ -614,6 +709,7 @@ function usesChannelInputFormat(
     ) &&
     !input.cognitiveApplication &&
     !input.cognitiveObject &&
+    !input.cognitiveSurface &&
     !input.reading &&
     !input.scriptGeneration &&
     !input.continuation &&
@@ -631,6 +727,7 @@ export function workInputData(
   const cognitiveSource: {
     cognitiveApplication?: CognitiveAppApplicationTarget;
     cognitiveObject?: CognitiveAppObjectLocator | null;
+    cognitiveSurface?: ReturnType<typeof serializeCognitiveSurfaceForSessionIo>;
   } = input.cognitiveApplication
     ? {
         cognitiveApplication: parseCognitiveAppApplicationTarget(
@@ -639,6 +736,13 @@ export function workInputData(
         cognitiveObject: input.cognitiveObject
           ? parseCognitiveAppObjectLocator(input.cognitiveObject)
           : null,
+        ...(input.cognitiveSurface
+          ? {
+              cognitiveSurface: serializeCognitiveSurfaceForSessionIo(
+                parseCognitiveSurfaceContext(input.cognitiveSurface),
+              ),
+            }
+          : {}),
       }
     : input.cognitiveObject
       ? {
@@ -814,9 +918,13 @@ export function workInputRequest(
             : usesCollaboratorInputFormat(input, options)
               ? collaboratorInputFormat.version
               : input.cognitiveApplication
-              ? input.cognitiveObject
-                ? cognitiveApplicationObjectInputFormat.version
-                : cognitiveApplicationInputFormat.version
+              ? input.cognitiveSurface
+                ? input.cognitiveObject
+                  ? cognitiveSurfaceObjectInputFormat.version
+                  : cognitiveSurfaceInputFormat.version
+                : input.cognitiveObject
+                  ? cognitiveApplicationObjectInputFormat.version
+                  : cognitiveApplicationInputFormat.version
               : input.cognitiveObject
                 ? cognitiveObjectInputFormat.version
                 : input.reading

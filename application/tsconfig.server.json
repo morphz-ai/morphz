@@ -8,5 +8,5 @@
     "declaration": true,
     "sourceMap": true
   },
-  "include": ["apps/service/**/*.ts", "apps/desktop/**/*.ts", "apps/cli/**/*.ts", "packages/core/**/*.ts", "packages/application/**/*.ts"]
+  "include": ["apps/service/**/*.ts", "apps/desktop/**/*.ts", "apps/cli/**/*.ts", "apps/reader-sdk-app/server/**/*.ts", "packages/core/**/*.ts", "packages/application/**/*.ts"]
 }

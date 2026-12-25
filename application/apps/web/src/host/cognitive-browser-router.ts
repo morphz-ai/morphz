@@ -6,12 +6,19 @@ import {
   type BrowserRequest,
   type BrowserHostErrorCode,
   type BrowserResultMap,
+  type BrowserTextQuote,
+  type DeclarativeInspectorPanel,
   type DeclarativeToolbarAction,
 } from "../../../../packages/cognitive-app-sdk/src/browser-wire.js";
+import {
+  parseCognitiveSurfaceContext,
+  type CognitiveSurfaceContext,
+} from "../../../../packages/core/src/cognitive-app-surface-context.js";
 import { canonicalJsonBytes } from "../../../../packages/cognitive-app-sdk/src/domain-wire.js";
 import type {
   CognitiveAppCapability,
   CognitiveAppManifestV1,
+  JsonValue,
   OperationResourceReference,
 } from "../../../../packages/cognitive-app-sdk/src/protocol.js";
 import {
@@ -35,6 +42,7 @@ export interface CognitiveBrowserRouterPorts {
     request: {
       source: CognitiveAppViewUi;
       object: OperationResourceReference;
+      locator?: Record<string, JsonValue>;
     },
     signal: AbortSignal,
   ): Promise<{ opened: true; object: OperationResourceReference }>;
@@ -43,6 +51,7 @@ export interface CognitiveBrowserRouterPorts {
       source: CognitiveAppViewUi;
       text: string;
       object?: OperationResourceReference;
+      quotes?: readonly BrowserTextQuote[];
     },
     signal: AbortSignal,
   ): Promise<{ prepared: true }>;
@@ -58,7 +67,10 @@ export interface CognitiveBrowserRouterPorts {
     signal: AbortSignal,
   ): Promise<BrowserResultMap["bindProject"]>;
   setToolbarActions?(actions: readonly DeclarativeToolbarAction[]): void;
+  setSurfaceContext?(context: CognitiveSurfaceContext | null): void;
+  setInspectorPanel?(panel: DeclarativeInspectorPanel | null): void;
   copyText?(text: string, signal: AbortSignal): Promise<{ copied: boolean }>;
+  readonly blobOrigin?: string;
   /** Optional v1 SDK host extensions for private storage, live stream & invalidation. */
   v1Extensions?: {
     privateStore?: {
@@ -274,6 +286,12 @@ export function createCognitiveBrowserRouter(
               ...target,
               object: request.object,
               maxBytes: request.maxBytes,
+              ...(request.view !== undefined ? { view: request.view } : {}),
+              ...(request.entry !== undefined ? { entry: request.entry } : {}),
+              ...(request.offset !== undefined
+                ? { offset: request.offset }
+                : {}),
+              ...(request.limit !== undefined ? { limit: request.limit } : {}),
             }),
             { signal },
           );
@@ -290,7 +308,13 @@ export function createCognitiveBrowserRouter(
           break;
         case "openObject": {
           result = await ports.openObject(
-            structuredClone({ source, object: request.object }),
+            structuredClone({
+              source,
+              object: request.object,
+              ...(request.locator !== undefined
+                ? { locator: request.locator }
+                : {}),
+            }),
             signal,
           );
           break;
@@ -301,6 +325,7 @@ export function createCognitiveBrowserRouter(
               source,
               text: request.text,
               ...(request.object ? { object: request.object } : {}),
+              ...(request.quotes?.length ? { quotes: request.quotes } : {}),
             }),
             signal,
           );
@@ -434,6 +459,124 @@ export function createCognitiveBrowserRouter(
           }
           break;
         }
+        case "blobs": {
+          requireMatch(hasCapability("storage:blobs"), "forbidden");
+          const appId = fixed.binding.appId;
+          const resolvedBlobOrigin =
+            ports.blobOrigin && ports.blobOrigin !== "null"
+              ? ports.blobOrigin.replace(/\/+$/, "")
+              : "";
+          if (request.action === "beginUpload") {
+            requireMatch(
+              request.fileName !== undefined &&
+                request.mimeType !== undefined &&
+                request.byteLength !== undefined,
+              "invalid",
+            );
+            const ticket = (await ports.call(
+              "cognitive-app-sdk.blobs.begin-upload",
+              {
+                appId,
+                fileName: request.fileName,
+                mimeType: request.mimeType,
+                byteLength: request.byteLength,
+                ...(request.expectedSha256 !== undefined
+                  ? { expectedSha256: request.expectedSha256 }
+                  : {}),
+              },
+              { signal },
+            )) as { uploadPath: string; [key: string]: unknown };
+            result = {
+              ...ticket,
+              uploadUrl: `${resolvedBlobOrigin}${ticket.uploadPath}`,
+            };
+          } else if (request.action === "openReadUrl") {
+            requireMatch(request.blobId !== undefined, "invalid");
+            const ticket = (await ports.call(
+              "cognitive-app-sdk.blobs.open-read-url",
+              { appId, blobId: request.blobId },
+              { signal },
+            )) as { readPath: string; [key: string]: unknown };
+            result = {
+              ...ticket,
+              readUrl: `${resolvedBlobOrigin}${ticket.readPath}`,
+            };
+          } else if (request.action === "list") {
+            result = await ports.call(
+              "cognitive-app-sdk.blobs.list",
+              {
+                appId,
+                ...(request.afterCreatedAt !== undefined
+                  ? { afterCreatedAt: request.afterCreatedAt }
+                  : {}),
+                ...(request.afterBlobId !== undefined
+                  ? { afterBlobId: request.afterBlobId }
+                  : {}),
+                ...(request.limit !== undefined ? { limit: request.limit } : {}),
+              },
+              { signal },
+            );
+          } else if (request.action === "stat") {
+            requireMatch(request.blobId !== undefined, "invalid");
+            result = await ports.call(
+              "cognitive-app-sdk.blobs.stat",
+              { appId, blobId: request.blobId },
+              { signal },
+            );
+          } else {
+            requireMatch(request.blobId !== undefined, "invalid");
+            result = await ports.call(
+              "cognitive-app-sdk.blobs.delete",
+              { appId, blobId: request.blobId },
+              { signal },
+            );
+          }
+          break;
+        }
+        case "asyncJobs": {
+          const appId = fixed.binding.appId;
+          if (request.action === "list") {
+            result = await ports.call(
+              "cognitive-app-sdk.async-jobs.list",
+              {
+                appId,
+                ...(request.afterUpdatedAt !== undefined
+                  ? { afterUpdatedAt: request.afterUpdatedAt }
+                  : {}),
+                ...(request.afterJobId !== undefined
+                  ? { afterJobId: request.afterJobId }
+                  : {}),
+                ...(request.limit !== undefined ? { limit: request.limit } : {}),
+              },
+              { signal },
+            );
+          } else if (request.action === "get") {
+            requireMatch(request.jobId !== undefined, "invalid");
+            const job = (await ports.call(
+              "cognitive-app-sdk.async-jobs.get",
+              { jobId: request.jobId },
+              { signal },
+            )) as { appId?: string } | null;
+            if (job && job.appId !== appId) {
+              throw new RouterError("forbidden");
+            }
+            result = job;
+          } else {
+            requireMatch(request.jobId !== undefined, "invalid");
+            const existing = (await ports.call(
+              "cognitive-app-sdk.async-jobs.get",
+              { jobId: request.jobId },
+              { signal },
+            )) as { appId?: string } | null;
+            requireMatch(existing !== null && existing.appId === appId, "forbidden");
+            result = await ports.call(
+              "cognitive-app-sdk.async-jobs.cancel",
+              { jobId: request.jobId },
+              { signal },
+            );
+          }
+          break;
+        }
         case "capabilityCall": {
           requireMatch(hasCapability(request.capability), "forbidden");
           const method = CAPABILITY_ACTION_TO_METHOD[request.capability]?.[request.action];
@@ -447,6 +590,25 @@ export function createCognitiveBrowserRouter(
         }
         case "setToolbarActions": {
           ports.setToolbarActions?.(structuredClone(request.actions));
+          result = { updated: true };
+          break;
+        }
+        case "setSurfaceContext": {
+          const stamped = request.surfaceContext
+            ? parseCognitiveSurfaceContext({
+                appId: fixed.binding.appId,
+                viewId: fixed.view.id,
+                ...request.surfaceContext,
+              })
+            : null;
+          ports.setSurfaceContext?.(stamped);
+          result = { updated: true };
+          break;
+        }
+        case "setInspectorPanel": {
+          ports.setInspectorPanel?.(
+            request.panel ? structuredClone(request.panel) : null,
+          );
           result = { updated: true };
           break;
         }

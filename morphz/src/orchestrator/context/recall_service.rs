@@ -43,6 +43,19 @@ impl FrameRecallGraphSource {
 }
 
 impl ContextEngine {
+    pub(crate) async fn prior_recall_end(
+        &self,
+        read: &crate::memory::PriorRecall<'_>,
+    ) -> Option<usize> {
+        match self.store.prior_recall_end(read).await {
+            Ok(end) => end,
+            Err(error) => {
+                tracing::warn!(%error, "Skipping unavailable prior Recall page hint");
+                None
+            }
+        }
+    }
+
     /// Resolve a small, exact set of durable Event identities in one Store
     /// snapshot. Runtime recovery uses physical IDs, not model-facing @e
     /// references. An empty set must never become an unconstrained query.

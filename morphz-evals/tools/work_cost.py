@@ -575,14 +575,13 @@ cognitive_store="context_db"
             return status, close
 
         status, stop_runtime = start_runtime()
-        if script is not None:
 
-            def restart_runtime():
-                nonlocal stop_runtime
-                stop_runtime()
-                _, stop_runtime = start_runtime()
+        def restart_runtime():
+            nonlocal stop_runtime
+            stop_runtime()
+            _, stop_runtime = start_runtime()
 
-            meter.restart_runtime = restart_runtime
+        meter.restart_runtime = restart_runtime
         sid = "eval-" + secrets.token_hex(8)
         api(
             "sessions",

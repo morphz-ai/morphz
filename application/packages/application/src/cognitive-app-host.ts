@@ -7,6 +7,9 @@ import {
 import {
   CognitiveAppBindings,
   CognitiveAppBindingsError,
+  CognitiveAppManagedBindings,
+  composeCognitiveAppBindings,
+  type CognitiveAppBindingResolver,
 } from "./cognitive-app-bindings.js";
 import { CognitiveAppTransport } from "./cognitive-app-transport.js";
 import { createCognitiveAppGateway } from "./cognitive-app-gateway.js";
@@ -21,6 +24,7 @@ import {
   type CognitiveAppRecoveryWake,
 } from "./cognitive-app-recovery.js";
 import type { UiPackageService } from "./ui-package-service.js";
+import { CognitiveAppAssetBroker } from "./cognitive-app-asset-broker.js";
 import {
   createCognitiveAppViewService,
   type CognitiveAppViewPlatform,
@@ -57,31 +61,29 @@ export function createCognitiveAppHost(options: {
   const unavailable = () => {
     throw new CognitiveAppBindingsError();
   };
-  let bindings: Pick<
-    CognitiveAppBindings,
-    "prepareConnection" | "resolveConnection" | "resolveReceipt"
-  > & { close?: () => void };
+  const managedBindings = new CognitiveAppManagedBindings();
+  let fileBindings: CognitiveAppBindings | undefined;
   try {
     if (
       options.config?.egress !== undefined &&
       options.config.egress !== "public-https"
     )
       unavailable();
-    bindings = options.config
+    fileBindings = options.config
       ? new CognitiveAppBindings({
           filename: options.config.bindingsFile,
           ...(options.config.secrets
             ? { readSecret: options.config.secrets }
             : {}),
         })
-      : {
-          prepareConnection: unavailable,
-          resolveConnection: unavailable,
-          resolveReceipt: unavailable,
-        };
+      : undefined;
   } catch {
     throw new CognitiveAppServiceError("unavailable");
   }
+  const bindings: CognitiveAppBindingResolver = composeCognitiveAppBindings(
+    managedBindings,
+    fileBindings,
+  );
   const abort = new AbortController();
   let closed = false,
     closing: Promise<void> | undefined;
@@ -240,10 +242,17 @@ export function createCognitiveAppHost(options: {
     commandStatus: (actor, input) => call("commandStatus", actor, input),
     recover: (actor, input) => call("recover", actor, input),
   };
+  const assetBroker = options.uiPackages
+    ? new CognitiveAppAssetBroker(options.uiPackages)
+    : undefined;
+  if (options.uiPackages && assetBroker) {
+    options.uiPackages.attachAssetBroker(assetBroker);
+  }
   const originalViews = options.viewPlatform
     ? createCognitiveAppViewService({
         platform: options.viewPlatform,
         ...(options.uiPackages ? { uiPackages: options.uiPackages } : {}),
+        ...(assetBroker ? { assetBroker } : {}),
       })
     : undefined;
   function callView<K extends CognitiveAppViewMethod>(
@@ -269,7 +278,7 @@ export function createCognitiveAppHost(options: {
   const views: CognitiveAppViewService | undefined = originalViews
     ? {
         locate: (actor, input) => callView("locate", actor, input),
-        documentResource: (actor, input, incoming) => {
+        documentResource: (actor, input, incoming, docOptions) => {
           let request;
           try {
             request = parseCognitiveAppDocumentResourceRequest(input);
@@ -277,9 +286,23 @@ export function createCognitiveAppHost(options: {
             return Promise.reject(new CognitiveAppServiceError("invalid"));
           }
           return track(() =>
-            originalViews.documentResource(actor, request, signal(incoming)),
+            originalViews.documentResource(
+              actor,
+              request,
+              signal(incoming),
+              docOptions,
+            ),
           );
         },
+        assetResource: (token, assetPath, incoming, options) =>
+          track(() =>
+            originalViews.assetResource(
+              token,
+              assetPath,
+              signal(incoming),
+              options,
+            ),
+          ),
         launch: (actor, input) => callView("launch", actor, input),
         bind: (actor, input) => callView("bind", actor, input),
         read: (actor, input) => callView("read", actor, input),
@@ -291,6 +314,7 @@ export function createCognitiveAppHost(options: {
   return {
     service,
     views,
+    managedBindings,
     start: () => recovery.start(),
     /** Host-only lifecycle trigger. Public explicit recovery stays scoped to
      * its already-authorized original command through Service.recover. */
@@ -302,6 +326,7 @@ export function createCognitiveAppHost(options: {
       return (closing ??= (async () => {
         closed = true;
         abort.abort();
+        assetBroker?.revokeAll();
         await recovery.close();
         // Await storage/late disclosure gates as well as sockets. A network
         // deadline is not permission to close SQL under a receipt transaction.

@@ -18,6 +18,7 @@ import {
   parseCognitiveAppViewHtmlBytes,
   cognitiveAppViewHtmlResource,
   cognitiveAppViewResourceMime,
+  maxCognitiveAppViewHtmlBytes,
 } from "../packages/core/src/cognitive-app-view-resource.js";
 
 const cas = (r: {
@@ -615,15 +616,15 @@ test("UNIT bound UI finite contract: exact canonical keys/revisions, no getters;
     new Uint8Array(),
     new Uint8Array([0xc3, 0x28]),
     new Uint8Array([0xed, 0xa0, 0x80]),
-    new Uint8Array(1_000_001),
+    new Uint8Array(maxCognitiveAppViewHtmlBytes + 1),
   ])
     assert.throws(() => parseCognitiveAppViewHtmlBytes(bytes));
   assert.throws(() => cognitiveAppViewHtmlResource("\ud800"));
   assert.equal(
     parseCognitiveAppViewHtmlBytes(
-      new TextEncoder().encode("a".repeat(1_000_000)),
+      new TextEncoder().encode("a".repeat(maxCognitiveAppViewHtmlBytes)),
     ).byteLength,
-    1_000_000,
+    maxCognitiveAppViewHtmlBytes,
   );
 });
 const remoteRequest = {
@@ -667,12 +668,17 @@ test("UNIT Remote bound UI: exact MIME/full policies/length/fatal bytes, chunk l
       502,
     ],
     [
-      new Response(new Uint8Array(1_000_001), {
-        headers: validHeaders(1_000_000),
+      new Response(new Uint8Array(maxCognitiveAppViewHtmlBytes + 1), {
+        headers: validHeaders(maxCognitiveAppViewHtmlBytes),
       }),
       413,
     ],
-    [new Response("ok", { headers: validHeaders(1_000_001) }), 413],
+    [
+      new Response("ok", {
+        headers: validHeaders(maxCognitiveAppViewHtmlBytes + 1),
+      }),
+      413,
+    ],
   ];
   for (const [response, status] of samples) {
     let calls = 0;

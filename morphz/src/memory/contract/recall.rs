@@ -4,6 +4,17 @@ use serde::{Deserialize, Serialize};
 use sha2::Digest;
 use unicode_normalization::UnicodeNormalization;
 
+#[derive(Debug)]
+pub struct PriorRecall<'a> {
+    pub context: &'a str,
+    pub route: &'a crate::tool::ToolCausalRoute,
+    pub reference: &'a str,
+    pub offset: usize,
+    pub end: usize,
+    pub through: u64,
+    pub visibility: Option<&'a str>,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum RecallDocumentKind {
@@ -432,6 +443,40 @@ fn collect_recall_scalars(value: &serde_json::Value, output: &mut String) {
     }
 }
 
+/// By-ID reads and the assistant-call index must expose the same evidence.
+/// Never fall back to an entire inference envelope (Seed, provider continuation,
+/// view manifest, or audit data), even for legacy or empty calls.
+pub(crate) fn recall_event_text(event: &crate::event::Event) -> String {
+    if event.topic == "chat/assistant_call" {
+        let text = event
+            .payload
+            .get("text")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        return match event
+            .payload
+            .get("tool_calls")
+            .filter(|v| v.as_array().is_some_and(|a| !a.is_empty()))
+        {
+            Some(calls) if text.is_empty() => calls.to_string(),
+            Some(calls) => format!("{text}\n{calls}"),
+            None => text.to_owned(),
+        };
+    }
+    if let Some(message) = crate::session_io::event_message(event) {
+        return message.wire_data().json();
+    }
+    event
+        .payload
+        .get("text")
+        .or_else(|| event.payload.get("delegation"))
+        .and_then(|value| value.as_str())
+        .filter(|text| !text.is_empty())
+        .map(ToOwned::to_owned)
+        .or_else(|| event.payload.get("tool_calls").map(ToString::to_string))
+        .unwrap_or_else(|| serde_json::Value::Object(event.payload.clone()).to_string())
+}
+
 pub fn event_recall_document(
     event: &crate::event::Event,
     context_id: &str,
@@ -451,10 +496,14 @@ pub fn event_recall_document_with_retired(
         &mut readable,
         &format!("{} {} {}", event.id, event.actor, event.topic),
     );
-    collect_recall_scalars(
-        &serde_json::Value::Object(event.payload.clone()),
-        &mut readable,
-    );
+    if event.topic == "chat/assistant_call" {
+        readable.push(' ');
+        readable.push_str(&recall_event_text(event));
+    } else {
+        for value in event.payload.values() {
+            collect_recall_scalars(value, &mut readable);
+        }
+    }
     let searchable_text = segment_recall_text(&readable);
     let preview = readable
         .chars()

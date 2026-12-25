@@ -1303,7 +1303,8 @@ async fn frame_retirement_uses_cognitive_ticks_and_successor_fast_path() {
         .await
         .unwrap();
     let mut config = OrchestratorConfig::default();
-    config.frame_retirement.cooling_ticks = 2;
+    const COOLING: u64 = 3;
+    config.frame_retirement.cooling_ticks = COOLING;
     let engine = ContextEngine::new(Arc::clone(&store) as Arc<dyn EventStore>, config)
         .with_session_store(Arc::clone(&store) as Arc<dyn SessionStore>)
         .with_context_store(Arc::clone(&store) as Arc<dyn crate::memory::ContextStore>)
@@ -1346,7 +1347,8 @@ async fn frame_retirement_uses_cognitive_ticks_and_successor_fast_path() {
     assert!(state.retiring.contains_key("recent-memory"));
     assert!(!state.retired.contains("recent-memory"));
 
-    for tick in 1_u64..=2 {
+    let mut cooling_mind = None;
+    for tick in 1..=COOLING {
         let event_id = format!("retirement-signal-{tick}");
         let root_turn_id = format!("retirement-root-{tick}");
         store
@@ -1430,11 +1432,26 @@ async fn frame_retirement_uses_cognitive_ticks_and_successor_fast_path() {
             .await
             .unwrap();
         assert_eq!(view.cognitive_clock.tick, tick);
-        if tick == 1 {
+        let encoded = parse(&view.sexpr).unwrap();
+        assert_eq!(
+            encoded.get_path(&["kernel", "cognitive-clock", "tick"]),
+            Some(&SExpr::Atom(tick.to_string()))
+        );
+        let mind = encoded.get_path(&["mind"]).unwrap();
+        if tick < COOLING {
             assert!(view.state.retiring.contains_key("recent-memory"));
-            assert!(view.sexpr.contains("(state retiring)"));
-            assert!(view.sexpr.contains("(remaining-ticks 1)"));
+            let lifecycle = encoded.get_path(&["mind", "frame", "lifecycle"]).unwrap();
+            assert_eq!(lifecycle.get_path(&["state"]), Some(&atom("retiring")));
+            assert_eq!(lifecycle.get_path(&["requested-at-tick"]), Some(&atom("0")));
+            assert_eq!(
+                lifecycle.get_path(&["eligible-at-tick"]),
+                Some(&atom(COOLING.to_string()))
+            );
+            assert_eq!(lifecycle.get_path(&["reason"]), Some(&atom("organize")));
+            assert!(lifecycle.get_path(&["remaining-ticks"]).is_none());
+            assert_eq!(cooling_mind.get_or_insert_with(|| mind.clone()), mind);
         } else {
+            assert_ne!(cooling_mind.as_ref(), Some(mind));
             assert!(!view.state.retiring.contains_key("recent-memory"));
             assert!(view.state.retired.contains("recent-memory"));
         }

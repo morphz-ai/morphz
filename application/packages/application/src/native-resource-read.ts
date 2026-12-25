@@ -14,7 +14,11 @@ import { readTextEnd } from "./read-text-end.js";
 import { tablePage } from "./native-row-page.js";
 
 export const nativeReadSources = [
-  { namespace: "host:morphz-apps", protocol: 1, views: ["text", "json"] },
+  {
+    namespace: "host:morphz-apps",
+    protocol: 1,
+    views: ["text", "json", "entries"],
+  },
   {
     namespace: "host:morphz-objects",
     protocol: 1,
@@ -315,11 +319,16 @@ async function applicationPage(
   if (!service || scope.delegatedReaderContextId) denied();
   const { select, ref, view } = request;
   if (
-    (view !== "auto" && view !== "json" && view !== "text") ||
-    Object.keys(select).some((key) => key !== "limit" && key !== "offset") ||
+    (view !== "auto" &&
+      view !== "json" &&
+      view !== "text" &&
+      view !== "entries") ||
+    Object.keys(select).some(
+      (key) => key !== "limit" && key !== "offset" && key !== "entry" && key !== "page",
+    ) ||
     (view === "json" && Object.keys(select).length)
   )
-    invalid("应用原件支持 json 或按文字范围读取。");
+    invalid("应用原件支持 json、entries 或按条目与文字范围读取。");
   let parsed: unknown;
   try {
     parsed = JSON.parse(ref.id);
@@ -327,11 +336,95 @@ async function applicationPage(
     invalid("请提供包含应用、连接和确切版本的原件引用。");
   }
   const locator = cognitiveReadIdSchema.parse(parsed);
+  const entry =
+    select.entry ?? (select.page !== undefined ? String(select.page) : undefined);
+  const structuredRequest =
+    view === "entries" || entry !== undefined || view === "text";
   const result = await service.readObject(actor, {
     ...locator,
     projectId: scope.projectId,
-    maxBytes: domainWireLimits.objectReadBytes,
+    maxBytes: structuredRequest
+      ? Math.min(domainWireLimits.objectReadBytes, maxBytes * 4)
+      : domainWireLimits.objectReadBytes,
+    ...(view !== "auto" ? { view } : {}),
+    ...(entry !== undefined ? { entry } : {}),
+    ...(select.offset !== undefined || position.offset > 0
+      ? { offset: position.offset }
+      : {}),
+    ...(select.limit !== undefined ? { limit: select.limit } : {}),
   });
+  const versionRevision = createHash("sha256")
+    .update(
+      JSON.stringify([
+        result.authority,
+        result.object,
+        result.kind,
+        result.title,
+      ]),
+    )
+    .digest("hex");
+
+  if (result.content.format === "entries") {
+    if (view !== "auto" && view !== "entries")
+      invalid("该应用原件返回目录视图，请使用 view=entries。");
+    const offset = result.content.offset ?? position.offset;
+    const more = Boolean(result.content.hasMore);
+    return entriesPage(
+      versionRevision,
+      {
+        kind: result.kind,
+        title: result.title,
+        object: result.object,
+        ...(result.content.totalEntries !== undefined
+          ? { totalEntries: result.content.totalEntries }
+          : {}),
+      },
+      [...result.content.entries],
+      offset,
+      more,
+    );
+  }
+
+  if (
+    (result.content.format === "text" ||
+      result.content.format === "markdown") &&
+    (result.content.offset !== undefined ||
+      result.content.totalCharacters !== undefined ||
+      result.content.hasMore !== undefined)
+  ) {
+    if (view === "entries") invalid("该应用原件不支持目录视图。");
+    const offset = result.content.offset ?? position.offset;
+    const text = result.content.text;
+    const end = result.content.end ?? offset + text.length;
+    const hasMore = Boolean(result.content.hasMore);
+    const rev = ref.revision ?? versionRevision;
+    return {
+      view: "text",
+      revision: rev,
+      value: {
+        kind: result.kind,
+        title: result.title,
+        format: result.content.format,
+        object: result.object,
+        ...(entry !== undefined ? { entry } : {}),
+        ...(result.content.location !== undefined
+          ? { location: result.content.location }
+          : {}),
+        ...(result.content.metadata !== undefined
+          ? { metadata: result.content.metadata }
+          : {}),
+        offset,
+        end,
+        ...(result.content.totalCharacters !== undefined
+          ? { totalCharacters: result.content.totalCharacters }
+          : {}),
+        text,
+      },
+      next: hasMore ? { offset: end } : undefined,
+    };
+  }
+
+  if (view === "entries") invalid("该应用原件不支持目录视图。");
   const encoded = JSON.stringify(result);
   const revision = createHash("sha256").update(encoded).digest("hex");
   if (

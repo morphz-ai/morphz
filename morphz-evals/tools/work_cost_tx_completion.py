@@ -102,11 +102,16 @@ def check(
                 else [secret if answer == "FILE_RESULT" else answer]
             )
             require([r["text"] for r in replies] == expected, name + ": wrong answer")
-            if name in ("dependent", "chained"):
+            if name in ("dependent", "chained", "cooldown"):
                 require(wire[1]["saved"], "committed Mind not visible to continuation")
+                # A rejected tool result takes the ordinary unsupported-shape
+                # recovery path. Verify routing through the successful commit
+                # and keep definitions stable even at the rejected step.
+                accepted = wire[:-1] if name == "cooldown" else wire
                 require(
-                    len({row["cache_key"] for row in wire}) == 1,
-                    "transaction broke cache routing",
+                    len({row["cache_key"] for row in accepted}) == 1
+                    and len({row["schema"] for row in wire}) == 1,
+                    "transaction broke cache routing or tool definitions",
                 )
             calls = [p for k, p in events if k == "chat/assistant_call"]
             require(
@@ -139,6 +144,16 @@ def check(
                 sum(k == "runtime/thread_terminal" for _, k, _, _ in rows) == 1,
                 name + ": terminal count",
             )
+            if name == "cooldown":
+                results = [
+                    json.loads(payload) for _, topic, _, payload in rows
+                    if topic == "chat/tool_output"
+                ]
+                require(
+                    [p["tool_status"] for p in results] == ["success", "rejected"]
+                    and "CONTEXT_TX_COOLDOWN" in results[-1]["text"],
+                    "cooldown did not reject only the second maintenance",
+                )
             if isinstance(plan[-1], tuple) and "on_success" in plan[-1][1]:
                 ci, _, _, _ = [
                     row for row in rows if row[1] == "chat/context_tx_committed"
@@ -348,19 +363,14 @@ def main():
     check(binary, "silent", [silent], None, restart=True)
     check(binary, "progress", [["开始整理", tx()], "已经完成"], "已经完成")
     check(binary, "dependent", [tx(), READ, "FILE_RESULT"], "FILE_RESULT")
-    check(
-        binary,
-        "chained",
-        [
-            tx(),
-            tx(
-                {"reply": "保存成功"},
-                "(context-tx (base-version 1) (reason milestone) (derive next (from step_saved) (fact next)))",
-            ),
-        ],
-        "保存成功",
-        commits=2,
+    second = tx(
+        {"reply": "保存成功"},
+        "(context-tx (base-version 1) (reason milestone) (derive next (from step_saved) (fact next)))",
     )
+    # Ordinary standalone maintenance has a one-step cooldown. The refused
+    # conditional reply must not leak. Actual work allows another transaction.
+    check(binary, "cooldown", [tx(), second, "稍后处理"], "稍后处理")
+    check(binary, "chained", [tx(), READ, second], "保存成功", commits=2)
     for name, actions in [("joint", [tx(), READ]), ("reverse", [READ, tx()])]:
         check(binary, name, [actions, "FILE_RESULT"], "FILE_RESULT")
     check(binary, "after_read", [READ, reply], "保存成功")

@@ -6,6 +6,7 @@ import {
   cognitionApplication,
   codeApplication,
   collaboratorsApplication,
+  keychainApplication,
   monitorApplication,
   objectsApplication,
   parseApplicationViewState,
@@ -32,6 +33,7 @@ const builtinApplications = [
   cognitionApplication,
   codeApplication,
   collaboratorsApplication,
+  keychainApplication,
   readerApplication,
   scriptStudioApplication,
 ] as const;

@@ -1181,6 +1181,62 @@ async fn schedule_tx_detached_parent_finishes_before_single_session_delivery() {
         matches!(runtime.session_thread_input_source(session,id).await.unwrap().unwrap().source,
         Some(ThreadInputSource::Input{input_event,..}) if input_event.id==input.event_id)
     );
+    // Delivery owns its own idempotency key, but Desktop must be able to
+    // authorize the originating Human on a page without the original input.
+    assert_ne!(result.id, input.event_id);
+    assert_eq!(result.payload["root_turn_id"], result.id);
+    let source = runtime.session_event_input(session, &result).await.unwrap();
+    assert_eq!(
+        source.as_ref().map(|event| &event.id),
+        Some(&input.event_id)
+    );
+    assert_eq!(
+        runtime
+            .session_root_input(session, &result.id)
+            .await
+            .unwrap()
+            .map(|event| event.id),
+        Some(input.event_id.clone())
+    );
+    let page = runtime
+        .query_session_timeline(session, None, 1)
+        .await
+        .unwrap();
+    let visible = page
+        .iter()
+        .find(|entry| entry.event.id == result.id)
+        .unwrap();
+    assert_eq!(
+        visible.input_event.as_ref().map(|e| &e.id),
+        Some(&input.event_id)
+    );
+    assert_eq!(visible.root_turn_id, result.id);
+    for (key, bad) in [
+        ("principal_id", json!("another-principal")),
+        ("session_id", json!("another-session")),
+        ("context_id", json!("another-context")),
+        ("covers", json!([id, id])),
+        ("covers", json!([parent.id])),
+        ("result_event_ids", json!(["unknown-result"])),
+    ] {
+        let mut invalid = result.clone();
+        invalid.payload.insert(key.to_owned(), bad);
+        assert!(
+            runtime
+                .session_event_input(session, &invalid)
+                .await
+                .unwrap()
+                .is_none(),
+            "{key}"
+        );
+    }
+    let mut invalid = result.clone();
+    invalid.id = "other-reply".into();
+    assert!(runtime
+        .session_event_input(session, &invalid)
+        .await
+        .unwrap()
+        .is_none());
     assert_eq!(client.parents.load(Ordering::SeqCst), 2);
     assert_eq!(client.children.load(Ordering::SeqCst), 1);
 }

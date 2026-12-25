@@ -108,6 +108,18 @@ export const jobSchema = z.object({
     .object({ intent: z.string().optional(), result: z.string().optional() })
     .optional(),
 });
+export const secretRequestMetadataSchema = z.object({
+  name: z.string().min(1).max(128),
+  label: z.string().max(120).optional(),
+  kind: z.enum(["api_key", "password", "token", "private_key", "other"]).optional(),
+  suggested_scope: z
+    .enum(["runtime", "context", "session", "objective", "execution_target"])
+    .optional(),
+  replace_existing: z.boolean().default(false),
+  target_id: z.string().min(1).max(256).optional(),
+});
+export type SecretRequestMetadata = z.infer<typeof secretRequestMetadataSchema>;
+
 export const approvalSchema = z.object({
   status: z.literal("pending_human"),
   requested_at: z.string(),
@@ -120,6 +132,7 @@ export const approvalSchema = z.object({
     justification: z.string(),
     action: z.record(z.string(), z.unknown()),
     requested: z.record(z.string(), z.unknown()),
+    secret_request: secretRequestMetadataSchema.optional(),
     lease_offer: z
       .object({
         principal_id: z.string(),
@@ -364,10 +377,33 @@ const ALLOWED_FILE_REQUEST_KEYS = new Set([
 ]);
 const MAX_BATCH_APPROVAL_ITEMS = 32;
 
+export function isSecretInputApproval(
+  approval: z.infer<typeof approvalSchema>,
+): boolean {
+  if (approval.request.secret_request) return true;
+  const action = approval.request.action;
+  return (
+    action.kind === "tool_operation" &&
+    action.tool === "request_secret" &&
+    action.operation === "provide_secret"
+  );
+}
+
+export function secretInputAlias(
+  approval: z.infer<typeof approvalSchema>,
+): string | null {
+  const fromMeta = approval.request.secret_request?.name?.trim();
+  if (fromMeta) return fromMeta;
+  const target = approval.request.action.target;
+  if (typeof target === "string" && target.trim()) return target.trim();
+  return null;
+}
+
 export function isBatchableFileApproval(
   approval: z.infer<typeof approvalSchema>,
 ): boolean {
   if (approval.status !== "pending_human") return false;
+  if (isSecretInputApproval(approval)) return false;
   const action = approval.request.action;
   if (
     action.kind !== "tool_operation" ||
@@ -567,6 +603,7 @@ export function reusableApprovalScopes(
   approval: z.infer<typeof approvalSchema>,
   jobs: z.infer<typeof jobSchema>[] = [],
 ): ("thread" | "objective" | "session" | "principal")[] {
+  if (isSecretInputApproval(approval)) return [];
   const request = approval.request,
     offer = request.lease_offer;
   if (

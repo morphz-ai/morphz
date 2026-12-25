@@ -303,6 +303,12 @@ GET /api/admin/contexts/{context_id}/model-usage
 
 `cached_input_tokens` 是 Provider 对实际缓存命中的权威反馈。归因算法可以显示稳定前缀的大致体积，但不会把“体积”误当成“已命中”；实际命中只能来自 usage。
 
+### 维护时的分项占用
+
+按当前授权视图给完整请求分配权重。Frame 包含模型收到的元数据和正文，Mind 同时包含关系与检查点。Observation 同时计算正文及同一引用的状态。具体采用已投影的文本，避免把 `full` 或 `preview` 等表示类型当成正文。组件权重按总量分配，适用于维护时比较大致占用。仍以模型用量回执统计输入、命中和计费。
+
+第 1 版且创建与更新版本相同的普通 Frame 可投影为 `(v1 N)`，代表 `(revision 1) (created-version N) (updated-version N)`。存储与事务格式保持不变。增量证明检查版本、前后顺序和提交回执，重复或混合版本表示不能放宽校验。维护明细只进入动态压力报告，详见[整理政策](morphz_frame_consolidation_retirement_and_recall_v1.md#92-容量压力只提供物理事实)。
+
 ## 8. 失败与降级语义
 
 - Provider 不返回 usage：不写伪造的 `ModelUsage`；压力继续使用本地估算或旧兼容锚点；
@@ -336,3 +342,5 @@ Morphz 不需要在核心路径追求“为所有模型安装完全一致的 tok
 5. API 和 UI 从名称、符号到说明都不混淆真值与估算。
 
 这套设计既保留跨 Provider 的通用性，也让 Context 自动维护、成本统计和认知结构优化拥有清晰且可审计的物理依据。
+
+模型可见的关系 `(relation S T O V)` 顺序为主体、类型、客体、创建版本。只转换 Mind 的直接关系行。原始认知、事务、权限、来源与回执保持原状。Delta 仍然逐条校验关系、版本和原始操作，替代关系仍需重建。

@@ -29,6 +29,10 @@ export const platformV14Hash =
 export const platformV13Hash =
   "56d23dce974a4ed831b424985a87014ad98113d4cc42262b808f4d9061ab269a";
 
+export const platformV32Hash =
+  "63a02980a9ff4448ad4bb81568cb996ba386ac1b35bd74619e6aa5a48d51a413";
+export const platformV31Hash =
+  "2388fc825aa8d9740a0bb3c89a64699239b001c2a97fb1e7a09b576d39c6bb36";
 export const platformV30Hash =
   "793fc10d268386daabab43f8295a9038a8459d2d10b4ec8731f1131e622d66c4";
 export const platformV29Hash =
@@ -36,7 +40,14 @@ export const platformV29Hash =
 export const platformV28Hash =
   "67af9e37d7727ae10690abfe5e962d5590778dab65d912edbb4ae82080b1a87f";
 export const platformV26Hash = "ebb2662a4a13409f26c8e8b9cca2e70734bffbfdca2e88c963d2312f06548d70";
-export const platformV30Sql = platformSchemaSql
+export const platformV32Sql = platformSchemaSql.split(
+  "\n\n-- BEGIN cognitive-app-blobs-v33",
+)[0]!;
+export const platformV30Sql = platformV32Sql
+  .replace(
+    "byte_length BIGINT NOT NULL CHECK (byte_length BETWEEN 1 AND 4000000),",
+    "byte_length BIGINT NOT NULL CHECK (byte_length BETWEEN 1 AND 1000000),",
+  )
   .replace(
     "subject_kind TEXT NOT NULL CHECK (subject_kind IN ('owner','member','shared_member','external_peer','channel_group')),",
     "subject_kind TEXT NOT NULL CHECK (subject_kind IN ('owner','member','family_member','external_peer','channel_group')),",

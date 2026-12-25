@@ -1651,7 +1651,7 @@ export function CollaboratorsWorkspace({
         <Button
           type="button"
           variant="ghost"
-          size="xs"
+          size="sm"
           onClick={() => setPatDialogOpen(true)}
         >
           <KeyRound size={13} aria-hidden="true" />

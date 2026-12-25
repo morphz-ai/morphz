@@ -108,7 +108,6 @@ test("shared presentation preserves actual bundled and legacy entries without ma
       .map(presentationKey),
     [
       browserApplication,
-      readerApplication,
       scriptStudioApplication,
       writingApplication,
       terminalApplication,

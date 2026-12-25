@@ -74,6 +74,7 @@ import {
   cognitionApplication,
   codeApplication,
   collaboratorsApplication,
+  keychainApplication,
   terminalApplication,
   objectsApplication,
   readerApplication,
@@ -81,6 +82,11 @@ import {
   writingApplication,
 } from "../../../packages/core/src/applications.js";
 import { OAuthSessionManager } from "./cognitive-app-oauth-session.js";
+import { isSecretInputApproval, secretInputAlias } from "../../core/src/execution.js";
+import {
+  keychainFulfillSecretRequestInputSchema,
+  keychainFulfillSecretRequestResponseSchema,
+} from "../../core/src/keychain.js";
 import {
   DomainError,
   commandSchema,
@@ -325,6 +331,7 @@ import {
 } from "./cognitive-app-input-source.js";
 import { guardCognitiveAppInputCommand } from "../../core/src/cognitive-app-object-locator.js";
 import { guardCognitiveAppApplicationCommand } from "../../core/src/cognitive-app-application-target.js";
+import { guardCognitiveSurfaceCommand } from "../../core/src/cognitive-app-surface-context.js";
 import type { CognitiveAppViewService } from "./cognitive-app-view-service.js";
 import {
   cognitiveAppDocumentResourceMime,
@@ -342,6 +349,8 @@ export type ApplicationOptions = {
     authority: HumanPlatformAuthority;
     service: CognitiveAppService;
     views?: CognitiveAppViewService;
+    managedBindings?: import("./cognitive-app-bindings.js").CognitiveAppManagedBindings;
+    blobs?: import("./cognitive-app-blob-service.js").CognitiveAppBlobService;
     ensureBundledForActor?: (
       actor: PlatformActor,
       principalId: string,
@@ -1119,6 +1128,43 @@ export class Application {
   authenticateApiToken(plaintext: string) {
     return this.options.platformWork?.authenticateApiToken?.(plaintext) ?? null;
   }
+  /** Host-level opaque-origin multi-asset read bound to a previously issued broker token. */
+  async readCognitiveAppAsset(
+    token: string,
+    assetPath: string,
+    signal?: AbortSignal,
+    options?: { assetBaseUrl?: string; frameAncestors?: string },
+  ): Promise<{ mime: string; bytes: Uint8Array; headers: Record<string, string> }> {
+    try {
+      if (signal?.aborted) throw new CognitiveAppServiceError("forbidden");
+      const domain = this.options.cognitiveApps;
+      if (!domain?.views) throw new CognitiveAppServiceError("unavailable");
+      return await domain.views.assetResource(token, assetPath, signal, options);
+    } catch (error) {
+      if (error instanceof CognitiveAppServiceError)
+        throw new CognitiveAppServiceError(error.reason);
+      if (error instanceof DomainError || error instanceof PlatformStorageError)
+        throw new CognitiveAppServiceError(error.code);
+      throw new CognitiveAppServiceError("unavailable");
+    }
+  }
+  /** Host-level opaque-origin streaming upload completion bound to a single-use token. */
+  async completeCognitiveAppBlobUpload(
+    uploadToken: string,
+    stream: AsyncIterable<Uint8Array>,
+    contentType?: string,
+    signal?: AbortSignal,
+  ) {
+    const blobs = this.options.cognitiveApps?.blobs;
+    if (!blobs) throw new ApplicationUnavailable("应用二进制存储不可用。");
+    return blobs.completeUploadStream(uploadToken, stream, contentType, signal);
+  }
+  /** Host-level opaque-origin Range reader bound to a live read token. */
+  async openCognitiveAppBlobReader(readToken: string, signal?: AbortSignal) {
+    const blobs = this.options.cognitiveApps?.blobs;
+    if (!blobs) throw new ApplicationUnavailable("应用二进制存储不可用。");
+    return blobs.openBlobReaderByToken(readToken, signal);
+  }
   session(
     access: AccessContext,
     assertActive: () => void = () => {},
@@ -1183,9 +1229,37 @@ const cognitiveAppSdkAsyncJobsListArgsSchema = z
     limit: z.number().int().min(1).max(100).optional(),
   })
   .strict();
+const cognitiveAppSdkAsyncJobGetArgsSchema = z
+  .object({
+    jobId: z.string().min(1).max(200),
+  })
+  .strict();
 const cognitiveAppSdkAsyncJobCancelArgsSchema = z
   .object({
     jobId: z.string().min(1).max(200),
+  })
+  .strict();
+const cognitiveAppBlobBeginUploadArgsSchema = z
+  .object({
+    appId: z.string().min(1).max(200),
+    fileName: z.string().min(1).max(255),
+    mimeType: z.string().min(1).max(120),
+    byteLength: z.number().int().min(1).max(536_870_912),
+    expectedSha256: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  })
+  .strict();
+const cognitiveAppBlobKeyArgsSchema = z
+  .object({
+    appId: z.string().min(1).max(200),
+    blobId: z.string().min(1).max(100),
+  })
+  .strict();
+const cognitiveAppBlobListArgsSchema = z
+  .object({
+    appId: z.string().min(1).max(200),
+    afterCreatedAt: z.string().min(1).max(100).optional(),
+    afterBlobId: z.string().min(1).max(100).optional(),
+    limit: z.number().int().min(1).max(100).optional(),
   })
   .strict();
 const cognitiveAppSdkTransportConfigGetArgsSchema = z
@@ -1336,6 +1410,7 @@ export class ApplicationSession {
   async cognitiveAppDocumentResource(
     raw: unknown,
     signal?: AbortSignal,
+    options?: { origin?: string },
   ): Promise<CognitiveAppDocumentResource> {
     try {
       let request;
@@ -1357,8 +1432,18 @@ export class ApplicationSession {
         active,
         (actor) => {
           active();
-          return views.documentResource(actor, request, signal);
+          return views.documentResource(actor, request, signal, {
+            withActor: (work) =>
+              domain.authority.withSession(
+                this.access,
+                () => {},
+                work,
+                this.authContext?.collaborator,
+              ),
+            ...(options?.origin ? { origin: options.origin } : {}),
+          });
         },
+        this.authContext?.collaborator,
       );
       active();
       let bytes;
@@ -1369,7 +1454,34 @@ export class ApplicationSession {
         throw new CognitiveAppServiceError("contract");
       }
       active();
-      return { mime: cognitiveAppDocumentResourceMime, bytes };
+      return {
+        mime: cognitiveAppDocumentResourceMime,
+        bytes,
+        ...(result.contentSecurityPolicy
+          ? { contentSecurityPolicy: result.contentSecurityPolicy }
+          : {}),
+      };
+    } catch (error) {
+      if (error instanceof CognitiveAppServiceError)
+        throw new CognitiveAppServiceError(error.reason);
+      if (error instanceof DomainError || error instanceof PlatformStorageError)
+        throw new CognitiveAppServiceError(error.code);
+      throw new CognitiveAppServiceError("unavailable");
+    }
+  }
+  /** Serves a token-bound multi-asset cognitive app file after rechecking CAS. */
+  async cognitiveAppAssetResource(
+    token: string,
+    assetPath: string,
+    signal?: AbortSignal,
+    options?: { assetBaseUrl?: string; frameAncestors?: string },
+  ): Promise<{ mime: string; bytes: Uint8Array; headers: Record<string, string> }> {
+    try {
+      this.active();
+      if (signal?.aborted) throw new CognitiveAppServiceError("forbidden");
+      const domain = this.options.cognitiveApps;
+      if (!domain?.views) throw new CognitiveAppServiceError("unavailable");
+      return await domain.views.assetResource(token, assetPath, signal, options);
     } catch (error) {
       if (error instanceof CognitiveAppServiceError)
         throw new CognitiveAppServiceError(error.reason);
@@ -1393,6 +1505,9 @@ export class ApplicationSession {
       this.access.principalId === localAccess.principalId &&
       this.access.actantId === localAccess.actantId
     );
+  }
+  private canManageKeychain() {
+    return this.canManageModelSettings();
   }
   private canChooseRequestApproval() {
     const runtime = this.options.runtime;
@@ -1426,6 +1541,7 @@ export class ApplicationSession {
         localFiles: !!this.options.localFiles,
         browserBookmarks: !!this.options.bookmarkDomain,
         modelSettings: this.canManageModelSettings(),
+        keychain: this.canManageKeychain(),
         sessionEvaluationSettings: this.canManageModelSettings() && !this.runtime().teamIdentity,
         ...(this.options.webSearch ? { webSearchSettings: true } : {}),
         requestApprovalSettings: this.canChooseRequestApproval(),
@@ -2000,6 +2116,132 @@ export class ApplicationSession {
     return write
       ? settings.apply(raw, signal, () => this.active())
       : settings.read(signal, () => this.active());
+  }
+  private requireKeychainAccess() {
+    this.active();
+    if (!this.canManageKeychain()) {
+      throw new DomainError(
+        "forbidden",
+        "仅工作空间所有者可管理钥匙串。",
+      );
+    }
+    return this.runtime().keychain;
+  }
+  async keychainRead(raw: unknown, signal: AbortSignal) {
+    return this.requireKeychainAccess().read(raw, signal, () => this.active());
+  }
+  async keychainScopeOptions(raw: unknown, signal: AbortSignal) {
+    return this.requireKeychainAccess().scopeOptions(raw, signal, () => this.active());
+  }
+  async keychainInspect(raw: unknown, signal: AbortSignal) {
+    return this.requireKeychainAccess().inspect(raw, signal, () => this.active());
+  }
+  async keychainPut(raw: unknown, signal: AbortSignal) {
+    return this.requireKeychainAccess().put(raw, signal, () => this.active());
+  }
+  async keychainImport(raw: unknown, signal: AbortSignal) {
+    return this.requireKeychainAccess().importSecret(raw, signal, () => this.active());
+  }
+  async keychainDelete(raw: unknown, signal: AbortSignal) {
+    return this.requireKeychainAccess().deleteSecret(raw, signal, () => this.active());
+  }
+  async keychainFulfillSecretRequest(raw: unknown, signal: AbortSignal) {
+    const keychain = this.requireKeychainAccess();
+    const input = keychainFulfillSecretRequestInputSchema.parse(raw);
+    const check = await this.executionApproval({
+      scope: input.scope,
+      approvalId: input.approvalId,
+    });
+    if (check.status !== "pending" || !check.approval) {
+      throw new DomainError("conflict", "该密钥输入请求已处理或已过期，请刷新后核对。");
+    }
+    const approval = check.approval;
+    if (approval.fingerprint !== input.fingerprint) {
+      throw new DomainError("conflict", "该密钥输入请求内容已变化，请重新查看后再确认。");
+    }
+    if (!isSecretInputApproval(approval)) {
+      throw new DomainError("invalid", "该审批请求不是受信任的密钥输入请求。");
+    }
+    const expectedAlias = secretInputAlias(approval);
+    if (!expectedAlias || expectedAlias !== input.name) {
+      throw new DomainError("forbidden", "提交的密钥别名与智能体请求的别名不一致。");
+    }
+
+    let secret;
+    if (input.mode === "provide") {
+      const scopeKind = input.scopeKind!;
+      let scopeId: string | undefined;
+      if (scopeKind === "runtime") {
+        scopeId = undefined;
+      } else if (scopeKind === "session") {
+        scopeId = input.scopeId ?? approval.request.session_id;
+      } else if (scopeKind === "context") {
+        scopeId = input.scopeId ?? approval.request.context_id;
+      } else if (scopeKind === "execution_target") {
+        scopeId = input.scopeId ?? approval.request.secret_request?.target_id;
+        if (!scopeId) {
+          throw new DomainError("invalid", "请选择要绑定的执行节点。");
+        }
+      } else if (scopeKind === "objective") {
+        scopeId = input.scopeId;
+        if (!scopeId) {
+          throw new DomainError("invalid", "请选择要绑定的目标。");
+        }
+      }
+      secret = await keychain.put(
+        {
+          name: input.name,
+          value: input.value!,
+          scopeKind,
+          ...(scopeId !== undefined ? { scopeId } : {}),
+          ...(input.valueBackend !== undefined
+            ? { valueBackend: input.valueBackend }
+            : {}),
+        },
+        signal,
+        () => this.active(),
+      );
+    } else {
+      const inspected = await keychain.inspect(
+        { name: input.name },
+        signal,
+        () => this.active(),
+      );
+      if (!inspected.exists || !inspected.secret) {
+        throw new DomainError("invalid", "钥匙串中未找到该密钥，请先输入密钥值。");
+      }
+      const existing = inspected.secret;
+      const scopeMatches =
+        existing.scope_kind === "runtime" ||
+        (existing.scope_kind === "context" &&
+          existing.scope_id === approval.request.context_id) ||
+        (existing.scope_kind === "session" &&
+          existing.scope_id === approval.request.session_id) ||
+        (existing.scope_kind === "execution_target" &&
+          !!approval.request.secret_request?.target_id &&
+          existing.scope_id === approval.request.secret_request.target_id);
+      if (!scopeMatches) {
+        throw new DomainError(
+          "invalid",
+          "钥匙串中已有同名密钥，但其作用域未覆盖当前会话或项目；请改选「输入新值并覆盖保存」并选择合适范围。",
+        );
+      }
+      secret = existing;
+    }
+
+    await this.executionControl({
+      scope: input.scope,
+      action: {
+        type: "allow-once",
+        approvalId: input.approvalId,
+        fingerprint: input.fingerprint,
+      },
+    });
+    return keychainFulfillSecretRequestResponseSchema.parse({
+      status: "fulfilled",
+      approvalId: input.approvalId,
+      secret,
+    });
   }
   async listBookmarks(raw: unknown) {
     this.active();
@@ -2882,6 +3124,69 @@ export class ApplicationSession {
       service.createProjectForContent(actor, raw),
     );
   }
+  private async invokeCognitiveAppLifecycleHook(
+    hook: "onArchive" | "onUnarchive" | "onDelete",
+    entry: {
+      appId: string;
+      appObjectId: string;
+      projectId: string;
+      observedVersionRef?: string | null;
+      archivedAt?: string | null;
+    },
+    parentCommandId?: string,
+  ): Promise<void> {
+    if (!entry.appId || entry.appId.startsWith("morphz.")) return;
+    const domain = this.options.cognitiveApps;
+    if (!domain) return;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3000);
+    try {
+      await domain.authority.withSession(
+        this.access,
+        () => this.active(),
+        async (actor) => {
+          const platform = this.options.platformWork?.service;
+          if (!platform) return;
+          const target = await this.options.platformDocuments?.platform.findActiveCognitiveAppLifecycleHook(
+            actor,
+            entry.appId,
+            hook,
+          );
+          if (!target) return;
+          const cmdId = `hook_${createHash("sha256")
+            .update(`${hook}\0${entry.appId}\0${entry.appObjectId}\0${parentCommandId ?? Date.now()}`)
+            .digest("hex")
+            .slice(0, 32)}`;
+          await domain.service.invoke(actor, {
+            projectId: entry.projectId,
+            appId: target.appId,
+            version: target.version,
+            connectionId: target.connectionId,
+            expectedDefinitionHash: target.definitionHash,
+            expectedGrantRevision: target.grantRevision,
+            expectedConnectionRevision: target.connectionRevision,
+            operationId: target.operationId,
+            commandId: cmdId,
+            parameters: {
+              objectId: entry.appObjectId,
+              ...(entry.observedVersionRef
+                ? { versionRef: entry.observedVersionRef }
+                : {}),
+              ...(entry.archivedAt !== undefined
+                ? { archivedAt: entry.archivedAt }
+                : {}),
+            },
+            resources: [],
+          });
+        },
+        this.authContext?.collaborator,
+      );
+    } catch {
+      /* Lifecycle hooks are best-effort and must not block Platform library mutations. */
+    } finally {
+      clearTimeout(timer);
+    }
+  }
   async archivePlatformContent(raw: unknown) {
     const result = await this.work((service, actor) =>
       service.archiveContent(actor, raw),
@@ -2901,6 +3206,14 @@ export class ApplicationSession {
         entry.appObjectId,
         result.archivedAt,
       );
+    } else if (!entry.appId.startsWith("morphz.")) {
+      await this.invokeCognitiveAppLifecycleHook("onArchive", {
+        appId: entry.appId,
+        appObjectId: entry.appObjectId,
+        projectId: entry.projectId,
+        observedVersionRef: entry.observedVersionRef,
+        archivedAt: result.archivedAt,
+      });
     }
     this.active();
     return result;
@@ -2924,6 +3237,14 @@ export class ApplicationSession {
         entry.appObjectId,
         null,
       );
+    } else if (!entry.appId.startsWith("morphz.")) {
+      await this.invokeCognitiveAppLifecycleHook("onUnarchive", {
+        appId: entry.appId,
+        appObjectId: entry.appObjectId,
+        projectId: entry.projectId,
+        observedVersionRef: entry.observedVersionRef,
+        archivedAt: null,
+      });
     }
     this.active();
     return result;
@@ -2941,7 +3262,7 @@ export class ApplicationSession {
     return this.work((service, actor) => service.updateContentTags(actor, raw));
   }
   async purgePlatformContent(raw: unknown) {
-    const { commandId } = z
+    const { commandId, contentId } = z
       .object({
         commandId: identifier,
         contentId: identifier,
@@ -2949,6 +3270,9 @@ export class ApplicationSession {
       })
       .strict()
       .parse(raw);
+    const priorEntry = await this.work((service, actor) =>
+      service.content(actor, contentId).catch(() => null),
+    );
     const result = await this.work((service, actor) =>
       service.purgeContent(actor, raw),
     );
@@ -2986,6 +3310,17 @@ export class ApplicationSession {
             )
           ).freedBytes;
         },
+      );
+    } else if (!result.appId.startsWith("morphz.") && priorEntry) {
+      await this.invokeCognitiveAppLifecycleHook(
+        "onDelete",
+        {
+          appId: result.appId,
+          appObjectId: result.appObjectId,
+          projectId: priorEntry.projectId,
+          observedVersionRef: priorEntry.observedVersionRef,
+        },
+        commandId,
       );
     }
     this.active();
@@ -4123,6 +4458,7 @@ export class ApplicationSession {
     // optional-field and quote budgets. No accessor may supply the new slot.
     guardCognitiveAppInputCommand(raw);
     guardCognitiveAppApplicationCommand(raw);
+    guardCognitiveSurfaceCommand(raw);
     const command = commandSchema.parse(raw);
     const op = command.operation;
     if (op.type !== "record-input" || command.applicationInstanceId)
@@ -4134,6 +4470,7 @@ export class ApplicationSession {
         op.application ||
         op.cognitiveApplication ||
         op.cognitiveObject ||
+        op.cognitiveSurface ||
         op.scriptGeneration ||
         op.reading)
     ) {
@@ -4215,6 +4552,7 @@ export class ApplicationSession {
         !!op.selection ||
         !!op.cognitiveObject ||
         !!op.cognitiveApplication ||
+        !!op.cognitiveSurface ||
         (op.dispatchMode !== undefined && op.dispatchMode !== "parallel") ||
         !!op.model ||
         !!op.reasoningEffort ||
@@ -4276,6 +4614,15 @@ export class ApplicationSession {
           ),
         )
       : undefined;
+    if (
+      op.cognitiveSurface &&
+      (!explicitCognitiveTarget ||
+        op.cognitiveSurface.appId !== explicitCognitiveTarget.appId)
+    )
+      throw new DomainError(
+        "conflict",
+        "认知应用视图上下文与当前应用目标不一致，草稿已保留。",
+      );
     const cognitiveTarget = op.cognitiveObject
       ? await this.document((domain, actor) =>
           authorizeCognitiveAppInputObject(
@@ -4356,7 +4703,9 @@ export class ApplicationSession {
                     op.application.version === monitorApplication.version) ||
                   (op.application.id === routineApplication.id && op.application.version === routineApplication.version) ||
                   (op.application.id === cognitionApplication.id &&
-                    op.application.version === cognitionApplication.version)
+                    op.application.version === cognitionApplication.version) ||
+                  (op.application.id === keychainApplication.id &&
+                    op.application.version === keychainApplication.version)
                 )
           ? await this.document(async (domain, actor) => {
               const manifest = [
@@ -4647,6 +4996,38 @@ export class ApplicationSession {
         }
         continue;
       }
+      if (source.kind === "cognitive-object") {
+        await this.document(async (domain, actor) => {
+          if (
+            !(await domain.platform.projectAudiencesEqual(actor, [
+              op.projectId,
+              source.projectId,
+            ]))
+          )
+            throw new DomainError(
+              "forbidden",
+              "引用来源与当前对话的访问范围不同，请在原项目讨论。",
+            );
+          if (source.contentId) {
+            const entry = await domain.platform.content(actor, source.contentId);
+            if (
+              entry.app_id !== source.appId ||
+              entry.app_object_id !== source.objectId ||
+              entry.availability !== "available" ||
+              (entry.project_id !== source.projectId &&
+                !(await domain.platform.projectAudiencesEqual(actor, [
+                  entry.project_id,
+                  source.projectId,
+                ])))
+            )
+              throw new DomainError(
+                "invalid",
+                "引用的认知应用内容已不可用，请重新选择原文。",
+              );
+          }
+        });
+        continue;
+      }
       if (source.kind === "web" || source.kind === "surface") {
         // These selections are supplied by the user's Client. The Host has no
         // saved page/surface original to compare against, so they remain
@@ -4691,6 +5072,7 @@ export class ApplicationSession {
       ...(op.cognitiveApplication
         ? { cognitiveApplication: op.cognitiveApplication }
         : {}),
+      ...(op.cognitiveSurface ? { cognitiveSurface: op.cognitiveSurface } : {}),
       selection: op.selection,
       body: op.body,
       author: { ...this.access },
@@ -5046,6 +5428,88 @@ export class ApplicationSession {
                 readerInstanceId: domain.instanceIds.reader,
               }
             : {}),
+          ...(this.options.cognitiveApps
+            ? {
+                cognitiveApps: {
+                  listSearchableApps: (searchActor, options) =>
+                    domain.platform.listActiveSearchableCognitiveApps(
+                      searchActor,
+                      options,
+                    ),
+                  searchApp: async (searchActor, app, input, _signal) => {
+                    const cog = this.options.cognitiveApps!;
+                    let projectId = input.projectId;
+                    if (!projectId) {
+                      const projects = await domain.platform.listProjects(
+                        searchActor,
+                        { limit: 1 },
+                      );
+                      projectId = projects[0]?.project_id;
+                      if (!projectId) return [];
+                    }
+                    const response = await cog.service.invoke(searchActor, {
+                      projectId,
+                      appId: app.appId,
+                      version: app.version,
+                      connectionId: app.connectionId,
+                      expectedDefinitionHash: app.definitionHash,
+                      expectedGrantRevision: app.grantRevision,
+                      expectedConnectionRevision: app.connectionRevision,
+                      operationId: app.searchOperationId,
+                      commandId: null,
+                      parameters: {
+                        query: input.query,
+                        limit: input.limit,
+                        ...(input.projectId
+                          ? { projectId: input.projectId }
+                          : {}),
+                      },
+                      resources: [],
+                    });
+                    if (
+                      response &&
+                      typeof response === "object" &&
+                      "result" in response &&
+                      response.result !== null &&
+                      typeof response.result === "object" &&
+                      "hits" in response.result &&
+                      Array.isArray(response.result.hits)
+                    ) {
+                      return response.result.hits
+                        .filter(
+                          (
+                            item: unknown,
+                          ): item is {
+                            objectId: string;
+                            versionRef: string;
+                            snippet?: string;
+                            excerpt?: string;
+                          } =>
+                            Boolean(
+                              item &&
+                                typeof item === "object" &&
+                                typeof (item as { objectId?: unknown })
+                                  .objectId === "string" &&
+                                typeof (item as { versionRef?: unknown })
+                                  .versionRef === "string",
+                            ),
+                        )
+                        .map((item) => ({
+                          objectId: item.objectId,
+                          versionRef: item.versionRef,
+                          snippet:
+                            typeof item.snippet === "string"
+                              ? item.snippet
+                              : typeof item.excerpt === "string"
+                                ? item.excerpt
+                                : "",
+                        }));
+                    }
+                    return [];
+                  },
+                },
+              }
+            : {}),
         },
         actor,
         raw,
@@ -5281,10 +5745,92 @@ export class ApplicationSession {
       platform.listCognitiveAppAsyncJobs(actor, req),
     );
   }
+  async cognitiveAppSdkAsyncJobsGet(raw: unknown) {
+    const req = cognitiveAppSdkAsyncJobGetArgsSchema.parse(raw);
+    return this.withPlatformPrivateStore((platform, actor) =>
+      platform.getCognitiveAppAsyncJob(actor, req.jobId),
+    );
+  }
   async cognitiveAppSdkAsyncJobsCancel(raw: unknown) {
     const req = cognitiveAppSdkAsyncJobCancelArgsSchema.parse(raw);
     return this.withPlatformPrivateStore((platform, actor) =>
       platform.requestCancelCognitiveAppAsyncJob(actor, req.jobId),
+    );
+  }
+  async cognitiveAppBlobBeginUpload(raw: unknown) {
+    const req = cognitiveAppBlobBeginUploadArgsSchema.parse(raw);
+    const domain = this.options.cognitiveApps;
+    if (!domain?.blobs) throw new ApplicationUnavailable("应用二进制存储不可用。");
+    const blobs = domain.blobs;
+    return domain.authority.withSession(
+      this.access,
+      () => this.active(),
+      (actor) =>
+        blobs.beginUpload(actor, req, (work) =>
+          domain.authority.withSession(
+            this.access,
+            () => {},
+            work,
+            this.authContext?.collaborator,
+          ),
+        ),
+      this.authContext?.collaborator,
+    );
+  }
+  async cognitiveAppBlobOpenReadUrl(raw: unknown) {
+    const req = cognitiveAppBlobKeyArgsSchema.parse(raw);
+    const domain = this.options.cognitiveApps;
+    if (!domain?.blobs) throw new ApplicationUnavailable("应用二进制存储不可用。");
+    const blobs = domain.blobs;
+    return domain.authority.withSession(
+      this.access,
+      () => this.active(),
+      (actor) =>
+        blobs.openReadToken(actor, req, (work) =>
+          domain.authority.withSession(
+            this.access,
+            () => {},
+            work,
+            this.authContext?.collaborator,
+          ),
+        ),
+      this.authContext?.collaborator,
+    );
+  }
+  async cognitiveAppBlobList(raw: unknown) {
+    const req = cognitiveAppBlobListArgsSchema.parse(raw);
+    const domain = this.options.cognitiveApps;
+    if (!domain?.blobs) throw new ApplicationUnavailable("应用二进制存储不可用。");
+    const blobs = domain.blobs;
+    return domain.authority.withSession(
+      this.access,
+      () => this.active(),
+      (actor) => blobs.listBlobs(actor, req),
+      this.authContext?.collaborator,
+    );
+  }
+  async cognitiveAppBlobStat(raw: unknown) {
+    const req = cognitiveAppBlobKeyArgsSchema.parse(raw);
+    const domain = this.options.cognitiveApps;
+    if (!domain?.blobs) throw new ApplicationUnavailable("应用二进制存储不可用。");
+    const blobs = domain.blobs;
+    return domain.authority.withSession(
+      this.access,
+      () => this.active(),
+      (actor) => blobs.statBlob(actor, req),
+      this.authContext?.collaborator,
+    );
+  }
+  async cognitiveAppBlobDelete(raw: unknown) {
+    const req = cognitiveAppBlobKeyArgsSchema.parse(raw);
+    const domain = this.options.cognitiveApps;
+    if (!domain?.blobs) throw new ApplicationUnavailable("应用二进制存储不可用。");
+    const blobs = domain.blobs;
+    return domain.authority.withSession(
+      this.access,
+      () => this.active(),
+      (actor) => blobs.deleteBlob(actor, req),
+      this.authContext?.collaborator,
     );
   }
   async cognitiveAppSdkTransportConfigGet(raw: unknown) {
@@ -5305,6 +5851,9 @@ export class ApplicationSession {
       installCognitiveAppPackage({
         platform,
         cognitiveAppsService: this.options.cognitiveApps?.service,
+        ...(this.options.uiPackages?.service
+          ? { uiPackages: this.options.uiPackages.service }
+          : {}),
         actor,
         prepared,
         mode: "install",
@@ -9962,8 +10511,20 @@ export function invokeApplication(
       return session.cognitiveAppSdkPrivacyProjectionRead(params);
     case "cognitive-app-sdk.async-jobs.list":
       return session.cognitiveAppSdkAsyncJobsList(params);
+    case "cognitive-app-sdk.async-jobs.get":
+      return session.cognitiveAppSdkAsyncJobsGet(params);
     case "cognitive-app-sdk.async-jobs.cancel":
       return session.cognitiveAppSdkAsyncJobsCancel(params);
+    case "cognitive-app-sdk.blobs.begin-upload":
+      return session.cognitiveAppBlobBeginUpload(params);
+    case "cognitive-app-sdk.blobs.open-read-url":
+      return session.cognitiveAppBlobOpenReadUrl(params);
+    case "cognitive-app-sdk.blobs.list":
+      return session.cognitiveAppBlobList(params);
+    case "cognitive-app-sdk.blobs.stat":
+      return session.cognitiveAppBlobStat(params);
+    case "cognitive-app-sdk.blobs.delete":
+      return session.cognitiveAppBlobDelete(params);
     case "cognitive-app-sdk.transport-config.get":
       return session.cognitiveAppSdkTransportConfigGet(params);
     case "cognitive-app-sdk.transport-config.set":
@@ -10016,6 +10577,20 @@ export function invokeApplication(
       return session.modelSettings(undefined, signal);
     case "model-settings.update":
       return session.modelSettings(params, signal, true);
+    case "keychain.read":
+      return session.keychainRead(params, signal);
+    case "keychain.scope-options":
+      return session.keychainScopeOptions(params, signal);
+    case "keychain.inspect":
+      return session.keychainInspect(params, signal);
+    case "keychain.put":
+      return session.keychainPut(params, signal);
+    case "keychain.import":
+      return session.keychainImport(params, signal);
+    case "keychain.delete":
+      return session.keychainDelete(params, signal);
+    case "keychain.fulfill-secret-request":
+      return session.keychainFulfillSecretRequest(params, signal);
     case "composer-preferences.read":
       return session.readComposerPreferences();
     case "composer-preferences.update":

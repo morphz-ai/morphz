@@ -3654,3 +3654,579 @@ test("WeChat ignores diagnostic response_protocol_error and non-terminal session
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("WeChat inbound media burst coalescing: merges multi-image bursts, preserves order/names/latest turn token, flushes on trailing text or overflow, zero-delay plain text, shared quota charged once, dedup and stop cleanup", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "morphz-wx-coalesce-"));
+  const gateway = new MockMorphlinkGateway();
+  await gateway.start();
+  const runtimeMock = new MockMorphzRuntime({ advertiseChannelV17: true });
+  await runtimeMock.start();
+  const store = new WorkspaceStore(join(dir, "workspace.sqlite"), {
+    mode: "transport",
+  });
+  const runtime = new RuntimeBridge(
+    store,
+    {
+      url: runtimeMock.url,
+      token: runtimeMock.gatewayToken,
+      operatorToken: runtimeMock.operatorToken,
+      namespace: runtimeMock.namespace,
+      identityMode: "trusted_gateway",
+    },
+    undefined,
+    false,
+  );
+  const domains = await openApplicationDomainsHost(dir, store, undefined, {
+    channels: {
+      externalEndpoint: {
+        transport: "tcp",
+        url: gateway.url,
+        token: gateway.token,
+      },
+      inboundMediaCoalesceMs: 120,
+      inboundMediaMaxWaitMs: 600,
+    },
+  });
+  const binding = domains.bindRuntime(runtime);
+
+  const makeJpeg = (tag: number) =>
+    Buffer.from(`ffd8ffe000${tag.toString(16).padStart(2, "0")}ffd9`, "hex");
+
+  const getSentMsg = (index: number) =>
+    runtimeMock.receivedMessages[index]!.body.message as {
+      content: {
+        value: {
+          text: string;
+          attachments?: Array<{ stage_id: string }>;
+        };
+      };
+    };
+
+  const getStagedNamesForMsg = (index: number) => {
+    const atts = getSentMsg(index).content.value.attachments ?? [];
+    return atts.map((a) => runtimeMock.stagedAttachments.get(a.stage_id)?.name);
+  };
+
+  try {
+    runtime.start();
+    await waitFor(() => runtimeMock.capabilitiesRequests >= 1);
+    await binding.channels.start();
+
+    const app = new Application(store, {
+      runtime,
+      channels: domains.channels,
+      platformWork: domains.work,
+      platformDocuments: domains.content,
+      platformScripts: domains.content,
+      platformReader: domains.reader,
+      workspaceChanges: domains.workspaceChanges,
+    });
+    const session = app.session(localAccess);
+    const loginSnap = await session.startChannelLogin({
+      channel: "wechat",
+      mode: "qr",
+    });
+    gateway.confirmLogin(loginSnap.loginId, {
+      external_account_id: "wx_coal_1",
+      display_name: "WeChat Coalesce Owner",
+      owner_peer_id: "wx_owner_coal",
+      credential_file: "wechat/wx_coal_1.json",
+    });
+    await waitFor(
+      async () => (await session.listChannelAccounts({})).accounts.length === 1,
+    );
+    const ownerAccount = (await session.listChannelAccounts({})).accounts[0]!;
+    const tenantId = store.identity();
+    const ownerSessionId = runtime.channelSessionId(
+      ownerAccount.projectId,
+      ownerAccount.conversationId,
+    );
+
+    // 1) 3 staggered WeChat images (all named image.jpg, text "[image]") -> 1 input, 1 typing, disambiguated names, latest turn token, all 3 deliveries bound.
+    for (let i = 1; i <= 3; i += 1) {
+      gateway.pushEvent("inbound_message", {
+        type: "inbound_message",
+        channel: "wechat",
+        external_account_id: "wx_coal_1",
+        external_message_id: `wx_burst3_${i}`,
+        chat_kind: "dm",
+        peer_id: "wx_owner_coal",
+        peer_name: "本人",
+        channel_principal: "wx_owner_coal",
+        text: "[image]",
+        attachments: [
+          {
+            name: "image.jpg",
+            media_type: "image/jpeg",
+            data_base64: makeJpeg(i).toString("base64"),
+          },
+        ],
+        can_stream: false,
+        reply_turn_id: `turn-burst3-${i}`,
+      });
+      await new Promise((r) => setTimeout(r, 30));
+    }
+    await waitFor(() => runtimeMock.receivedMessages.length === 1);
+    const typingBurst1 = gateway.outbounds.filter(
+      (o) => o.external_account_id === "wx_coal_1" && o.mode === "typing",
+    );
+    assert.equal(typingBurst1.length, 1);
+    assert.equal(getSentMsg(0).content.value.text, "[image]");
+    assert.deepEqual(getStagedNamesForMsg(0), [
+      "image.jpg",
+      "image_2.jpg",
+      "image_3.jpg",
+    ]);
+    assert.equal(binding.channels.diagnostics.coalescedInboundMessages, 2);
+
+    // Outbound reply uses the 3rd image's reply_turn_id.
+    await waitFor(() => runtimeMock.hasIoSubscriber(ownerSessionId));
+    const beforeReply1 = gateway.outbounds.length;
+    runtimeMock.emitFinalReply(
+      ownerSessionId,
+      runtimeMock.receivedMessages[0]!.eventId,
+      "收到3张图",
+    );
+    await waitFor(() =>
+      gateway.outbounds
+        .slice(beforeReply1)
+        .some((o) => o.mode === "final_reply" && o.text === "收到3张图"),
+    );
+    const reply1 = gateway.outbounds
+      .slice(beforeReply1)
+      .find((o) => o.mode === "final_reply" && o.text === "收到3张图")!;
+    assert.equal(reply1.reply_to_message_id, "turn-burst3-3");
+
+    // All 3 inbound deliveries point to the same runtimeInputId, and lookup returns the latest (3rd) reply token.
+    const delivList = await session.listChannelDeliveries({
+      accountId: ownerAccount.accountId,
+      limit: 20,
+    });
+    const burst3Deliveries = delivList.deliveries.filter(
+      (d) =>
+        d.direction === "inbound" &&
+        d.externalMessageId?.startsWith("wx_burst3_"),
+    );
+    assert.equal(burst3Deliveries.length, 3);
+    const mergedInputId = burst3Deliveries[0]!.runtimeInputId;
+    assert.ok(mergedInputId);
+    for (const d of burst3Deliveries) {
+      assert.equal(d.runtimeInputId, mergedInputId);
+    }
+    const latestLookup =
+      await domains.content.platform.findInboundDeliveryByInputInternal(
+        tenantId,
+        ownerAccount.accountId,
+        mergedInputId,
+      );
+    assert.equal(latestLookup?.replyToMessageId, "turn-burst3-3");
+    assert.equal(latestLookup?.externalMessageId, "wx_burst3_3");
+
+    // 2) Full 9-image WeChat burst -> single input with all 9 images.
+    for (let i = 1; i <= 9; i += 1) {
+      gateway.pushEvent("inbound_message", {
+        type: "inbound_message",
+        channel: "wechat",
+        external_account_id: "wx_coal_1",
+        external_message_id: `wx_burst9_${i}`,
+        chat_kind: "dm",
+        peer_id: "wx_owner_coal",
+        peer_name: "本人",
+        channel_principal: "wx_owner_coal",
+        text: "[image]",
+        attachments: [
+          {
+            name: "image.jpg",
+            media_type: "image/jpeg",
+            data_base64: makeJpeg(10 + i).toString("base64"),
+          },
+        ],
+        can_stream: false,
+        reply_turn_id: `turn-burst9-${i}`,
+      });
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    await waitFor(() => runtimeMock.receivedMessages.length === 2);
+    assert.equal(getStagedNamesForMsg(1).length, 9);
+    assert.deepEqual(getStagedNamesForMsg(1), [
+      "image.jpg",
+      "image_2.jpg",
+      "image_3.jpg",
+      "image_4.jpg",
+      "image_5.jpg",
+      "image_6.jpg",
+      "image_7.jpg",
+      "image_8.jpg",
+      "image_9.jpg",
+    ]);
+
+    // 3) 11-image overflow burst -> split losslessly into 9 + 2 inputs.
+    for (let i = 1; i <= 11; i += 1) {
+      gateway.pushEvent("inbound_message", {
+        type: "inbound_message",
+        channel: "wechat",
+        external_account_id: "wx_coal_1",
+        external_message_id: `wx_burst11_${i}`,
+        chat_kind: "dm",
+        peer_id: "wx_owner_coal",
+        peer_name: "本人",
+        channel_principal: "wx_owner_coal",
+        text: "[image]",
+        attachments: [
+          {
+            name: "image.jpg",
+            media_type: "image/jpeg",
+            data_base64: makeJpeg(30 + i).toString("base64"),
+          },
+        ],
+        can_stream: false,
+        reply_turn_id: `turn-burst11-${i}`,
+      });
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    await waitFor(() => runtimeMock.receivedMessages.length === 4);
+    assert.equal(getStagedNamesForMsg(2).length, 9);
+    assert.deepEqual(getStagedNamesForMsg(3), ["image.jpg", "image_2.jpg"]);
+
+    // 4) Duplicate replay during buffer window does not duplicate images.
+    gateway.pushEvent("inbound_message", {
+      type: "inbound_message",
+      channel: "wechat",
+      external_account_id: "wx_coal_1",
+      external_message_id: "wx_dedup_mid_1",
+      chat_kind: "dm",
+      peer_id: "wx_owner_coal",
+      peer_name: "本人",
+      channel_principal: "wx_owner_coal",
+      text: "[image]",
+      attachments: [
+        {
+          name: "image.jpg",
+          media_type: "image/jpeg",
+          data_base64: makeJpeg(51).toString("base64"),
+        },
+      ],
+      can_stream: false,
+      reply_turn_id: "turn-dedup-mid-1",
+    });
+    gateway.pushEvent("inbound_message", {
+      type: "inbound_message",
+      channel: "wechat",
+      external_account_id: "wx_coal_1",
+      external_message_id: "wx_dedup_mid_2",
+      chat_kind: "dm",
+      peer_id: "wx_owner_coal",
+      peer_name: "本人",
+      channel_principal: "wx_owner_coal",
+      text: "[image]",
+      attachments: [
+        {
+          name: "image.jpg",
+          media_type: "image/jpeg",
+          data_base64: makeJpeg(52).toString("base64"),
+        },
+      ],
+      can_stream: false,
+      reply_turn_id: "turn-dedup-mid-2",
+    });
+    gateway.pushEvent("inbound_message", {
+      type: "inbound_message",
+      channel: "wechat",
+      external_account_id: "wx_coal_1",
+      external_message_id: "wx_dedup_mid_2",
+      chat_kind: "dm",
+      peer_id: "wx_owner_coal",
+      peer_name: "本人",
+      channel_principal: "wx_owner_coal",
+      text: "[image]",
+      attachments: [
+        {
+          name: "image.jpg",
+          media_type: "image/jpeg",
+          data_base64: makeJpeg(52).toString("base64"),
+        },
+      ],
+      can_stream: false,
+      reply_turn_id: "turn-dedup-mid-2-dup",
+    });
+    await waitFor(() => runtimeMock.receivedMessages.length === 5);
+    assert.deepEqual(getStagedNamesForMsg(4), ["image.jpg", "image_2.jpg"]);
+    assert.equal(binding.channels.diagnostics.deduplicatedInbound, 1);
+
+    // 5) Shared member 3-image burst -> 1 input, quota decremented by 1 (not 3).
+    const sharedMember = await session.sharingMembersCreate({
+      displayName: "测试好友",
+      quota: { dailyMessages: 2 },
+    });
+    await domains.content.platform.bindSharedInviteeWechatAccountInternal({
+      tenantId,
+      ownerPrincipalId: localAccess.principalId,
+      memberId: sharedMember.memberId,
+      externalAccountId: "wx_shared_coal",
+      peerId: "wx_peer_shared",
+      peerName: "测试好友微信",
+      credentialRef: "wechat/wx_shared_coal.json",
+    });
+    for (let i = 1; i <= 3; i += 1) {
+      gateway.pushEvent("inbound_message", {
+        type: "inbound_message",
+        channel: "wechat",
+        external_account_id: "wx_shared_coal",
+        external_message_id: `wx_sh_img_${i}`,
+        chat_kind: "dm",
+        peer_id: "wx_peer_shared",
+        peer_name: "测试好友微信",
+        channel_principal: "wx_peer_shared",
+        text: "[image]",
+        attachments: [
+          {
+            name: "image.jpg",
+            media_type: "image/jpeg",
+            data_base64: makeJpeg(60 + i).toString("base64"),
+          },
+        ],
+        can_stream: false,
+        reply_turn_id: `turn-sh-img-${i}`,
+      });
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    await waitFor(() => runtimeMock.receivedMessages.length === 6);
+    assert.equal(getStagedNamesForMsg(5).length, 3);
+    const membersAfter = await session.sharingMembersList({ limit: 10 });
+    const updatedMember = membersAfter.members.find(
+      (m) => m.memberId === sharedMember.memberId,
+    );
+    assert.equal(updatedMember?.usage.dailyMessages, 1);
+  } finally {
+    await binding.channels.stop();
+    await binding.dispatcher.stop();
+    await runtime.stop();
+    await domains.close();
+    store.close();
+    await gateway.close();
+    await runtimeMock.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("WeChat inbound media coalescing: trailing text flushes immediately, plain text has zero delay, and stop() clears pending buffers", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "morphz-wx-coal-fast-"));
+  const gateway = new MockMorphlinkGateway();
+  await gateway.start();
+  const runtimeMock = new MockMorphzRuntime({ advertiseChannelV17: true });
+  await runtimeMock.start();
+  const store = new WorkspaceStore(join(dir, "workspace.sqlite"), {
+    mode: "transport",
+  });
+  const runtime = new RuntimeBridge(
+    store,
+    {
+      url: runtimeMock.url,
+      token: runtimeMock.gatewayToken,
+      operatorToken: runtimeMock.operatorToken,
+      namespace: runtimeMock.namespace,
+      identityMode: "trusted_gateway",
+    },
+    undefined,
+    false,
+  );
+  const domains = await openApplicationDomainsHost(dir, store, undefined, {
+    channels: {
+      externalEndpoint: {
+        transport: "tcp",
+        url: gateway.url,
+        token: gateway.token,
+      },
+      // Deliberately long window to prove trailing-text flush and plain-text fast path do NOT wait.
+      inboundMediaCoalesceMs: 5000,
+      inboundMediaMaxWaitMs: 12000,
+    },
+  });
+  const binding = domains.bindRuntime(runtime);
+
+  const makeJpeg = (tag: number) =>
+    Buffer.from(`ffd8ffe001${tag.toString(16).padStart(2, "0")}ffd9`, "hex");
+
+  const getSentMsg = (index: number) =>
+    runtimeMock.receivedMessages[index]!.body.message as {
+      content: {
+        value: {
+          text: string;
+          attachments?: Array<{ stage_id: string }>;
+        };
+      };
+    };
+
+  try {
+    runtime.start();
+    await waitFor(() => runtimeMock.capabilitiesRequests >= 1);
+    await binding.channels.start();
+
+    const app = new Application(store, {
+      runtime,
+      channels: domains.channels,
+      platformWork: domains.work,
+      platformDocuments: domains.content,
+      platformScripts: domains.content,
+      platformReader: domains.reader,
+      workspaceChanges: domains.workspaceChanges,
+    });
+    const session = app.session(localAccess);
+    const loginSnap = await session.startChannelLogin({
+      channel: "wechat",
+      mode: "qr",
+    });
+    gateway.confirmLogin(loginSnap.loginId, {
+      external_account_id: "wx_coal_fast",
+      display_name: "WeChat Fast Path",
+      owner_peer_id: "wx_owner_fast",
+      credential_file: "wechat/wx_coal_fast.json",
+    });
+    await waitFor(
+      async () => (await session.listChannelAccounts({})).accounts.length === 1,
+    );
+    const account = (await session.listChannelAccounts({})).accounts[0]!;
+    const sessId = runtime.channelSessionId(
+      account.projectId,
+      account.conversationId,
+    );
+
+    // 1) Plain text message bypasses the 5000ms coalesce window (zero delay).
+    const plainStart = Date.now();
+    gateway.pushEvent("inbound_message", {
+      type: "inbound_message",
+      channel: "wechat",
+      external_account_id: "wx_coal_fast",
+      external_message_id: "wx_plain_1",
+      chat_kind: "dm",
+      peer_id: "wx_owner_fast",
+      peer_name: "本人",
+      channel_principal: "wx_owner_fast",
+      text: "你好，立刻处理",
+      attachments: [],
+      can_stream: false,
+      reply_turn_id: "turn-plain-1",
+    });
+    await waitFor(() => runtimeMock.receivedMessages.length === 1, 1500);
+    assert.ok(Date.now() - plainStart < 1500);
+    assert.equal(getSentMsg(0).content.value.text, "你好，立刻处理");
+
+    // 2) 2 images followed by a trailing text instruction -> merges & flushes immediately, strips "[image]" placeholders, uses text reply token.
+    const trailingStart = Date.now();
+    gateway.pushEvent("inbound_message", {
+      type: "inbound_message",
+      channel: "wechat",
+      external_account_id: "wx_coal_fast",
+      external_message_id: "wx_trail_img_1",
+      chat_kind: "dm",
+      peer_id: "wx_owner_fast",
+      peer_name: "本人",
+      channel_principal: "wx_owner_fast",
+      text: "[image]",
+      attachments: [
+        {
+          name: "image.jpg",
+          media_type: "image/jpeg",
+          data_base64: makeJpeg(1).toString("base64"),
+        },
+      ],
+      can_stream: false,
+      reply_turn_id: "turn-trail-1",
+    });
+    gateway.pushEvent("inbound_message", {
+      type: "inbound_message",
+      channel: "wechat",
+      external_account_id: "wx_coal_fast",
+      external_message_id: "wx_trail_img_2",
+      chat_kind: "dm",
+      peer_id: "wx_owner_fast",
+      peer_name: "本人",
+      channel_principal: "wx_owner_fast",
+      text: "[image]",
+      attachments: [
+        {
+          name: "image.jpg",
+          media_type: "image/jpeg",
+          data_base64: makeJpeg(2).toString("base64"),
+        },
+      ],
+      can_stream: false,
+      reply_turn_id: "turn-trail-2",
+    });
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(runtimeMock.receivedMessages.length, 1);
+    gateway.pushEvent("inbound_message", {
+      type: "inbound_message",
+      channel: "wechat",
+      external_account_id: "wx_coal_fast",
+      external_message_id: "wx_trail_text",
+      chat_kind: "dm",
+      peer_id: "wx_owner_fast",
+      peer_name: "本人",
+      channel_principal: "wx_owner_fast",
+      text: "帮我对比这两张图",
+      attachments: [],
+      can_stream: false,
+      reply_turn_id: "turn-trail-text",
+    });
+    await waitFor(() => runtimeMock.receivedMessages.length === 2, 1500);
+    assert.ok(Date.now() - trailingStart < 1500);
+    assert.equal(getSentMsg(1).content.value.text, "帮我对比这两张图");
+    assert.equal(getSentMsg(1).content.value.attachments?.length, 2);
+
+    await waitFor(() => runtimeMock.hasIoSubscriber(sessId));
+    const beforeReply = gateway.outbounds.length;
+    runtimeMock.emitFinalReply(
+      sessId,
+      runtimeMock.receivedMessages[1]!.eventId,
+      "对比结果",
+    );
+    await waitFor(() =>
+      gateway.outbounds
+        .slice(beforeReply)
+        .some((o) => o.mode === "final_reply" && o.text === "对比结果"),
+    );
+    const trailReply = gateway.outbounds
+      .slice(beforeReply)
+      .find((o) => o.mode === "final_reply" && o.text === "对比结果")!;
+    assert.equal(trailReply.reply_to_message_id, "turn-trail-text");
+
+    // 3) stop() cancels pending buffered media without submitting.
+    gateway.pushEvent("inbound_message", {
+      type: "inbound_message",
+      channel: "wechat",
+      external_account_id: "wx_coal_fast",
+      external_message_id: "wx_stop_img",
+      chat_kind: "dm",
+      peer_id: "wx_owner_fast",
+      peer_name: "本人",
+      channel_principal: "wx_owner_fast",
+      text: "[image]",
+      attachments: [
+        {
+          name: "image.jpg",
+          media_type: "image/jpeg",
+          data_base64: makeJpeg(9).toString("base64"),
+        },
+      ],
+      can_stream: false,
+      reply_turn_id: "turn-stop-img",
+    });
+    const pendingRouter = binding.channels as unknown as {
+      pendingInboundBatches: Map<string, unknown>;
+    };
+    await waitFor(() => pendingRouter.pendingInboundBatches.size === 1);
+    await binding.channels.stop();
+    assert.equal(pendingRouter.pendingInboundBatches.size, 0);
+    assert.equal(runtimeMock.receivedMessages.length, 2);
+  } finally {
+    await binding.channels.stop();
+    await binding.dispatcher.stop();
+    await runtime.stop();
+    await domains.close();
+    store.close();
+    await gateway.close();
+    await runtimeMock.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

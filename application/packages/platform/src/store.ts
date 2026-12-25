@@ -66,6 +66,7 @@ import {
   cognitionApplication,
   codeApplication,
   collaboratorsApplication,
+  keychainApplication,
   objectsApplication,
   readerApplication,
   scriptStudioApplication,
@@ -171,13 +172,14 @@ import {
 } from "./cognitive-app-projection.js";
 import { readCognitiveAppUiByteProof } from "./cognitive-app-ui-proof.js";
 import {
-  parseBrowserNavigationState,
+  parseViewNavigationState,
   type BrowserNavigationState,
+  type ExtendedBrowserNavigationState,
 } from "../../cognitive-app-sdk/src/browser-wire.js";
 import {
   domainProtocol,
   parseAnyCognitiveAppDefinition,
-  validateOperationValue,
+  validateOperationValueForDefinition,
   parseOperationResources,
   parseProtocolValue,
   parseWireJson,
@@ -194,21 +196,28 @@ import {
 import {
   createAsyncJob,
   deleteAppPrivateStoreEntry,
+  getAppBlob,
   getAppPrivateStoreEntry,
   getAsyncJob,
   getCognitiveAppTrustPolicy,
   getTransportConfig,
+  listAppBlobs,
   listAppPrivateStoreEntries,
   listAsyncJobs,
+  getUiPackageAsset,
   listUiPackageAssets,
+  putAppBlob,
   putUiPackageAsset,
   readBoundedPrivacyProjection,
   requestCancelAsyncJob,
   setAppPrivateStoreEntry,
+  softDeleteAppBlob,
   updateAsyncJob,
   upsertCognitiveAppTrustPolicy,
   upsertTransportConfig,
   v26MigrationSql,
+  type AppBlobPage,
+  type AppBlobRecord,
   type AppPrivateStoreEntry,
   type AppPrivateStorePage,
   type AppUiPackageAssetRecord,
@@ -624,6 +633,10 @@ export type CognitiveAppObjectReadRequest = CognitiveAppTargetRequest & {
   projectId: string;
   object: OperationResourceReference;
   maxBytes: number;
+  view?: "auto" | "json" | "text" | "entries";
+  entry?: string;
+  offset?: number;
+  limit?: number;
   /** Internal exact-directory constraint; not part of author/browser wire. */
   contentId?: string;
 };
@@ -672,6 +685,7 @@ export type PreparedCognitiveAppCommand = {
   command: CognitiveAppCommandSnapshot;
   operation: OperationDefinition;
   parameters: JsonValue;
+  definition: CognitiveAppDefinition;
 };
 /** Host-private disclosure gate: original admission and this actual reader are
  * different facts. The old command's actor cannot prove a current caller. */
@@ -819,6 +833,7 @@ const builtinViewApps = [
   cognitionApplication,
   codeApplication,
   collaboratorsApplication,
+  keychainApplication,
   objectsApplication,
   browserApplication,
   readerApplication,
@@ -2496,7 +2511,8 @@ export class PlatformStore {
       return {
         version,
         operation,
-        parameters: validateOperationValue(
+        parameters: validateOperationValueForDefinition(
+          version.definition,
           operation.inputSchema,
           request.parameters,
         ),
@@ -2788,7 +2804,7 @@ export class PlatformStore {
     prepared: PreparedCognitiveActor,
     projectId: string,
     target: CognitiveAppTargetSnapshot,
-    state: BrowserNavigationState,
+    state: BrowserNavigationState | ExtendedBrowserNavigationState,
   ) {
     if (!state.object) return;
     const row = await this.authorizeApplicationObjectRow(
@@ -2840,7 +2856,11 @@ export class PlatformStore {
         q,
         prepared.actor,
       ).launchOwnView({ ...request, viewId: request.commandId });
-      const state = parseBrowserNavigationState(result.view.state);
+      const state = parseViewNavigationState(
+        result.view.state,
+        (result.target.definition as { format?: string }).format ===
+          "morphz-cognitive-app/v1.1",
+      );
       await this.assertCognitiveNavigationObject(
         q,
         prepared,
@@ -2908,7 +2928,11 @@ export class PlatformStore {
         prepared,
         request.projectId,
         target,
-        parseBrowserNavigationState(view.state),
+        parseViewNavigationState(
+          view.state,
+          (target.definition as { format?: string }).format ===
+            "morphz-cognitive-app/v1.1",
+        ),
       );
       return this.cognitiveViewReceipt(
         q,
@@ -2964,7 +2988,7 @@ export class PlatformStore {
     access: PlatformActor,
     input: CognitiveAppViewReadRequest & {
       commandId: string;
-      state?: BrowserNavigationState;
+      state?: BrowserNavigationState | ExtendedBrowserNavigationState;
       close?: true;
       now?: string;
     },
@@ -2990,12 +3014,12 @@ export class PlatformStore {
       !Number.isFinite(Date.parse(now))
     )
       throw new PlatformStorageError("invalid", "领域窗口操作无效。");
-    let state: BrowserNavigationState | undefined;
+    let state: BrowserNavigationState | ExtendedBrowserNavigationState | undefined;
     try {
       state =
         input.state === undefined
           ? undefined
-          : parseBrowserNavigationState(input.state);
+          : parseViewNavigationState(input.state, true);
     } catch {
       throw new PlatformStorageError(
         "invalid",
@@ -3088,7 +3112,11 @@ export class PlatformStore {
         prepared,
         before.view.workspaceId,
         target,
-        parseBrowserNavigationState(frame.view.state),
+        parseViewNavigationState(
+          frame.view.state,
+          (target.definition as { format?: string }).format ===
+            "morphz-cognitive-app/v1.1",
+        ),
       );
       return { actor: prepared.domainActor, target, ...frame };
     });
@@ -3392,6 +3420,7 @@ export class PlatformStore {
           command,
           operation: declaration.operation,
           parameters: declaration.parameters,
+          definition: declaration.version.definition,
         };
       }
       await this.assertCognitiveOperationPolicy(
@@ -3408,6 +3437,7 @@ export class PlatformStore {
           command: await commands.admit(this.cognitiveCommandAdmission(raced)),
           operation: declaration.operation,
           parameters: declaration.parameters,
+          definition: declaration.version.definition,
         };
       }
       const resolved = await this.resolveCognitiveOperationTarget(
@@ -3457,6 +3487,7 @@ export class PlatformStore {
         command,
         operation: resolved.operation,
         parameters: resolved.parameters,
+        definition: declaration.version.definition,
       };
     });
   }
@@ -3539,6 +3570,7 @@ export class PlatformStore {
             command,
             operation: declaration.operation,
             parameters: declaration.parameters,
+            definition: declaration.version.definition,
           }
         : null;
     });
@@ -4042,6 +4074,67 @@ export class PlatformStore {
       throw new PlatformStorageError("conflict", "共享主体命名迁移未通过外键检查。");
   }
 
+  private async migrateUiPackageByteLimit(q: Query) {
+    if (this.backend.kind === "postgres") {
+      const checks = await q.all<{ conname: string; def: string }>(
+        `SELECT c.conname, pg_get_constraintdef(c.oid) AS def
+         FROM pg_catalog.pg_constraint c
+         JOIN pg_catalog.pg_class t ON t.oid = c.conrelid
+         JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace
+         WHERE n.nspname = current_schema()
+           AND t.relname = 'app_ui_packages'
+           AND c.contype = 'c'`,
+      );
+      for (const row of checks) {
+        if (/\bbyte_length\b/i.test(row.def)) {
+          const quoted = `"${row.conname.replaceAll('"', '""')}"`;
+          await q.exec(`ALTER TABLE app_ui_packages DROP CONSTRAINT ${quoted}`);
+        }
+      }
+      await q.exec(
+        "ALTER TABLE app_ui_packages ADD CONSTRAINT app_ui_packages_byte_length_check CHECK (byte_length BETWEEN 1 AND 4000000)",
+      );
+      return;
+    }
+    const objects = await q.all<{ sql: string }>(
+      "SELECT sql FROM sqlite_master WHERE tbl_name = 'app_ui_packages' AND type IN ('index','trigger') AND sql IS NOT NULL ORDER BY type",
+    );
+    await q.exec("PRAGMA defer_foreign_keys=ON");
+    const sourceFields = await q.all<{ name: string }>(
+      "PRAGMA table_xinfo(app_ui_packages)",
+    );
+    const sourceColumns = new Set(sourceFields.map(({ name }) => name));
+    await q.exec(
+      "CREATE TEMP TABLE saved_app_ui_packages AS SELECT * FROM app_ui_packages; DROP TABLE app_ui_packages",
+    );
+    const start = platformSchemaSql.indexOf("CREATE TABLE app_ui_packages (");
+    const end = platformSchemaSql.indexOf(";", start);
+    if (start < 0 || end < 0)
+      throw new Error("缺少 app_ui_packages 表结构定义。");
+    await q.exec(platformSchemaSql.slice(start, end + 1));
+    const targetFields = await q.all<{ name: string }>(
+      "PRAGMA table_info(app_ui_packages)",
+    );
+    if (
+      sourceColumns.size !== targetFields.length ||
+      targetFields.some(({ name }) => !sourceColumns.has(name))
+    )
+      throw new PlatformStorageError(
+        "conflict",
+        "旧库 app_ui_packages 的列与预期不符，已拒绝升级。",
+      );
+    const columns = targetFields.map(({ name }) => `"${name}"`).join(",");
+    await q.exec(
+      `INSERT INTO app_ui_packages (${columns}) SELECT ${columns} FROM saved_app_ui_packages; DROP TABLE saved_app_ui_packages`,
+    );
+    for (const { sql } of objects) await q.exec(sql);
+    if ((await q.all("PRAGMA foreign_key_check")).length)
+      throw new PlatformStorageError(
+        "conflict",
+        "界面包大小上限迁移未通过外键检查。",
+      );
+  }
+
   private async initialize() {
     await this.transaction(async (q) => {
       if (this.backend.kind === "postgres")
@@ -4131,6 +4224,10 @@ export class PlatformStore {
         "8fad946699c0962c41cd835c62c90c96029d961ae04c31c777d003ebc1ad326d";
       const v30SchemaSha256 =
         "793fc10d268386daabab43f8295a9038a8459d2d10b4ec8731f1131e622d66c4";
+      const v31SchemaSha256 =
+        "2388fc825aa8d9740a0bb3c89a64699239b001c2a97fb1e7a09b576d39c6bb36";
+      const v32SchemaSha256 =
+        "63a02980a9ff4448ad4bb81568cb996ba386ac1b35bd74619e6aa5a48d51a413";
       const v25SchemaSha256 =
         "a89e1cf1ee74728fd688636658b95b1b68bb400206737edf4dc255880ea81043";
       const v23SchemaSha256 =
@@ -4185,7 +4282,9 @@ export class PlatformStore {
           version !== 28 &&
           version !== 29 &&
           version !== 30 &&
-          version !== 31
+          version !== 31 &&
+          version !== 32 &&
+          version !== 33
         )
           throw new PlatformStorageError(
             "conflict",
@@ -4235,7 +4334,9 @@ export class PlatformStore {
           ((version === 27 || version === 28) && installedHash !== v28SchemaSha256) ||
           (version === 29 && installedHash !== v29SchemaSha256) ||
           (version === 30 && installedHash !== v30SchemaSha256) ||
-          (version === 31 && installedHash !== schemaSha256)
+          (version === 31 && installedHash !== v31SchemaSha256) ||
+          (version === 32 && installedHash !== v32SchemaSha256) ||
+          (version === 33 && installedHash !== schemaSha256)
         )
           throw new PlatformStorageError(
             "conflict",
@@ -4946,10 +5047,32 @@ export class PlatformStore {
           await this.migrateSharedPrincipalNaming(q);
           const advanced = await q.change(
             "UPDATE platform_schema_version SET version=31,schema_sha256=? WHERE version=30 AND schema_sha256=?",
-            [schemaSha256, v30SchemaSha256],
+            [v31SchemaSha256, v30SchemaSha256],
           );
           if (advanced !== 1)
             throw new PlatformStorageError("conflict", "共享主体命名迁移未能确认旧版本。");
+        }
+        if (version < 32) {
+          await this.migrateUiPackageByteLimit(q);
+          const advanced = await q.change(
+            "UPDATE platform_schema_version SET version=32,schema_sha256=? WHERE version=31 AND schema_sha256=?",
+            [v32SchemaSha256, v31SchemaSha256],
+          );
+          if (advanced !== 1)
+            throw new PlatformStorageError("conflict", "界面包大小上限迁移未能确认旧版本。");
+        }
+        if (version < 33) {
+          const start = platformSchemaSql.indexOf("-- BEGIN cognitive-app-blobs-v33");
+          const end = platformSchemaSql.indexOf("-- END cognitive-app-blobs-v33", start);
+          if (start < 0 || end < 0)
+            throw new Error("缺少应用二进制对象结构定义。");
+          await q.exec(platformSchemaSql.slice(start, end));
+          const advanced = await q.change(
+            "UPDATE platform_schema_version SET version=33,schema_sha256=? WHERE version=32 AND schema_sha256=?",
+            [schemaSha256, v32SchemaSha256],
+          );
+          if (advanced !== 1)
+            throw new PlatformStorageError("conflict", "应用二进制对象结构迁移未能确认旧版本。");
         }
         try {
           await verifySchemaObjects(q, this.backend.kind, platformSchemaSql, [
@@ -4967,7 +5090,7 @@ export class PlatformStore {
         );
       await q.exec(platformSchemaSql);
       await q.change(
-        "INSERT INTO platform_schema_version(version,schema_sha256) VALUES(31,?)",
+        "INSERT INTO platform_schema_version(version,schema_sha256) VALUES(33,?)",
         [schemaSha256],
       );
     });
@@ -17966,7 +18089,7 @@ export class PlatformStore {
       !/^[a-f0-9]{64}$/.test(version.sha256) ||
       !Number.isSafeInteger(version.byteLength) ||
       version.byteLength < 1 ||
-      version.byteLength > 1_000_000
+      version.byteLength > 4_000_000
     )
       throw new PlatformStorageError("invalid", "安装包字节版本无效。");
     const manifestHeader = JSON.stringify(header);
@@ -24892,7 +25015,7 @@ export class PlatformStore {
           reply_to_message_id: string | null;
           peer_id: string | null;
         }>(
-          "SELECT external_message_id, reply_to_message_id, peer_id FROM channel_deliveries WHERE tenant_id=? AND account_id=? AND direction='inbound' AND runtime_input_id=? LIMIT 1",
+          "SELECT external_message_id, reply_to_message_id, peer_id FROM channel_deliveries WHERE tenant_id=? AND account_id=? AND direction='inbound' AND runtime_input_id=? ORDER BY created_at DESC, delivery_id DESC LIMIT 1",
           [tenantId, accountId, runtimeInputId],
         )
       )[0];
@@ -27410,6 +27533,24 @@ export class PlatformStore {
     );
   }
 
+  async getUiPackageAsset(
+    access: PlatformActor,
+    request: { appId: string; packageVersion: string; assetPath: string },
+  ) {
+    const prepared = await this.prepareCognitiveActor(access, true);
+    return this.transaction(
+      (q) =>
+        getUiPackageAsset(
+          q,
+          this.sdkFail,
+          prepared.actor.tenantId,
+          request.appId,
+          request.packageVersion,
+          request.assetPath,
+        ),
+      "read",
+    );
+  }
   async listUiPackageAssets(
     access: PlatformActor,
     input: {
@@ -27547,6 +27688,317 @@ export class PlatformStore {
         ),
       "read",
     );
+  }
+
+  async putAppBlob(
+    access: PlatformActor,
+    input: {
+      readonly appId: string;
+      readonly blobId: string;
+      readonly fileName: string;
+      readonly mimeType: string;
+      readonly storeId: string;
+      readonly artifactId: string;
+      readonly artifactRevision: number;
+      readonly sha256: string;
+      readonly byteLength: number;
+      readonly createdAt?: string;
+    },
+  ): Promise<AppBlobRecord> {
+    const prepared = await this.prepareCognitiveActor(access, true);
+    const createdAt = input.createdAt ?? new Date().toISOString();
+    return this.transaction((q) =>
+      putAppBlob(q, this.sdkFail, prepared.actor.tenantId, prepared.actor.principalId, {
+        ...input,
+        createdAt,
+      }),
+    );
+  }
+
+  async getAppBlob(
+    access: PlatformActor,
+    input: { readonly appId: string; readonly blobId: string },
+  ): Promise<AppBlobRecord | null> {
+    const actor = await this.authorize(access);
+    if (actor.kind === "provider")
+      throw new PlatformStorageError("forbidden", "外部提供方无权读取二进制对象。");
+    return this.transaction(
+      (q) =>
+        getAppBlob(
+          q,
+          this.sdkFail,
+          actor.tenantId,
+          actor.principalId,
+          input.appId,
+          input.blobId,
+        ),
+      "read",
+    );
+  }
+
+  async listAppBlobs(
+    access: PlatformActor,
+    input: {
+      readonly appId: string;
+      readonly afterCreatedAt?: string;
+      readonly afterBlobId?: string;
+      readonly limit?: number;
+    },
+  ): Promise<AppBlobPage> {
+    const actor = await this.authorize(access);
+    if (actor.kind === "provider")
+      throw new PlatformStorageError("forbidden", "外部提供方无权列举二进制对象。");
+    return this.transaction(
+      (q) =>
+        listAppBlobs(q, this.sdkFail, actor.tenantId, actor.principalId, input.appId, input),
+      "read",
+    );
+  }
+
+  async deleteAppBlob(
+    access: PlatformActor,
+    input: { readonly appId: string; readonly blobId: string },
+  ): Promise<AppBlobRecord | null> {
+    const prepared = await this.prepareCognitiveActor(access, true);
+    const deletedAt = new Date().toISOString();
+    return this.transaction((q) =>
+      softDeleteAppBlob(
+        q,
+        this.sdkFail,
+        prepared.actor.tenantId,
+        prepared.actor.principalId,
+        input.appId,
+        input.blobId,
+        deletedAt,
+      ),
+    );
+  }
+
+  /** Checks whether the caller has an active granted cognitive app version declaring `capability`. */
+  async hasActiveCognitiveAppCapability(
+    access: PlatformActor,
+    appId: string,
+    capability: string,
+  ): Promise<boolean> {
+    const actor = await this.authorize(access);
+    if (actor.kind === "provider") return false;
+    return this.transaction(async (q) => {
+      const rows = await q.all<{ definition_json: string }>(
+        `SELECT v.definition_json
+           FROM cognitive_app_registrations r
+           JOIN cognitive_app_versions v
+             ON v.tenant_id = r.tenant_id
+            AND v.app_id = r.app_id
+            AND v.version = r.version
+            AND v.definition_hash = r.definition_hash
+           JOIN cognitive_app_grants g
+             ON g.tenant_id = r.tenant_id
+            AND g.principal_id = r.principal_id
+            AND g.app_id = r.app_id
+            AND g.version = r.version
+          WHERE r.tenant_id = ?
+            AND r.principal_id = ?
+            AND r.app_id = ?
+            AND g.state = 'active'
+          LIMIT 20`,
+        [actor.tenantId, actor.principalId, appId],
+      );
+      for (const row of rows) {
+        try {
+          const parsed = JSON.parse(row.definition_json) as {
+            capabilities?: unknown;
+          };
+          if (
+            Array.isArray(parsed.capabilities) &&
+            parsed.capabilities.includes(capability)
+          ) {
+            return true;
+          }
+        } catch {
+          continue;
+        }
+      }
+      return false;
+    }, "read");
+  }
+
+  /** Bounded list of active granted cognitive apps declaring a `searchOperationId`. */
+  async listActiveSearchableCognitiveApps(
+    access: PlatformActor,
+    options?: { readonly appIds?: readonly string[]; readonly limit?: number },
+  ): Promise<
+    Array<{
+      readonly appId: string;
+      readonly version: string;
+      readonly definitionHash: string;
+      readonly connectionId: string;
+      readonly instanceId: string;
+      readonly searchOperationId: string;
+      readonly grantRevision: number;
+      readonly connectionRevision: number;
+    }>
+  > {
+    const actor = await this.authorize(access);
+    if (actor.kind === "provider") return [];
+    const limit = Math.max(1, Math.min(16, Math.trunc(options?.limit ?? 16)));
+    const wanted = options?.appIds?.length ? new Set(options.appIds) : null;
+    return this.transaction(async (q) => {
+      const rows = await q.all<{
+        app_id: string;
+        version: string;
+        definition_hash: string;
+        definition_json: string;
+        connection_id: string;
+        instance_id: string;
+        grant_revision: number | string;
+        connection_revision: number | string;
+      }>(
+        `SELECT r.app_id, r.version, r.definition_hash, v.definition_json,
+                c.connection_id, c.instance_id,
+                g.revision AS grant_revision, c.revision AS connection_revision
+           FROM cognitive_app_registrations r
+           JOIN cognitive_app_versions v
+             ON v.tenant_id = r.tenant_id
+            AND v.app_id = r.app_id
+            AND v.version = r.version
+            AND v.definition_hash = r.definition_hash
+           JOIN cognitive_app_grants g
+             ON g.tenant_id = r.tenant_id
+            AND g.principal_id = r.principal_id
+            AND g.app_id = r.app_id
+            AND g.version = r.version
+           JOIN cognitive_app_connections c
+             ON c.tenant_id = r.tenant_id
+            AND c.owner_principal_id = r.principal_id
+            AND c.app_id = r.app_id
+            AND c.state = 'active'
+          WHERE r.tenant_id = ?
+            AND r.principal_id = ?
+            AND g.state = 'active'
+          ORDER BY r.app_id ASC, r.version DESC
+          LIMIT 64`,
+        [actor.tenantId, actor.principalId],
+      );
+      const seen = new Set<string>();
+      const out: Array<{
+        readonly appId: string;
+        readonly version: string;
+        readonly definitionHash: string;
+        readonly connectionId: string;
+        readonly instanceId: string;
+        readonly searchOperationId: string;
+        readonly grantRevision: number;
+        readonly connectionRevision: number;
+      }> = [];
+      for (const row of rows) {
+        if (wanted && !wanted.has(row.app_id)) continue;
+        if (seen.has(row.app_id)) continue;
+        try {
+          const parsed = JSON.parse(row.definition_json) as {
+            searchOperationId?: unknown;
+          };
+          if (typeof parsed.searchOperationId !== "string" || !parsed.searchOperationId) {
+            continue;
+          }
+          seen.add(row.app_id);
+          out.push({
+            appId: row.app_id,
+            version: row.version,
+            definitionHash: row.definition_hash,
+            connectionId: row.connection_id,
+            instanceId: row.instance_id,
+            searchOperationId: parsed.searchOperationId,
+            grantRevision: safeInteger(row.grant_revision, "授权修订"),
+            connectionRevision: safeInteger(row.connection_revision, "连接修订"),
+          });
+          if (out.length >= limit) break;
+        } catch {
+          continue;
+        }
+      }
+      return out;
+    }, "read");
+  }
+
+  /** Point-lookup of an active declared lifecycle hook for a cognitive app. */
+  async findActiveCognitiveAppLifecycleHook(
+    access: PlatformActor,
+    appId: string,
+    hook: "onArchive" | "onUnarchive" | "onDelete",
+  ): Promise<{
+    readonly appId: string;
+    readonly version: string;
+    readonly definitionHash: string;
+    readonly connectionId: string;
+    readonly instanceId: string;
+    readonly operationId: string;
+    readonly grantRevision: number;
+    readonly connectionRevision: number;
+  } | null> {
+    const actor = await this.authorize(access);
+    if (actor.kind === "provider") return null;
+    return this.transaction(async (q) => {
+      const rows = await q.all<{
+        app_id: string;
+        version: string;
+        definition_hash: string;
+        definition_json: string;
+        connection_id: string;
+        instance_id: string;
+        grant_revision: number | string;
+        connection_revision: number | string;
+      }>(
+        `SELECT r.app_id, r.version, r.definition_hash, v.definition_json,
+                c.connection_id, c.instance_id,
+                g.revision AS grant_revision, c.revision AS connection_revision
+           FROM cognitive_app_registrations r
+           JOIN cognitive_app_versions v
+             ON v.tenant_id = r.tenant_id
+            AND v.app_id = r.app_id
+            AND v.version = r.version
+            AND v.definition_hash = r.definition_hash
+           JOIN cognitive_app_grants g
+             ON g.tenant_id = r.tenant_id
+            AND g.principal_id = r.principal_id
+            AND g.app_id = r.app_id
+            AND g.version = r.version
+           JOIN cognitive_app_connections c
+             ON c.tenant_id = r.tenant_id
+            AND c.owner_principal_id = r.principal_id
+            AND c.app_id = r.app_id
+            AND c.state = 'active'
+          WHERE r.tenant_id = ?
+            AND r.principal_id = ?
+            AND r.app_id = ?
+            AND g.state = 'active'
+          ORDER BY r.version DESC
+          LIMIT 5`,
+        [actor.tenantId, actor.principalId, appId],
+      );
+      for (const row of rows) {
+        try {
+          const parsed = JSON.parse(row.definition_json) as {
+            lifecycleHooks?: Record<string, unknown>;
+          };
+          const opId = parsed.lifecycleHooks?.[hook];
+          if (typeof opId === "string" && opId) {
+            return {
+              appId: row.app_id,
+              version: row.version,
+              definitionHash: row.definition_hash,
+              connectionId: row.connection_id,
+              instanceId: row.instance_id,
+              operationId: opId,
+              grantRevision: safeInteger(row.grant_revision, "授权修订"),
+              connectionRevision: safeInteger(row.connection_revision, "连接修订"),
+            };
+          }
+        } catch {
+          continue;
+        }
+      }
+      return null;
+    }, "read");
   }
 
   async getCognitiveAppTransportConfig(

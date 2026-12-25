@@ -514,6 +514,11 @@ test("safeEnv forwards proxy and TLS cert env vars without leaking unrelated var
       PATH: "/usr/bin",
       HTTPS_PROXY: "http://127.0.0.1:2080",
       NO_PROXY: "127.0.0.1,localhost",
+      MORPHZ_HTTP_PROXY_MODE: "system",
+      MORPHZ_WEB_READ_PROXY_MODE: "direct",
+      MORPHZ_PROVIDER_PROXY_MODE: "system",
+      MORPHZ_OAUTH_PROXY_MODE: "system",
+      MORPHZ_COORDINATION_PROXY_MODE: "direct",
       SSL_CERT_FILE: "/etc/ssl/cert.pem",
       UNRELATED_SECRET: "should-not-leak",
     },
@@ -522,6 +527,11 @@ test("safeEnv forwards proxy and TLS cert env vars without leaking unrelated var
   assert.equal(result.PATH, "/usr/bin");
   assert.equal(result.HTTPS_PROXY, "http://127.0.0.1:2080");
   assert.equal(result.NO_PROXY, "127.0.0.1,localhost");
+  assert.equal(result.MORPHZ_HTTP_PROXY_MODE, "system");
+  assert.equal(result.MORPHZ_WEB_READ_PROXY_MODE, "direct");
+  assert.equal(result.MORPHZ_PROVIDER_PROXY_MODE, "system");
+  assert.equal(result.MORPHZ_OAUTH_PROXY_MODE, "system");
+  assert.equal(result.MORPHZ_COORDINATION_PROXY_MODE, "direct");
   assert.equal(result.SSL_CERT_FILE, "/etc/ssl/cert.pem");
   assert.equal(result.MORPHZ_HOME, "/tmp/home");
   assert.equal(result.UNRELATED_SECRET, undefined);

@@ -494,7 +494,64 @@ fn render_has_kernel_mind_and_inbox_without_fixed_cognitive_schema() {
         created_at: Utc::now(),
         updated_at: Utc::now(),
     }];
+    // Maintenance sees only rows authorized in this page. No historical
+    // event ID or deferred page may leak into diagnostics.
+    let mut totals = ContextAttribution {
+        estimated_total_tokens: 220_000,
+        ..Default::default()
+    };
+    for (kind, id, estimated_tokens) in [
+        ("observation", "user:1", 1_000),
+        ("observation", "other-page", 2_000),
+        ("frame", "free-form", 100_000),
+        ("frame", "free-form-later", 90_000),
+        ("mind_structure", "mind-structure", 500),
+    ] {
+        totals.components.push(ContextAttributionComponent {
+            kind: kind.into(),
+            id: id.into(),
+            label: String::new(),
+            weight_units: 0,
+            estimated_tokens,
+            share: 0.0,
+        });
+    }
+    let mut measured = pressure.clone();
+    measured.estimated_tokens = 220_000;
+    measured.hard_limit = 262_144;
+    measured.soft_limit = 209_716;
+    measured.maintenance_reserve = 32_768;
+    for level in ["normal", "notice", "warning", "critical"] {
+        measured.level = level.into();
+        let hint = super::super::space::estimate(
+            &measured,
+            &totals,
+            &state,
+            &observations,
+            Some(&evaluation),
+        );
+        if matches!(level, "normal" | "notice") {
+            assert!(hint.is_none());
+            continue;
+        }
+        let hint = hint.unwrap().to_string();
+        for expected in [
+            "(mind 190500)",
+            "(inbox 3000)",
+            "(other 26500)",
+            "(aim-if-safe 190056)",
+            "(relief-to-aim 29944)",
+            "(visible-older-unprotected-inbox 0)",
+            "(inbox-page partial)",
+            "(@e7 1000)",
+            "(free-form 100000)",
+        ] {
+            assert!(hint.contains(expected), "{hint}");
+        }
+        assert!(!hint.contains("other-page") && !hint.contains("user:1"));
+    }
     let rendered = render_context(ContextRenderInput {
+        attribution: None,
         local_clock: crate::local_time::LocalTimeSnapshot::capture(),
         custom: None,
         context_id: "context-1",
@@ -640,7 +697,8 @@ fn render_has_kernel_mind_and_inbox_without_fixed_cognitive_schema() {
     assert!(rendered.contains("(observation-state (state (ref @e7)"));
     assert!(!rendered.contains("todo_stack"));
     assert!(!rendered.contains("(maintenance-candidates"));
-    assert!(rendered.contains("(capacity-relief-priority discard-absorbed-observations-first)"));
+    assert!(!rendered.contains("discard-absorbed-observations-first"));
+    assert!(rendered.contains("aim-if-safe is advisory"));
     assert!(rendered.contains("(frame-selection semantic-value-validity-usage-and-relations)"));
     assert!(rendered.contains("(frame-size-alone never-a-retirement-reason)"));
     assert!(parsed
@@ -700,6 +758,7 @@ fn render_has_kernel_mind_and_inbox_without_fixed_cognitive_schema() {
     let mut warning_pressure = pressure.clone();
     warning_pressure.level = "warning".to_string();
     let warning = render_context(ContextRenderInput {
+        attribution: None,
         local_clock: crate::local_time::LocalTimeSnapshot::capture(),
         custom: None,
         context_id: "context-1",
@@ -769,6 +828,7 @@ fn render_has_kernel_mind_and_inbox_without_fixed_cognitive_schema() {
     let kernel_offset = rendered.find(" (kernel (context context-1)").unwrap();
     budget.attempt = 2;
     let changed = render_context(ContextRenderInput {
+        attribution: None,
         local_clock: crate::local_time::LocalTimeSnapshot::capture(),
         custom: None,
         context_id: "context-1",
@@ -815,6 +875,7 @@ fn render_has_kernel_mind_and_inbox_without_fixed_cognitive_schema() {
         .usage
         .recall_count_total = 1;
     let state_changed = render_context(ContextRenderInput {
+        attribution: None,
         local_clock: crate::local_time::LocalTimeSnapshot::capture(),
         custom: None,
         context_id: "context-1",
@@ -943,6 +1004,7 @@ fn render_context_exposes_session_and_active_model_route_distinct_from_runtime_d
         revision: 1,
     };
     let rendered = render_context(ContextRenderInput {
+        attribution: None,
         local_clock: crate::local_time::LocalTimeSnapshot::capture(),
         custom: None,
         context_id: "context-test",
@@ -1010,6 +1072,7 @@ fn render_context_exposes_session_and_active_model_route_distinct_from_runtime_d
     let mut inherited_eval = evaluation.clone();
     inherited_eval.model_alias = None;
     let inherited_rendered = render_context(ContextRenderInput {
+        attribution: None,
         local_clock: crate::local_time::LocalTimeSnapshot::capture(),
         custom: None,
         context_id: "context-test",

@@ -1035,3 +1035,62 @@ test("CloudSessionManager 支持独立 Morphz 账户（无 githubId）、动态�
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("CloudSessionManager.refreshAccount persists renewed sessionExpiresAt", async () => {
+  const root = mkdtempSync(join(tmpdir(), "morphz-desktop-renew-"));
+  try {
+    const userDataDir = join(root, "userData");
+    mkdirSync(userDataDir, { recursive: true, mode: 0o700 });
+    const safeStorage = createFakeSafeStorage();
+    const renewedExpiry = "2027-06-22T00:00:00.000Z";
+    const fakeFetch = async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url === "https://morphz.ai/api/cloud/account") {
+        return Response.json({
+          user: { githubLogin: "octocat", githubId: 42 },
+          inviteRequired: false,
+          workspaceOrigin: "https://morphz.ai",
+          workspaceAgentId: "u-42",
+          edgeGatewayUrl: "https://morphz.cloud/edge",
+          sessionExpiresAt: renewedExpiry,
+        });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    };
+    const encryptedToken = safeStorage.encryptString("mc_usr_renew_test").toString("base64");
+    const configPath = join(userDataDir, "desktop-cloud.json");
+    writeFileSync(
+      configPath,
+      JSON.stringify({
+        schemaVersion: 2,
+        mode: "cloud",
+        activeAccountId: "u-42",
+        accounts: [
+          {
+            id: "u-42",
+            account: { githubLogin: "octocat", githubId: 42, inviteRequired: false, workspaceAgentId: "u-42" },
+            activeAgentId: "u-42",
+            defaultAgentId: "u-42",
+            tokenStorage: "safeStorage",
+            encryptedToken,
+            expiresAt: "2027-01-10T00:00:00.000Z",
+          },
+        ],
+      }),
+      { mode: 0o600 },
+    );
+
+    const manager = new CloudSessionManager({
+      userDataDir,
+      homeDir: join(root, "home"),
+      safeStorage,
+      fetch: fakeFetch,
+      openExternal: async () => {},
+    });
+    await manager.refreshAccount();
+    const saved = JSON.parse(readFileSync(configPath, "utf8"));
+    assert.equal(saved.accounts[0].expiresAt, renewedExpiry);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

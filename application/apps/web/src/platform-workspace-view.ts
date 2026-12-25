@@ -15,6 +15,7 @@ import {
   cognitionApplication,
   codeApplication,
   collaboratorsApplication,
+  keychainApplication,
   monitorApplication,
   terminalApplication,
   objectsApplication,
@@ -585,6 +586,7 @@ export async function readPlatformWorkspace(
       cognitionApplication,
       codeApplication,
       collaboratorsApplication,
+      keychainApplication,
       readerApplication,
       scriptStudioApplication,
       writingApplication,
@@ -1204,6 +1206,7 @@ function buildWorkspaceSnapshot(options: {
         cognitionApplication,
         codeApplication,
         collaboratorsApplication,
+        keychainApplication,
       ].map((manifest) => ({
         ...manifest,
         installedBy: boot.principalId,

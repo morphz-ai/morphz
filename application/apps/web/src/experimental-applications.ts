@@ -9,15 +9,6 @@ export type ExperimentalAppInfo = Readonly<{
 
 export const EXPERIMENTAL_APPS_INFO: readonly ExperimentalAppInfo[] = [
   {
-    id: "morphz.reader",
-    get title() {
-      return t("applications.experimental.reader.title");
-    },
-    get summary() {
-      return t("applications.experimental.reader.summary");
-    },
-  },
-  {
     id: "morphz.writing",
     get title() {
       return t("applications.experimental.writing.title");

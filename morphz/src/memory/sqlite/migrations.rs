@@ -1729,6 +1729,53 @@ pub(super) async fn migrate_session_projections(
     Ok(())
 }
 
+pub(super) async fn reindex_readable_assistant_calls(
+    pool: &SqlitePool,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    const VERSION: &str = "20261224_01_readable_assistant_calls";
+    if sqlite_migration_applied(pool, VERSION).await? {
+        return Ok(());
+    }
+    // Queue only existing documents. Each page releases the writer, and
+    // concurrent retirement/reprojection always owns the newer outbox entry.
+    let mut cursor: i64 = 0;
+    let high: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(MAX(rowid),0) FROM events WHERE topic='chat/assistant_call'",
+    )
+    .fetch_one(pool)
+    .await?;
+    while cursor < high {
+        let next: Option<i64> = sqlx::query_scalar(
+            "SELECT MAX(seq) FROM (SELECT rowid AS seq FROM events INDEXED BY idx_events_topic \
+             WHERE topic='chat/assistant_call' AND rowid>? AND rowid<=? ORDER BY rowid LIMIT 256)",
+        )
+        .bind(cursor)
+        .bind(high)
+        .fetch_one(pool)
+        .await?;
+        let Some(next) = next else { break };
+        let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
+        sqlx::query(
+            r#"INSERT OR IGNORE INTO recall_projection_outbox
+               (context_id,document_kind,document_id,generation,document_json,
+                status,attempts,available_at,created_at,updated_at)
+               SELECT e.context_id,'event',e.id,e.rowid,
+                      CASE WHEN d.retired=1 THEN '{"retired":true}' ELSE '{"retired":false}' END,
+                      'pending',0,?1,?1,?1
+               FROM events e INDEXED BY idx_events_topic CROSS JOIN recall_documents d
+               WHERE e.topic='chat/assistant_call' AND e.rowid>?2 AND e.rowid<=?3
+                 AND d.context_id=e.context_id AND d.document_kind='event' AND d.document_id=e.id"#,
+        )
+        .bind(now)
+        .bind(cursor)
+        .bind(next)
+        .execute(pool)
+        .await?;
+        cursor = next;
+    }
+    mark_sqlite_migration(pool, VERSION).await
+}
+
 /// Backfill model-selected tool actions into the same retireable Session and
 /// Recall projections used by their tool results. Canonical Events remain the
 /// authority; this migration only repairs derived read models created before

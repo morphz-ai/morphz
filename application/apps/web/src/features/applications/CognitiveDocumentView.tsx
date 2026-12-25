@@ -11,6 +11,7 @@ import {
 import { createPortal } from "react-dom";
 import {
   Activity,
+  Bookmark,
   BookOpen,
   Code2,
   Globe,
@@ -22,13 +23,17 @@ import {
   Plus,
   RefreshCw,
   RotateCw,
+  Search,
+  SlidersHorizontal,
   Terminal,
   X,
 } from "lucide-react";
 import type {
   AppInvalidationMessage,
+  DeclarativeInspectorPanel,
   DeclarativeToolbarAction,
 } from "../../../../../packages/cognitive-app-sdk/src/browser-wire.js";
+import type { CognitiveSurfaceContext } from "../../../../../packages/core/src/cognitive-app-surface-context.js";
 import type { CognitiveAppViewUi } from "../../../../../packages/core/src/cognitive-app-view-api.js";
 import type { CognitiveBrowserRouterPorts } from "../../host/cognitive-browser-router.js";
 import {
@@ -62,6 +67,11 @@ export interface CognitiveDocumentViewProps {
   toolbarTarget?: HTMLElement | null;
   invalidationEvent?: AppInvalidationMessage | null;
   invalidationRevision?: number;
+  onSurfaceContextChange?(context: CognitiveSurfaceContext | null): void;
+  onInspectorPanelChange?(panel: DeclarativeInspectorPanel | null): void;
+  inspectorActionRef?: {
+    current: ((actionId: string, itemId?: string) => void) | null;
+  };
   onRetry(): void;
   onClose(): void;
 }
@@ -82,6 +92,9 @@ const TOOLBAR_ICONS: Record<
   plus: Plus,
   terminal: Terminal,
   globe: Globe,
+  search: Search,
+  bookmark: Bookmark,
+  sliders: SlidersHorizontal,
 };
 
 type Consumer = ReturnType<typeof createCognitiveDocumentConsumer>;
@@ -171,6 +184,9 @@ export function CognitiveDocumentView(props: CognitiveDocumentViewProps) {
       // Cleanup is not an explicit Human close of the persisted view.
       stop(mount);
       if (mounted.current === mount) mounted.current = null;
+      if (props.inspectorActionRef) props.inspectorActionRef.current = null;
+      props.onSurfaceContextChange?.(null);
+      props.onInspectorPanelChange?.(null);
     };
   }, [plan]);
 
@@ -299,6 +315,16 @@ export function CognitiveDocumentView(props: CognitiveDocumentViewProps) {
             setToolbarActions(actions);
             plan.routerPorts.setToolbarActions?.(actions);
           },
+          setSurfaceContext: (surfaceContext) => {
+            if (!current(mount)) return;
+            props.onSurfaceContextChange?.(surfaceContext);
+            plan.routerPorts.setSurfaceContext?.(surfaceContext);
+          },
+          setInspectorPanel: (panel) => {
+            if (!current(mount)) return;
+            props.onInspectorPanelChange?.(panel);
+            plan.routerPorts.setInspectorPanel?.(panel);
+          },
         },
         current: () => current(mount),
         signal: mount.controller.signal,
@@ -306,6 +332,13 @@ export function CognitiveDocumentView(props: CognitiveDocumentViewProps) {
         onRetire: () => failed(mount),
       });
       mount.consumer = consumer;
+      if (props.inspectorActionRef) {
+        props.inspectorActionRef.current = (actionId, itemId) => {
+          if (current(mount)) {
+            mount.consumer?.emitInspectorAction(actionId, itemId);
+          }
+        };
+      }
       if (!mount.live) {
         consumer.retire();
         return;
@@ -472,50 +505,49 @@ export function CognitiveDocumentView(props: CognitiveDocumentViewProps) {
       }
       i++;
       const Icon = action.icon ? TOOLBAR_ICONS[action.icon] : undefined;
-      if (action.kind === "button" && action.icon === "refresh" && !action.active) {
+      const isIconOnly =
+        action.display === "icon" ||
+        (!action.display &&
+          action.kind === "button" &&
+          action.icon === "refresh" &&
+          !action.active);
+      if (isIconOnly && Icon) {
         nodes.push(
           <Button
             key={action.id}
-            variant="ghost"
+            variant={action.variant ?? "ghost"}
             size="icon-sm"
             className="icon-button"
             aria-label={action.label}
             title={action.label}
+            aria-pressed={action.active ? true : undefined}
             disabled={action.disabled}
             onClick={() =>
               mounted.current?.consumer?.emitToolbarAction(action.id)
             }
           >
-            <RefreshCw className="h-4 w-4" aria-hidden={true} />
-          </Button>,
-        );
-      } else if (action.active) {
-        nodes.push(
-          <Button
-            key={action.id}
-            variant="primary"
-            size="sm"
-            disabled={action.disabled}
-            onClick={() =>
-              mounted.current?.consumer?.emitToolbarAction(action.id)
-            }
-          >
-            {Icon && <Icon className="h-3.5 w-3.5" aria-hidden={true} />}
-            <span>{action.label}</span>
+            <Icon className="h-4 w-4" aria-hidden={true} />
           </Button>,
         );
       } else {
+        const resolvedVariant =
+          action.variant ?? (action.active ? "primary" : "secondary");
         nodes.push(
           <Button
             key={action.id}
-            variant="secondary"
+            variant={resolvedVariant}
             size="sm"
+            aria-pressed={
+              action.active && resolvedVariant !== "primary" ? true : undefined
+            }
             disabled={action.disabled}
             onClick={() =>
               mounted.current?.consumer?.emitToolbarAction(action.id)
             }
           >
-            {Icon && <Icon className="h-3.5 w-3.5" aria-hidden={true} />}
+            {action.display !== "label" && Icon && (
+              <Icon className="h-3.5 w-3.5" aria-hidden={true} />
+            )}
             <span>{action.label}</span>
           </Button>,
         );

@@ -288,7 +288,8 @@ test("metadata is exact bound navigation, not byte permission or arbitrary saved
     { view, binding: { ...binding, viewId: "other" } },
     { view, binding: { ...binding, projectId: "other" } },
     { view, binding: { ...binding, viewRevision: 2 } },
-    { view: { ...view, state: { markdown: "body" } }, binding },
+    { view: { ...view, state: { body: "body" } }, binding },
+    { view: { ...view, state: { content: "body" } }, binding },
     { view, binding, manifest: uiResult().manifest },
     { view, binding: { ...binding, ownerPrincipalId: "private" } },
   ])
@@ -330,10 +331,10 @@ test("UI response uses its dedicated escaping carrier but enforces exact UTF-8 H
     html,
   );
   assert.throws(() =>
-    parseCognitiveAppViewResponse("readUi", uiResult(html + "x")),
+    parseCognitiveAppViewResponse("readUi", uiResult("x".repeat(4_000_001))),
   );
   assert.throws(() =>
-    parseCognitiveAppViewResponse("readUi", uiResult("😀".repeat(250_001))),
+    parseCognitiveAppViewResponse("readUi", uiResult("😀".repeat(1_000_001))),
   );
   assert.throws(() =>
     parseCognitiveAppViewResponse("readUi", {

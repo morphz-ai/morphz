@@ -412,7 +412,7 @@ export class CognitiveAppBindings {
       const tuple = tupleSchema.parse(actual);
       if (
         alias !== undefined &&
-        !/^cognitive_binding_[a-f0-9]{64}$/.test(alias)
+        !/^cognitive_(?:binding|managed)_[a-f0-9]{64}$/.test(alias)
       )
         unavailable();
       const routes = this.#snapshot().filter(
@@ -566,4 +566,303 @@ export class CognitiveAppBindings {
   [inspect.custom]() {
     return "[Host-private cognitive app bindings]";
   }
+}
+
+export type CognitiveAppBindingResolver = Pick<
+  CognitiveAppBindings,
+  "prepareConnection" | "resolveConnection" | "resolveReceipt"
+> & { close?: () => void };
+
+export type ManagedInProcessAppHandler = (
+  path: CognitiveAppPath,
+  payload: unknown,
+  signal?: AbortSignal,
+) => Promise<JsonValue>;
+
+type ManagedBindingEntry = {
+  readonly tenantId: string;
+  readonly principalId: string;
+  readonly appId: string;
+  readonly serviceId: string;
+  readonly dataAuthorityId: string;
+  readonly issuer: string;
+  readonly hostBindingId: string;
+  readonly transport: LocalCognitiveAppTransport;
+};
+
+/** Host-managed Mode B binding registry for in-process handlers and local
+ * IPC processes (unix-socket / named-pipe / stdio) without requiring a manual
+ * 0600 bindings JSON file or fake baseUrl. */
+export class CognitiveAppManagedBindings implements CognitiveAppBindingResolver {
+  readonly #entries = new Map<string, ManagedBindingEntry>();
+
+  #bindingId(input: {
+    tenantId: string;
+    principalId: string;
+    appId: string;
+    serviceId: string;
+    dataAuthorityId: string;
+  }): string {
+    return (
+      "cognitive_managed_" +
+      createHash("sha256")
+        .update(
+          JSON.stringify([
+            "managed",
+            input.tenantId,
+            input.principalId,
+            input.appId,
+            input.serviceId,
+            input.dataAuthorityId,
+          ]),
+        )
+        .digest("hex")
+    );
+  }
+
+  #lookup(
+    actual: CognitiveAppBindingTuple,
+    storedAlias?: string,
+  ): ManagedBindingEntry | null {
+    const tuple = tupleSchema.parse(actual);
+    if (
+      storedAlias !== undefined &&
+      !/^cognitive_managed_[a-f0-9]{64}$/.test(storedAlias)
+    ) {
+      return null;
+    }
+    const candidates: ManagedBindingEntry[] = [];
+    for (const entry of this.#entries.values()) {
+      if (
+        entry.tenantId !== tuple.tenantId ||
+        entry.appId !== tuple.appId ||
+        entry.serviceId !== tuple.serviceId ||
+        entry.dataAuthorityId !== tuple.dataAuthorityId
+      ) {
+        continue;
+      }
+      if (
+        entry.principalId !== tuple.principalId &&
+        entry.principalId !== "*"
+      ) {
+        continue;
+      }
+      if (storedAlias !== undefined && entry.hostBindingId !== storedAlias) {
+        continue;
+      }
+      candidates.push(entry);
+    }
+    // Prefer exact principal match over wildcard "*" when both exist.
+    const exact = candidates.filter((c) => c.principalId === tuple.principalId);
+    if (exact.length === 1) return exact[0]!;
+    if (exact.length === 0 && candidates.length === 1) return candidates[0]!;
+    return null;
+  }
+
+  registerInProcess(input: {
+    readonly tenantId: string;
+    readonly principalId?: string;
+    readonly appId: string;
+    readonly serviceId: string;
+    readonly dataAuthorityId: string;
+    readonly issuer?: string;
+    readonly handler:
+      | ManagedInProcessAppHandler
+      | {
+          handleRequest(
+            path: CognitiveAppPath,
+            payload: unknown,
+            options?: { bearerToken?: string },
+          ): Promise<{ readonly status: number; readonly body: JsonValue }>;
+        };
+  }): string {
+    const principalId = input.principalId ?? "*";
+    const hostBindingId = this.#bindingId({
+      tenantId: input.tenantId,
+      principalId,
+      appId: input.appId,
+      serviceId: input.serviceId,
+      dataAuthorityId: input.dataAuthorityId,
+    });
+    const handler = input.handler;
+    const fn: ManagedInProcessAppHandler =
+      typeof handler === "function"
+        ? handler
+        : async (path, payload) => {
+            const reply = await handler.handleRequest(path, payload);
+            if (reply.status < 200 || reply.status >= 300) {
+              throw new CognitiveAppBindingsError();
+            }
+            return reply.body;
+          };
+    const transport: LocalCognitiveAppTransport = {
+      post: (path, payload, signal) => fn(path, payload, signal),
+      close: async () => {},
+    };
+    this.#entries.set(hostBindingId, {
+      tenantId: input.tenantId,
+      principalId,
+      appId: input.appId,
+      serviceId: input.serviceId,
+      dataAuthorityId: input.dataAuthorityId,
+      issuer: input.issuer ?? "morphz-host-managed",
+      hostBindingId,
+      transport,
+    });
+    return hostBindingId;
+  }
+
+  registerLocalProcess(input: {
+    readonly tenantId: string;
+    readonly principalId?: string;
+    readonly appId: string;
+    readonly serviceId: string;
+    readonly dataAuthorityId: string;
+    readonly issuer?: string;
+    readonly transport: Parameters<typeof createLocalCognitiveAppTransport>[0];
+  }): string {
+    const principalId = input.principalId ?? "*";
+    const hostBindingId = this.#bindingId({
+      tenantId: input.tenantId,
+      principalId,
+      appId: input.appId,
+      serviceId: input.serviceId,
+      dataAuthorityId: input.dataAuthorityId,
+    });
+    const transport = createLocalCognitiveAppTransport(input.transport);
+    this.#entries.set(hostBindingId, {
+      tenantId: input.tenantId,
+      principalId,
+      appId: input.appId,
+      serviceId: input.serviceId,
+      dataAuthorityId: input.dataAuthorityId,
+      issuer: input.issuer ?? "morphz-host-managed",
+      hostBindingId,
+      transport,
+    });
+    return hostBindingId;
+  }
+
+  unregister(hostBindingId: string): void {
+    const entry = this.#entries.get(hostBindingId);
+    if (!entry) return;
+    this.#entries.delete(hostBindingId);
+    void entry.transport.close().catch(() => undefined);
+  }
+
+  #capability<P extends string, M extends Record<string, Request>>(
+    purpose: P,
+    entry: ManagedBindingEntry,
+    methods: M,
+  ): Readonly<Metadata<P> & M> {
+    const handle = { purpose, ...methods };
+    Object.defineProperties(handle, {
+      issuer: { get: () => entry.issuer },
+      hostBindingId: { get: () => entry.hostBindingId },
+      toJSON: { value: () => "[Host-managed cognitive app capability]" },
+      [inspect.custom]: {
+        value: () => `[Host-managed cognitive app ${purpose}]`,
+      },
+    });
+    return Object.freeze(handle) as Readonly<Metadata<P> & M>;
+  }
+
+  #req(entry: ManagedBindingEntry, path: CognitiveAppPath): Request {
+    return (lease, payload, signal) => {
+      if (!isCognitiveAppTransportLease(lease) || !lease.postLocal)
+        unavailable();
+      return lease.postLocal(
+        (targetPath, body, abortSignal) =>
+          entry.transport.post(targetPath, body, abortSignal),
+        path,
+        payload,
+        signal,
+      );
+    };
+  }
+
+  has(actual: CognitiveAppBindingTuple, storedAlias?: string): boolean {
+    return this.#lookup(actual, storedAlias) !== null;
+  }
+
+  hasForApp(tenantId: string, appId: string): boolean {
+    for (const entry of this.#entries.values()) {
+      if (entry.tenantId === tenantId && entry.appId === appId) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  prepareConnection(
+    actual: CognitiveAppBindingTuple,
+  ): CognitiveAppConnectionSetup {
+    const entry = this.#lookup(actual);
+    if (!entry) unavailable();
+    return this.#capability("connection-setup", entry, {
+      describe: this.#req(entry, "describe"),
+    });
+  }
+
+  resolveConnection(
+    actual: CognitiveAppBindingTuple,
+    storedAlias: string,
+  ): CognitiveAppActiveConnection {
+    const entry = this.#lookup(actual, storedAlias);
+    if (!entry) unavailable();
+    return this.#capability("active-connection", entry, {
+      invoke: this.#req(entry, "invoke"),
+      readObject: this.#req(entry, "objects/read"),
+    });
+  }
+
+  resolveReceipt(
+    actual: CognitiveAppBindingTuple,
+    historicalAlias: string,
+  ): CognitiveAppReceiptRecovery {
+    const entry = this.#lookup(actual, historicalAlias);
+    if (!entry) unavailable();
+    return this.#capability("receipt-recovery", entry, {
+      readReceipt: this.#req(entry, "receipts/read"),
+    });
+  }
+
+  close(): void {
+    for (const entry of this.#entries.values()) {
+      void entry.transport.close().catch(() => undefined);
+    }
+    this.#entries.clear();
+  }
+}
+
+/** Composes managed Mode B bindings ahead of file-based external bindings. */
+export function composeCognitiveAppBindings(
+  managed: CognitiveAppManagedBindings,
+  fallback?: CognitiveAppBindingResolver,
+): CognitiveAppBindingResolver {
+  return {
+    prepareConnection(actual) {
+      if (managed.has(actual)) return managed.prepareConnection(actual);
+      if (!fallback) unavailable();
+      return fallback.prepareConnection(actual);
+    },
+    resolveConnection(actual, storedAlias) {
+      if (storedAlias.startsWith("cognitive_managed_")) {
+        return managed.resolveConnection(actual, storedAlias);
+      }
+      if (!fallback) unavailable();
+      return fallback.resolveConnection(actual, storedAlias);
+    },
+    resolveReceipt(actual, historicalAlias) {
+      if (historicalAlias.startsWith("cognitive_managed_")) {
+        return managed.resolveReceipt(actual, historicalAlias);
+      }
+      if (!fallback) unavailable();
+      return fallback.resolveReceipt(actual, historicalAlias);
+    },
+    close() {
+      managed.close();
+      fallback?.close?.();
+    },
+  };
 }

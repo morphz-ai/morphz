@@ -235,7 +235,7 @@ pub use self::schedule_tx::ScheduleTxTool;
 pub(crate) use self::schedule_tx::{model_thread_receipt, scheduled_occurrence_root};
 pub use self::tasks_and_discovery::{
     CheckTaskAfterTool, DelegateTool, KillTaskTool, ListSecretsTool, ListSkillsTool, ListTasksTool,
-    TaskStatusTool, WaitTaskTool,
+    RequestSecretTool, TaskStatusTool, WaitTaskTool,
 };
 pub use self::thread_scheduler::ThreadScheduler;
 

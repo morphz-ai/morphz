@@ -50,6 +50,7 @@ export function inputSurfaceContext(
     activeInstance: undefined,
     browserPage: null,
     cognitiveSurface: null,
+    cognitiveSurfaceContext: null,
     readingExpected: false,
     currentReading: null,
   };

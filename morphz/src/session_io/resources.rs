@@ -297,6 +297,10 @@ pub(crate) fn context_resources(event: &Event) -> Vec<Value> {
                 metadata.get("id").and_then(Value::as_str) == Some(attachment_id.as_str())
             })
         });
+        if let Some(label) = crate::model_input::attachment_image_ref(metadata.unwrap_or(resource))
+        {
+            resource["image_ref"] = Value::String(label);
+        }
         let path = metadata
             .and_then(|metadata| metadata.get("workspace_path"))
             .and_then(Value::as_str)
@@ -382,6 +386,41 @@ mod tests {
         assert!(workspace_metadata("source", &oversized)
             .get("workspace_path")
             .is_none());
+    }
+
+    #[test]
+    fn same_name_images_join_by_verified_content_not_order_or_path() {
+        let photo = |ch: &str| {
+            json!({"id":ch, "name":"same.png", "media_type":"image/png",
+            "sha256":ch.repeat(64), "size_bytes":1024})
+        };
+        let mut event = Event::new(
+            "source".into(),
+            "Session-Client".into(),
+            "session_message".into(),
+            "chat/user_message".into(),
+            serde_json::Map::new(),
+        );
+        event
+            .payload
+            .insert("attachments".into(), json!([photo("a"), photo("b")]));
+        let before = context_resources(&event);
+        assert_eq!(before[0]["image_ref"], "img-aaaaaaaaaaaaaaaa");
+        assert_eq!(before[1]["image_ref"], "img-bbbbbbbbbbbbbbbb");
+        assert!(event_resources(&event)[0].get("image_ref").is_none());
+        event
+            .payload
+            .insert("attachments".into(), json!([photo("b")]));
+        let after = context_resources(&event);
+        let read = crate::model_input::public_attachment_references(&[photo("b")], "output");
+        assert_eq!(before[1]["image_ref"], after[0]["image_ref"]);
+        assert_eq!(read[0]["image_ref"], after[0]["image_ref"]);
+        assert_ne!(read[0]["uri"], after[0]["uri"]);
+        event.payload.insert(
+            "io_resources".into(),
+            json!([public_metadata("foreign", &photo("b"))]),
+        );
+        assert!(context_resources(&event)[0].get("image_ref").is_none());
     }
 
     #[test]

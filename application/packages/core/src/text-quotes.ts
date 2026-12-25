@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { parseBoundedOpaqueLocator } from "../../cognitive-app-sdk/src/browser-wire.js";
 import { readingLocationSchema } from "./reader.js";
 
 const id = z.string().min(1).max(100);
@@ -86,6 +87,28 @@ export const textQuoteSourceSchema = z.discriminatedUnion("kind", [
       filePath: z.string().min(1).max(4096),
       contentSha256: z.string().regex(/^[a-f0-9]{64}$/).optional(),
       page: z.number().int().positive().optional(),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal("cognitive-object"),
+      ...owner,
+      appId: z.string().regex(/^[a-z0-9][a-z0-9.-]{1,100}$/),
+      contentId: id.optional(),
+      objectId: z.string().min(1).max(200),
+      versionRef: z.string().min(1).max(200),
+      label: label.optional(),
+      locator: z
+        .unknown()
+        .transform((value, ctx): Readonly<Record<string, unknown>> => {
+          try {
+            return parseBoundedOpaqueLocator(value);
+          } catch {
+            ctx.addIssue({ code: "custom", message: "引用定位信息无效。" });
+            return z.NEVER;
+          }
+        })
+        .optional(),
     })
     .strict(),
 ]);
@@ -193,6 +216,15 @@ export function quoteSourceKey(source: TextQuoteSource): string {
     // so moves, renames, and disk edits never sever existing discussions.
     return JSON.stringify([source.kind, source.projectId, source.localDocId]);
   }
+  if (source.kind === "cognitive-object") {
+    return JSON.stringify([
+      source.kind,
+      source.projectId,
+      source.appId,
+      source.objectId,
+      source.versionRef,
+    ]);
+  }
   return JSON.stringify(source);
 }
 export function quoteSourceLabel(source: TextQuoteSource): string {
@@ -203,6 +235,8 @@ export function quoteSourceLabel(source: TextQuoteSource): string {
       return `${source.title}${source.page ? ` · 第 ${source.page} 页` : ""} · v${source.revision}`;
     case "local-file":
       return `${source.title}${source.page ? ` · 第 ${source.page} 页` : ""}`;
+    case "cognitive-object":
+      return source.label ? `${source.title} · ${source.label}` : source.title;
     default:
       return source.title;
   }
@@ -230,7 +264,9 @@ export function quotedInputText(
     quotes
       .map((quote, index) => {
         const material =
-          quote.source.kind === "web" || quote.source.kind === "surface"
+          quote.source.kind === "web" ||
+          quote.source.kind === "surface" ||
+          (quote.source.kind === "cognitive-object" && !quote.source.contentId)
             ? "用户提供的选文，服务端未核验来源原文"
             : quote.source.kind === "local-file"
               ? "用户选中的本机文件选文"

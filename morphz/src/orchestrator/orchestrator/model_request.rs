@@ -1813,6 +1813,10 @@ impl Orchestrator {
                         );
                     }
                 }
+                // Attribute the measured candidate before rendering its alert. The
+                // estimate must not be computed from its own explanatory text.
+                context.attribution =
+                    attribute_prompt_components(context, messages, tools, count.tokens);
                 self.context_engine
                     .apply_prompt_token_count(context, &count)
                     .await?;
@@ -1833,8 +1837,6 @@ impl Orchestrator {
                         context_overlay,
                     )?;
                 }
-                context.attribution =
-                    attribute_prompt_components(context, messages, tools, count.tokens);
                 tracing::info!(
                     context_id = %context.context_id,
                     session_id = %context.active_session_id,
@@ -2432,11 +2434,11 @@ impl Orchestrator {
             .and_then(|value| value.as_str())
             .map(ToOwned::to_owned);
         let context_view_manifest = persisted_context_view_manifest(assistant_call)?;
-        let context_tx_allowed = assistant_call
+        let rejection = assistant_call
             .payload
             .get("context_tx_rejection_status")
-            .and_then(|value| value.as_str())
-            != Some("budget-exhausted");
+            .and_then(|value| value.as_str());
+        let context_tx_allowed = !matches!(rejection, Some("budget-exhausted" | "cooldown"));
         let phase = assistant_call
             .payload
             .get("phase")
@@ -2471,6 +2473,7 @@ impl Orchestrator {
                 ToolExecutionOptions {
                     response_annotation_bundle: None,
                     context_tx_allowed,
+                    context_tx_cooldown: rejection == Some("cooldown"),
                     wake_on_output: true,
                     plan_execution_id: None,
                     continuation_tool_calls,

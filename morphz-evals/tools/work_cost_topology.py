@@ -338,6 +338,51 @@ def spawn_case(f, name, warm):
     continuity(name + "/monitor-again", monitor, again)
 
 
+def cooling_case(f, name):
+    """A moving cognitive clock must not rewrite the closed Mind item."""
+
+    def tx(version, ops):
+        return (
+            "context_tx",
+            {"transaction": f"(context-tx (base-version {version}) (reason organize) {ops})"},
+        )
+
+    # Put all six cooling frames in the first complete Mind block.
+    create = " ".join(f"(create phase-{i} (fact test{i}))" for i in range(6))
+    padding = "stable " * 1750
+    for i in range(3):
+        ops = f'{create} (create fixed-{i} (note "{padding}"))'
+        f.turn(f"setup-{i}", tx(i, ops), other=True, commits=1)
+        create = ""
+
+    def inspect_cooling(request, meta):
+        inspect(request, meta)
+        first = request["input"][1]["content"][0]["text"]
+        meta["cooling"] = first.count("(state retiring)")
+        meta["present"] = json.dumps(request["input"]).count("(id phase-")
+
+    f.meter.before_forward = inspect_cooling
+    retire = " ".join(f"(retire phase-{i})" for i in range(6))
+    _, started = f.turn("cool", tx(3, retire), other=True, commits=1)
+    a = f.turn("read-a", READ, READ)
+    b = f.turn("read-b", READ, other=True)
+    c = f.turn("read-c", READ)
+    (expired,) = f.turn("due", commits=1)
+    correlate(f.conn, f.meter.rows)
+    cooling = [started, *a, *b, *c]
+    require(len(cooling) == 8, "missing cooling step")
+    require(len({m["thread"] for m in cooling}) == 4, "missing thread transition")
+    require(all(m["cooling"] == m["present"] == 6 for m in cooling), "lost cooling frame")
+    require(len({m["parts"][1] for m in cooling}) == 1, "moving Mind during cooling")
+    require(
+        expired["version"] == 5 and expired["present"] == 0, "stale frame after expiry"
+    )
+    continuity(name + "/read", a[0], a[1])
+    continuity(name + "/repeat", a[1], a[2])
+    continuity(name + "/peer", b[0], b[1])
+    continuity(name + "/return", c[0], c[1])
+
+
 def maintenance_case(f, name, case, sharing):
     base = f.baseline(name)
     _, output = f.turn("peer", READ, other=True)
@@ -474,6 +519,67 @@ def restart_case(binary, *, retired=False):
             len(f.meter.rows),
         )
         return len(f.meter.rows)
+
+
+def restart_after_callbacks(binary):
+    """Two later detached receipts must not replace the user's Work decision."""
+    children = threading.Barrier(2, timeout=20)
+    tasks = [
+        ("delegate", {"task": task, "mode": "detached", "context_scope": "blank"})
+        for task in ("Review inventory", "Review invoices")
+    ]
+
+    def answer(handler, request, meta):
+        index = len(handler.server.rows)
+        if index == 1:
+            step = ("morph", {"to": "work", "reason": "review"})
+        elif index == 2:
+            step = tasks
+        else:
+            if meta["posture"] == "chat" and not handler.server.restarted:
+                children.wait()
+            step = "ACK"
+        return respond(handler, request, meta, step=step, index=index)
+
+    with (
+        TemporaryDirectory() as tmp,
+        environment(binary, MODEL, "registered", Path(tmp), answer, max_requests=LIMIT) as env,
+    ):
+        f = Fixture(env, Path(tmp), None)
+        f.meter.restarted = False
+        msg = f.ipc({"id": "assign", "text": "Run both reviews", "posture": None})
+        _, _, start, _ = run_turn(env, msg, timeout=40)
+        require([m["posture"] for m in start[:2]] == ["chat", "work"], "no promotion")
+        for _ in range(300):
+            decisions = f.conn.execute(
+                "SELECT json_extract(payload,'$.reason') FROM events "
+                "WHERE session_id=? AND topic='runtime/turn_posture' ORDER BY rowid DESC LIMIT 3",
+                (f.a,),
+            ).fetchall()
+            if decisions == [("execution_thread",), ("execution_thread",), ("explicit_morph",)]:
+                if not f.conn.execute(
+                    "SELECT 1 FROM threads WHERE status!='completed' LIMIT 1"
+                ).fetchone():
+                    break
+            time.sleep(0.1)
+        else:
+            raise AssertionError("detached callbacks did not finish")
+
+        f.meter.restarted = True
+        f.meter.restart_runtime()
+        follow = f.ipc({"id": "follow", "text": "Summarize both reviews", "posture": None})
+        _, replies, wire, state = run_turn(env, follow, timeout=35)
+        require(len(replies) == len(wire) == 1 and not state["writes"], "extra attempt")
+        correlate(f.conn, f.meter.rows)
+        (resumed,) = wire
+        require(resumed["posture"] == "work", "callback masked Work after restart")
+        require(len({r["session"] for r in f.meter.rows}) == 3, "expected two children")
+        # The immediately preceding physical request can belong to a callback.
+        # Compare only with the most recent request in the original user root.
+        previous = next(
+            r for r in reversed(f.meter.rows[:-1]) if r["thread"] == start[0]["thread"]
+        )
+        continuity("restart after detached callbacks", previous, resumed)
 
 
 def schedule_case(binary):
@@ -733,6 +839,8 @@ def run(binary, case, scope=None):
             delegate_case(f, name, scope)
         elif case == "spawn":
             spawn_case(f, name, scope == "warm")
+        elif case == "cooling":
+            cooling_case(f, name)
         elif case in ("retire", "seen-retire", "checkpoint"):
             maintenance_case(f, name, case, sharing)
         elif case in ("parallel", "late-low", "effort"):
@@ -999,6 +1107,164 @@ def check_final_budget(binary):
     return len(tasks) * 3
 
 
+def check_critical_layout(binary):
+    """Force several physical maintenance projections, then actually free space."""
+    from work_cost_long import long_tasks
+    from work_cost_retirement import archive
+
+    with (
+        TemporaryDirectory() as tmp,
+        environment(
+            binary, MODEL, "registered", Path(tmp), respond,
+            max_requests=32, offline_window=98_304,
+        ) as env,
+    ):
+        f = Fixture(env, Path(tmp), "isolated")
+        meter = f.meter
+        for i in range(5):
+            f.turn(f"archive-{i}", archive(i), other=True, commits=1)
+
+        def capture(q, meta):
+            items = q["input"]
+            meta["head"] = digest(items[1])
+            meta["separate"] = (
+                "(mind (frame " in str(items[1])
+                and "RAW_BATCH" not in str(items[1])
+                and bool(q.get("prompt_cache_key"))
+            )
+            meta["tail"] = str(items[2:])
+
+        meter.before_forward = capture
+        heads, critical, refs = set(), 0, []
+
+        def turn(label, text, marker, tx=None):
+            nonlocal critical
+            meter.plan = ([("context_tx", {"transaction": tx})] if tx else []) + ["OK"]
+            events, replies, wire, state = run_turn(
+                env, f.ipc({"id": label, "text": text, "posture": "work"}), timeout=60
+            )
+            require(len(replies) == 1 and not state["total"], "lost reply or side effect")
+            views = {
+                p["cache_wire"]["request"]: p["context_shadow"]["view"]
+                for k, p in events if k == "runtime/model_usage"
+            }
+            require(len(views) == len(wire) > 0, "incomplete pressure telemetry")
+            for row in wire:
+                view = views.pop(row["received"]["request"])
+                heads.add((row["head"], row["schema"], row["cache_key"]))
+                tail = row.pop("tail")
+                require(row["separate"] and len(heads) == 1, "maintenance broke Mind prefix")
+                require(marker in tail, "current input clipped before history")
+                if view["delta_reason"] == "critical_projection":
+                    critical += 1
+                    require(
+                        not view.get("new_seed") and not view.get("retry")
+                        and view["encoded"] < view["critical_at"] <= view["full"],
+                        "temporary view replaced a seed, retried, or lost full pressure",
+                    )
+                if label == "after":
+                    require(
+                        view["delta_reason"] != "critical_projection"
+                        and "RAW_BATCH" not in tail,
+                        "retired material leaked or pressure did not recover",
+                    )
+            if tx:
+                require(any(k == "chat/context_tx_committed" for k, _ in events), "no cleanup")
+
+        for i, (label, text, *_) in enumerate(long_tasks()[:5]):
+            marker = json.loads(text.splitlines()[len(text.splitlines()) // 2])["captured_at"]
+            turn(label, f"RAW_BATCH_{i}\n{text}", marker)
+            refs.append(f.conn.execute(
+                "SELECT rowid FROM events WHERE session_id=? AND topic='chat/user_message' "
+                "ORDER BY rowid DESC LIMIT 1", (f.a,)
+            ).fetchone()[0])
+            mid = f"ACTIVE_INPUT_{i}"
+            turn(f"short-{i}", "收据明细 " * 180 + mid + " 比对附件" * 150, mid)
+        require(critical >= 2, "pressure test did not exercise repeated maintenance")
+        ops = " ".join(f"(retire @e{ref})" for ref in refs)
+        turn("release", "CLEANUP", "CLEANUP", f"(context-tx (base-version 5) (reason done) {ops})")
+        turn("after", "FOLLOW_UP", "FOLLOW_UP")
+        print(f"PASS stable Mind and current input across {critical} critical views")
+
+
+def check_turn_progress(binary):
+    """Retiring observations must not erase control receipts or prior pages."""
+    import re
+    import sqlite3
+
+    with TemporaryDirectory() as d, environment(
+        binary, MODEL, "registered", Path(d), respond, max_requests=40
+    ) as env:
+        f = Fixture(env, Path(d), None)
+        marker = "indigoorchidcanary"
+
+        def probe(request, meta):
+            inspect(request, meta)
+            body = json.dumps(request["input"])
+            meta["wake"] = re.findall(r"\(wake \(cause ([^() ]+)", body)[-1:]
+            meta["available"] = re.findall(r"\(context-tx-available (\w+)\)", body)[-1:]
+            # A compact turn-start supersedes the preceding turn's explicit
+            # budget, which is still present in the append-only prefix.
+            changes = re.findall(r"\((?:turn-start \d+|context-transactions-used (\d+))\)", body)
+            meta["used"] = [count or "0" for count in changes[-1:]]
+
+        def tx(version, ops):
+            return ("context_tx", {"transaction": f"(context-tx (base-version {version}) (reason tidy) {ops})"})
+
+        f.meter.before_forward = probe
+        f.turn(marker, READ)
+        db = f.conn.execute("pragma database_list").fetchone()[2]
+        source = f.conn.execute("SELECT rowid FROM events WHERE topic='chat/tool_output' ORDER BY rowid DESC LIMIT 1").fetchone()[0]
+        old = f.conn.execute("SELECT rowid FROM events WHERE topic IN ('chat/user_message','chat/assistant_call') ORDER BY rowid LIMIT 2").fetchall()
+        retire = "(retire " + " ".join("@e" + str(i) for i, in old) + ")"
+        first = f.turn("cooldown", tx(0, retire), tx(1, "(create extra (note stray))"), commits=1)
+        require(first[1]["wake"] == ["context-transaction-result"]
+                and first[1]["available"] == ["false"], "standalone commit not fenced")
+        for _ in range(150):
+            if not f.conn.execute("SELECT 1 FROM recall_projection_outbox LIMIT 1").fetchone():
+                break
+            time.sleep(0.1)
+        else:
+            raise AssertionError("Recall projector did not settle")
+        f.turn("index", ("recall", {"query": marker}))
+        response = f.conn.execute("SELECT json_extract(payload,'$.text') FROM events WHERE topic='chat/tool_output' ORDER BY rowid DESC LIMIT 1").fetchone()[0]
+        ids = [m["document_id"] for m in json.loads(response)["matches"]]
+        require(len(ids) == 1 and f.conn.execute("SELECT topic FROM events WHERE id=?", (ids[0],)).fetchone()[0]
+                == "chat/user_message", "Recall matched an internal copy of the input")
+        lower = f.conn.execute("SELECT MAX(rowid) FROM events").fetchone()[0]
+
+        def clean():
+            reader = sqlite3.connect("file:" + db + "?mode=ro", uri=True)
+            try:
+                version = reader.execute("SELECT json_extract(payload,'$.after_version') FROM events WHERE topic='chat/context_tx_committed' ORDER BY rowid DESC LIMIT 1").fetchone()[0]
+                page = reader.execute("SELECT rowid FROM events WHERE topic='chat/tool_output' AND json_extract(payload,'$.tool_name')='recall' ORDER BY rowid DESC LIMIT 1").fetchone()[0]
+                calls = reader.execute("SELECT e.rowid FROM events e JOIN session_projections p ON p.event_id=e.id WHERE e.topic='chat/assistant_call' AND e.rowid>? ORDER BY e.rowid LIMIT 24", (lower,))
+                return tx(version, f"(retire @e{page}" + "".join(f" @e{i}" for i, in calls) + ")")
+            finally:
+                reader.close()
+
+        def recall(start):
+            return ("recall", {"event_id": f"@e{source}", "offset": start, "limit": 8})
+
+        actions = [step for start in (0, 8, 0, 0, 0, 0, 0, 0) for step in (recall(start), clean)]
+        wire = f.turn("retire-history", *actions, READ, commits=6)
+        require(len(wire) == 18 and wire[0]["used"] == ["0"] and
+                all(wire[2 * i]["used"] == [str(i)] for i in range(1, 7))
+                and wire[12]["available"] == ["false"], "retirement reset the turn budget")
+        pages = [json.loads(row[0]) for row in f.conn.execute(
+            "SELECT json_extract(payload,'$.text') FROM events WHERE rowid>? AND topic='chat/tool_output' AND json_extract(payload,'$.tool_name')='recall' ORDER BY rowid LIMIT 9", (lower,)
+        )]
+        require(len(pages) == 8 and all("previously_returned" not in p for p in pages[:2])
+                and all("previously_returned" in p and p["text"] == pages[0]["text"] for p in pages[2:]),
+                "repeat hints must keep the exact page available and skip new ranges")
+        require(wire[-1]["file"], "physical work blocked after ordinary maintenance limit")
+        again = f.turn("new-thread", recall(0))
+        page = f.conn.execute("SELECT json_extract(payload,'$.text') FROM events WHERE topic='chat/tool_output' ORDER BY rowid DESC LIMIT 1").fetchone()[0]
+        require(again[0]["used"] == ["0"] and "previously_returned" not in json.loads(page),
+                "independent thread inherited read hints or budget")
+        print("PASS maintenance receipts, prior-page scope and historical search")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bin", type=Path, required=True)
@@ -1009,6 +1275,8 @@ def main():
     )
     args = parser.parse_args()
     binary = args.bin.resolve()
+    check_turn_progress(binary)
+    check_critical_layout(binary)
     results = [check_surface(binary)]
     results.extend(run(binary, *case) for case in CASES)
     print(f"PASS {len(results)} cases, {sum(results)} physical requests.")
@@ -1017,6 +1285,7 @@ def main():
         ("inherit", "shared"),
         ("inflight", "shared"),
         ("maintenance-inherit", "shared"),
+        ("cooling", "shared"),
     ):
         count = run(binary, case, scope)
         print(f"PASS {case}/{scope or 'local'} {count} physical requests")
@@ -1026,6 +1295,7 @@ def main():
         )
     restart_case(binary)
     restart_case(binary, retired=True)
+    restart_after_callbacks(binary)
     schedule_case(binary)
     family = check_waiting_parent(binary)
     pressure = check_final_budget(binary)

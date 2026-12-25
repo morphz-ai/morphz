@@ -7,6 +7,7 @@ import {
   parseCognitiveAppDocumentProof,
   type CognitiveAppDocumentResource,
 } from "../../core/src/cognitive-app-document-resource.js";
+import type { CognitiveAppUiSandboxCapability } from "../../cognitive-app-sdk/src/protocol.js";
 import { applicationViewPermissions } from "../../core/src/resource-policy.js";
 
 /** Shared fixed Document handoff. No business authority or mounted consumer. */
@@ -17,6 +18,84 @@ export const cognitiveDocumentWireWindow = 16;
 export const cognitiveDocumentFacadeName = "__morphzCognitiveDocument";
 export const cognitiveDocumentBootstrapPolicy =
   "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; worker-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
+
+/** Outer wrapper CSP for multi-asset cognitive apps. Only allows framing the
+ * same-origin token-scoped asset document inside a sandboxed inner iframe. */
+export const cognitiveDocumentMultiAssetWrapperPolicy =
+  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'none'; font-src 'none'; media-src 'none'; connect-src 'none'; worker-src 'none'; frame-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
+
+/** Builds the inline bootstrap CSP, keeping default identical unless opt-in capabilities are declared. */
+export function buildCognitiveInlineCsp(
+  sandboxCapabilities?: readonly CognitiveAppUiSandboxCapability[],
+  options?: { blobBaseUrl?: string },
+): string {
+  const blobUrl = options?.blobBaseUrl
+    ? options.blobBaseUrl.endsWith("/")
+      ? options.blobBaseUrl
+      : `${options.blobBaseUrl}/`
+    : undefined;
+  if (!sandboxCapabilities?.length && !blobUrl) {
+    return cognitiveDocumentBootstrapPolicy;
+  }
+  const wasm = sandboxCapabilities?.includes("wasm") ?? false;
+  const worker = sandboxCapabilities?.includes("worker") ?? false;
+  if (!wasm && !worker && !blobUrl) return cognitiveDocumentBootstrapPolicy;
+  const blobSrc = blobUrl ? ` ${blobUrl}` : "";
+  return `default-src 'none'; script-src 'unsafe-inline'${wasm ? " 'wasm-unsafe-eval'" : ""}; style-src 'unsafe-inline'; img-src data: blob:${blobSrc}; font-src data:; media-src data: blob:${blobSrc}; connect-src ${blobUrl ?? "'none'"}; worker-src ${worker ? "blob:" : "'none'"}; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'`;
+}
+
+/** Builds a token-prefix-pinned CSP for multi-asset cognitive apps running under opaque `null` origin. */
+export function buildCognitiveAssetCsp(options: {
+  assetBaseUrl: string;
+  sandboxCapabilities?: readonly CognitiveAppUiSandboxCapability[];
+  blobBaseUrl?: string;
+  frameAncestors?: string;
+}): string {
+  const base = options.assetBaseUrl.endsWith("/")
+    ? options.assetBaseUrl
+    : `${options.assetBaseUrl}/`;
+  const blobUrl = options.blobBaseUrl
+    ? options.blobBaseUrl.endsWith("/")
+      ? options.blobBaseUrl
+      : `${options.blobBaseUrl}/`
+    : undefined;
+  const blobSrc = blobUrl ? ` ${blobUrl}` : "";
+  const caps = options.sandboxCapabilities ?? [];
+  const wasm = caps.includes("wasm");
+  const worker = caps.includes("worker");
+  const ancestors = options.frameAncestors ?? "'self'";
+  return `default-src 'none'; script-src ${base} 'unsafe-inline'${wasm ? " 'wasm-unsafe-eval'" : ""}; style-src ${base} 'unsafe-inline'; img-src ${base} data: blob:${blobSrc}; font-src ${base} data:; media-src ${base} data: blob:${blobSrc}; connect-src ${base}${blobSrc}; worker-src ${worker ? `${base} blob:` : "'none'"}; frame-src 'none'; object-src 'none'; base-uri ${base}; form-action 'none'; frame-ancestors ${ancestors}`;
+}
+
+/** Builds the fixed MessagePort bridge script prepended to a cognitive app HTML entry document. */
+export function buildCognitiveDocumentPrefixScript(proof: string): string {
+  const checked = parseCognitiveAppDocumentProof(proof);
+  return `<script>${documentPrefix.replace("__PROOF__", JSON.stringify(checked))}</script>`;
+}
+
+/** Prepends the fixed bridge script to raw multi-asset entry HTML bytes. */
+export function prependCognitiveDocumentBridge(
+  entryBytes: Uint8Array,
+  proof: string,
+): Uint8Array {
+  const prefix = buildCognitiveDocumentPrefixScript(proof);
+  const html = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
+    entryBytes,
+  );
+  const doctypeMatch = /^\uFEFF?\s*<!doctype\s+html[^>]*>/i.exec(html);
+  const headMatch = /<head(?:\s[^>]*)?>/i.exec(html);
+  let patched: string;
+  if (headMatch) {
+    const insertAt = headMatch.index + headMatch[0].length;
+    patched = html.slice(0, insertAt) + prefix + html.slice(insertAt);
+  } else if (doctypeMatch) {
+    const insertAt = doctypeMatch[0].length;
+    patched = html.slice(0, insertAt) + prefix + html.slice(insertAt);
+  } else {
+    patched = `<!doctype html><html><head><meta charset="utf-8">${prefix}</head>${html}`;
+  }
+  return new TextEncoder().encode(patched);
+}
 
 // Static trusted code: author bytes never occur in this JavaScript source.
 // The original native port and observer remain lexical, not on the facade.
@@ -248,11 +327,15 @@ export async function createCognitiveDocumentBootstrap(
 export async function createCognitiveDocumentBootstrapFromBytes(
   authorBytes: Uint8Array,
   proof: string,
+  options?: {
+    sandboxCapabilities?: readonly CognitiveAppUiSandboxCapability[];
+    blobBaseUrl?: string;
+  },
 ): Promise<CognitiveDocumentBootstrap> {
   const bytes = parseCognitiveAppViewHtmlBytes(authorBytes);
   proof = parseCognitiveAppDocumentProof(proof);
   const payload = base64(bytes);
-  const prefix = `<!doctype html><html><head><meta charset="utf-8"><script>${documentPrefix.replace("__PROOF__", JSON.stringify(proof))}</script>`;
+  const prefix = `<!doctype html><html><head><meta charset="utf-8">${buildCognitiveDocumentPrefixScript(proof)}`;
   const digest = await crypto.subtle.digest("SHA-256", new Uint8Array(bytes));
   const authorSha256 = Array.from(new Uint8Array(digest), (byte) =>
     byte.toString(16).padStart(2, "0"),
@@ -295,7 +378,63 @@ export async function createCognitiveDocumentBootstrapFromBytes(
     html,
     authorBytes: new Uint8Array(bytes),
     authorSha256,
-    contentSecurityPolicy: cognitiveDocumentBootstrapPolicy,
+    contentSecurityPolicy: buildCognitiveInlineCsp(options?.sandboxCapabilities, {
+      blobBaseUrl: options?.blobBaseUrl,
+    }),
+    permissionsPolicy: applicationViewPermissions,
+  };
+}
+
+/** Creates the outer sandboxed wrapper for a multi-asset cognitive app loaded
+ * from a token-scoped prefix URL while keeping `sandbox="allow-scripts"` (opaque null origin). */
+export async function createCognitiveMultiAssetBootstrap(options: {
+  entryBytes: Uint8Array;
+  proof: string;
+  assetEntryUrl: string;
+  assetBaseUrl: string;
+  sandboxCapabilities?: readonly CognitiveAppUiSandboxCapability[];
+}): Promise<CognitiveDocumentBootstrap> {
+  const bytes = parseCognitiveAppViewHtmlBytes(options.entryBytes);
+  const proof = parseCognitiveAppDocumentProof(options.proof);
+  const digest = await crypto.subtle.digest("SHA-256", new Uint8Array(bytes));
+  const authorSha256 = Array.from(new Uint8Array(digest), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
+  const html = `<!doctype html><html><head><meta charset="utf-8"><style>html,body,iframe{margin:0;border:0;width:100%;height:100%;display:block;background:transparent}</style></head><body><script>
+(() => {
+  "use strict";
+  const proof = ${JSON.stringify(proof)};
+  const protocol = ${JSON.stringify(cognitiveDocumentBootstrapProtocol)};
+  const inner = document.createElement("iframe");
+  inner.title = "Cognitive application document";
+  inner.sandbox = "allow-scripts";
+  inner.referrerPolicy = "no-referrer";
+  inner.allow = "camera 'none'; microphone 'none'; geolocation 'none'; display-capture 'none'; clipboard-read 'none'; clipboard-write 'none'";
+  let consumed = false;
+  const timer = setTimeout(() => { if (!consumed) inner.remove(); }, 30000);
+  addEventListener("message", (event) => {
+    if (event.source !== inner.contentWindow || event.origin !== "null") return;
+    const packet = event.data;
+    if (consumed || !packet || typeof packet !== "object" ||
+        Object.keys(packet).length !== 2 || packet.protocol !== protocol ||
+        packet.proof !== proof || event.ports.length !== 1) {
+      for (const port of event.ports) port.close();
+      return;
+    }
+    consumed = true;
+    clearTimeout(timer);
+    parent.postMessage({protocol, proof}, "*", [event.ports[0]]);
+  });
+  inner.src = ${JSON.stringify(options.assetEntryUrl)};
+  document.body.append(inner);
+})();
+</script></body></html>`;
+  return {
+    ...cognitiveAppDocumentHtmlResource(html),
+    html,
+    authorBytes: new Uint8Array(bytes),
+    authorSha256,
+    contentSecurityPolicy: cognitiveDocumentMultiAssetWrapperPolicy,
     permissionsPolicy: applicationViewPermissions,
   };
 }

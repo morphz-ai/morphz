@@ -32,6 +32,7 @@ export const applicationManifestSchema = z
       "cognition",
       "routines",
       "collaborators",
+      "key",
     ]),
     iconImage: z
       .string()
@@ -58,6 +59,7 @@ export const applicationManifestSchema = z
             "cognition",
             "code",
             "collaborators",
+            "keychain",
           ]),
           presentation: z.enum(["workspace", "immersive"]).optional(),
         })
@@ -65,7 +67,7 @@ export const applicationManifestSchema = z
       z
         .object({
           type: z.literal("sandbox"),
-          html: z.string().min(1).max(1000000),
+          html: z.string().min(1).max(4_000_000),
           presentation: z.enum(["workspace", "immersive"]).optional(),
         })
         .strict(),
@@ -198,6 +200,11 @@ const collaboratorsViewStateSchema = z
     collaboratorId: locationId.nullable().optional(),
   })
   .strict();
+const keychainViewStateSchema = z
+  .object({
+    selectedSecret: z.string().min(1).max(128).optional(),
+  })
+  .strict();
 
 /** Discovery exposes the actual navigation fields rather than an opaque
  * dictionary. Per-app validation below still rejects cross-domain state. */
@@ -209,6 +216,7 @@ export const applicationNavigationStateSchema = z.union([
   codeViewStateSchema,
   emptyViewStateSchema,
   collaboratorsViewStateSchema,
+  keychainViewStateSchema,
   externalViewStateSchema,
 ]);
 
@@ -228,7 +236,9 @@ export function parseApplicationViewState(appId: string, value: unknown) {
             ? emptyViewStateSchema
           : appId === "morphz.collaborators"
             ? collaboratorsViewStateSchema
-            : appId === "morphz.script-studio"
+            : appId === "morphz.keychain"
+              ? keychainViewStateSchema
+              : appId === "morphz.script-studio"
               ? builtinViewStateSchema
               : appId === "morphz.reader"
                 ? readerViewStateSchema
@@ -357,6 +367,18 @@ export const collaboratorsApplication: ApplicationManifest = {
   permissions: [],
   harness: null,
   ui: { type: "builtin", view: "collaborators", presentation: "workspace" },
+};
+
+export const keychainApplication: ApplicationManifest = {
+  format: applicationManifestFormat,
+  id: "morphz.keychain",
+  version: "1.0.0",
+  title: "钥匙串",
+  description: "统一安全管理 API 密钥、密码与令牌；需要时由智能体发起受信任输入请求。",
+  icon: "key",
+  permissions: [],
+  harness: null,
+  ui: { type: "builtin", view: "keychain", presentation: "workspace" },
 };
 
 export const readerApplication: ApplicationManifest = {

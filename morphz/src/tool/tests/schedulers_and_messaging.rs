@@ -4049,3 +4049,114 @@ async fn recurring_schedule_routes_each_due_event_to_its_occurrence_thread() {
     assert_eq!(signal.thread_id, occurrence.id);
     assert_ne!(occurrence.id, "thread-recurring-template");
 }
+
+#[tokio::test]
+async fn request_secret_validates_args_and_reports_metadata_without_values() {
+    struct MockBackend(std::sync::Mutex<std::collections::HashMap<String, String>>);
+    impl crate::secret_store::SecretValueBackend for MockBackend {
+        fn backend_id(&self) -> &'static str {
+            "mock_keychain"
+        }
+        fn storage_kind(&self) -> &'static str {
+            "mock"
+        }
+        fn put(&self, locator: &str, value: &str) -> Result<(), String> {
+            self.0
+                .lock()
+                .unwrap()
+                .insert(locator.to_string(), value.to_string());
+            Ok(())
+        }
+        fn get(&self, _locator: &str) -> Result<Option<String>, String> {
+            panic!("request_secret must never read plaintext values");
+        }
+        fn delete(&self, locator: &str) -> Result<bool, String> {
+            Ok(self.0.lock().unwrap().remove(locator).is_some())
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let secrets = Arc::new(
+        crate::secret_store::SecretStore::new(
+            dir.path().join("managed-secrets.json"),
+            Arc::new(MockBackend(Default::default())),
+        )
+        .unwrap(),
+    );
+    let tool = RequestSecretTool::new(Arc::clone(&secrets));
+    assert_eq!(tool.execution_class(), ToolExecutionClass::PhysicalJob);
+    assert_eq!(tool.execution_routing(), ToolExecutionRouting::RuntimeHost);
+    assert_eq!(tool.retry_safety(), ExecutionRetrySafety::Idempotent);
+
+    assert!(tool
+        .approval_requirement(r#"{"name":"bad-name","reason":"need key"}"#)
+        .is_err());
+    assert!(tool
+        .approval_requirement(r#"{"name":"OPENAI_API_KEY","reason":"   "}"#)
+        .is_err());
+    assert!(tool
+        .approval_requirement(r#"{"name":"OPENAI_API_KEY","reason":"need","kind":"invalid"}"#)
+        .is_err());
+
+    let req = tool
+        .approval_requirement(
+            r#"{"name":"OPENAI_API_KEY","reason":"Call OpenAI API","label":"OpenAI Key","kind":"api_key","suggested_scope":"session"}"#,
+        )
+        .unwrap()
+        .expect("request_secret must always require approval");
+    assert!(crate::approval::is_request_secret_action(&req.action));
+    assert_eq!(req.requested_scope, crate::approval::ApprovalScope::Once);
+    assert_eq!(req.justification, "Call OpenAI API");
+
+    async fn exec_in_session(
+        tool: &RequestSecretTool,
+        session_id: &str,
+        args: &str,
+    ) -> serde_json::Value {
+        let out = CURRENT_SESSION_ID
+            .scope(
+                session_id.to_string(),
+                CURRENT_CONTEXT_ID.scope("ctx-1".to_string(), tool.execute(args)),
+            )
+            .await
+            .unwrap();
+        assert!(!out.contains("sk-plaintext-never-exposed"));
+        serde_json::from_str(&out).unwrap()
+    }
+
+    let missing = exec_in_session(
+        &tool,
+        "sess-1",
+        r#"{"name":"OPENAI_API_KEY","reason":"Need API key"}"#,
+    )
+    .await;
+    assert_eq!(missing["status"], "missing");
+
+    secrets
+        .put(
+            "OPENAI_API_KEY",
+            "sk-plaintext-never-exposed",
+            crate::secret_store::SecretScopeKind::Session,
+            Some("sess-1".to_string()),
+        )
+        .unwrap();
+
+    let mismatch = exec_in_session(
+        &tool,
+        "sess-2",
+        r#"{"name":"OPENAI_API_KEY","reason":"Need API key"}"#,
+    )
+    .await;
+    assert_eq!(mismatch["status"], "scope_mismatch");
+    assert_eq!(mismatch["existing_scope_kind"], "session");
+
+    let provided = exec_in_session(
+        &tool,
+        "sess-1",
+        r#"{"name":"OPENAI_API_KEY","reason":"Need API key"}"#,
+    )
+    .await;
+    assert_eq!(provided["status"], "provided");
+    assert_eq!(provided["name"], "OPENAI_API_KEY");
+    assert_eq!(provided["secret_ref"], "secret://runtime/OPENAI_API_KEY");
+}

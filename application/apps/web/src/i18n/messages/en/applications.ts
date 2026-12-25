@@ -162,6 +162,7 @@ export const applicationsEn: Readonly<Record<keyof typeof applicationsZh, string
     "applications.builtin.routines.title": "Routines",
     "applications.builtin.cognition.title": "Cognition",
     "applications.builtin.collaborators.title": "Collaborators",
+    "applications.builtin.keychain.title": "Keychain",
     "applications.builtin.reader.title": "Reader",
     "applications.builtin.scriptStudio.title": "Script Studio",
 

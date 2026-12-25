@@ -159,6 +159,8 @@ export function commentDiscussionSourceKey(source: TextQuoteSource): string {
       return `surface:${source.applicationInstanceId ?? source.projectId}`;
     case "local-file":
       return `local-file:${source.localDocId}`;
+    case "cognitive-object":
+      return `cognitive:${source.appId}:${source.objectId}`;
   }
 }
 

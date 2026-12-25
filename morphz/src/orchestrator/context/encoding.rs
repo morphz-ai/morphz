@@ -1321,7 +1321,7 @@ impl ContextEngine {
             )
             .await;
         let mut thread_read_images = Vec::new();
-        let image_owner =
+        let activation_owner =
             activation_record.zip(activation.as_ref().and_then(|a| a.thread_id.as_deref()));
         let (observations, estimated_tokens) = loop {
             thread_read_images.clear();
@@ -1355,7 +1355,7 @@ impl ContextEngine {
                 })
                 .map(|event| {
                     if let Some(items) =
-                        image_owner.and_then(|(owner, id)| owned_image_read(event, owner, id))
+                        activation_owner.and_then(|(owner, id)| owned_image_read(event, owner, id))
                     {
                         for item in items {
                             if item
@@ -1441,38 +1441,58 @@ impl ContextEngine {
             observations.len(),
             &budget_config,
         );
-        let session_events = events
-            .iter()
-            .filter(|event| event_session(event) == Some(active_session_id))
-            .cloned()
-            .collect::<Vec<_>>();
-        let causal_events = activation_record.map(|activation| {
-            session_events
-                .iter()
-                .filter(|event| {
-                    event.id == activation.root_turn_id
-                        || event.id == activation.trigger_event_id
-                        || event
-                            .payload
-                            .get("root_turn_id")
-                            .and_then(|value| value.as_str())
-                            == Some(activation.root_turn_id.as_str())
-                })
-                .cloned()
-                .collect::<Vec<_>>()
-        });
-        let wake = activation_record
-            .and_then(|activation| {
-                session_events
+        // Inbox is an editable projection. Neither the wake cause nor the
+        // execution budget may depend on which observations survived cleanup.
+        let wake = if let Some(trigger) = activation_trigger_event.as_ref().filter(|event| {
+            activation_record.is_some_and(|current| current.trigger_event_id == event.id)
+                && event_session(event) == Some(active_session_id)
+        }) {
+            wake_for_event(trigger)
+        } else {
+            wake_for(
+                &events
                     .iter()
-                    .find(|event| event.id == activation.trigger_event_id)
-            })
-            .map(wake_for_event)
-            .unwrap_or_else(|| wake_for(&session_events));
-        let turn_budget = turn_budget_for(
-            causal_events.as_deref().unwrap_or(&session_events),
-            &self.config,
-        );
+                    .filter(|e| event_session(e) == Some(active_session_id))
+                    .cloned()
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let selections = match activation_owner {
+            Some((current, thread)) => {
+                self.store
+                    .turn_selections(
+                        current,
+                        thread,
+                        event_sequence_upper_bound.max(current.trigger_sequence),
+                    )
+                    .await?
+            }
+            None => None,
+        };
+        let turn_budget = match selections {
+            Some((attempts, transactions)) => {
+                super::render::turn_budget_from_counts(attempts, transactions, &self.config)
+            }
+            None => {
+                let causal_events = events
+                    .iter()
+                    .filter(|event| {
+                        event_session(event) == Some(active_session_id)
+                            && activation_record.is_none_or(|activation| {
+                                event.id == activation.root_turn_id
+                                    || event.id == activation.trigger_event_id
+                                    || event
+                                        .payload
+                                        .get("root_turn_id")
+                                        .and_then(|value| value.as_str())
+                                        == Some(&activation.root_turn_id)
+                            })
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>();
+                turn_budget_for(&causal_events, &self.config)
+            }
+        };
         self.record_context_build_phase(
             activation_record,
             context_id,
@@ -1898,6 +1918,7 @@ impl ContextEngine {
             state: &view.state,
             observations: &view.observations,
             pressure: &view.pressure,
+            attribution: Some(&view.attribution),
             turn_budget: &view.turn_budget,
             wake: &view.wake,
             references: &view.references,
@@ -1939,6 +1960,19 @@ impl ContextEngine {
         view: &mut ContextView,
         max_observations: usize,
         max_preview_chars: usize,
+    ) -> (usize, usize) {
+        self.project_maintenance(view, max_observations, max_preview_chars, None)
+    }
+
+    /// Keep the authorized current inputs intact until even they cannot fit.
+    /// Expand older evidence from newest to oldest within the measured budget.
+    /// None is the bounded recovery path after a provider rejection.
+    pub(crate) fn project_maintenance(
+        &self,
+        view: &mut ContextView,
+        max_observations: usize,
+        max_preview_chars: usize,
+        full_history: Option<usize>,
     ) -> (usize, usize) {
         let total = view.observations.len();
         let mut required_ids = HashSet::<String>::new();
@@ -1986,7 +2020,24 @@ impl ContextEngine {
             .cloned()
             .collect::<Vec<_>>();
         projected.sort_by_key(|observation| observation.sequence);
-        for observation in &mut projected {
+        let mut remaining = full_history.unwrap_or_default();
+        for observation in projected.iter_mut().rev() {
+            if full_history.is_some() {
+                if required_ids.contains(&observation.id) {
+                    // Preserve the original projection, including any format,
+                    // visibility or resource limits already applied by ingress.
+                    if matches!(
+                        observation.kind.as_str(),
+                        TYPE_USER_MESSAGE | crate::event::TYPE_SESSION_MESSAGE
+                    ) || observation.io_page.is_some()
+                    {
+                        continue;
+                    }
+                } else if remaining > 0 && observation.preview.chars().count() > preview_limit {
+                    remaining -= 1;
+                    continue;
+                }
+            }
             let (preview, truncated) =
                 bounded_maintenance_preview(&observation.preview, preview_limit);
             if truncated {
@@ -2141,7 +2192,7 @@ impl ContextEngine {
         Ok(())
     }
 
-    pub(in crate::orchestrator::context) fn rerender_context_view(&self, view: &mut ContextView) {
+    pub(in crate::orchestrator) fn rerender_context_view(&self, view: &mut ContextView) {
         view.sexpr = render_context(ContextRenderInput {
             local_clock: (self.capture_local_time)(),
             custom: view.compiled_custom.as_ref(),
@@ -2172,6 +2223,7 @@ impl ContextEngine {
             state: &view.state,
             observations: &view.observations,
             pressure: &view.pressure,
+            attribution: Some(&view.attribution),
             turn_budget: &view.turn_budget,
             wake: &view.wake,
             references: &view.references,

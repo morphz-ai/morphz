@@ -5041,34 +5041,178 @@ body:has(dialog[open]) .cognitive-application-frame {
   button:hover:not(:disabled):not([aria-pressed="true"]) {
   background: var(--hover);
 }
+.model-add-panel {
+  container-type: inline-size;
+  container-name: model-add;
+  display: grid;
+  gap: 14px;
+}
+.model-add-oauth-section {
+  display: grid;
+  gap: 12px;
+}
+.model-add-intro {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--studio-muted);
+}
+.model-api-card {
+  padding: 16px;
+  border: 1px solid var(--studio-border);
+  border-radius: var(--radius-card);
+  background: var(--studio-surface);
+}
+.model-api-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+.model-api-security-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--studio-muted);
+}
+.model-api-actions {
+  justify-content: flex-end;
+  padding-top: 12px;
+  border-top: 1px solid var(--studio-hairline);
+}
+.model-login {
+  padding: 16px;
+  border: 1px solid var(--studio-border);
+  border-radius: var(--radius-card);
+  background: var(--studio-surface);
+}
+.model-login h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--studio-ink);
+}
+.model-user-code {
+  display: inline-block;
+  margin-inline-start: 4px;
+  padding: 2px 8px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--studio-border);
+  background: var(--studio-surface-subtle);
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, monospace);
+  font-size: 13px;
+  letter-spacing: 0.04em;
+  color: var(--studio-ink);
+}
 .model-service-list {
   display: grid;
-  gap: 8px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
 }
 .app .model-service-list .model-service-button {
+  display: flex;
+  align-items: center;
   width: 100%;
-  min-height: 48px;
-  padding: 10px 12px;
-  justify-content: space-between;
-  gap: 16px;
+  min-height: 60px;
+  padding: 12px 14px;
+  gap: 12px;
+  border: 1px solid var(--studio-border);
+  border-radius: var(--radius-card);
+  background: var(--studio-surface);
+  color: var(--studio-ink);
   font-size: 13px;
   text-align: left;
   white-space: normal;
+  cursor: pointer;
+  transition:
+    background-color var(--motion-feedback) var(--motion-ease),
+    border-color var(--motion-feedback) var(--motion-ease),
+    transform var(--motion-feedback) var(--motion-ease);
+}
+@media (hover: hover) {
+  .app .model-service-list .model-service-button:hover:not(:disabled) {
+    background: var(--studio-hover);
+    border-color: var(--studio-border-strong);
+  }
+  .app .model-service-list .model-service-button:hover:not(:disabled) .model-service-action {
+    color: var(--studio-ink);
+  }
+  .app .model-service-list .model-service-button:hover:not(:disabled) .model-service-action svg {
+    transform: translate(1px, -1px);
+  }
+}
+.app .model-service-list .model-service-button:focus-visible {
+  outline: 2px solid var(--studio-accent);
+  outline-offset: 2px;
+}
+.app .model-service-list .model-service-button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.model-service-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  border: 1px solid var(--studio-border);
+  background: var(--studio-surface-subtle);
+  color: var(--studio-ink-secondary);
+  flex-shrink: 0;
+}
+.model-service-copy {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
 }
 .model-service-name {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   min-width: 0;
   overflow-wrap: anywhere;
 }
+.model-service-title {
+  font-size: 13px;
+  font-weight: 560;
+  line-height: 1.3;
+  color: var(--studio-ink);
+}
+.model-service-exp {
+  font-size: 11px;
+  line-height: 1.2;
+}
+.model-service-sub {
+  font-size: 12px;
+  line-height: 1.3;
+  color: var(--studio-muted);
+}
 .model-service-action {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
   flex-shrink: 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--studio-muted);
   white-space: nowrap;
+  transition: color var(--motion-feedback) var(--motion-ease);
+}
+.model-service-action svg {
+  transition: transform var(--motion-feedback) var(--motion-ease);
+}
+@container model-add (min-width: 560px) {
+  .model-service-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .model-api-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 .model-enabled-list {
   display: flex;
@@ -27296,6 +27440,11 @@ button.needs-input::before,
   flex-shrink: 0;
 }
 
+.cognitive-document-toolbar .icon-button[aria-pressed="true"] {
+  background: var(--studio-accent-soft);
+  color: var(--studio-accent-strong);
+}
+
 .cognitive-toolbar-segment {
   display: inline-flex;
   align-items: center;
@@ -27823,6 +27972,657 @@ button.needs-input::before,
   .app .monitor-slot-footer {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     row-gap: 8px;
+  }
+}
+
+/* Keychain Cognitive Application (morphz.keychain) & Trusted Secret Input Card */
+.app .keychain-workspace {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  width: 100%;
+  color: var(--studio-ink);
+  background: transparent;
+  container-type: inline-size;
+  container-name: keychain;
+}
+.app .keychain-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 18px;
+  border-bottom: 1px solid var(--studio-border);
+}
+.app .keychain-header-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.app .keychain-header-title h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+.app .keychain-toolbar-actions {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: flex-end;
+  margin-inline-start: auto;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: nowrap;
+}
+.app .keychain-backend-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  color: var(--studio-muted);
+  border: 1px solid var(--studio-border);
+  background: color-mix(in srgb, var(--studio-surface) 58%, transparent);
+}
+.app .keychain-backend-badge.is-warn {
+  color: var(--studio-approval-ink);
+  border-color: color-mix(in srgb, var(--studio-approval-ink) 40%, var(--studio-border));
+}
+.app .keychain-error-banner {
+  padding: 8px 18px;
+  border-bottom: 1px solid var(--studio-border);
+}
+.app .keychain-body {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(250px, 310px) minmax(0, 1fr);
+}
+.app .keychain-sidebar {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-inline-end: 1px solid var(--studio-border);
+  padding: 12px;
+  gap: 10px;
+}
+.app .keychain-search-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  height: 36px;
+  border-radius: 10px;
+  border: 1px solid var(--studio-border);
+  background: color-mix(in srgb, var(--studio-surface) 62%, transparent);
+  color: var(--studio-muted);
+}
+.app .keychain-search-box .ui-input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  box-shadow: none;
+  color: var(--studio-ink);
+  font: inherit;
+  font-size: max(0.875rem, 13px);
+  padding: 0;
+  min-height: 0;
+}
+.app .keychain-search-box:focus-within {
+  border-color: color-mix(in srgb, var(--studio-accent) 55%, var(--studio-border));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--studio-accent) 16%, transparent);
+}
+.app .keychain-filter-strip {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding-bottom: 1px;
+}
+.app .keychain-filter-strip::-webkit-scrollbar {
+  display: none;
+}
+.app .keychain-filter-pill {
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--studio-border);
+  background: transparent;
+  color: var(--studio-muted);
+  font-size: 12px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+.app .keychain-filter-pill:hover {
+  color: var(--studio-ink);
+  background: color-mix(in srgb, var(--studio-surface) 65%, transparent);
+}
+.app .keychain-filter-pill.is-active {
+  color: var(--studio-ink);
+  border-color: color-mix(in srgb, var(--studio-accent) 50%, var(--studio-border));
+  background: color-mix(in srgb, var(--studio-accent) 16%, transparent);
+}
+.app .keychain-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.app .keychain-list-item {
+  width: 100%;
+  height: auto;
+  min-height: 48px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 10px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--studio-ink);
+  text-align: start;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+.app .keychain-list-item:hover {
+  background: color-mix(in srgb, var(--studio-surface) 62%, transparent);
+}
+.app .keychain-list-item.is-selected {
+  background: color-mix(in srgb, var(--studio-accent) 14%, var(--studio-surface) 65%);
+  border-color: color-mix(in srgb, var(--studio-accent) 36%, var(--studio-border));
+}
+.app .keychain-item-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--studio-accent) 14%, transparent);
+  color: var(--studio-accent);
+  flex-shrink: 0;
+}
+.app .keychain-item-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.app .keychain-item-text strong {
+  font-size: 13px;
+  font-weight: 560;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, monospace);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.app .keychain-item-text small {
+  font-size: 12px;
+  color: var(--studio-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.app .keychain-item-time {
+  font-size: 11px;
+  color: var(--studio-muted);
+  flex-shrink: 0;
+}
+.app .keychain-list-status,
+.app .keychain-list-empty {
+  padding: 20px 12px;
+  font-size: 13px;
+  color: var(--studio-muted);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  text-align: center;
+}
+.app .keychain-load-more {
+  padding: 8px 0 4px;
+  display: flex;
+  justify-content: center;
+}
+.app .keychain-detail {
+  height: 100%;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 22px 26px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.app .keychain-detail-top {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.app .keychain-mobile-back {
+  display: none;
+}
+.app .keychain-detail-title {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex: 1;
+  min-width: 0;
+}
+.app .keychain-detail-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--studio-accent) 16%, transparent);
+  color: var(--studio-accent);
+  border: 1px solid color-mix(in srgb, var(--studio-accent) 28%, transparent);
+  flex-shrink: 0;
+}
+.app .keychain-detail-title h3 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, monospace);
+  word-break: break-all;
+}
+.app .keychain-detail-title small {
+  font-size: 12px;
+  color: var(--studio-muted);
+}
+.app .keychain-detail-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.app .keychain-trust-banner,
+.app .secret-approval-trust-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--studio-muted);
+  border: 1px solid var(--studio-border);
+  background: color-mix(in srgb, var(--studio-surface) 54%, transparent);
+}
+.app .keychain-meta-card {
+  margin: 0;
+  border-radius: 12px;
+  border: 1px solid var(--studio-border);
+  background: color-mix(in srgb, var(--studio-surface) 52%, transparent);
+  overflow: hidden;
+}
+.app .keychain-meta-row {
+  display: grid;
+  grid-template-columns: 120px minmax(0, 1fr);
+  gap: 12px;
+  align-items: center;
+  padding: 11px 14px;
+  border-bottom: 1px solid var(--studio-border);
+  font-size: 13px;
+}
+.app .keychain-meta-row:last-child {
+  border-bottom: 0;
+}
+.app .keychain-meta-row dt {
+  color: var(--studio-muted);
+  font-size: 12px;
+}
+.app .keychain-meta-row dd {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.app .keychain-meta-row code {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, monospace);
+  font-size: 12px;
+  word-break: break-all;
+}
+.app .keychain-scope-id {
+  padding: 2px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--studio-border);
+  color: var(--studio-muted);
+  font-size: 12px;
+}
+.app .keychain-usage-section {
+  border-radius: 12px;
+  border: 1px solid var(--studio-border);
+  background: color-mix(in srgb, var(--studio-surface) 44%, transparent);
+  overflow: hidden;
+}
+.app .keychain-usage-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px;
+}
+.app .keychain-usage-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  border: 0;
+  background: transparent;
+  color: var(--studio-ink);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.app .keychain-usage-body {
+  padding: 0 12px 12px;
+  border-top: 1px solid var(--studio-border);
+}
+.app .keychain-usage-list {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.app .keychain-usage-list li {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--studio-muted);
+}
+.app .keychain-empty-state {
+  margin: auto;
+  max-width: 340px;
+  padding: 36px 20px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  color: var(--studio-muted);
+}
+.app .keychain-empty-state h3 {
+  margin: 0;
+  font-size: 15px;
+  color: var(--studio-ink);
+}
+.app .keychain-empty-state p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.app .keychain-import-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 280px;
+  overflow-y: auto;
+  margin-top: 8px;
+}
+.app .keychain-import-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--studio-border);
+  background: color-mix(in srgb, var(--studio-surface) 50%, transparent);
+}
+.app .keychain-delete-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--studio-approval-ink) 42%, var(--studio-border));
+  background: color-mix(in srgb, var(--studio-approval-ink) 10%, transparent);
+  color: var(--studio-ink);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+/* Secret input fields shared by Keychain dialogs and SecretInputApprovalCard */
+.app .secret-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 12px;
+}
+.app .secret-field label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--studio-ink);
+}
+.app .secret-field input,
+.app .secret-field select {
+  width: 100%;
+  min-height: 38px;
+  padding: 7px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--studio-border);
+  background: color-mix(in srgb, var(--studio-surface) 68%, transparent);
+  color: var(--studio-ink);
+  font: inherit;
+  font-size: max(1rem, 13.5px);
+}
+.app .secret-field input:focus-visible,
+.app .secret-field select:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--studio-accent) 60%, transparent);
+  outline-offset: 1px;
+}
+.app .secret-password-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.app .secret-password-row input {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, monospace);
+}
+.app .secret-field-hint {
+  font-size: 12px;
+  color: var(--studio-muted);
+}
+.app .secret-scope-fieldset,
+.app .secret-mode-fieldset {
+  margin: 12px 0 0;
+  padding: 0;
+  border: 0;
+}
+.app .secret-scope-fieldset legend {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--studio-ink);
+  margin-bottom: 6px;
+}
+.app .secret-scope-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.app .secret-scope-pill {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--studio-border);
+  background: color-mix(in srgb, var(--studio-surface) 56%, transparent);
+  color: var(--studio-muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+.app .secret-scope-pill input {
+  position: absolute;
+  clip-path: inset(50%);
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+.app .secret-scope-pill.is-selected {
+  color: var(--studio-ink);
+  border-color: color-mix(in srgb, var(--studio-accent) 55%, var(--studio-border));
+  background: color-mix(in srgb, var(--studio-accent) 16%, transparent);
+}
+.app .secret-scope-pill:focus-within {
+  outline: 2px solid color-mix(in srgb, var(--studio-accent) 60%, transparent);
+  outline-offset: 1px;
+}
+.app .secret-mode-fieldset {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.app .secret-mode-option {
+  width: 100%;
+  height: auto;
+  min-height: 40px;
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-start;
+  text-align: start;
+  white-space: normal;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--studio-border);
+  background: color-mix(in srgb, var(--studio-surface) 52%, transparent);
+  color: var(--studio-ink);
+  font-size: 13px;
+  cursor: pointer;
+}
+.app .secret-mode-option.is-selected {
+  border-color: color-mix(in srgb, var(--studio-accent) 55%, var(--studio-border));
+  background: color-mix(in srgb, var(--studio-accent) 14%, var(--studio-surface) 55%);
+}
+.app .secret-mode-option span {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.app .secret-mode-option small {
+  font-size: 12px;
+  color: var(--studio-muted);
+}
+.app .secret-approval-header {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.app .secret-approval-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--studio-accent) 16%, transparent);
+  color: var(--studio-accent);
+  flex-shrink: 0;
+}
+.app .secret-approval-heading {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.app .secret-approval-heading h4 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+.app .secret-approval-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.app .secret-alias-badge {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, monospace);
+  font-size: 12px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--studio-border);
+  background: color-mix(in srgb, var(--studio-surface) 60%, transparent);
+}
+.app .secret-kind-badge {
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  color: var(--studio-muted);
+  border: 1px solid var(--studio-border);
+}
+.app .secret-kind-badge.is-warn {
+  color: var(--studio-approval-ink);
+  border-color: color-mix(in srgb, var(--studio-approval-ink) 40%, var(--studio-border));
+}
+.app .secret-approval-reason {
+  margin: 8px 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--studio-ink);
+}
+.app .secret-approval-readonly {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--studio-muted);
+}
+.app .secret-approval-status {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: var(--studio-muted);
+}
+.app .visually-hidden {
+  position: absolute;
+  clip-path: inset(50%);
+  overflow: hidden;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  white-space: nowrap;
+}
+@container keychain (max-width: 680px) {
+  .app .keychain-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .app .keychain-sidebar {
+    border-inline-end: 0;
+  }
+  .app .keychain-workspace:not(.is-mobile-detail) .keychain-detail {
+    display: none;
+  }
+  .app .keychain-workspace.is-mobile-detail .keychain-sidebar {
+    display: none;
+  }
+  .app .keychain-mobile-back {
+    display: inline-flex;
+  }
+  .app .keychain-meta-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
   }
 }
 }

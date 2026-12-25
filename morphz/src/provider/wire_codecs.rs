@@ -269,11 +269,7 @@ pub(in crate::provider) fn build_openai_chat_request(
             pending_continuation = Some(continuation);
             continue;
         }
-        if let Some(attachments) = model_attachments(message) {
-            let content = attachments
-                .iter()
-                .map(|a| policy.encode(a))
-                .collect::<Vec<_>>();
+        if let Some(content) = policy.attachment_blocks(message) {
             converted.push(json!({"role": "user", "content": content}));
             continue;
         }
@@ -349,11 +345,8 @@ pub(in crate::provider) fn build_openai_responses_request(
             }
             continue;
         }
-        if let Some(attachments) = model_attachments(message) {
-            input.push(json!({
-                "role": "user",
-                "content": attachments.iter().map(|a| policy.encode(a)).collect::<Vec<_>>(),
-            }));
+        if let Some(content) = policy.attachment_blocks(message) {
+            input.push(json!({"role": "user", "content": content}));
             continue;
         }
         if let Some(mut segmented) = segmented_model_text(message) {
@@ -655,11 +648,7 @@ pub(in crate::provider) fn build_anthropic_request(
             pending_continuation = None;
             None
         };
-        if let Some(attachments) = model_attachments(message) {
-            let content = attachments
-                .iter()
-                .map(|a| policy.encode(a))
-                .collect::<Vec<_>>();
+        if let Some(content) = policy.attachment_blocks(message) {
             if !content.is_empty() {
                 converted.push(json!({"role": "user", "content": content}));
             }
@@ -699,11 +688,11 @@ pub(in crate::provider) fn build_anthropic_request(
         }
         let (role, mut content) = if message.role == "tool" {
             let mut attachment_content = Vec::new();
-            while let Some(attachments) = messages
+            while let Some(blocks) = messages
                 .peek()
-                .and_then(|message| model_attachments(message))
+                .and_then(|message| policy.attachment_blocks(message))
             {
-                attachment_content.extend(attachments.iter().map(|a| policy.encode(a)));
+                attachment_content.extend(blocks);
                 messages.next();
             }
             let result = if attachment_content.is_empty() {
@@ -955,11 +944,7 @@ pub(in crate::provider) fn build_gemini_request(
         if message.role == "system" {
             continue;
         }
-        if let Some(attachments) = model_attachments(message) {
-            let parts = attachments
-                .iter()
-                .map(|a| policy.encode(a))
-                .collect::<Vec<_>>();
+        if let Some(parts) = policy.attachment_blocks(message) {
             if !parts.is_empty() {
                 contents.push(json!({"role": "user", "parts": parts}));
             }

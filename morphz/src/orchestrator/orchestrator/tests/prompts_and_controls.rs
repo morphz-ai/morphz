@@ -33,13 +33,17 @@ fn response_recovery_and_vm_prompts_preserve_the_same_communication_boundary() {
         assert!(!kernel.contains("when no tool or maintenance process remains"));
     }
     assert!(super::CRITICAL_MAINTENANCE_PROMPT.contains("physical-work admission"));
-    assert!(super::CONTEXT_TX_COOLDOWN_PROMPT.contains("call no_reply alone"));
-    assert!(super::CONTEXT_TX_COOLDOWN_PROMPT.contains("declared business type do not change"));
+    for prompt in [
+        semantic_sexpr_vm_system_prompt(),
+        semantic_sexpr_vm_chat_system_prompt(),
+    ] {
+        assert!(prompt.contains("context-tx-available false"));
+        assert!(prompt.contains("same caller and carrier"));
+    }
     assert!(super::SAFETY_REFUSAL_RECOVERY_PROMPT.contains("through the frozen Session IO carrier"));
     for prompt in [
         super::SAFETY_REFUSAL_RECOVERY_PROMPT,
         super::MAINTENANCE_BUDGET_EXHAUSTED_PROMPT,
-        super::CONTEXT_TX_COOLDOWN_PROMPT,
         super::OBJECTIVE_FINALIZATION_PROMPT,
     ] {
         assert!(!prompt.contains("SAME value"));
@@ -1048,9 +1052,13 @@ fn semantic_vm_prompt_is_a_parseable_third_profile_with_shared_rules() {
         "Every response must explicitly choose",
         "protocol.skill-discovery-contract fallback",
         "do not preload all Skills",
+        "after=[thread_id]",
     ] {
         assert!(semantic.contains(marker), "missing marker: {marker}");
     }
+    let no_reply_def = no_reply_tool_definition();
+    assert!(no_reply_def.description.contains("schedule_tx"));
+    assert!(no_reply_def.description.contains("after="));
     assert!(!semantic.contains("(operator seq"));
     assert!(!semantic.contains("(vm morphz"));
     for leaked_task_hint in ["ALPHA", "BETA", "CHARLIE", "approved-current"] {

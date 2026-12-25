@@ -7,6 +7,28 @@ import {
 import type { ArtifactOutput } from "../../../packages/core/src/conversation.js";
 import { t } from "./i18n/index.js";
 
+export function isInternalContinuationSchedule(
+  row: Partial<
+    Pick<
+      ScheduleReference,
+      "internalContinuation"
+    > & {
+      sourceTurnId?: string;
+      rootId?: string;
+      sourceRootId?: string;
+    }
+  >,
+): boolean {
+  if (row.internalContinuation === true) return true;
+  return Boolean(
+    row.sourceTurnId &&
+      row.rootId &&
+      row.sourceRootId &&
+      row.sourceTurnId === row.rootId &&
+      row.sourceTurnId !== row.sourceRootId,
+  );
+}
+
 export type ResultGroup = ReferencePage & {
   inputId: string;
   timerUnavailable?: boolean;
@@ -79,8 +101,13 @@ export function groupReferences(
     });
   }
   for (const row of schedules) {
-    // Immediate internal workers are not user-facing calendar entries.
-    if (!row.notBefore && !row.intervalSeconds) continue;
+    // Immediate internal workers and self-rescheduled background continuations
+    // are not user-facing calendar entries.
+    if (
+      (!row.notBefore && !row.intervalSeconds) ||
+      isInternalContinuationSchedule(row)
+    )
+      continue;
     add({
       kind: "schedule",
       id: row.scheduleId,

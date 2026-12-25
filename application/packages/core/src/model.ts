@@ -33,6 +33,10 @@ import {
   coherentCognitiveAppApplicationInput,
 } from "./cognitive-app-application-target.js";
 import {
+  cognitiveSurfaceContextSchema,
+  coherentCognitiveSurfaceInput,
+} from "./cognitive-app-surface-context.js";
+import {
   localFileReferenceSchema,
   directoryGrantSchema,
 } from "./local-files.js";
@@ -61,6 +65,7 @@ import {
   cognitionApplication,
   codeApplication,
   collaboratorsApplication,
+  keychainApplication,
   scriptStudioApplication,
   writingApplication,
   readerApplication,
@@ -497,11 +502,12 @@ export const stateSchema = z
           artifactRevision: z.number().int().positive().nullable(),
           cognitiveObject: cognitiveAppObjectLocatorSchema.optional(),
           cognitiveApplication: cognitiveAppApplicationTargetSchema.optional(),
+          cognitiveSurface: cognitiveSurfaceContextSchema.optional(),
           selection: z.string().max(10000),
           body: z.string().trim().max(30000),
           textQuotes: textQuotesSchema.optional(),
           commentDiscussion: commentDiscussionReferenceSchema.optional(),
-          attachments: z.array(inputAttachmentSchema).max(8).optional(),
+          attachments: z.array(inputAttachmentSchema).max(12).optional(),
           executionFiles: executionFilesSchema.optional(),
           browser: browserReferenceSchema.optional(),
           localFile: localFileReferenceSchema.optional(),
@@ -525,6 +531,10 @@ export const stateSchema = z
         .refine(
           coherentCognitiveAppApplicationInput,
           "认知应用目标与输入范围不一致。",
+        )
+        .refine(
+          coherentCognitiveSurfaceInput,
+          "认知应用视图上下文与应用目标不一致。",
         ),
     ),
     taskResponses: z
@@ -803,6 +813,7 @@ export const operationSchema = z.discriminatedUnion("type", [
       initialSessionEvaluation: sessionEvaluationDefaultsSchema.optional(),
       cognitiveObject: cognitiveAppObjectLocatorSchema.optional(),
       cognitiveApplication: cognitiveAppApplicationTargetSchema.optional(),
+      cognitiveSurface: cognitiveSurfaceContextSchema.optional(),
       reading: readingInputSchema.optional(),
       continuation: continuationSchema.optional(),
       scriptGeneration: scriptGenerationSchema.optional(),
@@ -850,6 +861,10 @@ export const operationSchema = z.discriminatedUnion("type", [
     .refine(
       coherentCognitiveAppApplicationInput,
       "认知应用目标与输入范围不一致。",
+    )
+    .refine(
+      coherentCognitiveSurfaceInput,
+      "认知应用视图上下文与应用目标不一致。",
     )
     .refine(
       (value) =>
@@ -1060,6 +1075,11 @@ export function applicationFor(
     version === collaboratorsApplication.version
   )
     return collaboratorsApplication;
+  if (
+    applicationId === keychainApplication.id &&
+    version === keychainApplication.version
+  )
+    return keychainApplication;
   if (
     applicationId === readerApplication.id &&
     version === readerApplication.version

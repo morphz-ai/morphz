@@ -4472,10 +4472,13 @@ async fn install_harness_remote(invocation: &Invocation) -> Result<(), AppError>
     {
         return Err("Harness installation requires HTTPS or a loopback HTTP Runtime URL without embedded credentials".into());
     }
-    let client = reqwest::Client::builder()
+    let mut client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(std::time::Duration::from_secs(30))
-        .build()?;
+        .timeout(std::time::Duration::from_secs(30));
+    if morphz::http_transport::is_local_or_loopback_endpoint(base.as_str()) {
+        client = client.no_proxy();
+    }
+    let client = client.build()?;
     let mut request = client.post(base.join("/api/admin/harnesses")?)
         .json(&serde_json::json!({"source":package.loadable_source(),"artifact_hash":package.artifact_hash}));
     let token_name = option_value(invocation, "token-env").unwrap_or("MORPHZ_DASHBOARD_TOKEN");

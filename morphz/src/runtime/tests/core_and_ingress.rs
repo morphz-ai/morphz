@@ -2013,6 +2013,7 @@ async fn automatic_review_uses_the_independent_reviewer_client() {
                 ..Default::default()
             },
             justification: "verify the independent reviewer route".to_string(),
+            secret_request: None,
             lease_offer: None,
         })
         .await
@@ -2055,6 +2056,7 @@ async fn automatic_review_without_an_override_follows_the_request_session_model(
                 ..Default::default()
             },
             justification: "follow the causal Session model".to_string(),
+            secret_request: None,
             lease_offer: None,
         })
         .await

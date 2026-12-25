@@ -4,8 +4,8 @@ import {
   parseOperationResources,
   parsePortableText,
   parseWireJson,
+  type ExtendedOperationScope,
   type OperationResourceReference,
-  type OperationScope,
 } from "../../cognitive-app-sdk/src/protocol.js";
 import {
   canonicalJsonBytes,
@@ -45,7 +45,7 @@ export type CognitiveAppAdmission = {
   projectId: string;
   operationId: string;
   effect: "write" | "execute";
-  operationScope: OperationScope;
+  operationScope: ExtendedOperationScope;
   resources: readonly OperationResourceReference[];
   connectionId: string;
   connectionRevision: number;
@@ -91,7 +91,7 @@ const admissionShape = z
     projectId: id,
     operationId: reference,
     effect: z.enum(["write", "execute"]),
-    operationScope: z.enum(["project", "objects"]),
+    operationScope: z.enum(["workspace", "project", "objects"]),
     resources: z.unknown(),
     connectionId: id,
     connectionRevision: revision,
@@ -133,7 +133,7 @@ type Row = SqlRow & {
   grant_revision: number | string;
   project_id: string;
   operation_id: string;
-  operation_scope: OperationScope;
+  operation_scope: ExtendedOperationScope;
   effect: "write" | "execute";
   actor_kind: "human" | "agent";
   actor_principal_id: string;

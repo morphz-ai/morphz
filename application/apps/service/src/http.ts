@@ -60,6 +60,14 @@ import {
 } from "../../../packages/core/src/cognitive-app-view-resource.js";
 import { parseCognitiveAppDocumentResourceURL } from "../../../packages/core/src/cognitive-app-document-resource.js";
 import { cognitiveDocumentBootstrapPolicy } from "../../../packages/application/src/cognitive-document-bootstrap.js";
+import {
+  cognitiveAppAssetsPrefix,
+  parseCognitiveAppAssetURL,
+} from "../../../packages/application/src/cognitive-app-asset-broker.js";
+import {
+  cognitiveAppBlobsPrefix,
+  parseCognitiveAppBlobURL,
+} from "../../../packages/application/src/cognitive-app-blob-service.js";
 import { BrowserTabViewers, browserEdgeProxyPath, pipeBrowserEdge } from "./browser-edge.js";
 import { mountTabSocket, tabOwner } from "./browser-view-socket.js";
 import { SessionFileDownloads, sendSessionFile } from "./session-file-downloads.js";
@@ -680,6 +688,16 @@ export function createAppServer(
         return;
       }
       const url = new URL(req.url ?? "/", `http://${req.headers.host}`);
+      const isCognitiveAppAssetRequest =
+        !options.bearerOnly &&
+        (req.method === "GET" || req.method === "HEAD") &&
+        url.pathname.startsWith(cognitiveAppAssetsPrefix);
+      const isCognitiveAppBlobRequest =
+        !options.bearerOnly &&
+        ["GET", "HEAD", "PUT", "OPTIONS"].includes(req.method ?? "") &&
+        url.pathname.startsWith(cognitiveAppBlobsPrefix);
+      const isOpaqueIframeResource =
+        isCognitiveAppAssetRequest || isCognitiveAppBlobRequest;
       const isCloudCrossSiteNavigation =
         Boolean(options.cloudProxyAuth) &&
         !url.pathname.startsWith("/api/") &&
@@ -696,9 +714,13 @@ export function createAppServer(
         req.headers["sec-fetch-mode"] === "navigate" &&
         req.headers["sec-fetch-dest"] === "document";
       if (
-        (req.headers.origin && !origins.has(req.headers.origin)) ||
+        (req.headers.origin &&
+          !origins.has(req.headers.origin) &&
+          !(isOpaqueIframeResource && req.headers.origin === "null")) ||
         (req.headers["sec-fetch-site"] === "cross-site" &&
-          !isCloudCrossSiteNavigation && !isBrowserConnectorNavigation)
+          !isCloudCrossSiteNavigation &&
+          !isBrowserConnectorNavigation &&
+          !isOpaqueIframeResource)
       ) {
         json(res, 403, { message: "不接受跨站请求。" });
         return;
@@ -760,6 +782,214 @@ export function createAppServer(
           Buffer.from(htmlPreviewDocument),
         );
         return;
+      }
+      if (url.pathname.startsWith(cognitiveAppBlobsPrefix)) {
+        if (req.method === "OPTIONS") {
+          res.removeHeader("Content-Security-Policy");
+          res.writeHead(204, {
+            "Access-Control-Allow-Origin": "null",
+            "Access-Control-Allow-Methods": "GET, HEAD, PUT, OPTIONS",
+            "Access-Control-Allow-Headers": "Range, Content-Type",
+            "Access-Control-Max-Age": "600",
+          });
+          res.end();
+          return;
+        }
+        let cognitiveBlob;
+        try {
+          cognitiveBlob = parseCognitiveAppBlobURL(url);
+        } catch {
+          throw new DomainError("invalid", "二进制对象请求无效。");
+        }
+        if (!cognitiveBlob) {
+          json(res, 404, { message: "二进制对象不存在。", code: "not_found" });
+          return;
+        }
+        const controller = new AbortController();
+        const abort = () => {
+          if (!res.writableEnded) controller.abort();
+        };
+        req.on("aborted", abort);
+        res.on("close", abort);
+        try {
+          if (req.aborted || res.destroyed) controller.abort();
+          if (cognitiveBlob.kind === "upload") {
+            if (req.method !== "PUT") {
+              res.writeHead(405, {
+                "Content-Type": "application/json; charset=utf-8",
+                "Access-Control-Allow-Origin": "null",
+              });
+              res.end(
+                JSON.stringify({ message: "上传接口只支持 PUT。", code: "invalid" }),
+              );
+              return;
+            }
+            const record = await application.completeCognitiveAppBlobUpload(
+              cognitiveBlob.token,
+              req,
+              typeof req.headers["content-type"] === "string"
+                ? req.headers["content-type"]
+                : undefined,
+              controller.signal,
+            );
+            res.removeHeader("Content-Security-Policy");
+            res.writeHead(200, {
+              "Content-Type": "application/json; charset=utf-8",
+              "Access-Control-Allow-Origin": "null",
+              "Cache-Control": "no-store",
+            });
+            res.end(JSON.stringify(record));
+            return;
+          }
+          if (!["GET", "HEAD"].includes(req.method ?? "")) {
+            res.writeHead(405, {
+              "Content-Type": "application/json; charset=utf-8",
+              "Access-Control-Allow-Origin": "null",
+            });
+            res.end(
+              JSON.stringify({ message: "二进制读取只支持 GET/HEAD。", code: "invalid" }),
+            );
+            return;
+          }
+          const reader = await application.openCognitiveAppBlobReader(
+            cognitiveBlob.token,
+            controller.signal,
+          );
+          const { metadata } = reader;
+          const etag = `"${metadata.sha256}"`;
+          const range = req.headers.range;
+          res.removeHeader("Content-Security-Policy");
+          if (!range && etagMatches(req.headers["if-none-match"], etag)) {
+            res.writeHead(304, {
+              ETag: etag,
+              "Cache-Control": "private, no-cache",
+              "Access-Control-Allow-Origin": "null",
+              "Access-Control-Expose-Headers":
+                "Content-Range, Accept-Ranges, Content-Length, ETag",
+              "Cross-Origin-Resource-Policy": "cross-origin",
+            });
+            res.end();
+            return;
+          }
+          const size = metadata.byteLength;
+          const match =
+            range === undefined ? null : /^bytes=(\d+)-(\d*)$/.exec(range);
+          if (
+            range !== undefined &&
+            (!match ||
+              Number(match[1]) >= size ||
+              (match[2] !== "" && Number(match[2]) < Number(match[1])))
+          ) {
+            res.writeHead(416, {
+              "Content-Range": `bytes */${size}`,
+              "Access-Control-Allow-Origin": "null",
+              "Access-Control-Expose-Headers":
+                "Content-Range, Accept-Ranges, Content-Length, ETag",
+              "Cross-Origin-Resource-Policy": "cross-origin",
+            });
+            res.end();
+            return;
+          }
+          const start = match ? Number(match[1]) : 0;
+          const end =
+            match && match[2] !== ""
+              ? Math.min(Number(match[2]) + 1, size)
+              : size;
+          res.writeHead(match ? 206 : 200, {
+            "Content-Type": metadata.mimeType,
+            "Content-Length": String(end - start),
+            "Accept-Ranges": "bytes",
+            "Cache-Control": "private, no-cache",
+            ETag: etag,
+            "Access-Control-Allow-Origin": "null",
+            "Access-Control-Expose-Headers":
+              "Content-Range, Accept-Ranges, Content-Length, ETag",
+            "Cross-Origin-Resource-Policy": "cross-origin",
+            ...(match
+              ? { "Content-Range": `bytes ${start}-${end - 1}/${size}` }
+              : {}),
+          });
+          if (req.method === "HEAD") {
+            res.end();
+            return;
+          }
+          for (
+            let offset = start;
+            offset < end && !res.destroyed;
+            offset += 1024 * 1024
+          ) {
+            const bytes = await reader.readChunk(
+              offset,
+              Math.min(offset + 1024 * 1024, end),
+            );
+            if (!res.write(bytes)) {
+              await new Promise<void>((resolve, reject) => {
+                const done = () => {
+                  res.off("drain", drained);
+                  res.off("close", closed);
+                };
+                const drained = () => {
+                  done();
+                  resolve();
+                };
+                const closed = () => {
+                  done();
+                  reject(new Error("closed"));
+                };
+                res.once("drain", drained);
+                res.once("close", closed);
+              });
+            }
+          }
+          res.end();
+          return;
+        } finally {
+          req.off("aborted", abort);
+          res.off("close", abort);
+        }
+      }
+      if (url.pathname.startsWith(cognitiveAppAssetsPrefix)) {
+        if (!["GET", "HEAD"].includes(req.method ?? "")) {
+          json(res, 405, { message: "认知应用资源只支持读取。", code: "invalid" });
+          return;
+        }
+        let cognitiveAsset;
+        try {
+          cognitiveAsset = parseCognitiveAppAssetURL(url);
+        } catch {
+          throw new DomainError("invalid", "认知应用资源请求无效。");
+        }
+        if (cognitiveAsset) {
+          const controller = new AbortController();
+          const abort = () => {
+            if (!res.writableEnded) controller.abort();
+          };
+          req.on("aborted", abort);
+          res.on("close", abort);
+          try {
+            if (req.aborted || res.destroyed) controller.abort();
+            const assetOrigin = options.publicOrigin
+              ? new URL(options.publicOrigin).origin
+              : url.origin;
+            const assetBaseUrl = `${assetOrigin}${cognitiveAppAssetsPrefix}${cognitiveAsset.token}/`;
+            const resource = await application.readCognitiveAppAsset(
+              cognitiveAsset.token,
+              cognitiveAsset.assetPath,
+              controller.signal,
+              { assetBaseUrl },
+            );
+            if (controller.signal.aborted || req.aborted || res.destroyed) return;
+            if (!resource.headers["Content-Security-Policy"]) {
+              res.removeHeader("Content-Security-Policy");
+            }
+            res.writeHead(200, resource.headers);
+            res.end(req.method === "HEAD" ? undefined : resource.bytes);
+          } finally {
+            req.off("aborted", abort);
+            res.off("close", abort);
+          }
+          return;
+        }
       }
       if (req.method === "POST" && url.pathname === "/api/identity/login") {
         if (
@@ -1026,6 +1256,63 @@ export function createAppServer(
           "请在本机 Morphz 中管理模型；远端或多人工作空间请联系管理员。",
         );
       if (
+        (url.pathname === "/api/keychain" ||
+          url.pathname.startsWith("/api/keychain/")) &&
+        !(options.allowCloudOwnerModelSettings && options.cloudProxyAuth)
+      )
+        throw new DomainError(
+          "forbidden",
+          "仅工作空间所有者可管理钥匙串。",
+        );
+      if (
+        req.method === "GET" &&
+        (url.pathname === "/api/keychain" ||
+          url.pathname === "/api/keychain/scope-options" ||
+          url.pathname === "/api/keychain/inspect") &&
+        options.allowCloudOwnerModelSettings &&
+        options.cloudProxyAuth
+      ) {
+        const controller = new AbortController();
+        const abort = () => {
+          if (!res.writableEnded) controller.abort();
+        };
+        req.on("aborted", abort);
+        res.on("close", abort);
+        try {
+          const queryParams = Object.fromEntries(url.searchParams.entries());
+          const result =
+            url.pathname === "/api/keychain"
+              ? await business.keychainRead(
+                  {
+                    ...queryParams,
+                    ...(queryParams.limit !== undefined
+                      ? { limit: Number(queryParams.limit) }
+                      : {}),
+                  },
+                  controller.signal,
+                )
+              : url.pathname === "/api/keychain/scope-options"
+                ? await business.keychainScopeOptions(
+                    {
+                      ...queryParams,
+                      ...(queryParams.limit !== undefined
+                        ? { limit: Number(queryParams.limit) }
+                        : {}),
+                    },
+                    controller.signal,
+                  )
+                : await business.keychainInspect(
+                    queryParams,
+                    controller.signal,
+                  );
+          if (!controller.signal.aborted) json(res, 200, result);
+        } finally {
+          req.off("aborted", abort);
+          res.off("close", abort);
+        }
+        return;
+      }
+      if (
         req.method === "GET" &&
         url.pathname === "/api/model-settings/read" &&
         options.allowCloudOwnerModelSettings &&
@@ -1069,16 +1356,21 @@ export function createAppServer(
         res.on("close", abort);
         try {
           if (req.aborted || res.destroyed) controller.abort();
+          const documentOrigin = options.publicOrigin
+            ? new URL(options.publicOrigin).origin
+            : url.origin;
           const resource = await business.cognitiveAppDocumentResource(
             cognitiveDocument,
             controller.signal,
+            { origin: documentOrigin },
           );
           assertIdentity();
           if (controller.signal.aborted || req.aborted || res.destroyed) return;
           res.writeHead(200, {
             "Content-Type": resource.mime,
             "Content-Length": String(resource.bytes.byteLength),
-            "Content-Security-Policy": cognitiveDocumentBootstrapPolicy,
+            "Content-Security-Policy":
+              resource.contentSecurityPolicy ?? cognitiveDocumentBootstrapPolicy,
             "Permissions-Policy": applicationViewPermissions,
           });
           res.end(req.method === "HEAD" ? undefined : resource.bytes);
@@ -3608,7 +3900,7 @@ export function createAppServer(
           }
           const maxBytes =
             method === "cognitive-app-sdk.package.install"
-              ? 16 * 1024 * 1024
+              ? 96 * 1024 * 1024
               : 512 * 1024;
           const payload = await cognitiveJsonBody(req, maxBytes);
           let result: unknown;
@@ -3637,8 +3929,26 @@ export function createAppServer(
             case "cognitive-app-sdk.async-jobs.list":
               result = await business.cognitiveAppSdkAsyncJobsList(payload);
               break;
+            case "cognitive-app-sdk.async-jobs.get":
+              result = await business.cognitiveAppSdkAsyncJobsGet(payload);
+              break;
             case "cognitive-app-sdk.async-jobs.cancel":
               result = await business.cognitiveAppSdkAsyncJobsCancel(payload);
+              break;
+            case "cognitive-app-sdk.blobs.begin-upload":
+              result = await business.cognitiveAppBlobBeginUpload(payload);
+              break;
+            case "cognitive-app-sdk.blobs.open-read-url":
+              result = await business.cognitiveAppBlobOpenReadUrl(payload);
+              break;
+            case "cognitive-app-sdk.blobs.list":
+              result = await business.cognitiveAppBlobList(payload);
+              break;
+            case "cognitive-app-sdk.blobs.stat":
+              result = await business.cognitiveAppBlobStat(payload);
+              break;
+            case "cognitive-app-sdk.blobs.delete":
+              result = await business.cognitiveAppBlobDelete(payload);
               break;
             case "cognitive-app-sdk.transport-config.get":
               result = await business.cognitiveAppSdkTransportConfigGet(payload);
@@ -3732,7 +4042,7 @@ export function createAppServer(
               route.method,
               await cognitiveJsonBody(
                 req,
-                route.method === "install" ? 8 * 1024 * 1024 : 512 * 1024,
+                route.method === "install" ? 16 * 1024 * 1024 : 512 * 1024,
               ),
             ),
           );
@@ -4401,6 +4711,46 @@ export function createAppServer(
               ),
             );
           json(res, 200, { disconnected: true });
+          return;
+        }
+        if (
+          [
+            "/api/keychain/secrets",
+            "/api/keychain/import",
+            "/api/keychain/delete",
+            "/api/keychain/fulfill-request",
+          ].includes(url.pathname) &&
+          options.allowCloudOwnerModelSettings &&
+          options.cloudProxyAuth
+        ) {
+          if (req.headers["content-type"] !== "application/json") {
+            json(res, 415, { message: "需要 JSON 请求。" });
+            return;
+          }
+          const controller = new AbortController();
+          const abort = () => {
+            if (!res.writableEnded) controller.abort();
+          };
+          req.on("aborted", abort);
+          res.on("close", abort);
+          try {
+            const payload = await jsonBody(req, 64 * 1024);
+            const result =
+              url.pathname === "/api/keychain/secrets"
+                ? await business.keychainPut(payload, controller.signal)
+                : url.pathname === "/api/keychain/import"
+                  ? await business.keychainImport(payload, controller.signal)
+                  : url.pathname === "/api/keychain/delete"
+                    ? await business.keychainDelete(payload, controller.signal)
+                    : await business.keychainFulfillSecretRequest(
+                        payload,
+                        controller.signal,
+                      );
+            if (!controller.signal.aborted) json(res, 200, result);
+          } finally {
+            req.off("aborted", abort);
+            res.off("close", abort);
+          }
           return;
         }
         if (

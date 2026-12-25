@@ -1946,6 +1946,71 @@ async fn restart_passthrough_delivers_singleton_without_model_evaluation() {
 }
 
 #[tokio::test]
+async fn concurrent_background_replies_stay_bound_to_their_inputs() {
+    let database = TempSqliteDb::new().unwrap();
+    let mut config = AppConfig::default();
+    config.permissions.mode = PermissionMode::Custom;
+    config.permissions.reviewer = ReviewerKind::Deny;
+    let client = Arc::new(NoDeliveryModelClient {
+        calls: AtomicU64::new(0),
+    });
+    let runtime = MorphzRuntime::builder(config, client.clone())
+        .database_path(database.path().to_string_lossy())
+        .tool_policy(RuntimeToolPolicy {
+            context_only: true,
+            coding_eval: true,
+        })
+        .build()
+        .await
+        .unwrap();
+    let session = "session-delivery-independent";
+    seed_pending_delivery_results(&runtime, session, &["one", "two"]).await;
+    for i in 0..2 {
+        runtime
+            .inner
+            .store
+            .append(Event::new(
+                format!("root-{session}-{i}"),
+                "User".into(),
+                crate::event::TYPE_USER_MESSAGE.into(),
+                "chat/user_message".into(),
+                serde_json::json!({
+                    "context_id":runtime.identity().context_id, "session_id":session,
+                    "text":format!("question-{i}")
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            ))
+            .await
+            .unwrap();
+    }
+    let mut replies = runtime.subscribe("chat/reply", 4);
+    runtime.start().await.unwrap();
+    let mut answers = std::collections::HashSet::new();
+    for _ in 0..2 {
+        let reply = tokio::time::timeout(std::time::Duration::from_secs(8), replies.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(reply.payload["covers"].as_array().unwrap().len(), 1);
+        let source = runtime
+            .session_event_input(session, &reply)
+            .await
+            .unwrap()
+            .unwrap();
+        let text = reply.payload["text"].as_str().unwrap();
+        assert_eq!(
+            source.id,
+            format!("root-{session}-{}", if text == "one" { 0 } else { 1 })
+        );
+        answers.insert(text.to_owned());
+    }
+    assert!(answers.contains("one") && answers.contains("two"));
+    assert_eq!(client.calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
 async fn restart_deterministically_batches_small_execution_results_without_model() {
     let database = TempSqliteDb::new().unwrap();
     let mut config = AppConfig::default();
@@ -3711,4 +3776,187 @@ async fn live_session_signal_is_symmetric_and_runs_target_concurrently() {
         b_to_a.payload["correlation_id"],
         a_to_b.payload["correlation_id"]
     );
+}
+
+struct RequestSecretLlmClient {
+    calls: AtomicU64,
+    tool_result: Arc<std::sync::Mutex<Option<String>>>,
+}
+
+#[async_trait::async_trait]
+impl Client for RequestSecretLlmClient {
+    async fn create_completion(
+        &self,
+        messages: Vec<Message>,
+        _tools: Vec<ToolDefinition>,
+    ) -> Result<Response, RuntimeError> {
+        let call = self.calls.fetch_add(1, Ordering::SeqCst);
+        if call == 0 {
+            return Ok(Response {
+                content: String::new(),
+                tool_calls: vec![ToolCallRepr {
+                    id: "call-request-secret-1".to_string(),
+                    r#type: "function".to_string(),
+                    func_name: crate::approval::REQUEST_SECRET_TOOL_NAME.to_string(),
+                    arguments: serde_json::json!({
+                        "name": "DEMO_SERVICE_KEY",
+                        "reason": "Need Demo API key to continue",
+                        "label": "Demo Service Key",
+                        "kind": "api_key",
+                        "suggested_scope": "session",
+                        "replace_existing": false
+                    })
+                    .to_string(),
+                }],
+            });
+        }
+        if let Some(tool_msg) = messages.iter().rev().find(|m| m.role == "tool") {
+            *self.tool_result.lock().unwrap() = Some(tool_msg.content.clone());
+        }
+        Ok(Response {
+            content: "done".to_string(),
+            tool_calls: Vec::new(),
+        })
+    }
+}
+
+#[tokio::test]
+async fn request_secret_always_pends_human_without_lease_even_in_full_access_and_auto_review() {
+    for (label, local_enabled, save_secret, approve) in [
+        ("full_access_auto_review_provided", true, true, true),
+        ("cloud_runtime_host_only_missing", false, false, true),
+        ("denied", true, false, false),
+    ] {
+        let database = TempSqliteDb::new().unwrap();
+        let secret_dir = tempfile::tempdir().unwrap();
+        let secret_store = Arc::new(
+            crate::secret_store::SecretStore::new(
+                secret_dir.path().join("managed-secrets.json"),
+                Arc::new(crate::secret_store::HostEnvFileSecretBackend::new(
+                    secret_dir.path().join(".env"),
+                )),
+            )
+            .unwrap(),
+        );
+        let tool_result = Arc::new(std::sync::Mutex::new(None));
+        let client = Arc::new(RequestSecretLlmClient {
+            calls: AtomicU64::new(0),
+            tool_result: Arc::clone(&tool_result),
+        });
+        let mut config = AppConfig::default();
+        config.permissions.mode = PermissionMode::FullAccess;
+        config.permissions.reviewer = ReviewerKind::AutoReview;
+        config.edge_execution.capability_leases_enabled = true;
+        config.execution_targets.local_enabled = local_enabled;
+        let runtime = MorphzRuntime::builder(config, client)
+            .database_path(database.path().to_string_lossy())
+            .secret_store(secret_store)
+            .tool_policy(RuntimeToolPolicy {
+                context_only: false,
+                coding_eval: true,
+            })
+            .build()
+            .await
+            .unwrap();
+        runtime.start().await.unwrap();
+        let session = runtime
+            .ensure_session(NewSession {
+                id: format!("session-request-secret-{label}"),
+                agent_id: runtime.identity().agent_id.clone(),
+                context_id: runtime.identity().context_id.clone(),
+                parent_session_id: None,
+                title: format!("Request secret {label}"),
+                mount_kind: crate::memory::SessionMountKind::ExistingContext,
+            })
+            .await
+            .unwrap();
+        let mut requests = runtime.subscribe("runtime/approval_requested", 4);
+        let mut replies = runtime.subscribe("chat/reply", 4);
+        session
+            .send(
+                "Please call the demo service",
+                "User-Test",
+                Some(format!("client-{label}")),
+            )
+            .await
+            .unwrap();
+        let request = tokio::time::timeout(std::time::Duration::from_secs(4), requests.recv())
+            .await
+            .expect("request_secret must always emit approval_requested even under full_access")
+            .unwrap();
+        let approval_id = request.payload["approval_id"].as_str().unwrap().to_string();
+        let pending = runtime
+            .get_pending_approval(&approval_id)
+            .await
+            .unwrap()
+            .expect("approval must be pending");
+        assert_eq!(pending.status, crate::memory::ApprovalStatus::PendingHuman);
+        assert!(pending.request.lease_offer.is_none());
+        let meta = pending
+            .request
+            .secret_request
+            .as_ref()
+            .expect("secret_request metadata must be projected from job request");
+        assert_eq!(meta.name, "DEMO_SERVICE_KEY");
+        assert_eq!(meta.label.as_deref(), Some("Demo Service Key"));
+        assert_eq!(meta.kind.as_deref(), Some("api_key"));
+        assert_eq!(
+            meta.suggested_scope,
+            Some(crate::secret_store::SecretScopeKind::Session)
+        );
+        assert!(!meta.replace_existing);
+
+        if save_secret {
+            runtime
+                .inner
+                .secret_store
+                .put(
+                    "DEMO_SERVICE_KEY",
+                    "plaintext-secret-canary-42",
+                    crate::secret_store::SecretScopeKind::Session,
+                    Some(session.id().to_string()),
+                )
+                .unwrap();
+        }
+
+        let decision = if approve {
+            ApprovalDecision::AllowOnce {
+                rationale: "human supplied secret".to_string(),
+                risk_tags: vec!["human-approved".to_string()],
+            }
+        } else {
+            ApprovalDecision::Deny {
+                rationale: "human denied secret".to_string(),
+                risk_tags: vec!["human-denied".to_string()],
+            }
+        };
+        runtime
+            .decide_approval(&approval_id, decision)
+            .await
+            .unwrap();
+
+        let _reply = tokio::time::timeout(std::time::Duration::from_secs(5), replies.recv())
+            .await
+            .expect("Turn must resume and reply after approval decision")
+            .unwrap();
+        let observed = tool_result.lock().unwrap().clone().unwrap_or_default();
+        assert!(
+            !observed.contains("plaintext-secret-canary-42"),
+            "tool result must never contain plaintext secret"
+        );
+        if save_secret && approve {
+            let parsed: serde_json::Value = serde_json::from_str(&observed).unwrap();
+            let inner: serde_json::Value =
+                serde_json::from_str(parsed["result"].as_str().expect("result JSON string"))
+                    .unwrap();
+            assert_eq!(inner["status"], "provided", "raw tool message: {observed}");
+            assert_eq!(inner["name"], "DEMO_SERVICE_KEY");
+        } else if approve {
+            let parsed: serde_json::Value = serde_json::from_str(&observed).unwrap();
+            let inner: serde_json::Value =
+                serde_json::from_str(parsed["result"].as_str().expect("result JSON string"))
+                    .unwrap();
+            assert_eq!(inner["status"], "missing", "raw tool message: {observed}");
+        }
+    }
 }

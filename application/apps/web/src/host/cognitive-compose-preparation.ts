@@ -15,11 +15,17 @@ import { canonicalJsonBytes } from "../../../../packages/cognitive-app-sdk/src/d
 import {
   parseBrowserRequest,
   type BrowserContext,
+  type BrowserTextQuote,
 } from "../../../../packages/cognitive-app-sdk/src/browser-wire.js";
 import {
   sanitizeComposedText,
   type OperationResourceReference,
 } from "../../../../packages/cognitive-app-sdk/src/protocol.js";
+import {
+  sameQuote,
+  textQuotesSchema,
+  type TextQuote,
+} from "../../../../packages/core/src/text-quotes.js";
 import { updateComposerDraft } from "../composer-drafts.js";
 import { chooseCognitiveApplication } from "./cognitive-application-choice.js";
 import {
@@ -42,11 +48,13 @@ export type CognitiveViewComposeRequest = Readonly<{
   source: CognitiveAppViewUi;
   text: string;
   object?: OperationResourceReference;
+  quotes?: readonly BrowserTextQuote[];
 }>;
 type PreparedRequest = Readonly<{
   source: CognitiveAppViewUi;
   text: string;
   locator?: CognitiveAppObjectLocator;
+  quotes?: readonly TextQuote[];
 }>;
 type DraftResult =
   | { ok: true; draft: InputDraft; bodyChanged: boolean }
@@ -152,14 +160,30 @@ export function composeCognitiveViewDraft(
         ok: false,
         error: t("common_host.cognitive.differentOriginalOrVersion"),
       };
+    const mergedQuotes = [...(latest.textQuotes ?? [])];
+    if (request.quotes?.length) {
+      for (const quote of request.quotes) {
+        if (!mergedQuotes.some((existing) => sameQuote(existing, quote))) {
+          mergedQuotes.push(quote);
+        }
+      }
+      const checked = textQuotesSchema.safeParse(mergedQuotes);
+      if (!checked.success) {
+        return {
+          ok: false,
+          error: t("common_host.cognitive.bodyExceedsLimit"),
+        };
+      }
+    }
     return {
       ok: true,
       draft: {
         ...selected.draft,
         body,
         ...(locator ? { cognitiveObject: locator } : {}),
+        ...(request.quotes?.length ? { textQuotes: mergedQuotes } : {}),
       },
-      bodyChanged: body !== latest.body,
+      bodyChanged: body !== latest.body || mergedQuotes.length !== (latest.textQuotes ?? []).length,
     };
   } catch {
     return {
@@ -230,6 +254,7 @@ export function createCognitiveComposePreparation(ports: {
           method: "compose",
           text: raw.text,
           ...(raw.object === undefined ? {} : { object: raw.object }),
+          ...(raw.quotes === undefined ? {} : { quotes: raw.quotes }),
         },
         context,
       ) as typeof request;
@@ -261,6 +286,53 @@ export function createCognitiveComposePreparation(ports: {
     active();
     if (request.object && (!locator || !same(locator.object, request.object)))
       throw new ComposeError("conflict");
+    const convertedQuotes: TextQuote[] = [];
+    if (request.quotes?.length) {
+      for (const quote of request.quotes) {
+        let contentId: string | undefined;
+        if (quote.object) {
+          if (locator && same(locator.object, quote.object)) {
+            contentId = locator.contentId;
+          } else {
+            try {
+              const resolved = await ports.locatorForView(
+                source,
+                quote.object,
+                signal,
+              );
+              if (same(resolved.object, quote.object)) {
+                contentId = resolved.contentId;
+              }
+            } catch {
+              /* Unprojected object quotes remain explicitly unverified. */
+            }
+            active();
+          }
+        }
+        const quoteRef = quote.object ?? request.object;
+        const objectId = quoteRef?.objectId ?? source.view.id;
+        const versionRef = quoteRef?.versionRef ?? String(source.view.revision);
+        convertedQuotes.push({
+          id: crypto.randomUUID(),
+          source: {
+            kind: "cognitive-object",
+            projectId: source.binding.projectId,
+            title: quote.label ?? source.manifest.title,
+            appId: source.binding.appId,
+            ...(contentId ? { contentId } : {}),
+            objectId,
+            versionRef,
+            ...(quote.label ? { label: quote.label } : {}),
+            ...(quote.locator ? { locator: quote.locator } : {}),
+          },
+          text: quote.text,
+          comment: quote.comment ?? "",
+        });
+      }
+      if (!textQuotesSchema.safeParse(convertedQuotes).success) {
+        throw new ComposeError("invalid");
+      }
+    }
     // StrictMode may evaluate an updater again only for purity checking while
     // publishing its earlier eager result. Track actual candidates, never the
     // last evaluated candidate or structurally equal/rendered draft as an ACK.
@@ -286,7 +358,12 @@ export function createCognitiveComposePreparation(ports: {
           };
           const prepared = composeCognitiveViewDraft(
             latest,
-            { source, text: request.text, locator },
+            {
+              source,
+              text: request.text,
+              locator,
+              ...(convertedQuotes.length ? { quotes: convertedQuotes } : {}),
+            },
             scope,
           );
           if (!prepared.ok) {

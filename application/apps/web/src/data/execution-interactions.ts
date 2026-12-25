@@ -5,6 +5,10 @@ import {
   type ExecutionReadScope,
   type ExecutionControl,
 } from "../../../../packages/core/src/execution.js";
+import {
+  keychainFulfillSecretRequestResponseSchema,
+  type KeychainFulfillSecretRequestInput,
+} from "../../../../packages/core/src/keychain.js";
 import type { Boot } from "../client.js";
 import type { applicationCall } from "../application-transport.js";
 import { t } from "../i18n/index.js";
@@ -106,6 +110,31 @@ export function createExecutionInteractions({
       signal: AbortSignal.timeout(12000),
     });
   }
+  async function fulfillSecretRequest(input: KeychainFulfillSecretRequestInput) {
+    if (!current.current)
+      throw new Error(t("execution.interactions.notReady"));
+    const csrfToken = current.current.csrfToken;
+    const key = JSON.stringify([csrfToken, input.approvalId, input.fingerprint]);
+    if (approvalSubmissions.current.has(key))
+      throw new Error(t("execution.interactions.duplicateApproval"));
+    approvalSubmissions.current.add(key);
+    updateApprovalSubmissions((version) => version + 1);
+    try {
+      const response = keychainFulfillSecretRequestResponseSchema.parse(
+        await applicationCall("keychain.fulfill-secret-request", input, {
+          identityGeneration: csrfToken,
+          signal: AbortSignal.timeout(45000),
+        }),
+      );
+      void refreshAfterMutation();
+      return response;
+    } catch (error) {
+      // Allow retry if saving the secret failed before approval resolution.
+      approvalSubmissions.current.delete(key);
+      updateApprovalSubmissions((version) => version + 1);
+      throw error;
+    }
+  }
   function approvalSubmitted(approvalId: string, fingerprint: string) {
     return approvalSubmissions.current.has(
       JSON.stringify([current.current?.csrfToken, approvalId, fingerprint]),
@@ -117,6 +146,7 @@ export function createExecutionInteractions({
     executionResult,
     executionRequest,
     controlExecution,
+    fulfillSecretRequest,
     approvalSubmitted,
   };
 }

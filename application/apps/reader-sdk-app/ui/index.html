@@ -1,0 +1,442 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <title>阅读</title>
+    <link rel="stylesheet" href="./app.css" />
+  </head>
+  <body>
+    <input
+      id="fileInput"
+      type="file"
+      accept=".txt,.epub,.pdf,.md,.markdown,.html,.htm,.docx"
+      multiple
+      hidden
+    />
+
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+    <div id="dropOverlay" class="drop-overlay" hidden aria-hidden="true">
+      <div class="drop-overlay-card">
+        <svg class="icon-lg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 16V4" />
+          <path d="m7 9 5-5 5 5" />
+          <path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
+        </svg>
+        <p class="drop-overlay-title">松开即可导入书籍</p>
+        <p class="drop-overlay-hint">支持 TXT、EPUB、PDF、Markdown、HTML 与 DOCX</p>
+      </div>
+    </div>
+
+    <div class="reader-app">
+      <!-- Shown only when opened standalone outside Morphz host toolbar -->
+      <header id="fallbackBar" class="fallback-bar" hidden>
+        <span id="fallbackTitle" class="fallback-title">阅读</span>
+        <div id="fallbackActions" class="fallback-actions"></div>
+      </header>
+
+      <!-- View 1: Bookshelf -->
+      <main id="shelfView" class="shelf-view" aria-label="书架">
+        <div class="shelf-inner">
+          <div class="shelf-header">
+            <div class="shelf-tabs" role="tablist" aria-label="书架筛选">
+              <button
+                id="tabShelfActive"
+                class="shelf-tab is-active"
+                type="button"
+                role="tab"
+                aria-selected="true"
+              >
+                全部书籍
+              </button>
+              <button
+                id="tabShelfArchived"
+                class="shelf-tab"
+                type="button"
+                role="tab"
+                aria-selected="false"
+              >
+                已归档
+              </button>
+            </div>
+            <div class="shelf-controls">
+              <label class="shelf-search-box" aria-label="筛选书架书籍">
+                <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="11" cy="11" r="7" />
+                  <path d="m20 20-3.5-3.5" />
+                </svg>
+                <input
+                  id="shelfFilterInput"
+                  type="search"
+                  placeholder="筛选书名或作者"
+                  autocomplete="off"
+                />
+              </label>
+              <button id="btnShelfSearchAll" class="btn btn-ghost shelf-standalone-only" type="button" title="全书检索 (⌘F)" hidden>
+                <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M4 6h16" />
+                  <path d="M4 12h10" />
+                  <path d="M4 18h7" />
+                  <circle cx="17.5" cy="15.5" r="3" />
+                  <path d="m20 18 1.5 1.5" />
+                </svg>
+                <span>检索正文</span>
+              </button>
+              <button id="btnShelfImport" class="btn btn-primary shelf-standalone-only" type="button" hidden>
+                <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12 5v14" />
+                  <path d="M5 12h14" />
+                </svg>
+                <span>导入书籍</span>
+              </button>
+            </div>
+          </div>
+
+          <section id="importBanner" class="import-banner" hidden aria-live="polite">
+            <div class="import-banner-row">
+              <span id="importBannerTitle" class="import-banner-title">正在导入…</span>
+              <span id="importBannerMeta" class="import-banner-meta">0%</span>
+            </div>
+            <div class="import-progress-track">
+              <div id="importProgressFill" class="import-progress-fill"></div>
+            </div>
+          </section>
+
+          <div id="shelfLoading" class="shelf-state" hidden>
+            <span class="spinner" aria-hidden="true"></span>
+            <p>正在加载书架…</p>
+          </div>
+
+          <div id="shelfEmpty" class="shelf-empty" hidden>
+            <div class="empty-emblem" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20" />
+                <path d="M8 7h8" />
+                <path d="M8 11h5" />
+              </svg>
+            </div>
+            <h2 id="shelfEmptyTitle" class="empty-title">书架还是空的</h2>
+            <p id="shelfEmptyDesc" class="empty-desc">
+              拖入文件或点击导入，自动识别 GBK / UTF-8 编码与卷章目录，支持百万字长书秒开与全书检索。
+            </p>
+            <button id="btnEmptyImport" class="btn btn-primary btn-lg" type="button">
+              导入第一本书
+            </button>
+            <p class="empty-formats">支持 TXT · EPUB · PDF · Markdown · HTML · DOCX</p>
+          </div>
+
+          <div id="shelfGrid" class="shelf-grid" role="list"></div>
+
+          <div id="shelfMoreWrap" class="shelf-more" hidden>
+            <button id="btnShelfMore" class="btn" type="button">加载更多书籍</button>
+          </div>
+        </div>
+      </main>
+
+      <!-- View 2: Reader Stage -->
+      <main id="readerView" class="reader-view" data-paper="system" hidden aria-label="阅读器">
+        <div class="reader-stage">
+          <div id="pdfBar" class="pdf-bar" hidden>
+            <span id="pdfPageInfo" class="pdf-info">第 1 / 1 页</span>
+            <div class="pdf-jump-group">
+              <button id="btnPdfPrev" class="btn-icon" type="button" aria-label="上一页" title="上一页">
+                <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="m15 18-6-6 6-6" />
+                </svg>
+              </button>
+              <label class="pdf-jump-label">
+                <span class="sr-only">跳转页码</span>
+                <input id="pdfPageInput" class="pdf-page-input" type="number" min="1" value="1" />
+              </label>
+              <button id="btnPdfNext" class="btn-icon" type="button" aria-label="下一页" title="下一页">
+                <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="m9 18 6-6-6-6" />
+                </svg>
+              </button>
+            </div>
+            <button id="btnPdfDownload" class="btn btn-ghost btn-sm" type="button">下载原文件</button>
+          </div>
+
+          <div id="readerScanNotice" class="scan-notice" hidden>
+            此 PDF 暂无可提取文字层，可下载原文件查看完整版面。
+          </div>
+
+          <div id="readerViewport" class="reader-viewport" data-layout="pages" tabindex="0">
+            <div id="readerLoading" class="reader-loading" hidden>
+              <span class="spinner" aria-hidden="true"></span>
+              <span>正在载入章节…</span>
+            </div>
+            <div id="readerPageClip" class="reader-page-clip">
+              <div id="readerPageFlow" class="reader-page-flow">
+                <article
+                  id="readerProse"
+                  class="reader-prose"
+                  data-font="serif"
+                  data-indent="true"
+                  data-width="medium"
+                  lang="zh-CN"
+                ></article>
+                <div id="sectionChunkMore" class="section-chunk-more" hidden>
+                  <button id="btnLoadMoreChunk" class="btn btn-sm" type="button">
+                    加载本节后文
+                  </button>
+                </div>
+                <nav id="scrollChapterNav" class="scroll-chapter-nav" hidden aria-label="章节切换">
+                  <button id="btnScrollPrev" class="btn" type="button">上一章</button>
+                  <span id="scrollChapterLabel" class="scroll-chapter-label"></span>
+                  <button id="btnScrollNext" class="btn" type="button">下一章</button>
+                </nav>
+              </div>
+            </div>
+          </div>
+
+          <button id="btnTurnPrev" class="page-turn-btn is-prev" type="button" aria-label="上一页" title="上一页 (←)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="m15 18-6-6 6-6" />
+            </svg>
+          </button>
+          <button id="btnTurnNext" class="page-turn-btn is-next" type="button" aria-label="下一页" title="下一页 (→)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="m9 18 6-6-6-6" />
+            </svg>
+          </button>
+
+          <footer class="reader-footer-bar">
+            <button id="btnFooterChapter" class="footer-chapter-btn" type="button" title="打开目录与笔记">
+              <span id="footerChapterTitle" class="footer-chapter-title">准备就绪</span>
+            </button>
+            <div class="footer-page-nav">
+              <button id="btnFooterPrev" class="footer-page-btn" type="button" aria-label="上一页" title="上一页 (←)">
+                <svg class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="m15 18-6-6 6-6" />
+                </svg>
+              </button>
+              <span id="footerPageMeta" class="footer-meta"></span>
+              <button id="btnFooterNext" class="footer-page-btn" type="button" aria-label="下一页" title="下一页 (→)">
+                <svg class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="m9 18 6-6-6-6" />
+                </svg>
+              </button>
+            </div>
+            <button id="btnJumpBack" class="jump-back-pill" type="button" hidden>
+              <svg class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M9 14 4 9l5-5" />
+                <path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" />
+              </svg>
+              <span id="jumpBackLabel">返回跳转前位置</span>
+            </button>
+          </footer>
+        </div>
+      </main>
+    </div>
+
+    <!-- Floating Selection Toolbar -->
+    <div id="selectionPopover" class="floating-popover selection-popover" role="toolbar" aria-label="划词操作" hidden>
+      <div class="selection-row">
+        <div class="color-swatches" role="group" aria-label="高亮颜色">
+          <button class="swatch-btn is-amber" type="button" data-color="amber" aria-label="琥珀高亮" title="琥珀高亮"></button>
+          <button class="swatch-btn is-sage" type="button" data-color="sage" aria-label="竹青高亮" title="竹青高亮"></button>
+          <button class="swatch-btn is-cyan" type="button" data-color="cyan" aria-label="青黛高亮" title="青黛高亮"></button>
+          <button class="swatch-btn is-rose" type="button" data-color="rose" aria-label="绛红高亮" title="绛红高亮"></button>
+        </div>
+        <span class="popover-divider" aria-hidden="true"></span>
+        <button id="btnSelNote" class="popover-action" type="button">笔记</button>
+        <button id="btnSelAsk" class="popover-action is-accent" type="button">问智能体</button>
+        <button id="btnSelCopy" class="popover-action" type="button">复制</button>
+      </div>
+      <form id="selNoteForm" class="inline-note-form" hidden>
+        <textarea id="selNoteInput" rows="2" placeholder="写下你的批注或想法…" aria-label="批注内容"></textarea>
+        <div class="inline-note-actions">
+          <button id="btnSelNoteCancel" class="btn btn-ghost btn-sm" type="button">取消</button>
+          <button id="btnSelNoteSubmit" class="btn btn-primary btn-sm" type="button">保存笔记</button>
+        </div>
+      </form>
+    </div>
+
+    <!-- Existing Mark Viewer / Editor Popover -->
+    <div id="markPopover" class="floating-popover mark-popover" role="dialog" aria-label="批注详情" hidden>
+      <div class="mark-popover-head">
+        <span id="markPopoverBadge" class="mark-badge">我的批注</span>
+        <div class="color-swatches" role="group" aria-label="更改高亮色">
+          <button class="swatch-btn is-amber" type="button" data-mark-color="amber" aria-label="琥珀色"></button>
+          <button class="swatch-btn is-sage" type="button" data-mark-color="sage" aria-label="竹青色"></button>
+          <button class="swatch-btn is-cyan" type="button" data-mark-color="cyan" aria-label="青黛色"></button>
+          <button class="swatch-btn is-rose" type="button" data-mark-color="rose" aria-label="绛红色"></button>
+        </div>
+      </div>
+      <blockquote id="markPopoverQuote" class="mark-popover-quote"></blockquote>
+      <textarea id="markPopoverNote" class="mark-popover-textarea" rows="3" placeholder="添加或编辑笔记…"></textarea>
+      <div class="mark-popover-actions">
+        <button id="btnMarkDelete" class="btn btn-ghost btn-sm is-danger" type="button">删除</button>
+        <div class="mark-popover-right">
+          <button id="btnMarkAsk" class="btn btn-ghost btn-sm" type="button">问智能体</button>
+          <button id="btnMarkSave" class="btn btn-primary btn-sm" type="button">保存</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Footnote Popover -->
+    <div id="footnotePopover" class="floating-popover footnote-popover" role="dialog" aria-label="注释内容" hidden>
+      <div class="footnote-head">
+        <span class="footnote-title">注释</span>
+        <button id="btnFootnoteClose" class="btn-icon" type="button" aria-label="关闭注释">
+          <svg class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 6 6 18" />
+            <path d="m6 6 12 12" />
+          </svg>
+        </button>
+      </div>
+      <p id="footnoteBody" class="footnote-body"></p>
+      <div class="footnote-actions">
+        <button id="btnFootnoteJump" class="btn btn-ghost btn-sm" type="button">前往该处</button>
+      </div>
+    </div>
+
+    <!-- Typography & Reading Preferences Popover -->
+    <div id="typographyPopover" class="floating-popover typography-popover" role="dialog" aria-label="排版设置" hidden>
+      <div class="typo-head">
+        <span class="typo-title">排版与阅读</span>
+        <button id="btnTypoClose" class="btn-icon" type="button" aria-label="关闭排版设置">
+          <svg class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 6 6 18" />
+            <path d="m6 6 12 12" />
+          </svg>
+        </button>
+      </div>
+
+      <div class="typo-group">
+        <span class="typo-label">阅读模式</span>
+        <div class="seg-group" role="group" aria-label="阅读模式">
+          <button class="seg-btn" type="button" data-pref-layout="pages">左右翻页</button>
+          <button class="seg-btn" type="button" data-pref-layout="scroll">连贯滚动</button>
+        </div>
+      </div>
+
+      <div class="typo-group">
+        <span class="typo-label">字体</span>
+        <div class="seg-group" role="group" aria-label="字体选择">
+          <button class="seg-btn" type="button" data-pref-font="serif">宋体</button>
+          <button class="seg-btn" type="button" data-pref-font="kaiti">楷体</button>
+          <button class="seg-btn" type="button" data-pref-font="sans">黑体</button>
+        </div>
+      </div>
+
+      <div class="typo-group">
+        <div class="typo-row">
+          <span class="typo-label">字号</span>
+          <span id="typoFontSizeVal" class="typo-value">19px</span>
+        </div>
+        <div class="font-size-controls">
+          <button id="btnFontDec" class="btn btn-sm" type="button" aria-label="减小字号">A-</button>
+          <input id="typoFontSizeRange" type="range" min="14" max="30" step="1" value="19" aria-label="字号滑块" />
+          <button id="btnFontInc" class="btn btn-sm" type="button" aria-label="增大字号">A+</button>
+        </div>
+      </div>
+
+      <div class="typo-group">
+        <div class="typo-row">
+          <span class="typo-label">行距</span>
+          <span id="typoLineHeightVal" class="typo-value">1.88</span>
+        </div>
+        <input id="typoLineHeightRange" type="range" min="1.5" max="2.3" step="0.05" value="1.88" aria-label="行距滑块" />
+      </div>
+
+      <div class="typo-group">
+        <span class="typo-label">版心宽度</span>
+        <div class="seg-group" role="group" aria-label="版心宽度">
+          <button class="seg-btn" type="button" data-pref-width="narrow">窄</button>
+          <button class="seg-btn" type="button" data-pref-width="medium">适中</button>
+          <button class="seg-btn" type="button" data-pref-width="wide">宽</button>
+        </div>
+      </div>
+
+      <div class="typo-group">
+        <span class="typo-label">纸面色调</span>
+        <div class="paper-swatches" role="group" aria-label="纸面色调">
+          <button class="paper-btn" type="button" data-pref-paper="system">跟随</button>
+          <button class="paper-btn is-paper" type="button" data-pref-paper="paper">宣纸</button>
+          <button class="paper-btn is-sage" type="button" data-pref-paper="sage">护眼</button>
+          <button class="paper-btn is-night" type="button" data-pref-paper="night">深夜</button>
+        </div>
+      </div>
+
+      <label class="typo-toggle">
+        <span>中文段首缩进两字</span>
+        <input id="typoIndentToggle" type="checkbox" checked />
+      </label>
+    </div>
+
+    <!-- Full-Book Search Dialog -->
+    <dialog id="searchDialog" class="app-dialog search-dialog" closedby="any" aria-labelledby="searchDialogTitle">
+      <div class="dialog-head">
+        <h2 id="searchDialogTitle" class="dialog-title">全书检索</h2>
+        <button id="btnSearchClose" class="btn-icon" type="button" aria-label="关闭搜索">
+          <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 6 6 18" />
+            <path d="m6 6 12 12" />
+          </svg>
+        </button>
+      </div>
+      <div id="searchForm" class="search-form" role="search">
+        <input
+          id="searchInput"
+          class="search-input"
+          type="search"
+          placeholder="输入词句、人名或典故，回车检索…"
+          autocomplete="off"
+        />
+        <button id="btnSearchSubmit" class="btn btn-primary" type="button">搜索</button>
+      </div>
+      <div class="search-meta-row">
+        <div class="seg-group seg-group-sm" role="group" aria-label="搜索范围">
+          <button id="btnScopeBook" class="seg-btn is-active" type="button">当前书籍</button>
+          <button id="btnScopeAll" class="seg-btn" type="button">全部书架</button>
+        </div>
+        <span id="searchCount" class="search-count"></span>
+      </div>
+      <div id="searchResults" class="search-results">
+        <p class="search-hint">支持任意长度中文精确检索，三字及以上自动走 FTS5 三元索引。</p>
+      </div>
+      <div id="searchMoreWrap" class="dialog-more" hidden>
+        <button id="btnSearchMore" class="btn btn-sm" type="button">加载更多结果</button>
+      </div>
+    </dialog>
+
+    <!-- Quick / Mobile TOC & Marks Sheet -->
+    <dialog id="tocSheetDialog" class="app-dialog sheet-dialog" closedby="any" aria-labelledby="tocSheetTitle">
+      <div class="dialog-head">
+        <h2 id="tocSheetTitle" class="dialog-title">目录与笔记</h2>
+        <button id="btnSheetClose" class="btn-icon" type="button" aria-label="关闭目录与笔记">
+          <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 6 6 18" />
+            <path d="m6 6 12 12" />
+          </svg>
+        </button>
+      </div>
+      <div class="seg-group seg-group-full" role="tablist" aria-label="目录与笔记切换">
+        <button id="sheetTabToc" class="seg-btn is-active" type="button" role="tab" aria-selected="true">目录</button>
+        <button id="sheetTabMarks" class="seg-btn" type="button" role="tab" aria-selected="false">笔记与书签</button>
+      </div>
+      <div id="sheetBody" class="sheet-body"></div>
+      <div id="sheetMoreWrap" class="dialog-more" hidden>
+        <button id="btnSheetMore" class="btn btn-sm" type="button">加载更多</button>
+      </div>
+    </dialog>
+
+    <!-- Delete Confirmation Dialog -->
+    <dialog id="confirmDeleteDialog" class="app-dialog confirm-dialog" closedby="any" aria-labelledby="confirmDeleteTitle">
+      <div class="dialog-head">
+        <h2 id="confirmDeleteTitle" class="dialog-title">删除书籍</h2>
+      </div>
+      <p id="confirmDeleteDesc" class="confirm-desc">确定删除这本书吗？关联的全文索引、批注与原始文件将被一并回收。</p>
+      <div class="dialog-footer">
+        <button id="btnDeleteCancel" class="btn" type="button">取消</button>
+        <button id="btnDeleteConfirm" class="btn btn-danger" type="button">删除</button>
+      </div>
+    </dialog>
+
+    <script src="./app.js"></script>
+  </body>
+</html>

@@ -134,8 +134,8 @@ pub(in crate::runtime) use crate::tool::{
     ApplyPatchTool, BackgroundTaskScheduler, CheckTaskAfterTool, DelegateTool, DevServerTool,
     DiagnosticsTool, EditFileTool, ExecuteCommandTool, GitDiffTool, GitLogTool, GitStatusTool,
     KillTaskTool, ListFilesTool, ListSecretsTool, ListSkillsTool, ListTasksTool, PrincipalTool,
-    ReadFileTool, Registry, ScheduleTxTool, SearchTool, SendMessageTool, SessionSignalTool,
-    TaskStatusTool, ThreadScheduler, Tool, WriteFileTool,
+    ReadFileTool, Registry, RequestSecretTool, ScheduleTxTool, SearchTool, SendMessageTool,
+    SessionSignalTool, TaskStatusTool, ThreadScheduler, Tool, WriteFileTool,
 };
 pub use execution_model::ExecutionModel;
 pub use execution_records::{

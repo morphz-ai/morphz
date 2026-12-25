@@ -837,6 +837,104 @@ impl ListSkillsTool {
     }
 }
 
+async fn resolve_secret_target_id(
+    explicit_target: Option<String>,
+    tool_name: &str,
+    session_store: Option<&Arc<dyn SessionStore>>,
+    thread_store: Option<&Arc<dyn ThreadStore>>,
+    target_store: Option<&Arc<dyn ExecutionTargetStore>>,
+    target_authorizations: Option<&Arc<dyn ExecutionTargetAuthorizationStore>>,
+    context_id: Option<&str>,
+    session_id: Option<&str>,
+    execution_job: Option<&ToolExecutionJobContext>,
+    causal_route: Option<&ToolCausalRoute>,
+    principal_id: Option<&str>,
+) -> Result<Option<String>, Box<dyn std::error::Error + Send + Sync>> {
+    let thread = match (causal_route, thread_store) {
+        (Some(route), Some(store)) => store.get_thread(&route.thread_id).await?,
+        _ => None,
+    };
+    let session = match (session_id, session_store) {
+        (Some(id), Some(store)) => store.get_session(id).await?,
+        _ => None,
+    };
+
+    if let Some(explicit) = explicit_target {
+        if explicit.trim().is_empty() {
+            return Err(format!("{tool_name}.target must not be empty").into());
+        }
+        if let Some(target_store) = target_store {
+            let target = target_store
+                .get_execution_target(&explicit)
+                .await?
+                .ok_or_else(|| format!("Execution Target '{explicit}' does not exist"))?;
+            crate::execution_target::ensure_target_authorized_for_principal(&target, principal_id)?;
+            if let (Some(owner), Some(authorizations)) =
+                (target.owner_principal_id.as_deref(), target_authorizations)
+            {
+                if authorizations
+                    .has_execution_target_authorization_history(&target.id)
+                    .await?
+                {
+                    let agent_id = thread
+                        .as_ref()
+                        .map(|record| record.agent_id.as_str())
+                        .or_else(|| session.as_ref().map(|record| record.agent_id.as_str()));
+                    let ctx_id = context_id
+                        .or_else(|| thread.as_ref().map(|record| record.context_id.as_str()))
+                        .or_else(|| session.as_ref().map(|record| record.context_id.as_str()));
+                    let tid = causal_route
+                        .map(|route| route.thread_id.as_str())
+                        .or_else(|| thread.as_ref().map(|record| record.id.as_str()));
+                    let authorized = match (agent_id, ctx_id, tid) {
+                        (Some(agent_id), Some(ctx_id), Some(tid)) => {
+                            authorizations
+                                .has_active_execution_target_authorization(
+                                    &target.id, owner, agent_id, ctx_id, tid,
+                                )
+                                .await?
+                        }
+                        _ => false,
+                    };
+                    if !authorized {
+                        return Err(format!(
+                            "Execution Target '{}' is in scoped authorization mode, but the current Agent/Context/Thread has no valid authorization",
+                            target.id
+                        )
+                        .into());
+                    }
+                }
+            }
+        }
+        Ok(Some(explicit))
+    } else if let Some(job_target) = execution_job.map(|job| job.target_id.clone()) {
+        Ok(Some(job_target))
+    } else if let Some(thread_target) = thread.as_ref().and_then(|record| record.target_id.clone())
+    {
+        Ok(Some(thread_target))
+    } else if let Some(session_target) = session
+        .as_ref()
+        .and_then(|record| record.default_target_id.clone())
+    {
+        Ok(Some(session_target))
+    } else if let Some(target_store) = target_store {
+        match target_store
+            .get_execution_target(crate::execution_target::DEFAULT_EXECUTION_TARGET_ID)
+            .await?
+        {
+            Some(local)
+                if local.status.accepts_jobs()
+                    && local.capabilities.iter().any(|name| name == "exec") =>
+            {
+                Ok(Some(local.id))
+            }
+            _ => Ok(None),
+        }
+    } else {
+        Ok(None)
+    }
+}
+
 pub struct ListSecretsTool {
     pub(in crate::tool) secret_store: Arc<crate::secret_store::SecretStore>,
     pub(in crate::tool) session_store: Option<Arc<dyn SessionStore>>,
@@ -890,7 +988,7 @@ impl Tool for ListSecretsTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: self.name().to_string(),
-            description: "List Secret Store alias names and scopes (never returns values); pass aliases via exec requested_permissions.secret_env.".to_string(),
+            description: "List Secret Store alias names and scopes (never returns values); pass aliases via exec requested_permissions.secret_env. If a required secret is missing or needs rotation, call request_secret so the user can enter it securely in Keychain instead of pasting plaintext in chat.".to_string(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
@@ -920,96 +1018,20 @@ impl Tool for ListSecretsTool {
         let causal_route = CURRENT_CAUSAL_ROUTE.try_with(Clone::clone).ok().flatten();
         let principal_id = CURRENT_PRINCIPAL_ID.try_with(Clone::clone).ok().flatten();
 
-        let thread = match (causal_route.as_ref(), self.thread_store.as_ref()) {
-            (Some(route), Some(store)) => store.get_thread(&route.thread_id).await?,
-            _ => None,
-        };
-        let session = match (session_id.as_deref(), self.session_store.as_ref()) {
-            (Some(id), Some(store)) => store.get_session(id).await?,
-            _ => None,
-        };
-
-        let resolved_target_id = if let Some(explicit) = args.target {
-            if explicit.trim().is_empty() {
-                return Err("list_secrets.target must not be empty".into());
-            }
-            if let Some(target_store) = self.target_store.as_ref() {
-                let target = target_store
-                    .get_execution_target(&explicit)
-                    .await?
-                    .ok_or_else(|| format!("Execution Target '{explicit}' does not exist"))?;
-                crate::execution_target::ensure_target_authorized_for_principal(
-                    &target,
-                    principal_id.as_deref(),
-                )?;
-                if let (Some(owner), Some(authorizations)) = (
-                    target.owner_principal_id.as_deref(),
-                    self.target_authorizations.as_ref(),
-                ) {
-                    if authorizations
-                        .has_execution_target_authorization_history(&target.id)
-                        .await?
-                    {
-                        let agent_id = thread
-                            .as_ref()
-                            .map(|record| record.agent_id.as_str())
-                            .or_else(|| session.as_ref().map(|record| record.agent_id.as_str()));
-                        let ctx_id = context_id
-                            .as_deref()
-                            .or_else(|| thread.as_ref().map(|record| record.context_id.as_str()))
-                            .or_else(|| session.as_ref().map(|record| record.context_id.as_str()));
-                        let tid = causal_route
-                            .as_ref()
-                            .map(|route| route.thread_id.as_str())
-                            .or_else(|| thread.as_ref().map(|record| record.id.as_str()));
-                        let authorized = match (agent_id, ctx_id, tid) {
-                            (Some(agent_id), Some(ctx_id), Some(tid)) => {
-                                authorizations
-                                    .has_active_execution_target_authorization(
-                                        &target.id, owner, agent_id, ctx_id, tid,
-                                    )
-                                    .await?
-                            }
-                            _ => false,
-                        };
-                        if !authorized {
-                            return Err(format!(
-                                "Execution Target '{}' is in scoped authorization mode, but the current Agent/Context/Thread has no valid authorization",
-                                target.id
-                            )
-                            .into());
-                        }
-                    }
-                }
-            }
-            Some(explicit)
-        } else if let Some(job_target) = execution_job.as_ref().map(|job| job.target_id.clone()) {
-            Some(job_target)
-        } else if let Some(thread_target) =
-            thread.as_ref().and_then(|record| record.target_id.clone())
-        {
-            Some(thread_target)
-        } else if let Some(session_target) = session
-            .as_ref()
-            .and_then(|record| record.default_target_id.clone())
-        {
-            Some(session_target)
-        } else if let Some(target_store) = self.target_store.as_ref() {
-            match target_store
-                .get_execution_target(crate::execution_target::DEFAULT_EXECUTION_TARGET_ID)
-                .await?
-            {
-                Some(local)
-                    if local.status.accepts_jobs()
-                        && local.capabilities.iter().any(|name| name == "exec") =>
-                {
-                    Some(local.id)
-                }
-                _ => None,
-            }
-        } else {
-            None
-        };
+        let resolved_target_id = resolve_secret_target_id(
+            args.target,
+            "list_secrets",
+            self.session_store.as_ref(),
+            self.thread_store.as_ref(),
+            self.target_store.as_ref(),
+            self.target_authorizations.as_ref(),
+            context_id.as_deref(),
+            session_id.as_deref(),
+            execution_job.as_ref(),
+            causal_route.as_ref(),
+            principal_id.as_deref(),
+        )
+        .await?;
 
         let secrets = self
             .secret_store
@@ -1024,9 +1046,248 @@ impl Tool for ListSecretsTool {
             "target_id": resolved_target_id,
             "secrets": secrets,
             "value_backend": self.secret_store.backend_id(),
-            "guidance": "This contains aliases only. Do not request, read, or echo values; put the required aliases in exec.requested_permissions.secret_env."
+            "guidance": "This contains aliases only. Do not request, read, or echo values; put the required aliases in exec.requested_permissions.secret_env. If a required secret is missing, call request_secret."
         }))
         .to_string())
+    }
+}
+
+pub struct RequestSecretTool {
+    pub(in crate::tool) secret_store: Arc<crate::secret_store::SecretStore>,
+    pub(in crate::tool) session_store: Option<Arc<dyn SessionStore>>,
+    pub(in crate::tool) thread_store: Option<Arc<dyn ThreadStore>>,
+    pub(in crate::tool) target_store: Option<Arc<dyn ExecutionTargetStore>>,
+    pub(in crate::tool) target_authorizations: Option<Arc<dyn ExecutionTargetAuthorizationStore>>,
+}
+
+impl RequestSecretTool {
+    pub fn new(secret_store: Arc<crate::secret_store::SecretStore>) -> Self {
+        Self {
+            secret_store,
+            session_store: None,
+            thread_store: None,
+            target_store: None,
+            target_authorizations: None,
+        }
+    }
+
+    pub fn with_target_scope(
+        mut self,
+        session_store: Arc<dyn SessionStore>,
+        thread_store: Arc<dyn ThreadStore>,
+        target_store: Arc<dyn ExecutionTargetStore>,
+        target_authorizations: Arc<dyn ExecutionTargetAuthorizationStore>,
+    ) -> Self {
+        self.session_store = Some(session_store);
+        self.thread_store = Some(thread_store);
+        self.target_store = Some(target_store);
+        self.target_authorizations = Some(target_authorizations);
+        self
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::tool) struct RequestSecretArgs {
+    pub(in crate::tool) name: String,
+    pub(in crate::tool) reason: String,
+    pub(in crate::tool) label: Option<String>,
+    pub(in crate::tool) kind: Option<String>,
+    #[allow(dead_code)]
+    pub(in crate::tool) suggested_scope: Option<crate::secret_store::SecretScopeKind>,
+    #[allow(dead_code)]
+    pub(in crate::tool) replace_existing: Option<bool>,
+    pub(in crate::tool) target: Option<String>,
+}
+
+fn validate_request_secret_args(
+    args: &RequestSecretArgs,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    crate::secret_store::validate_secret_name(args.name.trim())?;
+    let reason = args.reason.trim();
+    if reason.is_empty() {
+        return Err("request_secret.reason must not be empty".into());
+    }
+    if reason.chars().count() > 500 {
+        return Err("request_secret.reason must be at most 500 characters".into());
+    }
+    if let Some(label) = args.label.as_deref() {
+        if label.trim().chars().count() > 120 {
+            return Err("request_secret.label must be at most 120 characters".into());
+        }
+    }
+    if let Some(kind) = args.kind.as_deref() {
+        if !matches!(
+            kind.trim(),
+            "api_key" | "password" | "token" | "private_key" | "other"
+        ) {
+            return Err(
+                "request_secret.kind must be one of api_key, password, token, private_key, other"
+                    .into(),
+            );
+        }
+    }
+    if let Some(target) = args.target.as_deref() {
+        if target.trim().is_empty() {
+            return Err("request_secret.target must not be empty".into());
+        }
+    }
+    Ok(())
+}
+
+#[async_trait::async_trait]
+impl Tool for RequestSecretTool {
+    fn name(&self) -> &str {
+        crate::approval::REQUEST_SECRET_TOOL_NAME
+    }
+
+    fn execution_class(&self) -> ToolExecutionClass {
+        ToolExecutionClass::PhysicalJob
+    }
+
+    fn execution_routing(&self) -> ToolExecutionRouting {
+        ToolExecutionRouting::RuntimeHost
+    }
+
+    fn retry_safety(&self) -> ExecutionRetrySafety {
+        ExecutionRetrySafety::Idempotent
+    }
+
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: self.name().to_string(),
+            description: "Ask the user to securely enter a missing or expired API key, password, token, or private key via the trusted Morphz Keychain card. NEVER ask the user to paste plaintext secrets in chat. Suspends until the user saves the secret and approves once or denies; never returns secret values.".to_string(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "name": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$",
+                        "description": "Secret Store environment variable alias name (e.g. OPENAI_API_KEY)"
+                    },
+                    "reason": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 500,
+                        "description": "Why this secret is needed (shown to the user)"
+                    },
+                    "label": {
+                        "type": "string",
+                        "maxLength": 120,
+                        "description": "Optional human-friendly title"
+                    },
+                    "kind": {
+                        "type": "string",
+                        "enum": ["api_key", "password", "token", "private_key", "other"],
+                        "description": "Optional secret category"
+                    },
+                    "suggested_scope": {
+                        "type": "string",
+                        "enum": ["runtime", "context", "session", "objective", "execution_target"],
+                        "description": "Suggested Secret Store scope (defaults to session)"
+                    },
+                    "replace_existing": {
+                        "type": "boolean",
+                        "description": "Whether the user should replace an existing key value"
+                    },
+                    "target": {
+                        "type": "string",
+                        "description": "Optional execution target ID when requesting a target-scoped secret"
+                    }
+                },
+                "required": ["name", "reason"],
+                "additionalProperties": false
+            }),
+        }
+    }
+
+    fn approval_requirement(
+        &self,
+        arguments: &str,
+    ) -> Result<Option<ApprovalRequirement>, Box<dyn std::error::Error + Send + Sync>> {
+        let args: RequestSecretArgs = serde_json::from_str(arguments)?;
+        validate_request_secret_args(&args)?;
+        Ok(Some(ApprovalRequirement {
+            action: ApprovalAction::ToolOperation {
+                tool: crate::approval::REQUEST_SECRET_TOOL_NAME.to_string(),
+                operation: crate::approval::REQUEST_SECRET_OPERATION.to_string(),
+                target: Some(PathBuf::from(args.name.trim())),
+            },
+            requested: CapabilityDelta::default(),
+            justification: args.reason.trim().to_string(),
+            requested_scope: ApprovalScope::Once,
+        }))
+    }
+
+    async fn execute(
+        &self,
+        arguments: &str,
+    ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+        let args: RequestSecretArgs = serde_json::from_str(arguments)?;
+        validate_request_secret_args(&args)?;
+        let name = args.name.trim();
+        let context_id = CURRENT_CONTEXT_ID.try_with(Clone::clone).ok();
+        let session_id = CURRENT_SESSION_ID.try_with(Clone::clone).ok();
+        let objective_id = CURRENT_OBJECTIVE_ID.try_with(Clone::clone).ok().flatten();
+        let execution_job = CURRENT_EXECUTION_JOB.try_with(Clone::clone).ok().flatten();
+        let causal_route = CURRENT_CAUSAL_ROUTE.try_with(Clone::clone).ok().flatten();
+        let principal_id = CURRENT_PRINCIPAL_ID.try_with(Clone::clone).ok().flatten();
+
+        let resolved_target_id = resolve_secret_target_id(
+            args.target,
+            "request_secret",
+            self.session_store.as_ref(),
+            self.thread_store.as_ref(),
+            self.target_store.as_ref(),
+            self.target_authorizations.as_ref(),
+            context_id.as_deref(),
+            session_id.as_deref(),
+            execution_job.as_ref(),
+            causal_route.as_ref(),
+            principal_id.as_deref(),
+        )
+        .await?;
+
+        let availability = self.secret_store.check_availability(
+            name,
+            crate::secret_store::SecretUseContext {
+                context_id: context_id.as_deref(),
+                session_id: session_id.as_deref(),
+                objective_id: objective_id.as_deref(),
+                target_id: resolved_target_id.as_deref(),
+            },
+        )?;
+        let payload = match availability {
+            crate::secret_store::SecretAvailability::Managed(meta) => serde_json::json!({
+                "status": "provided",
+                "name": meta.name,
+                "secret_ref": meta.secret_ref,
+                "scope_kind": meta.scope_kind,
+                "scope_id": meta.scope_id,
+                "value_backend": meta.value_backend,
+                "guidance": "Secret is now stored in the Secret Store. Never request, read, or echo its value; reference only the alias name in exec.requested_permissions.secret_env."
+            }),
+            crate::secret_store::SecretAvailability::BootstrapEnv => serde_json::json!({
+                "status": "provided",
+                "name": name,
+                "source": "process_env",
+                "guidance": "Secret alias is available in the host environment. Reference only the alias name in exec.requested_permissions.secret_env."
+            }),
+            crate::secret_store::SecretAvailability::OutOfScope { scope_kind } => {
+                serde_json::json!({
+                    "status": "scope_mismatch",
+                    "name": name,
+                    "existing_scope_kind": scope_kind,
+                    "guidance": "A secret with this alias exists, but its scope does not authorize the current Session/Context/Target. Ask the user to adjust its scope in Keychain or use the authorized scope."
+                })
+            }
+            crate::secret_store::SecretAvailability::Missing => serde_json::json!({
+                "status": "missing",
+                "name": name,
+                "guidance": "The request was approved, but no secret value with this alias was saved in the Secret Store yet. Do not ask for plaintext in chat."
+            }),
+        };
+        Ok(crate::local_time::localized_runtime_json(payload).to_string())
     }
 }
 

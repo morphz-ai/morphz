@@ -953,6 +953,7 @@ pub(super) struct InstallHarnessPackageRequest {
 pub(super) struct SecretCatalogHttpQuery {
     pub(super) collection: Option<String>,
     pub(super) backend: Option<String>,
+    pub(super) name: Option<String>,
     pub(super) cursor: Option<String>,
     pub(super) limit: Option<usize>,
 }

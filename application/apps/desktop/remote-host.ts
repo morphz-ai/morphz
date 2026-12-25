@@ -56,7 +56,15 @@ import {
   maxCognitiveAppDocumentHtmlBytes,
   type CognitiveAppDocumentResource,
 } from "../../packages/core/src/cognitive-app-document-resource.js";
-import { cognitiveDocumentBootstrapPolicy } from "../../packages/application/src/cognitive-document-bootstrap.js";
+import {
+  buildCognitiveInlineCsp,
+  cognitiveDocumentBootstrapPolicy,
+  cognitiveDocumentMultiAssetWrapperPolicy,
+} from "../../packages/application/src/cognitive-document-bootstrap.js";
+import {
+  cognitiveAppAssetsPrefix,
+  normalizeCognitiveAssetPath,
+} from "../../packages/application/src/cognitive-app-asset-broker.js";
 import {
   applicationViewPolicy,
   applicationViewPermissions,
@@ -335,6 +343,88 @@ export class RemoteApplicationConnection {
   ): Promise<CognitiveAppDocumentResource> {
     return this.readCognitiveHtmlResource("document", raw, signal);
   }
+  async cognitiveAppAssetResource(
+    token: string,
+    assetPath: string,
+    signal?: AbortSignal,
+    options?: { assetBaseUrl?: string; frameAncestors?: string },
+  ): Promise<{ mime: string; bytes: Uint8Array; headers: Record<string, string> }> {
+    if (!/^[a-f0-9]{64}$/.test(token)) {
+      throw new ApplicationRequestError(400, "认知应用资源令牌无效。", "invalid");
+    }
+    let normalizedPath: string;
+    try {
+      normalizedPath = normalizeCognitiveAssetPath(assetPath);
+    } catch {
+      throw new ApplicationRequestError(400, "认知应用资源路径无效。", "invalid");
+    }
+    this.assertOpen();
+    if (this.identityTransition)
+      throw new ApplicationRequestError(409, "身份正在切换。", "conflict");
+    const epoch = this.epoch;
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    signal?.addEventListener("abort", cancel, { once: true });
+    try {
+      const target = new URL(
+        `${cognitiveAppAssetsPrefix}${token}/${normalizedPath}`,
+        this.origin,
+      ).toString();
+      const response = await this.request(target, {
+        credentials: "include",
+        redirect: "error",
+        cache: "no-store",
+        signal: controller.signal,
+      });
+      this.assertOpen();
+      if (epoch !== this.epoch || controller.signal.aborted)
+        throw new ApplicationRequestError(403, "连接身份已变化或读取已取消。");
+      if (!response.ok)
+        throw new ApplicationRequestError(
+          response.status,
+          "认知应用资源不可用。",
+          response.status === 403 ? "forbidden" : "not_found",
+        );
+      const buffer = await response.arrayBuffer();
+      if (buffer.byteLength > 10_500_000)
+        throw new ApplicationRequestError(413, "认知应用资源超出大小限制。");
+      const headers: Record<string, string> = {};
+      for (const name of [
+        "content-type",
+        "content-length",
+        "access-control-allow-origin",
+        "x-content-type-options",
+        "cache-control",
+        "cross-origin-resource-policy",
+        "content-security-policy",
+      ]) {
+        const value = response.headers.get(name);
+        if (value) headers[name] = value;
+      }
+      if (headers["content-security-policy"] && options?.assetBaseUrl) {
+        const remoteOrigin = new URL(this.origin).origin;
+        const remotePrefix = `${remoteOrigin}${cognitiveAppAssetsPrefix}${token}/`;
+        const targetOrigin = options.assetBaseUrl.startsWith("morphz://app/")
+          ? "morphz://app"
+          : new URL(options.assetBaseUrl).origin;
+        headers["content-security-policy"] = headers[
+          "content-security-policy"
+        ]
+          .replaceAll(remotePrefix, options.assetBaseUrl)
+          .replaceAll(
+            `${remoteOrigin}/api/cognitive-app-blobs/`,
+            `${targetOrigin}/api/cognitive-app-blobs/`,
+          );
+      }
+      return {
+        mime: headers["content-type"] ?? "application/octet-stream",
+        bytes: new Uint8Array(buffer),
+        headers,
+      };
+    } finally {
+      signal?.removeEventListener("abort", cancel);
+    }
+  }
   private async readCognitiveHtmlResource(
     kind: "raw" | "document",
     raw: unknown,
@@ -431,9 +521,29 @@ export class RemoteApplicationConnection {
           "界面资源不存在或已无访问权限。",
           response.status === 403 ? "forbidden" : "unavailable",
         );
+      const csp = response.headers.get("content-security-policy");
+      const remoteOrigin = new URL(this.origin).origin;
+      const remoteBlobBase = `${remoteOrigin}/api/cognitive-app-blobs/`;
+      const allowedDocumentPolicies = new Set([
+        cognitiveDocumentBootstrapPolicy,
+        buildCognitiveInlineCsp(["wasm"]),
+        buildCognitiveInlineCsp(["worker"]),
+        buildCognitiveInlineCsp(["wasm", "worker"]),
+        buildCognitiveInlineCsp(undefined, { blobBaseUrl: remoteBlobBase }),
+        buildCognitiveInlineCsp(["wasm"], { blobBaseUrl: remoteBlobBase }),
+        buildCognitiveInlineCsp(["worker"], { blobBaseUrl: remoteBlobBase }),
+        buildCognitiveInlineCsp(["wasm", "worker"], {
+          blobBaseUrl: remoteBlobBase,
+        }),
+        cognitiveDocumentMultiAssetWrapperPolicy,
+      ]);
+      const allowedCsp =
+        kind === "raw"
+          ? csp === contract.policy
+          : typeof csp === "string" && allowedDocumentPolicies.has(csp);
       if (
         response.headers.get("content-type") !== contract.mime ||
-        response.headers.get("content-security-policy") !== contract.policy ||
+        !allowedCsp ||
         response.headers.get("permissions-policy") !==
           applicationViewPermissions
       )
@@ -498,7 +608,13 @@ export class RemoteApplicationConnection {
         );
       }
       active();
-      return { mime: contract.mime, bytes: validated };
+      return {
+        mime: contract.mime,
+        bytes: validated,
+        ...(kind === "document" && csp && csp !== contract.policy
+          ? { contentSecurityPolicy: csp }
+          : {}),
+      };
     } catch (error) {
       active();
       if (error instanceof ApplicationRequestError) throw error;

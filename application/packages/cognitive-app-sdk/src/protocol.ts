@@ -80,6 +80,7 @@ export type CognitiveAppCapability =
   | "tasks:read"
   | "tasks:write"
   | "storage:private"
+  | "storage:blobs"
   | "desktop:file-pick"
   | "desktop:export"
   | "workspace:fs"
@@ -707,10 +708,10 @@ export function parseCognitiveAppDefinition(
 
 /** Explicit resources do not prove existence, ownership or authorization. */
 export function parseOperationResources(
-  scope: OperationScope,
+  scope: ExtendedOperationScope,
   input: unknown,
 ): readonly OperationResourceReference[] {
-  z.enum(["project", "objects"]).parse(scope);
+  z.enum(["workspace", "project", "objects"]).parse(scope);
   requireJson(input, {
     bytes: protocolLimits.resourceBytes,
     label: "Resources",
@@ -732,10 +733,25 @@ export function parseOperationResources(
 }
 
 export const v1UiAssetLimits = Object.freeze({
-  maxAssetBytes: 4 * 1024 * 1024,
-  maxTotalBytes: 16 * 1024 * 1024,
-  maxAssets: 128,
+  maxAssetBytes: 10_000_000,
+  maxTotalBytes: 64 * 1024 * 1024,
+  maxAssets: 256,
 } as const);
+
+export const v1BlobLimits = Object.freeze({
+  maxBlobBytes: 512 * 1024 * 1024,
+  maxRangeChunkBytes: 1024 * 1024,
+  maxFileNameLength: 255,
+  maxBlobsPageSize: 100,
+} as const);
+
+export type CognitiveAppUiSandboxCapability = "wasm" | "worker";
+export type CognitiveAppUiMode = "inline" | "multi-asset";
+export type CognitiveAppLifecycleHooks = {
+  readonly onArchive?: string;
+  readonly onUnarchive?: string;
+  readonly onDelete?: string;
+};
 
 export type ExtendedOperationDefinition = {
   readonly id: string;
@@ -763,15 +779,31 @@ export type CognitiveAppManifestV1 = {
   readonly runtimeMode?: CognitiveAppRuntimeMode;
   readonly capabilities: readonly CognitiveAppCapability[];
   readonly shellSlots?: ShellSlotDeclarations;
+  readonly handlesMediaTypes?: readonly string[];
+  readonly searchOperationId?: string;
+  readonly lifecycleHooks?: CognitiveAppLifecycleHooks;
   readonly harness: { readonly id: string; readonly version: string } | null;
   readonly ui: {
     readonly packageVersion: string;
     readonly sha256: string;
     readonly entry?: string;
+    readonly mode?: CognitiveAppUiMode;
+    readonly sandboxCapabilities?: readonly CognitiveAppUiSandboxCapability[];
     readonly assets?: readonly UiAssetEntry[];
   } | null;
   readonly operations: readonly ExtendedOperationDefinition[];
 };
+
+/** Selects v1.1 relaxed schema validation or frozen v1 validation by manifest format. */
+export function validateOperationValueForDefinition(
+  definition: { readonly format?: string },
+  schema: JsonValue,
+  input: unknown,
+): JsonValue {
+  return definition.format === cognitiveAppV1Format
+    ? validateOperationValueV1(schema, input)
+    : validateOperationValue(schema, input);
+}
 
 /** Resolves effective invocation authority without loosening read/write defaults. */
 export function resolveOperationAuthority(operation: {
@@ -1179,6 +1211,7 @@ const capabilityEnum = z.enum([
   "tasks:read",
   "tasks:write",
   "storage:private",
+  "storage:blobs",
   "desktop:file-pick",
   "desktop:export",
   "workspace:fs",
@@ -1273,6 +1306,17 @@ const v11OperationShape = z
   })
   .strict();
 
+const mediaTypePattern =
+  /^[a-z0-9][a-z0-9!#$&^_.+-]{0,63}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,127}$/i;
+
+const lifecycleHooksShape = z
+  .object({
+    onArchive: reference.optional(),
+    onUnarchive: reference.optional(),
+    onDelete: reference.optional(),
+  })
+  .strict();
+
 const v11DefinitionShape = z
   .object({
     format: z.literal(cognitiveAppV1Format),
@@ -1293,12 +1337,23 @@ const v11DefinitionShape = z
       .optional(),
     capabilities: z.array(capabilityEnum).max(32),
     shellSlots: shellSlotsShape.optional(),
+    handlesMediaTypes: z
+      .array(z.string().regex(mediaTypePattern))
+      .max(32)
+      .optional(),
+    searchOperationId: reference.optional(),
+    lifecycleHooks: lifecycleHooksShape.optional(),
     harness: z.object({ id: name, version: name }).strict().nullable(),
     ui: z
       .object({
         packageVersion: exactVersion,
         sha256: z.string().regex(/^[a-f0-9]{64}$/),
         entry: portableText.min(1).max(300).optional(),
+        mode: z.enum(["inline", "multi-asset"]).optional(),
+        sandboxCapabilities: z
+          .array(z.enum(["wasm", "worker"]))
+          .max(2)
+          .optional(),
         assets: z
           .array(uiAssetShape)
           .min(1)
@@ -1364,6 +1419,40 @@ export function parseCognitiveAppManifestV1(
     requireCondition(
       !caps.has("tasks:write"),
       "Full-read air-gapped applications cannot declare shared write capabilities (tasks:write).",
+    );
+  }
+  if (parsed.ui?.sandboxCapabilities) {
+    requireCondition(
+      new Set(parsed.ui.sandboxCapabilities).size ===
+        parsed.ui.sandboxCapabilities.length,
+      "UI sandboxCapabilities must be unique.",
+    );
+  }
+  const operationById = new Map(
+    parsed.operations.map((operation) => [operation.id, operation]),
+  );
+  if (parsed.searchOperationId !== undefined) {
+    const searchOp = operationById.get(parsed.searchOperationId);
+    requireCondition(
+      searchOp !== undefined && searchOp.effect === "read",
+      "searchOperationId must reference a declared read operation.",
+    );
+  }
+  if (parsed.lifecycleHooks) {
+    for (const [hookName, opId] of Object.entries(parsed.lifecycleHooks)) {
+      if (opId === undefined) continue;
+      const hookOp = operationById.get(opId);
+      requireCondition(
+        hookOp !== undefined && hookOp.effect === "write",
+        `lifecycleHooks.${hookName} must reference a declared write operation.`,
+      );
+    }
+  }
+  if (parsed.handlesMediaTypes) {
+    const normalized = parsed.handlesMediaTypes.map((m) => m.toLowerCase());
+    requireCondition(
+      new Set(normalized).size === normalized.length,
+      "handlesMediaTypes must be unique.",
     );
   }
   // Multi-asset total size and uniqueness check.

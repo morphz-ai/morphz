@@ -69,6 +69,7 @@ pub(in crate::orchestrator::context) struct ContextRenderInput<'a> {
     pub(in crate::orchestrator::context) state: &'a MindState,
     pub(in crate::orchestrator::context) observations: &'a [ContextObservation],
     pub(in crate::orchestrator::context) pressure: &'a ContextPressure,
+    pub(super) attribution: Option<&'a ContextAttribution>,
     pub(in crate::orchestrator::context) turn_budget: &'a TurnBudget,
     pub(in crate::orchestrator::context) wake: &'a WakeSignal,
     pub(in crate::orchestrator::context) references: &'a ContextReferences,
@@ -1457,6 +1458,7 @@ pub(in crate::orchestrator::context) fn render_context(input: ContextRenderInput
         state,
         observations,
         pressure,
+        attribution,
         turn_budget,
         wake,
         references,
@@ -1578,35 +1580,38 @@ pub(in crate::orchestrator::context) fn render_context(input: ContextRenderInput
         kernel.push(render_work_assignments(work_assignments));
     }
     kernel.push(render_wake(wake, references));
-    kernel.push(list(
-        "context-pressure",
-        vec![
-            pair("level", atom(&pressure.level)),
-            pair(
-                "estimated-tokens",
-                atom(pressure.estimated_tokens.to_string()),
-            ),
-            pair("token-source", atom(&pressure.token_source)),
-            pair("token-accuracy", atom(&pressure.token_accuracy)),
-            pair("token-scope", atom(&pressure.token_scope)),
-            pressure
-                .token_model
-                .as_deref()
-                .map(|model| pair("token-model", atom(model)))
-                .unwrap_or_else(|| pair("token-model", atom("unknown"))),
-            pair("soft-limit", atom(pressure.soft_limit.to_string())),
-            pair("hard-limit", atom(pressure.hard_limit.to_string())),
-            pair(
-                "maintenance-reserve",
-                atom(pressure.maintenance_reserve.to_string()),
-            ),
-            pair("active-frames", atom(pressure.active_frames.to_string())),
-            pair(
-                "active-observations",
-                atom(pressure.active_observations.to_string()),
-            ),
-        ],
-    ));
+    let mut pressure_fields = vec![
+        pair("level", atom(&pressure.level)),
+        pair(
+            "estimated-tokens",
+            atom(pressure.estimated_tokens.to_string()),
+        ),
+        pair("token-source", atom(&pressure.token_source)),
+        pair("token-accuracy", atom(&pressure.token_accuracy)),
+        pair("token-scope", atom(&pressure.token_scope)),
+        pressure
+            .token_model
+            .as_deref()
+            .map(|model| pair("token-model", atom(model)))
+            .unwrap_or_else(|| pair("token-model", atom("unknown"))),
+        pair("soft-limit", atom(pressure.soft_limit.to_string())),
+        pair("hard-limit", atom(pressure.hard_limit.to_string())),
+        pair(
+            "maintenance-reserve",
+            atom(pressure.maintenance_reserve.to_string()),
+        ),
+        pair("active-frames", atom(pressure.active_frames.to_string())),
+        pair(
+            "active-observations",
+            atom(pressure.active_observations.to_string()),
+        ),
+    ];
+    if let Some(estimate) = attribution.and_then(|totals| {
+        super::space::estimate(pressure, totals, state, observations, activation)
+    }) {
+        pressure_fields.push(estimate);
+    }
+    kernel.push(list("context-pressure", pressure_fields));
     kernel.push(render_turn_control(turn_budget));
 
     kernel.push(list(
@@ -1771,6 +1776,8 @@ pub(in crate::orchestrator::context) fn render_context(input: ContextRenderInput
             pair("revision", atom(frame.revision.to_string())),
         ];
         if let Some(retirement) = state.retiring.get(&frame.id) {
+            // The live tick is already in kernel.cognitive-clock. A countdown
+            // here would rewrite the shared Mind prefix on every tool result.
             fields.push(list(
                 "lifecycle",
                 vec![
@@ -1782,15 +1789,6 @@ pub(in crate::orchestrator::context) fn render_context(input: ContextRenderInput
                     pair(
                         "eligible-at-tick",
                         atom(retirement.eligible_at_tick.to_string()),
-                    ),
-                    pair(
-                        "remaining-ticks",
-                        atom(
-                            retirement
-                                .eligible_at_tick
-                                .saturating_sub(cognitive_clock.tick)
-                                .to_string(),
-                        ),
                     ),
                     pair("reason", atom(&retirement.reason)),
                 ],
@@ -2142,8 +2140,8 @@ pub(in crate::orchestrator::context) fn render_inbox_observation(
             atom(observation.total_chars.to_string()),
         ));
         // Keep offsets and the original event intact. Compact only known
-        // visible table pages or complete foreground execution receipts.
-        let compact = super::table::read_page(observation)
+        // complete read and foreground execution receipts.
+        let compact = super::read_receipt::read_page(observation)
             .or_else(|| super::exec_receipt::completed_exec(observation));
         fields.push(pair(
             "text",
@@ -2572,7 +2570,7 @@ fn context_tx_contract_sexpr(compact_operations: bool) -> SExpr {
                 "frame-retirement-policy",
                 vec![
                     pair("observation-retire", atom("immediate")),
-                    pair("capacity-relief-priority", atom("discard-absorbed-observations-first")),
+                    pair("capacity-policy", atom("space-estimate gives approximate tokens. aim-if-safe is advisory. Release absorbed Inbox evidence or consolidate redundant Mind facts as needed. Preserve unique facts and active work.")),
                     pair("ordinary-frame-retire", atom("organizing-window")),
                     pair("ordinary-frame-immediate-token-relief", atom("0")),
                     pair("frame-selection", atom("semantic-value-validity-usage-and-relations")),
@@ -2692,7 +2690,7 @@ pub(in crate::orchestrator::context) fn render_protocol_with_options(
                     ),
                     pair(
                         "defaults",
-                        atom("mind frames omit (protected false), (lifecycle (state active)), empty (sources); full inbox observations omit duplicate visible-chars; observation-state emits non-defaults only"),
+                        atom("(relation S T O V) means subject S, type T, object O, created-version V; frame (v1 N) means revision 1, created-version and updated-version N; mind frames omit (protected false), (lifecycle (state active)), empty (sources); full inbox observations omit duplicate visible-chars; observation-state emits non-defaults only"),
                     ),
                 ],
             ),
@@ -2873,7 +2871,7 @@ pub(crate) fn render_chat_protocol(include_language_card: bool) -> SExpr {
                 ),
                 pair(
                     "defaults",
-                    atom("mind omits (protected false) and (lifecycle (state active)); full inbox omits duplicate visible-chars"),
+                    atom("(relation S T O V) means subject S, type T, object O, created-version V; frame (v1 N) means revision 1, created-version and updated-version N; mind omits (protected false) and (lifecycle (state active)); full inbox omits duplicate visible-chars"),
                 ),
             ],
         ),
@@ -2953,8 +2951,6 @@ pub(in crate::orchestrator::context) fn turn_budget_for(
     events: &[Event],
     config: &OrchestratorConfig,
 ) -> TurnBudget {
-    let checkpoint_interval = config.attempt_soft_checkpoint_interval.max(1);
-    let context_transactions_limit = config.max_context_transactions_per_turn.max(1);
     let after_cycle_boundary = events
         .iter()
         // Objective evaluations are continuations of the same user-owned work,
@@ -3000,7 +2996,17 @@ pub(in crate::orchestrator::context) fn turn_budget_for(
     // not tool calls. Multiple tools launched in parallel by one response still count once. A
     // checkpoint appears only on exact evaluation multiples; the next evaluation automatically
     // returns to `work`, so no extra state transition is required to clear a hard gate.
-    let attempt = assistant_calls.len().saturating_add(1);
+    turn_budget_from_counts(assistant_calls.len(), context_transactions_used, config)
+}
+
+pub(super) fn turn_budget_from_counts(
+    prior_attempts: usize,
+    context_transactions_used: usize,
+    config: &OrchestratorConfig,
+) -> TurnBudget {
+    let checkpoint_interval = config.attempt_soft_checkpoint_interval.max(1);
+    let context_transactions_limit = config.max_context_transactions_per_turn.max(1);
+    let attempt = prior_attempts.saturating_add(1);
     let checkpoint_due = attempt % checkpoint_interval == 0;
     let next_checkpoint_at = if checkpoint_due {
         attempt

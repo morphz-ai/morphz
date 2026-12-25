@@ -4,6 +4,7 @@ import {
   cognitionApplication,
   codeApplication,
   collaboratorsApplication,
+  keychainApplication,
   monitorApplication,
   terminalApplication,
   readerApplication,
@@ -68,6 +69,7 @@ function isBundledApplication(
     app === cognitionApplication ||
     app === codeApplication ||
     app === collaboratorsApplication ||
+    app === keychainApplication ||
     app === readerApplication ||
     app === scriptStudioApplication ||
     app === writingApplication ||
@@ -133,6 +135,8 @@ export function localizedApplicationTitle(app: {
       return t("applications.builtin.cognition.title");
     case collaboratorsApplication.id:
       return t("applications.builtin.collaborators.title");
+    case keychainApplication.id:
+      return t("applications.builtin.keychain.title");
     case readerApplication.id:
       return t("applications.builtin.reader.title");
     case scriptStudioApplication.id:

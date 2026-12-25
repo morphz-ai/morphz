@@ -11,7 +11,9 @@ import {
   type BrowserRequest,
   type BrowserRequestFor,
   type BrowserResultMap,
+  type BrowserSurfaceContextInput,
   type ConversationProjectionItem,
+  type DeclarativeInspectorPanel,
   type DeclarativeToolbarAction,
   type DesktopExportRequest,
   type DesktopFilePickResult,
@@ -80,15 +82,64 @@ export type CognitiveBrowserClient = Readonly<{
     commandId: string,
   ): Promise<BrowserResultMap["recoverReceipt"]>;
   privateStore: BrowserPrivateStoreClient;
+  blobs: {
+    beginUpload(input: {
+      fileName: string;
+      mimeType: string;
+      byteLength: number;
+      expectedSha256?: string;
+    }): Promise<{
+      blobId: string;
+      uploadToken: string;
+      uploadPath: string;
+      uploadUrl: string;
+      maxBytes: number;
+    }>;
+    openReadUrl(blobId: string): Promise<{
+      blobId: string;
+      readToken: string;
+      readPath: string;
+      readUrl: string;
+      fileName: string;
+      mimeType: string;
+      byteLength: number;
+      sha256: string;
+    }>;
+    list(params?: {
+      afterCreatedAt?: string;
+      afterBlobId?: string;
+      limit?: number;
+    }): Promise<JsonValue>;
+    stat(blobId: string): Promise<JsonValue>;
+    delete(blobId: string): Promise<{ deleted: boolean; freedBytes: number }>;
+  };
+  asyncJobs: {
+    list(params?: {
+      afterUpdatedAt?: string;
+      afterJobId?: string;
+      limit?: number;
+    }): Promise<JsonValue>;
+    get(jobId: string): Promise<JsonValue>;
+    cancel(jobId: string): Promise<JsonValue>;
+  };
   capabilityCall<T extends JsonValue = JsonValue>(
     request: Omit<BrowserRequestFor<"capabilityCall">, "method">,
   ): Promise<T>;
   setToolbarActions(
     actions: readonly DeclarativeToolbarAction[],
   ): Promise<BrowserResultMap["setToolbarActions"]>;
+  setSurfaceContext(
+    surfaceContext: BrowserSurfaceContextInput,
+  ): Promise<BrowserResultMap["setSurfaceContext"]>;
+  setInspectorPanel(
+    panel: DeclarativeInspectorPanel | null,
+  ): Promise<BrowserResultMap["setInspectorPanel"]>;
   copyText(text: string): Promise<BrowserResultMap["copyText"]>;
   onInvalidated(listener: (event: AppInvalidationMessage) => void): () => void;
   onToolbarAction(listener: (actionId: string) => void): () => void;
+  onInspectorAction(
+    listener: (event: { readonly actionId: string; readonly itemId?: string }) => void,
+  ): () => void;
   onContextChange(listener: (context: BrowserContext) => void): () => void;
   dispose(): void;
 }>;
@@ -192,6 +243,9 @@ export function connectMorphz(): Promise<CognitiveBrowserClient> {
   const observers = new Set<(context: BrowserContext) => void>();
   const invalidationObservers = new Set<(event: AppInvalidationMessage) => void>();
   const toolbarActionObservers = new Set<(actionId: string) => void>();
+  const inspectorActionObservers = new Set<
+    (event: { readonly actionId: string; readonly itemId?: string }) => void
+  >();
   let pendingHiddenInvalidation: AppInvalidationMessage | null = null;
   let visibilityBound = false;
   const onVisibilityChange = () => {
@@ -243,6 +297,7 @@ export function connectMorphz(): Promise<CognitiveBrowserClient> {
     pending.clear();
     invalidationObservers.clear();
     toolbarActionObservers.clear();
+    inspectorActionObservers.clear();
     pendingHiddenInvalidation = null;
     if (visibilityBound && typeof document !== "undefined") {
       document.removeEventListener("visibilitychange", onVisibilityChange);
@@ -388,6 +443,20 @@ export function connectMorphz(): Promise<CognitiveBrowserClient> {
       for (const listener of [...toolbarActionObservers]) {
         try {
           listener(message.actionId);
+        } catch {
+          /* Author listener failures must not disrupt the channel. */
+        }
+      }
+      return;
+    }
+    if (message.type === "morphz-cognitive-ui/v1:inspectorAction") {
+      const event = freeze({
+        actionId: message.actionId,
+        ...(message.itemId !== undefined ? { itemId: message.itemId } : {}),
+      });
+      for (const listener of [...inspectorActionObservers]) {
+        try {
+          listener(event);
         } catch {
           /* Author listener failures must not disrupt the channel. */
         }
@@ -617,10 +686,88 @@ export function connectMorphz(): Promise<CognitiveBrowserClient> {
           readonly nextCursor: string | null;
         },
     }),
+    blobs: Object.freeze({
+      beginUpload: async (input: {
+        fileName: string;
+        mimeType: string;
+        byteLength: number;
+        expectedSha256?: string;
+      }) =>
+        (await request("blobs", {
+          action: "beginUpload",
+          ...input,
+        })) as {
+          blobId: string;
+          uploadToken: string;
+          uploadPath: string;
+          uploadUrl: string;
+          maxBytes: number;
+        },
+      openReadUrl: async (blobId: string) =>
+        (await request("blobs", {
+          action: "openReadUrl",
+          blobId,
+        })) as {
+          blobId: string;
+          readToken: string;
+          readPath: string;
+          readUrl: string;
+          fileName: string;
+          mimeType: string;
+          byteLength: number;
+          sha256: string;
+        },
+      list: async (params?: {
+        afterCreatedAt?: string;
+        afterBlobId?: string;
+        limit?: number;
+      }) =>
+        request("blobs", {
+          action: "list",
+          ...(params?.afterCreatedAt !== undefined
+            ? { afterCreatedAt: params.afterCreatedAt }
+            : {}),
+          ...(params?.afterBlobId !== undefined
+            ? { afterBlobId: params.afterBlobId }
+            : {}),
+          ...(params?.limit !== undefined ? { limit: params.limit } : {}),
+        }),
+      stat: async (blobId: string) =>
+        request("blobs", { action: "stat", blobId }),
+      delete: async (blobId: string) =>
+        (await request("blobs", { action: "delete", blobId })) as {
+          deleted: boolean;
+          freedBytes: number;
+        },
+    }),
+    asyncJobs: Object.freeze({
+      list: async (params?: {
+        afterUpdatedAt?: string;
+        afterJobId?: string;
+        limit?: number;
+      }) =>
+        request("asyncJobs", {
+          action: "list",
+          ...(params?.afterUpdatedAt !== undefined
+            ? { afterUpdatedAt: params.afterUpdatedAt }
+            : {}),
+          ...(params?.afterJobId !== undefined
+            ? { afterJobId: params.afterJobId }
+            : {}),
+          ...(params?.limit !== undefined ? { limit: params.limit } : {}),
+        }),
+      get: async (jobId: string) =>
+        request("asyncJobs", { action: "get", jobId }),
+      cancel: async (jobId: string) =>
+        request("asyncJobs", { action: "cancel", jobId }),
+    }),
     capabilityCall: async <T extends JsonValue = JsonValue>(
       input: Omit<BrowserRequestFor<"capabilityCall">, "method">,
     ): Promise<T> => (await request("capabilityCall", input)) as T,
     setToolbarActions: (actions) => request("setToolbarActions", { actions }),
+    setSurfaceContext: (surfaceContext) =>
+      request("setSurfaceContext", { surfaceContext }),
+    setInspectorPanel: (panel) => request("setInspectorPanel", { panel }),
     copyText: (text) => request("copyText", { text }),
     onInvalidated: (listener) => {
       if (!active()) throw new CognitiveBrowserError("disposed");
@@ -642,6 +789,15 @@ export function connectMorphz(): Promise<CognitiveBrowserClient> {
       toolbarActionObservers.add(listener);
       return () => {
         toolbarActionObservers.delete(listener);
+      };
+    },
+    onInspectorAction: (listener) => {
+      if (!active()) throw new CognitiveBrowserError("disposed");
+      if (typeof listener !== "function")
+        throw new CognitiveBrowserError("invalid");
+      inspectorActionObservers.add(listener);
+      return () => {
+        inspectorActionObservers.delete(listener);
       };
     },
     onContextChange: (listener) => {
@@ -704,9 +860,54 @@ export type BrowserConversationStreamClient = Readonly<{
 
 export type CognitiveBrowserV1Extensions = Readonly<{
   privateStore: BrowserPrivateStoreClient;
+  blobs: {
+    beginUpload(input: {
+      fileName: string;
+      mimeType: string;
+      byteLength: number;
+      expectedSha256?: string;
+    }): Promise<{
+      blobId: string;
+      uploadToken: string;
+      uploadPath: string;
+      uploadUrl: string;
+      maxBytes: number;
+    }>;
+    openReadUrl(blobId: string): Promise<{
+      blobId: string;
+      readToken: string;
+      readPath: string;
+      readUrl: string;
+      fileName: string;
+      mimeType: string;
+      byteLength: number;
+      sha256: string;
+    }>;
+    list(params?: {
+      afterCreatedAt?: string;
+      afterBlobId?: string;
+      limit?: number;
+    }): Promise<JsonValue>;
+    stat(blobId: string): Promise<JsonValue>;
+    delete(blobId: string): Promise<{ deleted: boolean; freedBytes: number }>;
+  };
+  asyncJobs: {
+    list(params?: {
+      afterUpdatedAt?: string;
+      afterJobId?: string;
+      limit?: number;
+    }): Promise<JsonValue>;
+    get(jobId: string): Promise<JsonValue>;
+    cancel(jobId: string): Promise<JsonValue>;
+  };
   conversationStream: BrowserConversationStreamClient;
   onInvalidated(listener: (event: AppInvalidationMessage) => void): () => void;
   setToolbarActions(actions: readonly DeclarativeToolbarAction[]): Promise<void>;
+  setSurfaceContext(surfaceContext: BrowserSurfaceContextInput): Promise<void>;
+  setInspectorPanel(panel: DeclarativeInspectorPanel | null): Promise<void>;
+  onInspectorAction(
+    listener: (event: { readonly actionId: string; readonly itemId?: string }) => void,
+  ): () => void;
   desktop: Readonly<{
     pickFiles(options?: {
       multiple?: boolean;

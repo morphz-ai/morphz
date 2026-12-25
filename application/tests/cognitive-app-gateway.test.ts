@@ -296,7 +296,12 @@ function fixture(actualActor: DomainActor = human) {
           previous.connectionId !== request.connectionId
         )
           fail("conflict");
-        return { command: clone(previous), operation, parameters };
+        return {
+          command: clone(previous),
+          operation,
+          parameters,
+          definition: clone(definition),
+        };
       }
       const command: CognitiveAppCommandSnapshot = {
         commandId: request.commandId,
@@ -326,7 +331,12 @@ function fixture(actualActor: DomainActor = human) {
         updatedAt: at,
       };
       commands.set(command.commandId, command);
-      return { command: clone(command), operation, parameters };
+      return {
+        command: clone(command),
+        operation,
+        parameters,
+        definition: clone(definition),
+      };
     },
     async dispatchCognitiveAppCommand(_access, request) {
       control.dispatchCalls++;
@@ -354,6 +364,7 @@ function fixture(actualActor: DomainActor = human) {
           operation.inputSchema,
           request.parameters,
         ),
+        definition: clone(definition),
       };
     },
     async inspectCognitiveAppCommand(_access, request) {

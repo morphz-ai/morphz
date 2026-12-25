@@ -137,7 +137,7 @@ async fn sqlite_cache_reads_across_batches_only_with_complete_evidence() {
     }
 }
 
-fn windows() -> [PromptCacheRead<'static>; 9] {
+fn windows() -> [PromptCacheRead<'static>; 10] {
     let read = PromptCacheRead {
         session_id: "sparse",
         max_bytes: 2 * CHUNK_BYTES as usize,
@@ -188,6 +188,16 @@ fn windows() -> [PromptCacheRead<'static>; 9] {
             through: 25998,
             ..read
         },
+        PromptCacheRead {
+            session_id: "large",
+            window: PromptCacheWindow::UserPosture {
+                context_id: "shared",
+                thread_id: "original",
+                after: 4,
+            },
+            through: 25998,
+            ..read
+        },
     ]
 }
 
@@ -205,7 +215,7 @@ fn proof_window(from: u64) -> PromptCacheRead<'static> {
     }
 }
 
-fn expect() -> [Vec<(i64, Option<i64>)>; 9] {
+fn expect() -> [Vec<(i64, Option<i64>)>; 10] {
     [
         vec![(1, Some(2)), (1, Some(26000))],
         vec![(1, Some(2))],
@@ -216,6 +226,7 @@ fn expect() -> [Vec<(i64, Option<i64>)>; 9] {
         vec![(1, Some(2))],
         vec![(1, Some(2))],
         vec![(1, Some(3))],
+        vec![(1, Some(9))],
     ]
 }
 
@@ -251,6 +262,13 @@ async fn sqlite_prompt_cache_windows_seek_and_enforce_budget() {
         payload=json_object('principal_id','owner','text','not projected','session_io',
             json_object('request',json_object('lane',json_object('id','my-lane'))))
         WHERE rowid=3;
+        CREATE INDEX idx_events_context_thread_type_topic
+            ON events(context_id,thread_id,type,topic);
+        UPDATE events SET type='runtime_control',topic='runtime/turn_posture',
+          thread_id=CASE WHEN rowid IN (5,9,25999) THEN 'original' ELSE 'receipt-'||rowid END,
+          payload=json_object('posture',CASE WHEN rowid=9 THEN 'work' ELSE 'chat' END,
+            'reason','cached_work','principal_id','owner','text','not projected')
+          WHERE rowid BETWEEN 5 AND 25993 OR rowid=25999;
          ANALYZE events;")
         .execute(&pool).await.unwrap();
     for ((read, rows), index) in windows().into_iter().zip(expect()).zip([
@@ -263,6 +281,7 @@ async fn sqlite_prompt_cache_windows_seek_and_enforce_budget() {
         "idx_events_session_cache_seed",
         "idx_events_session_topic (session_id=? AND topic=? AND rowid>? AND rowid<?)",
         "idx_events_session_topic (session_id=? AND topic=? AND rowid<?)",
+        "idx_events_context_thread_type_topic (context_id=? AND thread_id=? AND type=? AND topic=? AND rowid>? AND rowid<?)",
     ]) {
         let mut builder = sqlite_query(read);
         let actual = builder.build().fetch_all(&pool).await.unwrap();
@@ -273,6 +292,13 @@ async fn sqlite_prompt_cache_windows_seek_and_enforce_budget() {
                 .collect::<Vec<_>>(),
             rows
         );
+        if matches!(read.window, PromptCacheWindow::UserPosture { .. }) {
+            let raw = actual[0].get::<Vec<u8>, _>("payload");
+            let body = serde_json::from_slice::<serde_json::Value>(&raw).unwrap();
+            assert_eq!(body["posture"], "work");
+            assert_eq!(body["principal_id"], "owner");
+            assert!(body.get("text").is_none());
+        }
         if matches!(read.window, PromptCacheWindow::LatestUserRoute) {
             let raw = actual[0].get::<Vec<u8>, _>("payload");
             let body = serde_json::from_slice::<serde_json::Value>(&raw).unwrap();
@@ -435,6 +461,13 @@ async fn postgres_prompt_cache_windows_seek_and_enforce_budget() {
         payload=jsonb_build_object('principal_id','owner','text','not projected','session_io',
             jsonb_build_object('request',jsonb_build_object('lane',jsonb_build_object('id','my-lane'))))
         WHERE sequence=3;
+        CREATE INDEX idx_pg_events_context_thread_type_topic_sequence
+            ON events(context_id,thread_id,type,topic,sequence DESC);
+        UPDATE events SET type='runtime_control',topic='runtime/turn_posture',
+          thread_id=CASE WHEN sequence IN (5,9,25999) THEN 'original' ELSE 'receipt-'||sequence END,
+          payload=jsonb_build_object('posture',CASE WHEN sequence=9 THEN 'work' ELSE 'chat' END,
+            'reason','cached_work','principal_id','owner','text','not projected')
+          WHERE sequence BETWEEN 5 AND 25993 OR sequence=25999;
         ANALYZE events;")
         .execute(&mut *connection).await.unwrap();
     for ((read, rows), index) in windows().into_iter().zip(expect()).zip([
@@ -447,6 +480,7 @@ async fn postgres_prompt_cache_windows_seek_and_enforce_budget() {
         "idx_pg_events_session_cache_seed",
         "idx_pg_events_session_cache_seed",
         "idx_pg_events_session_topic_sequence",
+        "idx_pg_events_context_thread_type_topic_sequence",
     ]) {
         let mut builder = postgres_query(read);
         let actual = builder.build().fetch_all(&mut *connection).await.unwrap();
@@ -457,6 +491,13 @@ async fn postgres_prompt_cache_windows_seek_and_enforce_budget() {
                 .collect::<Vec<_>>(),
             rows
         );
+        if matches!(read.window, PromptCacheWindow::UserPosture { .. }) {
+            let raw = actual[0].get::<Vec<u8>, _>("payload");
+            let body = serde_json::from_slice::<serde_json::Value>(&raw).unwrap();
+            assert_eq!(body["posture"], "work");
+            assert_eq!(body["principal_id"], "owner");
+            assert!(body.get("text").is_none());
+        }
         if matches!(read.window, PromptCacheWindow::LatestUserRoute) {
             let raw = actual[0].get::<Vec<u8>, _>("payload");
             let body = serde_json::from_slice::<serde_json::Value>(&raw).unwrap();
@@ -508,6 +549,27 @@ async fn postgres_prompt_cache_windows_seek_and_enforce_budget() {
     .execute(&mut *connection)
     .await
     .unwrap();
+    sqlx::query(
+        "INSERT INTO events(id,session_id,context_id,thread_id,type,topic,timestamp,actor,payload)
+        VALUES('settled','large','shared','original','runtime_control','runtime/turn_posture',
+        '2026-01-01T00:00:00Z','testing',jsonb_build_object('posture','chat'))",
+    )
+    .execute(&mut *connection)
+    .await
+    .unwrap();
+    for (visibility_snapshot, expected) in [(Some(snapshot.as_str()), 25999_i64), (None, 26002)] {
+        let lookup = PromptCacheRead {
+            through: 26002,
+            visibility_snapshot,
+            ..windows()[9]
+        };
+        let row = postgres_query(lookup)
+            .build()
+            .fetch_one(&mut *connection)
+            .await
+            .unwrap();
+        assert_eq!(row.get::<i64, _>("sequence"), expected);
+    }
     let read = PromptCacheRead {
         through: 26001,
         visibility_snapshot: Some(&snapshot),

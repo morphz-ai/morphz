@@ -9,6 +9,7 @@ import {
   parseCognitiveAppReadResult,
 } from "../packages/core/src/cognitive-app-api.js";
 import { parseCognitiveAppDefinition } from "../packages/cognitive-app-sdk/src/protocol.js";
+import { maxCognitiveAppViewHtmlBytes } from "../packages/core/src/cognitive-app-view-resource.js";
 
 const definition = parseCognitiveAppDefinition(
   JSON.parse(
@@ -171,7 +172,10 @@ test("headless and exact UI installation are distinct; valid million-byte escape
       definition: uiDefinition,
       manifest: {
         ...manifest,
-        ui: { type: "sandbox", html: "中".repeat(333334) },
+        ui: {
+          type: "sandbox",
+          html: "中".repeat(Math.floor(maxCognitiveAppViewHtmlBytes / 3) + 1),
+        },
       },
       commandId: "install",
     }),

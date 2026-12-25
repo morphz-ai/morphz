@@ -739,6 +739,52 @@ export async function putUiPackageAsset(
   return asset;
 }
 
+export async function getUiPackageAsset(
+  q: SqlQuery,
+  fail: SdkStoreFail,
+  tenantId: string,
+  appId: string,
+  packageVersion: string,
+  assetPath: string,
+): Promise<AppUiPackageAssetRecord | null> {
+  assertBoundedKey(appId, "应用标识", fail);
+  assertBoundedKey(packageVersion, "UI 包版本", fail);
+  assertBoundedKey(assetPath, "UI 资源路径", fail, 300);
+  const rows = await q.all<{
+    app_id: string;
+    package_version: string;
+    asset_path: string;
+    content_type: string;
+    store_id: string;
+    artifact_id: string;
+    artifact_revision: number | string;
+    sha256: string;
+    byte_length: number | string;
+    created_at: string;
+  }>(
+    `SELECT app_id, package_version, asset_path, content_type, store_id,
+            artifact_id, artifact_revision, sha256, byte_length, created_at
+     FROM app_ui_package_assets
+     WHERE tenant_id = ? AND app_id = ? AND package_version = ? AND asset_path = ?
+     LIMIT 1`,
+    [tenantId, appId, packageVersion, assetPath],
+  );
+  const row = rows[0];
+  if (!row) return null;
+  return {
+    appId: row.app_id,
+    packageVersion: row.package_version,
+    assetPath: row.asset_path,
+    contentType: row.content_type,
+    storeId: row.store_id,
+    artifactId: row.artifact_id,
+    artifactRevision: safeInteger(row.artifact_revision, "资源修订"),
+    sha256: row.sha256,
+    byteLength: safeInteger(row.byte_length, "资源字节长度"),
+    createdAt: row.created_at,
+  };
+}
+
 export async function listUiPackageAssets(
   q: SqlQuery,
   fail: SdkStoreFail,
@@ -1135,4 +1181,245 @@ export async function upsertTransportConfig(
   const saved = await getTransportConfig(q, fail, tenantId, input.hostBindingId);
   if (!saved) fail("conflict", "写入传输配置后未能读取记录。");
   return saved;
+}
+
+export const v33AppBlobsMigrationSql = `
+CREATE TABLE app_blobs (
+  tenant_id TEXT NOT NULL,
+  principal_id TEXT NOT NULL,
+  app_id TEXT NOT NULL,
+  blob_id TEXT NOT NULL CHECK (length(blob_id) BETWEEN 1 AND 100),
+  file_name TEXT NOT NULL CHECK (length(file_name) BETWEEN 1 AND 255),
+  mime_type TEXT NOT NULL CHECK (length(mime_type) BETWEEN 1 AND 120),
+  store_id TEXT NOT NULL,
+  artifact_id TEXT NOT NULL,
+  artifact_revision BIGINT NOT NULL CHECK (artifact_revision > 0),
+  sha256 TEXT NOT NULL CHECK (length(sha256) = 64),
+  byte_length BIGINT NOT NULL CHECK (byte_length BETWEEN 1 AND 536870912),
+  created_at TEXT NOT NULL,
+  deleted_at TEXT,
+  PRIMARY KEY (tenant_id, principal_id, app_id, blob_id),
+  FOREIGN KEY (tenant_id) REFERENCES tenants(tenant_id)
+);
+CREATE INDEX idx_app_blobs_cursor
+  ON app_blobs(tenant_id, principal_id, app_id, created_at DESC, blob_id DESC)
+  WHERE deleted_at IS NULL;
+`;
+
+export type AppBlobRecord = Readonly<{
+  blobId: string;
+  appId: string;
+  fileName: string;
+  mimeType: string;
+  storeId: string;
+  artifactId: string;
+  artifactRevision: number;
+  sha256: string;
+  byteLength: number;
+  createdAt: string;
+}>;
+
+export type AppBlobPage = Readonly<{
+  blobs: readonly AppBlobRecord[];
+  nextCursor: { readonly createdAt: string; readonly blobId: string } | null;
+}>;
+
+function mapAppBlobRow(row: {
+  app_id: string;
+  blob_id: string;
+  file_name: string;
+  mime_type: string;
+  store_id: string;
+  artifact_id: string;
+  artifact_revision: number | string;
+  sha256: string;
+  byte_length: number | string;
+  created_at: string;
+}): AppBlobRecord {
+  return {
+    blobId: row.blob_id,
+    appId: row.app_id,
+    fileName: row.file_name,
+    mimeType: row.mime_type,
+    storeId: row.store_id,
+    artifactId: row.artifact_id,
+    artifactRevision: safeInteger(row.artifact_revision, "二进制对象修订"),
+    sha256: row.sha256,
+    byteLength: safeInteger(row.byte_length, "二进制对象字节长度"),
+    createdAt: row.created_at,
+  };
+}
+
+export async function putAppBlob(
+  q: SqlQuery,
+  fail: SdkStoreFail,
+  tenantId: string,
+  principalId: string,
+  record: {
+    readonly appId: string;
+    readonly blobId: string;
+    readonly fileName: string;
+    readonly mimeType: string;
+    readonly storeId: string;
+    readonly artifactId: string;
+    readonly artifactRevision: number;
+    readonly sha256: string;
+    readonly byteLength: number;
+    readonly createdAt: string;
+  },
+): Promise<AppBlobRecord> {
+  assertBoundedKey(record.appId, "应用标识", fail);
+  assertBoundedKey(record.blobId, "二进制对象标识", fail, 100);
+  assertBoundedKey(record.fileName, "文件名", fail, 255);
+  assertBoundedKey(record.mimeType, "媒体类型", fail, 120);
+  if (!/^[a-f0-9]{64}$/.test(record.sha256)) fail("invalid", "二进制对象摘要无效。");
+  if (
+    !Number.isSafeInteger(record.byteLength) ||
+    record.byteLength < 1 ||
+    record.byteLength > 536_870_912
+  )
+    fail("invalid", "二进制对象大小超出限制。");
+  if (!Number.isSafeInteger(record.artifactRevision) || record.artifactRevision < 1)
+    fail("invalid", "二进制对象存储修订无效。");
+  await q.change(
+    `INSERT INTO app_blobs(
+      tenant_id, principal_id, app_id, blob_id, file_name, mime_type,
+      store_id, artifact_id, artifact_revision, sha256, byte_length, created_at, deleted_at
+    ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+    [
+      tenantId,
+      principalId,
+      record.appId,
+      record.blobId,
+      record.fileName,
+      record.mimeType,
+      record.storeId,
+      record.artifactId,
+      record.artifactRevision,
+      record.sha256,
+      record.byteLength,
+      record.createdAt,
+    ],
+  );
+  const stored = await getAppBlob(q, fail, tenantId, principalId, record.appId, record.blobId);
+  if (!stored) fail("conflict", "写入二进制对象元数据后未能读取记录。");
+  return stored;
+}
+
+export async function getAppBlob(
+  q: SqlQuery,
+  fail: SdkStoreFail,
+  tenantId: string,
+  principalId: string,
+  appId: string,
+  blobId: string,
+): Promise<AppBlobRecord | null> {
+  assertBoundedKey(appId, "应用标识", fail);
+  assertBoundedKey(blobId, "二进制对象标识", fail, 100);
+  const rows = await q.all<{
+    app_id: string;
+    blob_id: string;
+    file_name: string;
+    mime_type: string;
+    store_id: string;
+    artifact_id: string;
+    artifact_revision: number | string;
+    sha256: string;
+    byte_length: number | string;
+    created_at: string;
+  }>(
+    `SELECT app_id, blob_id, file_name, mime_type, store_id,
+            artifact_id, artifact_revision, sha256, byte_length, created_at
+     FROM app_blobs
+     WHERE tenant_id = ? AND principal_id = ? AND app_id = ? AND blob_id = ?
+       AND deleted_at IS NULL
+     LIMIT 1`,
+    [tenantId, principalId, appId, blobId],
+  );
+  return rows[0] ? mapAppBlobRow(rows[0]) : null;
+}
+
+export async function listAppBlobs(
+  q: SqlQuery,
+  fail: SdkStoreFail,
+  tenantId: string,
+  principalId: string,
+  appId: string,
+  options?: {
+    readonly afterCreatedAt?: string;
+    readonly afterBlobId?: string;
+    readonly limit?: number;
+  },
+): Promise<AppBlobPage> {
+  assertBoundedKey(appId, "应用标识", fail);
+  const limit = clampLimit(options?.limit, 50, 100);
+  const hasCursor =
+    options?.afterCreatedAt !== undefined && options?.afterBlobId !== undefined;
+  const rows = await q.all<{
+    app_id: string;
+    blob_id: string;
+    file_name: string;
+    mime_type: string;
+    store_id: string;
+    artifact_id: string;
+    artifact_revision: number | string;
+    sha256: string;
+    byte_length: number | string;
+    created_at: string;
+  }>(
+    hasCursor
+      ? `SELECT app_id, blob_id, file_name, mime_type, store_id,
+                artifact_id, artifact_revision, sha256, byte_length, created_at
+         FROM app_blobs
+         WHERE tenant_id = ? AND principal_id = ? AND app_id = ? AND deleted_at IS NULL
+           AND (created_at < ? OR (created_at = ? AND blob_id < ?))
+         ORDER BY created_at DESC, blob_id DESC
+         LIMIT ?`
+      : `SELECT app_id, blob_id, file_name, mime_type, store_id,
+                artifact_id, artifact_revision, sha256, byte_length, created_at
+         FROM app_blobs
+         WHERE tenant_id = ? AND principal_id = ? AND app_id = ? AND deleted_at IS NULL
+         ORDER BY created_at DESC, blob_id DESC
+         LIMIT ?`,
+    hasCursor
+      ? [
+          tenantId,
+          principalId,
+          appId,
+          options!.afterCreatedAt!,
+          options!.afterCreatedAt!,
+          options!.afterBlobId!,
+          limit + 1,
+        ]
+      : [tenantId, principalId, appId, limit + 1],
+  );
+  const hasMore = rows.length > limit;
+  const pageRows = hasMore ? rows.slice(0, limit) : rows;
+  const blobs = pageRows.map(mapAppBlobRow);
+  const tail = blobs[blobs.length - 1];
+  return {
+    blobs,
+    nextCursor:
+      hasMore && tail ? { createdAt: tail.createdAt, blobId: tail.blobId } : null,
+  };
+}
+
+export async function softDeleteAppBlob(
+  q: SqlQuery,
+  fail: SdkStoreFail,
+  tenantId: string,
+  principalId: string,
+  appId: string,
+  blobId: string,
+  deletedAt: string,
+): Promise<AppBlobRecord | null> {
+  const existing = await getAppBlob(q, fail, tenantId, principalId, appId, blobId);
+  if (!existing) return null;
+  const changed = await q.change(
+    `UPDATE app_blobs
+     SET deleted_at = ?
+     WHERE tenant_id = ? AND principal_id = ? AND app_id = ? AND blob_id = ? AND deleted_at IS NULL`,
+    [deletedAt, tenantId, principalId, appId, blobId],
+  );
+  return changed === 1 ? existing : null;
 }

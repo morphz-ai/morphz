@@ -1003,6 +1003,9 @@ impl MorphzRuntime {
         else {
             return Ok(None);
         };
+        if event.topic == "chat/reply" && field("delivery_kind") == Some("thread_delivery") {
+            return self.delivery_input(session_id, event).await;
+        }
         self.execution_root_input(
             session_id,
             field("context_id"),
@@ -1011,6 +1014,106 @@ impl MorphzRuntime {
             field("principal_id"),
         )
         .await
+    }
+
+    /// A Delivery has a synthetic publication root. Never attribute the whole
+    /// reply to the newest input, or even to the first covered Thread: every
+    /// committed result must prove the same authenticated initiating input.
+    async fn delivery_input(
+        &self,
+        session_id: &str,
+        event: &Event,
+    ) -> Result<Option<Event>, RuntimeError> {
+        let field = |key: &str| event.payload.get(key).and_then(serde_json::Value::as_str);
+        let (Some(context), Some(covers)) = (
+            field("context_id"),
+            event
+                .payload
+                .get("covers")
+                .and_then(serde_json::Value::as_array),
+        ) else {
+            return Ok(None);
+        };
+        let limit = self
+            .inner
+            .config
+            .orchestrator
+            .scheduler
+            .delivery_snapshot_max_items
+            .clamp(1, 200);
+        if field("session_id") != Some(session_id)
+            || !matches!(event.actor.as_str(), "Runtime-Delivery" | "Agent-Morphz")
+            || field("thread_kind") != Some("delivery")
+            || field("disposition") != Some("deliver")
+            || covers.is_empty()
+            || covers.len() > limit
+        {
+            return Ok(None);
+        }
+        let mut ids = Vec::with_capacity(covers.len());
+        for id in covers {
+            let Some(id) = id.as_str().filter(|id| !id.is_empty() && id.len() <= 512) else {
+                return Ok(None);
+            };
+            ids.push(id.to_owned());
+        }
+        // The atomic delivery commit sets both links on the Thread. Headers
+        // contain these IDs without fetching potentially large result bodies.
+        let threads = self.inner.store.read_thread_headers(context, &ids).await?;
+        if threads.len() != ids.len() {
+            return Ok(None);
+        }
+        let results = match event.payload.get("result_event_ids") {
+            Some(serde_json::Value::Array(r)) if r.len() == ids.len() => Some(r),
+            // Model-composed replies carry covers only. A direct reply always
+            // includes its immutable result IDs and is its own root.
+            None if event.actor == "Agent-Morphz" => None,
+            _ => return Ok(None),
+        };
+        if event.actor == "Runtime-Delivery" && field("root_turn_id") != Some(event.id.as_str()) {
+            return Ok(None);
+        }
+        let mut by_id = threads
+            .iter()
+            .map(|t| (t.id.as_str(), t))
+            .collect::<HashMap<_, _>>();
+        for (index, id) in ids.iter().enumerate() {
+            let Some(thread) = by_id.remove(id.as_str()) else {
+                return Ok(None);
+            };
+            if thread.session_id != session_id
+                || thread.context_id != context
+                || thread.delivery_status != crate::memory::DeliveryStatus::Delivered
+                || thread.delivery_event_id.as_deref() != Some(&event.id)
+                || thread.result_event_id.is_none()
+                || results.is_some_and(|r| r[index].as_str() != thread.result_event_id.as_deref())
+                || field("principal_id")
+                    .is_some_and(|p| Some(p) != thread.initiating_principal_id.as_deref())
+            {
+                return Ok(None);
+            }
+        }
+        let sources = self.scheduler_thread_sources(context, &threads).await?;
+        let Some(first) = sources.get(&ids[0]) else {
+            return Ok(None);
+        };
+        if ids
+            .iter()
+            .any(|id| sources.get(id).map(|s| &s.root_turn_id) != Some(&first.root_turn_id))
+        {
+            return Ok(None);
+        }
+        Ok(self
+            .query_events(QueryFilter {
+                context_id: Some(context.to_owned()),
+                session_id: Some(session_id.to_owned()),
+                event_id: Some(first.root_turn_id.clone()),
+                top_k: Some(1),
+                ..Default::default()
+            })
+            .await?
+            .into_iter()
+            .find(|input| threads.iter().all(|t| input_matches_thread_scope(input, t))))
     }
 
     /// A live stream can precede its durable public-output Event. Resolve its
@@ -1047,6 +1150,19 @@ impl MorphzRuntime {
             .await?
             .into_iter()
             .next();
+        if let Some(delivery) = direct.as_ref().filter(|event| {
+            thread_id.is_none()
+                && principal_id.is_none()
+                && event.topic == "chat/reply"
+                && event.actor == "Runtime-Delivery"
+                && event
+                    .payload
+                    .get("delivery_kind")
+                    .and_then(serde_json::Value::as_str)
+                    == Some("thread_delivery")
+        }) {
+            return self.delivery_input(session_id, delivery).await;
+        }
         if let Some(input) = direct.filter(crate::event::is_input_event) {
             if principal_id.is_none_or(|principal| {
                 input
@@ -1564,6 +1680,7 @@ impl MorphzRuntime {
             serde_json::from_value::<crate::approval::ApprovalAction>(record.action.clone())?;
         let requested =
             serde_json::from_value::<crate::approval::CapabilityDelta>(record.requested.clone())?;
+        let secret_request = crate::approval::secret_request_from_job(&action, &job.request);
         let lease_offer = self
             .approval_lease_offer(&record, &job, &action, &requested)
             .await;
@@ -1582,6 +1699,7 @@ impl MorphzRuntime {
                 action,
                 requested,
                 justification: record.justification,
+                secret_request,
                 lease_offer,
             },
             requested_at: record.created_at,

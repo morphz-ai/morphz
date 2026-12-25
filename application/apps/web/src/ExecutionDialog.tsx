@@ -15,6 +15,8 @@ import { executionThreadGroups } from "./execution-thread-groups.js";
 import { executionActivityStatus } from "./execution-activity.js";
 import { ExecutionStatusIcon } from "./ExecutionStatusIcon.js";
 import { ApprovalDetails, ApprovalActions } from "./ApprovalCard.js";
+import { isSecretInputApproval } from "../../../packages/core/src/execution.js";
+import { SecretInputApprovalCard } from "./features/keychain/SecretInputApprovalCard.js";
 import { type ExecutionReadScope } from "../../../packages/core/src/execution.js";
 import type { WorkspaceClient } from "./client.js";
 import {
@@ -78,34 +80,44 @@ export function ExecutionDialog({
     !snapshot?.approvals.length &&
     (jobs.length > 0 || grouped);
 
-  const approvalsSection = snapshot?.approvals.map((approval) => (
-    <section
-      className="execution-approval"
-      key={approval.request.approval_id}
-    >
-      <ApprovalDetails approval={approval} />
-      {!readOnly && (
-        <div className="execution-actions">
-          <ApprovalActions
-            approval={approval}
-            jobs={snapshot.jobs}
-            disabled={
-              !!busy ||
-              !!error ||
-              !client.online ||
-              client.approvalSubmitted(
-                approval.request.approval_id,
-                approval.fingerprint,
-              )
-            }
-            onDecide={(action) =>
-              control(action, grouped ? approval.request.thread_id : undefined)
-            }
-          />
-        </div>
-      )}
-    </section>
-  ));
+  const approvalsSection = snapshot?.approvals.map((approval) =>
+    isSecretInputApproval(approval) && !readOnly && !("runtime" in scope) ? (
+      <SecretInputApprovalCard
+        key={approval.request.approval_id}
+        entry={{ scope, approval }}
+        client={client}
+        available={!busy && !error && client.online}
+        onDone={() => void refresh()}
+      />
+    ) : (
+      <section
+        className="execution-approval"
+        key={approval.request.approval_id}
+      >
+        <ApprovalDetails approval={approval} />
+        {!readOnly && (
+          <div className="execution-actions">
+            <ApprovalActions
+              approval={approval}
+              jobs={snapshot.jobs}
+              disabled={
+                !!busy ||
+                !!error ||
+                !client.online ||
+                client.approvalSubmitted(
+                  approval.request.approval_id,
+                  approval.fingerprint,
+                )
+              }
+              onDecide={(action) =>
+                control(action, grouped ? approval.request.thread_id : undefined)
+              }
+            />
+          </div>
+        )}
+      </section>
+    ),
+  );
 
   const groupsList = groups.map((group) => {
     const status = group.thread
