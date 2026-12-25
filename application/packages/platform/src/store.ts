@@ -28,7 +28,14 @@ import {
   type SharedMemberStatus,
   type SharedMemberView,
 } from "../../core/src/sharing.js";
-import { RoutineRepository, routineColumn, routineRetirementPage } from "./routine-store.js";
+import {
+  RoutineRepository,
+  parseRoutineLease,
+  parseRoutineRecord,
+  routineColumn,
+  routineProjectScope,
+  routineRetirementPage,
+} from "./routine-store.js";
 import { routineAppId } from "../../core/src/routine.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
@@ -252,6 +259,7 @@ import {
   taskPreparationEventId,
   collaboratorInvocationOriginSchema,
   collaboratorWakeupAdmissionSchema,
+  routineScheduleAdmissionSchema,
   type TaskRunAdmission,
   type TaskRunRuntimeReceipt,
   type TaskRunPrerequisite,
@@ -7622,6 +7630,194 @@ export class PlatformStore {
           sourceInputId: null,
           sessionId: wakeup.sessionId,
           request: wakeup.request,
+          sourceSignature: "[]",
+          watchSourceIds: [],
+        });
+      }, "read");
+    }
+    const routineMatch = /^(routine|aut)_([a-f0-9]{40})$/.exec(scheduleId);
+    if (routineMatch) {
+      const prefix = routineMatch[2]!;
+      const eventId = `routine_run_${prefix}`;
+      return this.transaction(async (q) => {
+        const outboxRow = (
+          await q.all<{
+            aggregate_kind: string;
+            aggregate_id: string;
+            aggregate_revision: number | string;
+            event_kind: string;
+            payload: string;
+          }>(
+            "SELECT aggregate_kind,aggregate_id,aggregate_revision,event_kind,payload FROM outbox WHERE tenant_id=? AND event_id=? AND event_kind='routine.schedule_admitted'",
+            [tenantId, eventId],
+          )
+        )[0];
+        if (outboxRow) {
+          const admitted = routineScheduleAdmissionSchema.parse(
+            JSON.parse(outboxRow.payload),
+          );
+          if (
+            outboxRow.aggregate_kind !== "routine" ||
+            admitted.tenantId !== tenantId ||
+            admitted.eventId !== eventId ||
+            admitted.routineId !== outboxRow.aggregate_id ||
+            admitted.sessionId !== sessionId ||
+            admitted.request.id !== scheduleId
+          )
+            throw new PlatformStorageError("not_found", "事项执行请求不存在。");
+          const ruleRow = (
+            await q.all<{ value_json: string; revision: number | string }>(
+              "SELECT value_json,revision FROM app_private_store WHERE tenant_id=? AND app_id=? AND principal_id=? AND scope_key='rules' AND store_key=?",
+              [tenantId, routineAppId, admitted.principalId, admitted.routineId],
+            )
+          )[0];
+          if (!ruleRow)
+            throw new PlatformStorageError("not_found", "事项执行请求不存在。");
+          const rule = parseRoutineRecord(ruleRow);
+          if (rule.projectId !== admitted.projectId)
+            throw new PlatformStorageError("not_found", "事项执行请求不存在。");
+          const leaseKey = admitted.action === "run" ? scheduleId : rule.id;
+          const leaseRow = (
+            await q.all<{ value_json: string }>(
+              "SELECT value_json FROM app_private_store WHERE tenant_id=? AND app_id=? AND principal_id=? AND scope_key=? AND store_key=?",
+              [
+                tenantId,
+                routineAppId,
+                admitted.principalId,
+                routineProjectScope(rule.projectId),
+                leaseKey,
+              ],
+            )
+          )[0];
+          if (!leaseRow)
+            throw new PlatformStorageError("not_found", "事项执行请求不存在。");
+          const lease = parseRoutineLease(leaseRow.value_json);
+          if (lease.actantId !== admitted.humanActantId)
+            throw new PlatformStorageError("not_found", "事项执行请求不存在。");
+          if (lease.runtime !== null) {
+            if (
+              lease.runtime.scheduleId !== scheduleId ||
+              lease.runtime.sessionId !== sessionId ||
+              (admitted.action !== "run" &&
+                rule.binding?.scheduleId !== scheduleId)
+            )
+              throw new PlatformStorageError("not_found", "事项执行请求不存在。");
+          } else if (admitted.action === "run") {
+            if (
+              rule.pending?.command.action !== "run" ||
+              rule.pending.scheduleId !== scheduleId
+            )
+              throw new PlatformStorageError("not_found", "事项执行请求不存在。");
+          } else if (
+            !rule.pending ||
+            rule.pending.command.action === "cancel" ||
+            (rule.pending.scheduleId !== scheduleId &&
+              rule.binding?.scheduleId !== scheduleId)
+          ) {
+            throw new PlatformStorageError("not_found", "事项执行请求不存在。");
+          }
+          return taskRunAdmissionSchema.parse({
+            eventId: admitted.eventId,
+            tenantId: admitted.tenantId,
+            taskId: admitted.routineId,
+            projectId: admitted.projectId,
+            runNumber: 1,
+            taskRevision: 1,
+            principalId: admitted.principalId,
+            humanActantId: admitted.humanActantId,
+            sourceInputId: admitted.sourceInputId,
+            sessionId: admitted.sessionId,
+            request: admitted.request,
+            sourceSignature: "[]",
+            watchSourceIds: [],
+          });
+        }
+        // Compatibility fallback for pre-existing routines created before
+        // outbox admissions were recorded. Bounded PK prefix seek only.
+        const candidates = await q.all<{
+          command_id: string;
+          actor_principal_id: string;
+          runtime_input_id: string | null;
+          operation: string;
+          result_ref: string;
+        }>(
+          "SELECT command_id,actor_principal_id,runtime_input_id,operation,result_ref FROM command_receipts WHERE tenant_id=? AND command_id>=? AND command_id<? ORDER BY command_id LIMIT 8",
+          [tenantId, prefix, `${prefix}g`],
+        );
+        const allowedOps = new Set([
+          "create-routine",
+          "update-routine",
+          "run-routine",
+          "create-automation",
+          "update-automation",
+          "run-automation",
+        ]);
+        const matched = candidates.filter(
+          (row) =>
+            row.command_id.length === 64 &&
+            row.command_id.startsWith(prefix) &&
+            allowedOps.has(row.operation),
+        );
+        if (matched.length !== 1)
+          throw new PlatformStorageError("not_found", "事项执行请求不存在。");
+        const receipt = matched[0]!;
+        const ruleRow = (
+          await q.all<{ value_json: string; revision: number | string }>(
+            "SELECT value_json,revision FROM app_private_store WHERE tenant_id=? AND app_id=? AND principal_id=? AND scope_key='rules' AND store_key=?",
+            [tenantId, routineAppId, receipt.actor_principal_id, receipt.result_ref],
+          )
+        )[0];
+        if (!ruleRow)
+          throw new PlatformStorageError("not_found", "事项执行请求不存在。");
+        const rule = parseRoutineRecord(ruleRow);
+        const isManualRun =
+          receipt.operation === "run-routine" ||
+          receipt.operation === "run-automation";
+        const leaseKey = isManualRun ? scheduleId : rule.id;
+        const leaseRow = (
+          await q.all<{ value_json: string }>(
+            "SELECT value_json FROM app_private_store WHERE tenant_id=? AND app_id=? AND principal_id=? AND scope_key=? AND store_key=?",
+            [
+              tenantId,
+              routineAppId,
+              receipt.actor_principal_id,
+              routineProjectScope(rule.projectId),
+              leaseKey,
+            ],
+          )
+        )[0];
+        if (!leaseRow)
+          throw new PlatformStorageError("not_found", "事项执行请求不存在。");
+        const lease = parseRoutineLease(leaseRow.value_json);
+        if (
+          lease.runtime === null ||
+          lease.runtime.scheduleId !== scheduleId ||
+          lease.runtime.sessionId !== sessionId ||
+          (!isManualRun &&
+            (rule.binding?.scheduleId !== scheduleId ||
+              rule.binding.threadId !== lease.runtime.threadId))
+        )
+          throw new PlatformStorageError("not_found", "事项执行请求不存在。");
+        return taskRunAdmissionSchema.parse({
+          eventId,
+          tenantId,
+          taskId: rule.id,
+          projectId: rule.projectId,
+          runNumber: 1,
+          taskRevision: 1,
+          principalId: receipt.actor_principal_id,
+          humanActantId: lease.actantId,
+          sourceInputId: receipt.runtime_input_id,
+          sessionId,
+          request: {
+            id: scheduleId,
+            intent: rule.spec.intent,
+            model_alias: rule.spec.model,
+            reasoning_effort: null,
+            not_before: rule.spec.notBefore,
+            interval_seconds: isManualRun ? null : rule.spec.intervalSeconds,
+            dependency_thread_ids: [],
+          },
           sourceSignature: "[]",
           watchSourceIds: [],
         });

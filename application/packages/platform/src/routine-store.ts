@@ -4,10 +4,12 @@ import {
   routineAppId,
   routineSpecSchema,
   routineRequestSchema,
+  type RoutineSpec,
   type RoutineWrite,
 } from "../../core/src/routine.js";
 import { DomainError } from "../../core/src/model.js";
 import { type SqlQuery } from "../../storage/src/sql.js";
+import { routineScheduleAdmissionSchema } from "./task-run-admission.js";
 
 const spec = routineSpecSchema;
 const id = z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/);
@@ -70,6 +72,16 @@ export function routineColumn(
         (nested ? "spec." : "") +
         key +
         "')";
+}
+
+export function parseRoutineRecord(row: Stored): RoutineRecord {
+  return decode(row);
+}
+export function parseRoutineLease(valueJson: string): z.infer<typeof lease> {
+  return lease.parse(JSON.parse(valueJson));
+}
+export function routineProjectScope(projectId: string): string {
+  return projectScope(projectId);
 }
 
 // A project retirement must also account for scheduled work outside Tasks.
@@ -287,6 +299,61 @@ export class RoutineRepository {
       command.action === "run" ? op.scheduleId : row.id,
     );
     return { row: await this.replace({ ...row, pending: op }), apply: true };
+  }
+  async admitSchedule(
+    expected: RoutineRecord,
+    sessionId: string,
+    ownerActantId: string,
+    spec: RoutineSpec,
+  ) {
+    const row = await this.get(expected.id);
+    const op = expected.pending;
+    if (!op || !row.pending || row.pending.key !== op.key) conflict();
+    if (
+      op.command.action !== "create" &&
+      op.command.action !== "update" &&
+      op.command.action !== "run"
+    )
+      conflict();
+    const suffix = op.scheduleId.startsWith("routine_")
+      ? op.scheduleId.slice("routine_".length)
+      : "";
+    if (!/^[a-f0-9]{40}$/.test(suffix)) conflict();
+    const eventId = `routine_run_${suffix}`;
+    const payload = routineScheduleAdmissionSchema.parse({
+      eventId,
+      tenantId: this.actor.tenantId,
+      routineId: row.id,
+      projectId: row.projectId,
+      principalId: this.actor.principalId,
+      humanActantId: ownerActantId,
+      sourceInputId: op.inputId,
+      sessionId,
+      action: op.command.action,
+      request: {
+        id: op.scheduleId,
+        intent: spec.intent,
+        model_alias: spec.model,
+        reasoning_effort: null,
+        not_before: spec.notBefore,
+        interval_seconds: spec.intervalSeconds,
+        dependency_thread_ids: [],
+      },
+    });
+    await this.q.change(
+      `INSERT INTO outbox(tenant_id,event_id,aggregate_kind,aggregate_id,aggregate_revision,event_kind,payload,created_at,delivered_at)
+       VALUES(?,?,'routine',?,?,'routine.schedule_admitted',?,?,?)
+       ON CONFLICT(tenant_id,event_id) DO NOTHING`,
+      [
+        this.actor.tenantId,
+        eventId,
+        row.id,
+        row.revision,
+        JSON.stringify(payload),
+        op.at,
+        op.at,
+      ],
+    );
   }
   async finish(
     expected: RoutineRecord,

@@ -488,11 +488,18 @@ export class RoutineService {
       if ((await this.thread(s, a, r)).lifecycle === "open") mismatch();
     }
   }
-  private async apply(row: RoutineRecord, owner: Owner): Promise<Binding> {
+  private async apply(
+    actor: PlatformActor,
+    row: RoutineRecord,
+    owner: Owner,
+  ): Promise<Binding> {
     const pending = row.pending!;
     const request = pending.command;
     const s = await this.runtime.session(row.id, row.projectId, owner, true);
     const launch = async (spec: RoutineSpec) => {
+      await this.store.withRoutines(actor, "write", (repo) =>
+        repo.admitSchedule(row, s.sessionId, owner.actantId, spec),
+      );
       const raw = await this.runtime.request(base(s) + "/schedules", owner, {
         id: pending.scheduleId,
         intent: spec.intent,
@@ -674,7 +681,7 @@ export class RoutineService {
     );
     let saved = row;
     if (apply) {
-      const binding = await this.apply(row, owner);
+      const binding = await this.apply(actor, row, owner);
       const s = await this.runtime.session(row.id, row.projectId, owner, false);
       saved = await this.store.withRoutines(actor, "write", (repo) =>
         repo.finish(row, binding, s.sessionId, owner.actantId),
