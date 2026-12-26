@@ -295,10 +295,8 @@ pub(super) async fn capture_historical(
                 {
                     return Err("HISTORY_INBOX_MISMATCH: invalid admission member".into());
                 }
-                historical::visible_text(&e)?;
             }
             let pending = pending_event(workspace, c, &point.cut, input, seq, &mut budget).await?;
-            let original = historical::Original::from_event(None, &pending)?;
             let evaluation = EvaluationBoundary {
                 call_event_id: String::new(),
                 model_attempt_id: String::new(),
@@ -306,7 +304,7 @@ pub(super) async fn capture_historical(
                 input_sequence: seq,
                 trigger_event_id: input.to_owned(),
                 trigger_sequence: seq,
-                input_digest: rewind::digest(&original.text)?,
+                input_digest: historical::anchor_digest(&pending)?,
                 projection: "before_input_text_v1".into(),
                 differences: vec!["pre_admission_not_evaluation".into()],
             };
@@ -385,11 +383,6 @@ pub(super) async fn capture_historical(
         .collect::<BTreeSet<_>>();
     let mut expected = members.len();
     if let Some(proof) = &evidence {
-        if proof.previews.contains_key(input) {
-            return Err(
-                "HISTORY_ORIGINAL_INPUT_NOT_VISIBLE: preview only; use before_input".into(),
-            );
-        }
         for id in proof.previews.keys() {
             if !members.insert(id.clone()) {
                 return Err("HISTORY_VIEW_INCOMPLETE: ambiguous preview".into());
@@ -513,12 +506,23 @@ pub(super) async fn capture_historical(
             return Err("HISTORY_INBOX_MISMATCH: outside recorded view".into());
         }
         historical::project_observation(&mut e, evidence.as_ref())?;
-        historical::visible_text(&e)?;
         if item == input && at == input_seq && event_session(&e) == Some(o.session.as_str()) {
-            input_digest = Some(rewind::digest(&historical::input_text(&e)?)?);
+            input_digest = Some(historical::anchor_digest(&e)?);
         }
     }
-    let input_digest = input_digest.ok_or("HISTORY_ORIGINAL_INPUT_NOT_VISIBLE")?;
+    let mut differences=Vec::new();
+    if trigger != input {
+        differences.push("resident_state_without_provider_continuation".into());
+    }
+    let input_digest = if !members.contains(input) {
+        differences.push("original_input_not_resident".into());
+        rewind::digest(&("nonresident-input/v1", input, input_seq))?
+    } else {
+        if evidence.as_ref().is_some_and(|p|p.previews.contains_key(input)){
+            differences.push("original_input_preview_only".into());
+        }
+        input_digest.ok_or("HISTORY_ANCHOR_MISMATCH")?
+    };
     let evaluation = EvaluationBoundary {
         call_event_id: call.into(),
         model_attempt_id: attempt.into(),
@@ -533,11 +537,7 @@ pub(super) async fn capture_historical(
             "continuation_text_v1"
         }
         .into(),
-        differences: if trigger == input {
-            vec![]
-        } else {
-            vec!["resident_state_without_provider_continuation".into()]
-        },
+        differences,
     };
     freeze_history(
         o,

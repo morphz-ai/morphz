@@ -230,7 +230,7 @@ pub(super) async fn resolve(
     id: &str,
     generation: &str,
     attached: bool,
-    materialize: Option<&CognitiveSelection>,
+    materialize: Option<(&CognitiveSelection, bool)>,
     cache: &snapshot::Cache,
 ) -> ResultOf<snapshot::Basis> {
     let mut tx = begin_read(db).await?;
@@ -246,7 +246,15 @@ pub(super) async fn resolve(
                     && boundary.trigger_event_id == input && boundary.trigger_sequence == boundary.input_sequence
                     && at > 0 && cut.through == at - 1 && point.live.keys().all(|n| *n < at)
             }
-            historical::Anchor::Evaluation(_) => point.live.get(&at) == Some(&boundary.input_event_id),
+            historical::Anchor::Evaluation(_) => {
+                if boundary.differences.iter().any(|d|d=="original_input_not_resident") {
+                    at>0 && at<=cut.through && !point.live.contains_key(&at)
+                        && !point.live.values().any(|id|id==&boundary.input_event_id)
+                        && boundary.input_digest==rewind::digest(&("nonresident-input/v1", &boundary.input_event_id, boundary.input_sequence))?
+                }else{
+                    point.live.get(&at) == Some(&boundary.input_event_id)
+                }
+            },
         };
         if cut.client != rewind::digest(boundary)?
             || cut.through != i64::try_from(f.info.event_watermark)?
@@ -296,8 +304,11 @@ pub(super) async fn resolve(
     };
     let mut events = Vec::new();
     let mut pending_input = None;
-    if let Some(selection) = materialize {
-        if let Some(boundary) = historical {
+    if let Some((selection, replay)) = materialize {
+        if historical.is_some_and(|b| replay && b.differences.iter().any(|d|d.starts_with("original_input_"))) {
+            return Err("HISTORY_ORIGINAL_INPUT_NOT_VISIBLE: use before_input to replay the full message".into());
+        }
+        if let Some(boundary) = historical.filter(|_| replay) {
             if let historical::Anchor::Input(input) = boundary.anchor() {
                 let event = pending_event(workspace, &mut tx, cut, input, boundary.input_sequence, &mut b).await?;
                 if rewind::digest(&historical::input_text(&event)?)? != boundary.input_digest {
@@ -308,7 +319,7 @@ pub(super) async fn resolve(
         }
         let included = selection.select(point.live.values().map(String::as_str))?;
         for (n, id) in &point.live {
-            if !included.contains(id.as_str()) {
+            if !included.contains(id.as_str()) || historical.is_some_and(|b| !replay && b.input_event_id == *id) {
                 continue;
             }
             let mut e = event(workspace, &mut tx, cut, id, &mut b)
@@ -435,7 +446,7 @@ pub(super) async fn install_branch(
     sqlx::query("INSERT INTO delegations(id,agent_id,parent_context_id,parent_session_id,child_context_id,child_session_id,
         initiating_principal_id,task,success_when,context_scope,status,created_at,updated_at)
         SELECT $1,agent_id,context_id,id,$2,$3,$4,$5,$6,$9,'running',$7,$7 FROM sessions WHERE id=$8")
-        .bind(&start.command).bind(ctx).bind(session).bind(&o.principal).bind(&start.task)
+        .bind(&start.command).bind(ctx).bind(session).bind(&o.principal).bind(start.task.trim())
         .bind(req.payload.get("success_when").and_then(|v|v.as_str())).bind(now).bind(&o.session).bind(scope).execute(&mut **tx).await?;
     append_fact(tx, req).await?;
     Ok(())
@@ -455,7 +466,7 @@ pub(crate) async fn verify_fork_delivery(
         .get("text")
         .and_then(|v| v.as_str())
         .ok_or(sealed::DeliveryRevoked)?;
-    verify_fork_answer(workspace, c, d, text).await
+    verify_fork_answer(workspace, c, d, text, true).await
 }
 
 pub(super) async fn verify_fork_answer(
@@ -463,6 +474,7 @@ pub(super) async fn verify_fork_answer(
     c: &mut Conn,
     d: &crate::memory::DelegationRecord,
     text: &str,
+    signal: bool,
 ) -> ResultOf<()> {
     let o = Owner {
         session: d.parent_session_id.clone(),
@@ -519,7 +531,20 @@ pub(super) async fn verify_fork_answer(
     let done = fact(workspace, c, &o, &format!("fork_{}_result_0", d.id))
         .await?
         .ok_or(sealed::DeliveryRevoked)?;
-    if done != serde_json::from_str::<serde_json::Value>(text)?
+    let delivered = serde_json::from_str::<serde_json::Value>(text)?;
+    let valid = if frozen.info.evaluation.is_some() {
+        (s.private_result() || s.task == historical::ORIGINAL)
+            && signal == (s.routing.get("mode").is_some_and(|mode|mode == "attached"))
+            && done["status"] == "completed"
+            && done["version_digest"] == frozen.info.manifest_digest
+            && done["result"].is_string()
+            && (if s.routing.get("mode").is_some_and(|mode|mode == "attached") {
+                delivered == historical::notice(&d.id)
+            } else { delivered == done })
+    } else {
+        signal && delivered == done
+    };
+    if !valid
         || done["delegation_id"] != d.id
         || done["projection_digest"] != start["projection"]
     {

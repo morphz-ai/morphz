@@ -1,5 +1,5 @@
-//! Sealed delegate executor. Only logical Mind edits and branch-scoped Recall
-//! are replayable. No ordinary registry, host credentials, workspace or IO.
+//! Sealed executor: private Mind, branch Recall, selected immutable resources.
+//! No ordinary tool registry, ambient workspace, or live host IO.
 use super::audit;
 use super::fork::{local_observation, Inherited, Projection};
 use super::local_recall;
@@ -13,6 +13,7 @@ use crate::llm::{
 use serde_json::Value;
 
 mod delta;
+mod materials;
 
 #[derive(Debug)]
 pub(crate) struct DeliveryRevoked;
@@ -207,11 +208,8 @@ pub(super) async fn complete(
         Ok(())
     };
     tokio::pin!(call);
-    let deadline = tokio::time::sleep(std::time::Duration::from_secs(300));
-    tokio::pin!(deadline);
     let answer = loop {
         tokio::select! {
-            _=&mut deadline=>return Err("fork deadline exceeded".into()),
             Some(e)=rx.recv()=>observe(e)?,
             response=&mut call=>break response?,
         }
@@ -298,6 +296,7 @@ impl Projection {
 }
 
 struct Local {
+    materials: materials::Materials,
     projection: Projection,
     original: Option<historical::Original>,
     prefix: Option<delta::Prefix>,
@@ -307,6 +306,14 @@ struct Local {
     count: u32,
 }
 impl Local {
+    fn tools(&self) -> Vec<ToolDefinition> {
+        let mut definitions = tools();
+        if let Some(read) = self.materials.tool() {
+            definitions.push(read);
+        }
+        definitions
+    }
+
     fn step(&mut self, calls: &[ToolCallRepr]) -> ResultOf<String> {
         if calls.is_empty() || calls.len() > 8 || serde_json::to_vec(calls)?.len() > 64 * 1024 {
             return Err("invalid fork tool batch".into());
@@ -339,6 +346,7 @@ impl Local {
                         .unwrap()
                         .lookup(&self.projection, &self.scope, &c.arguments)
                 }
+                "read" => self.materials.take(&c.id),
                 _ => return Err("tool outside cognitive fork policy".into()),
             };
             let data = match result {
@@ -355,7 +363,12 @@ impl Local {
         if let Some(prefix) = &mut self.prefix {
             prefix.advance(&self.projection, self.original.as_ref(), append_only)?;
         }
-        digest(&(mind_state_hash(&self.projection.mind)?, &self.feedback))
+        let state = digest(&(mind_state_hash(&self.projection.mind)?, &self.feedback))?;
+        if self.materials.media.is_empty() {
+            Ok(state)
+        } else {
+            digest(&(state, &self.materials.media))
+        }
     }
 
     fn messages(&self, s: &Start, round: u32) -> ResultOf<Vec<Message>> {
@@ -367,6 +380,11 @@ impl Local {
                 message("user", self.projection.view(self.original.as_ref())?),
             ]
         };
+        if !self.materials.media.is_empty() {
+            messages.push(crate::llm::attachment_message(
+                self.materials.media.clone(),
+            )?);
+        }
         if let Some(original) = &self.original {
             let mut feedback = json!({"round":round,"max_rounds":s.spec.execution.max_rounds,
                 "mind_version":self.projection.mind.version,"last_results":self.feedback});
@@ -393,7 +411,7 @@ impl Local {
         client: &dyn Client,
         engine: &ContextEngine,
     ) -> ResultOf<(Vec<Message>, Option<crate::llm::PromptTokenCount>)> {
-        let tools = tools();
+        let tools = self.tools();
         loop {
             let mut messages = self.messages(s, round)?;
             match measure(
@@ -443,6 +461,8 @@ pub(crate) struct IndependentWorkspaceRef {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Execution {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<materials::Pin>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<IndependentWorkspaceRef>,
     pub profile: String,
@@ -513,6 +533,7 @@ impl Spec {
     }
     pub(crate) fn validate(&self) -> ResultOf<()> {
         let e = &self.execution;
+        materials::validate(e)?;
         if e.workspace.is_some() || !matches!(e.profile.as_str(), "sealed" | "normal") {
             return Err("ISOLATION_UNAVAILABLE".into());
         }
@@ -539,6 +560,10 @@ pub(crate) struct Start {
     pub intent: String,
 }
 impl Start {
+    pub(crate) fn private_result(&self) -> bool {
+        self.task == historical::ORIGINAL
+            || self.routing.get("private_result") == Some(&Value::Bool(true))
+    }
     fn plan(&self) -> CognitiveFork {
         let i = &self.spec.initial_context;
         CognitiveFork {
@@ -603,13 +628,16 @@ impl Versions {
     }
     pub(crate) async fn preflight(
         &self,
-        s: Start,
+        mut s: Start,
         engine: &ContextEngine,
         client: &dyn Client,
         native: Option<(&str, &[ToolDefinition])>,
     ) -> ResultOf<Admission> {
+        let mut b = self.prepare(&s, false, client).await?;
+        if b.point.info.evaluation.is_some() {
+            s.routing.insert("private_result".into(), json!(true));
+        }
         let s = &s;
-        let mut b = self.prepare(s, false, client).await?;
         let binding = bind(client, s, 1).await?;
         if b.point.info.evaluation.is_some() {
             historical::verify_route(engine, client, s, &binding)?;
@@ -627,7 +655,7 @@ impl Versions {
         let log = s.owner.record(
             s.id("start", 0),
             json!({"start":s,"version":b.point.info.manifest_digest,
-            "projection":b.projection,"task_digest":b.point.info.evaluation.as_ref().map(|v|v.input_digest.clone()).unwrap_or(digest(&s.task)?),"route":fingerprint(&binding)?}),
+            "projection":b.projection,"task_digest":digest(&b.local.original.as_ref().map_or(&s.task, |i| &i.text))?,"route":fingerprint(&binding)?}),
         )?;
         let work = if s.spec.execution.profile == "normal" {
             let start = s.clone();
@@ -650,6 +678,7 @@ impl Versions {
             .collect::<ResultOf<Vec<_>>>()?;
         let meta = json!({"delegation_id":s.command,"snapshot_id":i.snapshot_id,"version":b.point.info.manifest_digest,
             "evaluation":b.point.info.evaluation,
+            "input_mode":b.point.info.evaluation.as_ref().map(|_| if s.task==historical::ORIGINAL {"original"} else {"custom"}),
             "mind":b.mind,"inbox":b.inbox,"frames":b.mind.matches('1').count(),"observations":observations,
             "patch_count":patch.len(),"pruned_count":pruned.len(),
             "projection_digest":b.projection,"task_digest":log.payload["data"]["task_digest"],"execution":s.spec.execution.profile,
@@ -743,7 +772,10 @@ impl Versions {
                 &s.owner,
                 &s.spec.initial_context.snapshot_id,
                 committed,
-                Some(&s.spec.initial_context.inbox),
+                Some((
+                    &s.spec.initial_context.inbox,
+                    s.task == historical::ORIGINAL,
+                )),
             )
             .await?;
         // Projection and its digest are CPU-bound. Never run them on an
@@ -753,16 +785,34 @@ impl Versions {
         let start = s.clone();
         tokio::task::spawn_blocking(move || {
             let s = &start;
-            let original = historical::original_for(&p, s)?;
+            let original = historical::first_input(&p, s)?;
+            let mut plan = s.plan();
+            if let Some(boundary) = p
+                .frozen
+                .info
+                .evaluation
+                .as_ref()
+                .filter(|_| s.task != historical::ORIGINAL)
+            {
+                // Validate the caller's selection before subtracting the original
+                // input. Compile using the final set so sources, edges and Recall
+                // all agree with the body sent on the wire.
+                plan.inbox.select(p.inbox.values().map(String::as_str))?;
+                plan.inbox = CognitiveSelection::Only {
+                    include: p
+                        .events
+                        .iter()
+                        .filter(|e| e.id != boundary.input_event_id)
+                        .map(|e| e.id.clone())
+                        .collect(),
+                };
+            }
             let mind = audit::bitmap(
                 &s.spec.initial_context.mind,
                 p.mind.frames.iter().map(|f| f.id.as_str()),
             )?;
-            let inbox = audit::bitmap(
-                &s.spec.initial_context.inbox,
-                p.inbox.values().map(String::as_str),
-            )?;
-            let projection = p.project(&s.plan())?;
+            let inbox = audit::bitmap(&plan.inbox, p.inbox.values().map(String::as_str))?;
+            let projection = p.project(&plan)?;
             let hash = digest(&(
                 "fork-projection/v2",
                 mind_state_hash(&projection.mind)?,
@@ -778,12 +828,14 @@ impl Versions {
             let prefix = use_delta
                 .then(|| delta::Prefix::new(s, &projection, original.as_ref()))
                 .transpose()?;
+            let materials = materials::Materials::selected(s, &p);
             Ok(Branch {
                 point: p.frozen,
                 mind,
                 inbox,
                 projection: hash,
                 local: Local {
+                    materials,
                     projection,
                     original,
                     prefix,
@@ -880,8 +932,12 @@ async fn measure(
         .effective_hard_token_limit
         .saturating_sub(capacity.maintenance_reserve_tokens)
         .min(capacity.physical_prompt_token_limit);
+    let text = messages
+        .iter()
+        .filter(|m| m.name.as_deref() != Some(crate::llm::MODEL_ATTACHMENT_MESSAGE_NAME))
+        .collect::<Vec<_>>();
     let estimate =
-        estimate_text_tokens(&serde_json::to_string(&(&*messages, tools))?).saturating_add(reserve);
+        estimate_text_tokens(&serde_json::to_string(&(text, tools))?).saturating_add(reserve);
     if estimate > limit {
         return Err(InputTooLarge.into());
     }
@@ -913,6 +969,9 @@ async fn measure(
 }
 
 pub(crate) struct Meter<'a> {
+    pub runtime: &'a crate::orchestrator::orchestrator::Orchestrator,
+    pub root: &'a std::path::Path,
+    pub limits: crate::llm::ModelInputLimits,
     pub bus: &'a crate::event::InMemoryEventBus,
     pub monitor: Option<&'a crate::context_economics::Monitor>,
 }
@@ -996,7 +1055,7 @@ impl Versions {
                         .await?
                         .ok_or("FORK_OUTCOME_UNKNOWN")?,
                 )?;
-                prior = b.local.step(&step.calls)?;
+                prior = b.local.apply(&step.calls, s, &meter).await?;
                 if prior != step.after {
                     return Err("fork replay mismatch".into());
                 }
@@ -1004,7 +1063,7 @@ impl Versions {
                 continue;
             }
             self.check(&b.point, Some(&s.command)).await?;
-            let binding = bind(client, s, n).await?;
+            let mut binding = bind(client, s, n).await?;
             if log["route"] != fingerprint(&binding)? {
                 return Err("fork route changed".into());
             }
@@ -1013,6 +1072,10 @@ impl Versions {
             }
             let had_prefix = b.local.prefix.is_some();
             let (messages, count) = b.local.sealed_request(s, n, client, engine).await?;
+            if !b.local.materials.media.is_empty() {
+                materials::verify_media(client, &mut binding, &messages, meter.limits).await?;
+            }
+            let definitions = b.local.tools();
             let full_fallback = had_prefix && b.local.prefix.is_none();
             let _permit = acquire(client.provider_resource_key_for_binding(&binding)).await?;
             if b.point.info.evaluation.is_some() {
@@ -1023,7 +1086,7 @@ impl Versions {
                 &b.point,
                 "request",
                 n,
-                json!({"before":prior,"input":digest(&(&messages,tools()))?,"full_fallback":full_fallback}),
+                json!({"before":prior,"input":digest(&(&messages,&definitions))?,"full_fallback":full_fallback}),
             )
             .await?;
             self.check(&b.point, Some(&s.command)).await?;
@@ -1039,7 +1102,7 @@ impl Versions {
                     client,
                     &binding,
                     messages,
-                    tools(),
+                    definitions,
                     count,
                     effort,
                 )))
@@ -1115,7 +1178,7 @@ impl Versions {
                 self.put(s, &b.point, "result", 0, done.clone()).await?;
                 return Ok(done);
             }
-            prior = b.local.step(&response.tool_calls)?;
+            prior = b.local.apply(&response.tool_calls, s, &meter).await?;
             self.put(
                 s,
                 &b.point,
@@ -1253,6 +1316,7 @@ mod tests {
                 .then(|| delta::Prefix::new(s, &projection, original.as_ref()))
                 .transpose()?;
             Ok(Local {
+                materials: Default::default(),
                 projection,
                 original,
                 prefix,

@@ -13,7 +13,7 @@ mod delegated_input;
 mod execution_model;
 mod execution_records;
 mod execution_target_info;
-mod execution_workspace;
+pub(crate) mod execution_workspace;
 mod scheduler_directory_audit;
 mod session_target_file;
 pub(crate) use session_target_file::open_regular_file;

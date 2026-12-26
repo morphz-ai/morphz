@@ -97,13 +97,17 @@ let next = runtime.session(&line.session_id);
 }
 ```
 
-4. `context_snapshot`：`{"op":"result","delegation_id":"delegation_sealed_…","limit":8}`。按需读取状态、请求别名、绑定的物理模型及完成后的原文；按 `next_cursor` 拼接 UTF-8 片段，`result_digest` 对应完整文本。结果只留在原有私有记录中，不自动触发主线或写入主线 Recall。主动调用工具读取结果会把这一页交给调用者；需要盲评时由宿主单独读取、隐藏模型信息。宿主接口分别是 `SessionHandle::list_cognitive_versions_as_principal`、`capture_before_input_as_principal`、`evaluations_as_principal`、`capture_before_evaluation_as_principal` 和 `historical_fork_result_as_principal`。
+4. `context_snapshot`：`{"op":"result","delegation_id":"delegation_sealed_…","limit":8}`。按需读取状态、请求别名、绑定的物理模型及完成后的原文；按 `next_cursor` 拼接 UTF-8 片段，`result_digest` 对应完整文本。结果正文只留在私有记录中。`mode: "attached"`（默认）让父线程等到完成，只传状态和取结果的提示；`detached` 不唤醒父线程。主动调用工具读取结果会把这一页交给调用者；需要盲评时由宿主单独读取、隐藏模型信息。宿主接口分别是 `SessionHandle::list_cognitive_versions_as_principal`、`capture_before_input_as_principal`、`evaluations_as_principal`、`capture_before_evaluation_as_principal` 和 `historical_fork_result_as_principal`。
 
-**证据边界。** 保留版本有效期、主体授权、来源租约和容量限制。求值按实际物理请求匹配排队记录、路由和视图清单，再用当时的 Mind 版本、事件上界和数据库可见性重建。重试、合并信号和工具续接不再按类别拒绝。同一 Context 的其他会话只有确实被列入当时视图、能验证同一主体且租约仍有效时才能读。工具结果仅用当时的历史回执，不打开文件、不执行命令、不沿 Recall 继续翻页。现有排队事件按需记录预览长度、校验值与额外输入 ID，不写预览正文、不增加表或 SQL 写次数。无法验证的预览、缺失的版本、未固定的外部资料明确报错；不自动改用其他时刻。
+**证据边界。** 保留版本有效期、主体授权、来源租约和容量限制。求值按实际物理请求匹配排队记录、路由和视图清单，再用当时的 Mind 版本、事件上界和数据库可见性重建。重试、合并信号和工具续接不再按类别拒绝。同一 Context 的其他会话只有确实被列入当时视图、能验证同一主体且租约仍有效时才能读。历史工具结果只恢复当时的回执；捕获快照不打开文件、不执行命令、不沿 Recall 继续翻页。现有排队事件按需记录预览长度、校验值与额外输入 ID，不写预览正文、不增加表或 SQL 写次数。无法验证的预览、缺失的版本明确报错；不自动改用其他时刻。
 
 **个人版模型选择。** 未明确指定 `llm.allowed_evaluation_models` 时，个人 Desktop 允许 Agent 选择已启用的逻辑模型路由，减去用户显式排除项。仅发现、未启用的上游模型不自动授权。显式白名单（包括空列表）、账号限制和物理模型一致性校验仍生效。个人微信的纯文本输入按应用协议解包，不把通道标识或账号资料当作原始问题。缺少历史证据时，只能另取当前快照或选择有记录的新输入。
 
-**比较边界。** `before_input_text_v1`、`sealed_text_v1` 和 `continuation_text_v1` 是消息前、求值前和续接前的逻辑材料投影，不重放供应商内部状态。保留驻留帧、可见关系和来源，使用本地 ID。`@original` 保留原始提问；若有已核验的并发回复前缀，单独作为未完成材料提供。两组均选 `all`、无补丁是原样对照；也可以显式选择、排除和打补丁构造变体，查看父侧审计核对差异。求值分叉不可移除正在重放的原始输入；要从空 Inbox 开始可使用消息前分叉。禁用外部写入、主线 Recall、后续消息、供应商续接及验收提示。
+**比较边界。** `before_input_text_v1`、`sealed_text_v1` 和 `continuation_text_v1` 是消息前、求值前和续接前的逻辑材料投影，不重放供应商内部状态。保留驻留帧、可见关系和来源，使用本地 ID。`@original` 保留原始提问；若有已核验的并发回复前缀，单独作为未完成材料提供。两组均选 `all`、无补丁是原样对照；也可以显式选择、排除和打补丁构造变体，查看父侧审计核对差异。原始输入只剩预览或已不驻留时可指定新问题；要重放原文用 `before_input`。禁用外部写入、主线 Recall、后续消息、供应商续接及验收提示。
+
+**从同一点换问题。** 把示例里的 `task` 换成新问题原文即可，换行和首尾空格保留。原消息及其附带的并发回复前缀不会再作为本次输入，原消息也不进入分支 Recall。若要排除原问题已引起的认知变化或工具结果，请用 `before_input`；`before_evaluation` 不会抹掉在该求值前已经发生的变化。父侧可核对 `input_mode`、`task_digest` 和原快照摘要。
+
+**只读材料。** 历史观察中有图不阻止恢复。分身可对选入且归属本会话、本主体的完整附件回执按需调用 `read`，不按 URI 回查主线。不自动重发历史多媒体字节。另可在 `execution` 加入 `"files":[{"path":"docs/BP.md","sha256":"…"}]`（实际填写 64 位十六进制摘要，最多 32 个文件）。路径相对发起线程本机执行节点的工作区，逐次核验授权、路由与文件摘要；不跟随符号链接、不开放网络、目录枚举或写入。不归档工作区，文件版本改变或附件已不可用时，不能用新内容替代。
 
 ### Cognitive Fork：从同一即时快照派生多个分身
 

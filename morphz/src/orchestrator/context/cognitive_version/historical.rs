@@ -7,6 +7,9 @@ use super::*;
 use serde_json::Value;
 
 pub(crate) const ORIGINAL: &str = "@original";
+pub(crate) fn notice(id: &str) -> Value {
+    json!({"delegation_id":id,"status":"completed","result_op":"context_snapshot.result"})
+}
 pub(crate) const SCOPE_ERROR: &str =
     "HISTORY_SCOPE_UNAVAILABLE: requires one verified owner of an active shared root or rewind session";
 
@@ -110,9 +113,7 @@ pub(super) fn input_text(event: &Event) -> ResultOf<String> {
     if !crate::event::is_input_event(event) || event.topic != "chat/user_message" {
         return Err("HISTORY_INPUT_UNAVAILABLE: expected user input".into());
     }
-    // A rendered resource pointer is not permission to fetch its contents.
-    check_media(event)?;
-    let original = rewind::material(event)?;
+    let original = event_text(event);
     let text = if let Some(message) = crate::session_io::event_message(event) {
         use crate::session_io::{Content, Data};
         match message.content {
@@ -148,10 +149,11 @@ pub(super) fn input_text(event: &Event) -> ResultOf<String> {
                 let Some(Data::String(text)) = fields.remove("text") else {
                     return Err("HISTORY_INPUT_UNAVAILABLE: no application text".into());
                 };
-                if !fields.is_empty() {
-                    return Err("HISTORY_INPUT_UNAVAILABLE: structured application material".into());
+                if fields.is_empty() {
+                    text
+                } else {
+                    original
                 }
-                text
             }
             Content::Json {
                 value: Data::Object(mut fields),
@@ -163,11 +165,12 @@ pub(super) fn input_text(event: &Event) -> ResultOf<String> {
                     !matches!(key.as_str(), "attachments" | "references")
                         || !matches!(v,Data::Array(a) if a.is_empty())
                 }) {
-                    return Err("HISTORY_INPUT_UNAVAILABLE: structured chat fields".into());
+                    original
+                } else {
+                    text
                 }
-                text
             }
-            _ => return Err("HISTORY_INPUT_UNAVAILABLE: non-text input".into()),
+            _ => original,
         }
     } else {
         original
@@ -176,6 +179,15 @@ pub(super) fn input_text(event: &Event) -> ResultOf<String> {
         return Err("HISTORY_INPUT_UNAVAILABLE: empty or over budget".into());
     }
     Ok(text)
+}
+
+// A version is an authorized cut, not a promise that its trigger can be
+// replayed verbatim. Validate that material only when it is actually used.
+pub(super) fn anchor_digest(event: &Event) -> ResultOf<String> {
+    match input_text(event) {
+        Ok(text) => digest(&text),
+        Err(_) => digest(&("historical-anchor/v1", &event.id, &event.payload)),
+    }
 }
 
 // Some references can name nonresident objects in the original graph. Do not
@@ -225,7 +237,11 @@ pub(super) fn project_observation(e: &mut Event, evidence: Option<&Evidence>) ->
     if preview.is_none() && !routed {
         return Ok(());
     }
-    let text = visible_text(e)?;
+    let text = if preview.is_some() && crate::session_io::event_message(e).is_some() {
+        event_text(e)
+    } else {
+        visible_text(e)?
+    };
     if routed
         && !matches!(
             e.event_type.as_str(),
@@ -240,7 +256,7 @@ pub(super) fn project_observation(e: &mut Event, evidence: Option<&Evidence>) ->
     if routed && replay_and_focus::is_full_recall_chunk(e, &event_text(e)) {
         return Ok(());
     }
-    if crate::session_io::event_message(e).is_some() {
+    if preview.is_none() && crate::session_io::event_message(e).is_some() {
         return Err("HISTORY_INCOMPLETE_MATERIAL: typed preview".into());
     }
     let preview = if let Some((length, hash)) = preview {
@@ -252,8 +268,21 @@ pub(super) fn project_observation(e: &mut Event, evidence: Option<&Evidence>) ->
     } else {
         replay_and_focus::preview_text(&text, proof.tool_limit).0
     };
+    if preview == text {
+        return Ok(());
+    }
     e.payload.insert("text".into(), Value::String(preview));
-    e.payload.remove("tool_calls");
+    for key in [
+        "tool_calls",
+        "references",
+        "session_io",
+        "io_message",
+        "io_format_binding",
+        "attachments",
+        "model_attachments",
+    ] {
+        e.payload.remove(key);
+    }
     Ok(())
 }
 
@@ -283,19 +312,10 @@ fn public_prefix(e: &Event) -> ResultOf<Option<String>> {
     Ok(prefix)
 }
 
-fn check_media(e: &Event) -> ResultOf<()> {
-    if e.payload
-        .get("model_attachments")
-        .is_some_and(|v| !v.is_null() && !v.as_array().is_some_and(Vec::is_empty))
-    {
-        return Err("HISTORY_INCOMPLETE_MATERIAL: media".into());
-    }
-    Ok(())
-}
-
 pub(super) fn visible_text(e: &Event) -> ResultOf<String> {
-    check_media(e)?;
-    let _ = rewind::material(e)?;
+    // An observation is not a byte grant. Keep the public receipt (including
+    // inert references) even when its external object is no longer available.
+    // Only an explicit, authorized read may open that exact object.
     use crate::session_io::{self, projection};
     // Only the receipt is historical evidence. Never follow a Recall cursor,
     // reopen an exec log, or run the original tool in the parent workspace.
@@ -388,19 +408,22 @@ impl Original {
     }
 }
 
-pub(super) fn original_for(p: &snapshot::Basis, s: &sealed::Start) -> ResultOf<Option<Original>> {
+pub(super) fn first_input(p: &snapshot::Basis, s: &sealed::Start) -> ResultOf<Option<Original>> {
     let Some(b) = p.frozen.info.evaluation.as_ref() else {
         if s.task == ORIGINAL {
             return Err("@original requires before_input or before_evaluation".into());
         }
         return Ok(None);
     };
-    if s.task != ORIGINAL
-        || s.spec.execution.profile != "sealed"
-        || s.success_when.is_some()
-        || s.routing.get("private_result") != Some(&Value::Bool(true))
-    {
-        return Err("HISTORY_REQUIRES_SEALED: detached, task=@original, no success_when".into());
+    if s.spec.execution.profile != "sealed" {
+        return Err("HISTORY_REQUIRES_SEALED: use execution.profile=sealed".into());
+    }
+    if s.task != ORIGINAL {
+        return Ok(Some(Original {
+            index: None,
+            text: s.task.clone(),
+            prefix: None,
+        }));
     }
     if let Some(event) = p.pending_input.as_ref() {
         return Ok(Some(Original::from_event(None, event)?));
@@ -438,15 +461,15 @@ impl Versions {
             let status = if success { "completed" } else { "failed" };
             let changed=sqlx::query("UPDATE delegations SET status=$1,updated_at=$2
                 WHERE id=$3 AND parent_context_id=$4 AND parent_session_id=$5 AND initiating_principal_id=$6
-                AND status='running' AND context_scope='cognitive_sealed' AND task='@original'")
+                AND status='running' AND context_scope='cognitive_sealed' AND task=$7")
                 .bind(status).bind(Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos,true))
-                .bind(id).bind(&o.context).bind(&o.session).bind(&o.principal).execute(&mut *tx).await?;
+                .bind(id).bind(&o.context).bind(&o.session).bind(&o.principal).bind(&delegation.task).execute(&mut *tx).await?;
             if changed.rows_affected() == 0 {
                 return Ok(());
             }
             if success {
                 if let Err(e) =
-                    k::verify_fork_answer(&self.workspace, &mut tx, delegation, text).await
+                    k::verify_fork_answer(&self.workspace, &mut tx, delegation, text, false).await
                 {
                     if !e.is::<sealed::DeliveryRevoked>() {
                         return Err(e);

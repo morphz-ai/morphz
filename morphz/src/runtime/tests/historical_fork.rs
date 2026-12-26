@@ -251,6 +251,66 @@ async fn wechat(
         assert!(!only.to_string().contains("PRIVATE_ACCOUNT"));
         assert!(children.next().is_none());
     }
+    // A real attached Work invocation, not a registry-only call. The parent
+    // must resume without an alarm and without receiving the private answer.
+    std::fs::write(root.join("review.md"), "PINNED_PAPER")?;
+    std::fs::write(root.join("other.md"), "NOT_AUTHORIZED_PAPER")?;
+    let test_input = format!(
+        "WX_FORK_REQUEST_WHATIF {}",
+        snap["snapshot_id"].as_str().unwrap()
+    );
+    let request = crate::session_io::Request::parse(
+        json!({
+            "io_version":"1","client_message_id":"wechat-whatif",
+            "message":{"format":{"id":"morphz.application.input","version":"17"},
+                "content":{"encoding":"json","value":{"text":test_input,
+                    "input_id":"in-c","workspace_id":"desk","author_actant_id":"human",
+                    "channel_origin":{"channel":"wechat","account_id":"PRIVATE_ACCOUNT"}}}}
+        })
+        .to_string()
+        .as_bytes(),
+        &Default::default(),
+    )?;
+    let before = packets.lock().unwrap().len();
+    let turn = a.send_io_as_principal(request, OWNER).await?;
+    let reply = rt
+        .wait_for_turn_reply("fork-parent", &turn.id, std::time::Duration::from_secs(20))
+        .await?;
+    assert_eq!(reply.payload["text"], "WX_WOKE_UP");
+    let key = {
+        let sent = packets.lock().unwrap();
+        let branch = sent[before..]
+            .iter()
+            .filter(|p| is_child(p))
+            .collect::<Vec<_>>();
+        assert_eq!(branch.len(), 2);
+        assert!(branch[1].to_string().contains("PINNED_PAPER"));
+        for p in &sent[before..] {
+            assert!(!p.to_string().contains("NOT_AUTHORIZED_PAPER"));
+            assert!(!p.to_string().contains("PRIVATE_BRANCH_ANSWER"));
+        }
+        let last = sent.last().unwrap().to_string();
+        assert!(last.contains("result_op"));
+        let suffix = last
+            .split("result_op")
+            .next()
+            .unwrap()
+            .split("delegation_sealed_")
+            .skip(1)
+            .map(|s| {
+                s.chars()
+                    .take_while(char::is_ascii_hexdigit)
+                    .collect::<String>()
+            })
+            .filter(|s| s.len() == 64)
+            .last()
+            .unwrap();
+        format!("delegation_sealed_{suffix}")
+    };
+    let answer = a
+        .historical_fork_result_as_principal(OWNER, &key, None, 16)
+        .await?;
+    assert_eq!(answer.items[0]["result"], "PRIVATE_BRANCH_ANSWER");
     gateway(rt, "morphz:owner:ffffffffffffffff").await?;
     assert!(a.evaluations_as_principal(OWNER, None, 1).await.is_err());
     assert!(a
@@ -294,7 +354,10 @@ fn wechat_turn(request: &Value) -> (Value, &'static str) {
             "tool_calls",
         )
     };
-    if raw.contains("WX_CHILD_FINISHED") {
+    if raw.contains("WX_FORK_REQUEST_WHATIF") && raw.contains("result_op") {
+        return (json!({"role":"assistant","content":"WX_WOKE_UP"}), "stop");
+    }
+    if raw.contains("WX_CHILD_FINISHED") && !raw.contains("WX_FORK_REQUEST_WHATIF") {
         return (
             json!({"role":"assistant","content":"WX_PARENT_DONE"}),
             "stop",
@@ -314,6 +377,8 @@ fn wechat_turn(request: &Value) -> (Value, &'static str) {
     assert!(!models.iter().any(|m| m == "unauthorized"));
     assert!(find("context_snapshot").is_some());
     let snapshot = raw
+        .split_once("WX_FORK_REQUEST_WHATIF ")
+        .map_or(raw.as_str(), |(_, tail)| tail)
         .split("snap_")
         .skip(1)
         .map(|s| {
@@ -326,6 +391,11 @@ fn wechat_turn(request: &Value) -> (Value, &'static str) {
         None => call("context_snapshot", json!({"op":"capture"})),
         Some(id) => {
             let mut branch = args(&format!("snap_{id}"), false, true, "WX_CHILD_TASK");
+            if raw.contains("WX_FORK_REQUEST_WHATIF") {
+                use sha2::Digest;
+                branch["task"] = json!("WX_HISTORICAL_CHILD");
+                branch["execution"]["files"] = json!([{"path":"review.md","sha256":format!("{:x}",sha2::Sha256::digest(b"PINNED_PAPER"))}]);
+            }
             branch["mode"] = json!("attached");
             branch["model"] = json!("deepseek");
             call("delegate", branch)
@@ -463,7 +533,22 @@ async fn endpoint(
         .iter()
         .filter(|p| p["model"] == request["model"] && is_child(p))
         .count();
-    let (delta, stop) = if child && request.to_string().contains("WX_CHILD_TASK") {
+    let (delta, stop) = if child && request.to_string().contains("WX_HISTORICAL_CHILD") {
+        if request.to_string().contains("last_results") && request.to_string().contains("outcome") {
+            (
+                json!({"role":"assistant","content":"PRIVATE_BRANCH_ANSWER"}),
+                "stop",
+            )
+        } else {
+            (
+                json!({"role":"assistant","tool_calls":[
+                    {"index":0,"id":"read_doc","type":"function","function":{"name":"read","arguments":json!({"path":"review.md"}).to_string()}},
+                    {"index":1,"id":"read_no","type":"function","function":{"name":"read","arguments":json!({"path":"other.md"}).to_string()}}
+                ]}),
+                "tool_calls",
+            )
+        }
+    } else if child && request.to_string().contains("WX_CHILD_TASK") {
         (
             json!({"role":"assistant","content":"WX_CHILD_FINISHED"}),
             "stop",
@@ -943,14 +1028,10 @@ pub(in crate::runtime::tests) async fn run_case(
             json!({"execution":{"profile":"normal"}}),
             "sealed",
         ),
+        ("empty-override", json!({"task":"   "}), "empty"),
         (
-            "override",
-            json!({"task":"EXPECTED_ANSWER"}),
-            "HISTORY_REQUIRES_SEALED",
-        ),
-        (
-            "judge",
-            json!({"success_when":"EXPECTED_ANSWER"}),
+            "unsafe-override",
+            json!({"task":"EXPECTED_ANSWER","execution":{"profile":"normal"}}),
             "HISTORY_REQUIRES_SEALED",
         ),
     ] {
@@ -1222,6 +1303,56 @@ pub(in crate::runtime::tests) async fn run_case(
         }
     }
     assert_eq!(packets.lock().unwrap().len(), before + 10);
+    for (key, point) in [("custom-input", &prior), ("custom-eval", &snap)] {
+        let custom = "  新问题\n\n[七份文件](file:BP.md)\n  ";
+        let mut branch = args(&point.snapshot_id, true, true, custom);
+        branch["model"] = json!("astra");
+        let r: Value = serde_json::from_str(&send(&rt, key, branch.clone()).await?)?;
+        let id = r["delegation_id"].as_str().unwrap();
+        wait(&rt, id, DelegationStatus::Completed).await?;
+        assert!(rt
+            .get_delegation(id)
+            .await?
+            .unwrap()
+            .result_event_id
+            .is_none());
+        let result = a
+            .historical_fork_result_as_principal(who, id, None, 16)
+            .await?;
+        assert_eq!(result.items[0]["result"], ANSWER.repeat(48));
+        let audit = a
+            .fork_audit_as_principal(who, id, ForkAuditCollection::Summary, None, 1)
+            .await?;
+        assert_eq!(audit.items[0]["input_mode"], "custom");
+        assert_ne!(
+            audit.items[0]["task_digest"],
+            point.evaluation.as_ref().unwrap().input_digest
+        );
+        let packet = packets.lock().unwrap().last().unwrap().clone();
+        let messages = packet[if responses { "input" } else { "messages" }]
+            .as_array()
+            .unwrap();
+        assert_eq!(content(messages.last().unwrap()), custom);
+        let raw = packet.to_string();
+        assert_eq!(raw.matches("新问题").count(), 1);
+        assert!(raw.contains("EARLY_MATERIAL"));
+        assert_eq!(raw.contains("EARLY_FRAME"), key == "custom-eval");
+        for banned in [
+            "站台的钟",
+            "VISIBLE_PREFIX",
+            "SECRET_JUDGE",
+            "LATER_FRAME",
+            "LATER_USER_MARKER",
+            "previous_response_id",
+        ] {
+            assert!(!raw.contains(banned), "{banned}");
+        }
+        assert_eq!(
+            serde_json::from_str::<Value>(&send(&rt, key, branch).await?)?["delegation_id"],
+            id
+        );
+    }
+    assert_eq!(packets.lock().unwrap().len(), before + 12);
     for status in [
         crate::memory::SessionStatus::Archived,
         crate::memory::SessionStatus::Active,

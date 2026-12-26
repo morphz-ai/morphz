@@ -41,9 +41,12 @@ impl Orchestrator {
             return Err("fork command conflict".into());
         }
         let record = store.get_delegation(id).await?.ok_or("missing fork")?;
-        let receipt = json!({"delegation_id":id,"mode":request.payload["mode"],"status":record.status.as_str(),
+        let mut receipt = json!({"delegation_id":id,"mode":request.payload["mode"],"status":record.status.as_str(),
             "resolved_model":admitted.model,"child_session_id":record.child_session_id,"child_context_id":record.child_context_id,
             "snapshot_id":spec.initial_context.snapshot_id,"execution":spec.execution.profile,"result_event_id":record.result_event_id});
+        if admitted.private_result() {
+            receipt["result"] = json!("context_snapshot.result");
+        }
         if record.status == DelegationStatus::Running {
             if spec.execution.profile == "sealed" {
                 self.launch_fork(record)?;
@@ -104,12 +107,7 @@ impl Orchestrator {
             return Err("invalid fork task".into());
         }
         let mut routing = serde_json::Map::new();
-        if task.trim() == crate::orchestrator::context::cognitive_version::historical::ORIGINAL {
-            if request.payload["mode"] != "detached" {
-                return Err("HISTORY_REQUIRES_DETACHED: read via context_snapshot.result".into());
-            }
-            routing.insert("private_result".into(), json!(true));
-        }
+        routing.insert("mode".into(), request.payload["mode"].clone());
         if let Some(root) = request.payload.get("root_turn_id") {
             routing.insert("cost_parent_root".into(), root.clone());
         }
@@ -133,13 +131,24 @@ impl Orchestrator {
                 }
             }
         }
-        let start = Start {
+        if !spec.execution.files.is_empty() {
+            for key in ["thread_id", "activation_id"] {
+                routing.insert(key.into(), json!(required_payload_str(request, key)?));
+            }
+        }
+        let mut start = Start {
             routing,
             agent: parent.agent_id.clone(),
             owner: Owner::for_session(parent, required_payload_str(request, "principal_id")?),
             spec: spec.clone(),
             command: required_payload_str(request, "delegation_id")?.into(),
-            task: task.trim().to_owned(),
+            task: if task.trim()
+                == crate::orchestrator::context::cognitive_version::historical::ORIGINAL
+            {
+                task.trim().to_owned()
+            } else {
+                task.to_owned()
+            },
             success_when: request
                 .payload
                 .get("success_when")
@@ -154,6 +163,10 @@ impl Orchestrator {
             deadline: Utc::now().timestamp_millis() + i64::from(spec.execution.timeout_secs) * 1000,
             intent: intent(request, spec)?,
         };
+        if let Some(first) = start.spec.execution.files.first() {
+            let (route, _) = self.fork_workspace(&start, &first.path).await?;
+            start.routing.insert("read_route".into(), json!(route));
+        }
         let native = if spec.execution.profile == "normal" {
             Some(format_posture_system_prompt(
                 configured_system_prompt()?.0,
@@ -175,6 +188,117 @@ impl Orchestrator {
             ),
         )
         .await?
+    }
+
+    // Bind the caller's actual execution node, never a directory supplied
+    // by the model. A changed target must not resolve against this machine.
+    async fn fork_workspace(
+        &self,
+        s: &Start,
+        path: &str,
+    ) -> Result<
+        (
+            crate::execution_target::ExecutionRouteSnapshot,
+            crate::permission::PermissionProfile,
+        ),
+        DynError,
+    > {
+        use crate::execution_target::ExecutionRouteSnapshot;
+        let o = &s.owner;
+        let key = |name: &str| {
+            s.routing
+                .get(name)
+                .and_then(|v| v.as_str())
+                .ok_or("FORK_READ_NO_CALLER")
+        };
+        let store = self.context_engine.session_store().ok_or("no store")?;
+        let thread = store
+            .get_thread(key("thread_id")?)
+            .await?
+            .ok_or("FORK_READ_NO_CALLER")?;
+        if thread.session_id != o.session
+            || thread.context_id != o.context
+            || thread.agent_id != s.agent
+            || self.registry.get("read").is_none()
+        {
+            return Err("FORK_READ_FORBIDDEN".into());
+        }
+        let dispatcher = self
+            .execution_targets
+            .as_ref()
+            .ok_or("FORK_READ_NO_TARGET")?;
+        let id = match thread.target_id.as_ref() {
+            Some(id) => id.clone(),
+            None => {
+                self.resolve_unbound_session_physical_target(
+                    &store,
+                    dispatcher,
+                    &thread,
+                    Some(&o.principal),
+                    crate::tool::ToolExecutionRouting::ThreadTarget,
+                )
+                .await?
+            }
+        };
+        let target = dispatcher
+            .validate_for_tool(
+                &id,
+                "read",
+                &json!({"path":path}).to_string(),
+                Some(&o.principal),
+                &s.agent,
+                &o.context,
+                &thread.id,
+            )
+            .await?;
+        let permissions = crate::permission::RequestPermissions::for_execution(
+            &self.context_engine,
+            key("activation_id")?,
+            &s.agent,
+            &o.context,
+            &o.session,
+            Some(&o.principal),
+        )
+        .await?
+        .ok_or("FORK_READ_NO_CALLER")?;
+        let profile = self
+            .durable_approvals
+            .as_ref()
+            .ok_or("FORK_READ_FORBIDDEN")?
+            .broker
+            .profile_for_request(&o.session, permissions.mode)
+            .as_ref()
+            .clone()
+            .with_enforce_protected_paths(true);
+        let route = match s.routing.get("read_route") {
+            Some(route) => serde_json::from_value(route.clone())?,
+            None => ExecutionRouteSnapshot::freeze(&target),
+        };
+        if !crate::runtime::execution_workspace::current_local_workspace(&route, &target, &profile)
+        {
+            return Err("FORK_READ_REQUIRES_UNCHANGED_LOCAL_WORKSPACE".into());
+        }
+        Ok((route, profile))
+    }
+
+    pub(crate) async fn fork_file(
+        &self,
+        s: &Start,
+        path: &str,
+    ) -> Result<(String, Vec<u8>), DynError> {
+        if !s.routing.contains_key("read_route")
+            || !s.spec.execution.files.iter().any(|pin| pin.path == path)
+        {
+            return Err("FORK_READ_FORBIDDEN".into());
+        }
+        let (_, profile) = self.fork_workspace(s, path).await?;
+        let relative = path.to_owned();
+        let bytes = tokio::task::spawn_blocking(move || {
+            crate::runtime::execution_workspace::read_file(&profile, &relative, None)
+        })
+        .await??;
+        self.fork_workspace(s, path).await?;
+        Ok(bytes)
     }
 
     pub(super) fn launch_fork(&self, record: DelegationRecord) -> Result<(), DynError> {
@@ -223,8 +347,13 @@ impl Orchestrator {
             return Ok(());
         }
         let mut cancelled = v.cancels.subscribe();
+        let start = v.startup(&o, &d.id).await?;
+        let private = start.as_ref().is_some_and(Start::private_result);
+        let attached = start
+            .as_ref()
+            .is_some_and(|s| s.routing.get("mode").and_then(|v| v.as_str()) == Some("attached"));
         let run = async {
-            let s = v.startup(&o, &d.id).await?.ok_or("unavailable fork")?;
+            let s = start.ok_or("unavailable fork")?;
             if s.owner != o || s.command != d.id {
                 return Err::<serde_json::Value, DynError>("fork owner mismatch".into());
             }
@@ -240,6 +369,9 @@ impl Orchestrator {
                 &self.context_engine,
                 self.client.as_ref(),
                 Meter {
+                    runtime: self,
+                    root: &self.message_attachment_root,
+                    limits: self.model_input_config.request_limits(),
                     bus: &self.bus,
                     monitor: self.economics.get().map(AsRef::as_ref),
                 },
@@ -290,6 +422,9 @@ impl Orchestrator {
                     "INPUT_TOO_LARGE" => "input_too_large",
                     "HISTORY_MODEL_NOT_AUTHORIZED" => "model_not_authorized",
                     "fork route changed" => "model_route_changed",
+                    "FORK_READ_VERSION_CHANGED" => "file_version_changed",
+                    "FORK_READ_UNAVAILABLE" => "material_unavailable",
+                    "FORK_MEDIA_UNSUPPORTED" => "model_media_unsupported",
                     _ => "sealed_execution_failed",
                 };
                 (
@@ -298,13 +433,18 @@ impl Orchestrator {
                 )
             }
         };
-        if d.task == crate::orchestrator::context::cognitive_version::historical::ORIGINAL {
+        if private && !attached {
             // Never turn either the answer or an error into a parent signal,
             // a Recall document, a Session reply or a new Activation.
             return v
                 .finish_historical(&o, &d, status == "success", &text)
                 .await;
         }
+        let text = if private && status == "success" {
+            crate::orchestrator::context::cognitive_version::historical::notice(&d.id).to_string()
+        } else {
+            text
+        };
         let event = Event::new(
             format!("fork_return_{}", d.id),
             format!("Sub-Agent-{}", d.child_session_id),

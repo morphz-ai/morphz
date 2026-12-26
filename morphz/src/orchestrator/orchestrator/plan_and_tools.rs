@@ -102,7 +102,7 @@ pub(in crate::orchestrator::orchestrator) fn spawn_execution_job_lease_heartbeat
 }
 
 impl Orchestrator {
-    async fn resolve_unbound_session_physical_target(
+    pub(super) async fn resolve_unbound_session_physical_target(
         &self,
         session_store: &Arc<dyn crate::memory::SessionStore>,
         dispatcher: &crate::execution_target::ExecutionTargetDispatcher,

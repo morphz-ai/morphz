@@ -608,7 +608,7 @@ pub(super) fn text_page(
     ))
 }
 
-pub(super) fn read_bytes(
+pub(crate) fn read_bytes(
     reference: &ResourceRef,
     name: &str,
     mime: Option<&str>,

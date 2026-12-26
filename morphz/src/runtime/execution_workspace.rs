@@ -24,7 +24,7 @@ fn active_invocation(job: &ExecutionJobRecord, principal: &str, call: &str) -> b
             .is_some_and(|expiry| expiry > chrono::Utc::now())
 }
 
-fn current_local_workspace(
+pub(crate) fn current_local_workspace(
     route: &ExecutionRouteSnapshot,
     target: &ExecutionTargetRecord,
     profile: &PermissionProfile,
@@ -78,7 +78,7 @@ fn relative_path(path: &str) -> Result<&Path, String> {
 }
 
 #[cfg(unix)]
-fn read_file(
+pub(crate) fn read_file(
     profile: &PermissionProfile,
     path: &str,
     selected: Option<&write_roots::Directory>,
@@ -152,7 +152,7 @@ fn read_file(
 }
 
 #[cfg(not(unix))]
-fn read_file(
+pub(crate) fn read_file(
     _profile: &PermissionProfile,
     _path: &str,
     _selected: Option<&write_roots::Directory>,
