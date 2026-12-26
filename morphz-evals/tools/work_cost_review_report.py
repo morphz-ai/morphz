@@ -175,6 +175,7 @@ def interrupted(path):
         "fixture": t["fixture"],
         "arm": t["arm"],
         "turns": turns,
+        "settled_reasons": [r["reason"] for r in settled],
         "wire": [
             [r.get(k) for k in fields] if r.get("stream_complete") else [r.get("http")]
             for r in t["unsettled"]
@@ -331,15 +332,17 @@ def audit(data):
             unknown
             and n <= r["count"]
             and paid <= len(known)
+            and paid == len(attempt["settled_reasons"])
             and all(len(x) == 5 for x in attempt["wire"][:paid]),
             "not interrupted",
         )
+        measured = aggregate(known, r["rates"])["all"]
         print(
             "incomplete",
             r["arm"],
             len(known),
-            "known",
-            aggregate(known, r["rates"])["all"],
+            "known cost",
+            measured["cost"] if measured else None,
             "unpriced",
             unknown,
         )
@@ -350,6 +353,8 @@ def audit(data):
                 "turns",
                 sum(t[1] for t in attempt["turns"]),
                 "correct",
+                attempt["settled_reasons"].count("retired"),
+                "retirement rebuilds",
                 "interrupted arm",
                 aggregate(known[:paid], r["rates"])["all"]["cost"],
                 "completed arms",

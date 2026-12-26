@@ -1,0 +1,1382 @@
+{
+  "columns": [
+    "turn",
+    "input",
+    "cached",
+    "output",
+    "write",
+    "seed",
+    "reason",
+    "retry",
+    "reports",
+    "assignment",
+    "critical",
+    "seconds",
+    "tx",
+    "correct"
+  ],
+  "runs": [
+    {
+      "binary": "e2517a7b83930cc0d16d93ec6d10a5f1abc4d4448b0ff031e5b8e6fd4c3ebb3b",
+      "version": "morphz 0.1.5 (git 9f4b98c4d5d0)",
+      "fixture": "d11904e50cb9152317272fa050074b87df67b04f0bce5158d5faa297f7adce78",
+      "model": "gpt-6.3-astra",
+      "effort": "high",
+      "window": 262144,
+      "batches": 20,
+      "count": 13,
+      "arm": "A",
+      "rates": [
+        1,
+        0.05,
+        5,
+        1
+      ],
+      "schema": "966a744401c15d8fb600b292bae974ead1156315ed09529671900eba87f7e4f9",
+      "rows": [
+        ["audit-1", 202529, 0, 45, 0, true, "initial", false, 8, null, false, 13.609, {}, true],
+        ["audit-2", 218421, 202526, 315, 0, false, "reuse", false, 8, "owner", false, null, null, null],
+        ["audit-2", 219233, 202526, 651, 0, false, "reuse", false, 8, "owner", false, 35.587, {"derive": 2, "retire": 1, "relate": 8, "retire-frame-requested": 8, "retire-frame-finalized": 8}, true],
+        ["audit-3", 193904, 16256, 48, 0, true, "retired", false, 0, null, false, 12.234, {}, true],
+        ["audit-4", 208979, 193901, 48, 0, false, "reuse", false, 0, null, false, 7.912, {}, true],
+        ["audit-5", 224501, 208976, 261, 0, false, "reuse", false, 0, "owner", false, 17.44, {"derive": 1, "retire": 3}, true],
+        ["audit-6", 194827, 151936, 58, 0, true, "retired", false, 0, null, false, 11.246, {}, true],
+        ["audit-7", 195852, 194824, 327, 0, false, "reuse", false, 0, null, false, 13.618, {"revise": 1}, true],
+        ["audit-8", 210333, 151936, 50, 0, true, "mind_projection_changed", false, 0, null, false, 15.714, {}, true],
+        ["audit-9", 226735, 210330, 279, 0, false, "reuse", false, 0, "owner", false, 13.161, {"derive": 1, "retire": 3}, true],
+        ["audit-10", 197651, 151936, 51, 0, true, "retired", false, 0, null, false, 9.126, {}, true],
+        ["audit-11", 212803, 197648, 42, 0, false, "reuse", false, 0, null, false, 9.868, {}, true],
+        ["audit-12", 228878, 212800, 264, 0, false, "reuse", false, 0, "owner", false, 13.466, {"derive": 1, "retire": 3}, true],
+        ["audit-13", 183919, 151936, 39, 0, true, "retired", false, 0, null, false, 9.764, {}, true],
+        ["cross", 184743, 183916, 61, 0, false, "reuse", false, 0, null, false, 8.828, {}, true]
+      ],
+      "total": {
+        "requests": 15,
+        "input": 3103308,
+        "cached": 2431447,
+        "uncached": 671861,
+        "output": 2539,
+        "write": 0,
+        "seed_count": 6,
+        "retries": 0,
+        "hit": 0.7835016698310319,
+        "zero": 1,
+        "cost": 806128.35
+      },
+      "metrics": {
+        "correct": 14,
+        "failures": [],
+        "foreground": 15,
+        "reviewer_cost": 0,
+        "after_first_plus_review": 603374.35,
+        "cold_first_and_review": 806128.35,
+        "p50": 12.697,
+        "first_delivery": 13.609,
+        "warnings": 5,
+        "retire_without_assignment": 0,
+        "emergencies": 0,
+        "turns_with_tx": 5,
+        "retire_turns": 4,
+        "reasons": {
+          "initial": 1,
+          "reuse": 9,
+          "retired": 4,
+          "mind_projection_changed": 1
+        }
+      }
+    },
+    {
+      "binary": "e2517a7b83930cc0d16d93ec6d10a5f1abc4d4448b0ff031e5b8e6fd4c3ebb3b",
+      "version": "morphz 0.1.5 (git 9f4b98c4d5d0)",
+      "fixture": "d11904e50cb9152317272fa050074b87df67b04f0bce5158d5faa297f7adce78",
+      "model": "gpt-6.3-astra",
+      "effort": "high",
+      "window": 262144,
+      "batches": 20,
+      "count": 13,
+      "arm": "B",
+      "rates": [
+        1,
+        0.05,
+        5,
+        1
+      ],
+      "schema": "966a744401c15d8fb600b292bae974ead1156315ed09529671900eba87f7e4f9",
+      "rows": [
+        ["audit-1", 202566, 16256, 43, 0, true, "initial", false, 8, null, false, 13.805, {}, true],
+        ["audit-2", 218478, 202563, 771, 0, false, "reuse", false, 8, "owner", false, 23.543, {"derive": 3, "retire": 1, "relate": 8, "retire-frame-requested": 8, "retire-frame-finalized": 8}, true],
+        ["audit-3", 193550, 16256, 47, 0, true, "retired", false, 0, null, false, 15.079, {}, true],
+        ["audit-4", 208621, 193547, 43, 0, false, "reuse", false, 0, null, false, 8.1, {}, true],
+        ["audit-5", 224109, 208618, 452, 0, false, "reuse", false, 0, "owner", false, 18.651, {"derive": 3, "retire": 3}, true],
+        ["audit-6", 194844, 151936, 252, 0, true, "retired", false, 0, null, false, 12.776, {"derive": 1}, true],
+        ["audit-7", 196384, 194841, 288, 0, false, "append_mind", false, 0, null, false, 14.238, {"derive": 1, "relate": 1}, true],
+        ["audit-8", 210860, 151936, 277, 0, true, "mind_projection_changed", false, 0, null, false, 13.215, {"derive": 1}, true],
+        ["audit-9", 227787, 210857, 270, 0, false, "append_mind", false, 0, "owner", false, 14.749, {"derive": 1, "retire": 3}, true],
+        ["audit-10", 198499, 151936, 256, 0, true, "retired", false, 0, null, false, 17.978, {"derive": 1}, true],
+        ["audit-11", 215073, 198496, 261, 0, false, "append_mind", false, 0, "owner", false, 23.069, {"derive": 1, "retire": 2}, true],
+        ["audit-12", 199359, 151936, 271, 0, true, "retired", false, 0, null, false, 17.966, {"derive": 1}, true],
+        ["audit-13", 200667, 199356, 39, 0, false, "append_mind", false, 0, null, false, 8.219, {}, true],
+        ["cross", 201153, 200664, 59, 0, false, "reuse", false, 0, null, false, 9.56, {}, true]
+      ],
+      "total": {
+        "requests": 14,
+        "input": 2891950,
+        "cached": 2249198,
+        "uncached": 642752,
+        "output": 3329,
+        "write": 0,
+        "seed_count": 6,
+        "retries": 0,
+        "hit": 0.7777444284998012,
+        "zero": 0,
+        "cost": 771856.9
+      },
+      "metrics": {
+        "correct": 14,
+        "failures": [],
+        "foreground": 14,
+        "reviewer_cost": 0,
+        "after_first_plus_review": 584519.1,
+        "cold_first_and_review": 787300.1,
+        "p50": 14.494,
+        "first_delivery": 13.805,
+        "warnings": 4,
+        "retire_without_assignment": 0,
+        "emergencies": 0,
+        "turns_with_tx": 9,
+        "retire_turns": 4,
+        "reasons": {
+          "initial": 1,
+          "reuse": 4,
+          "retired": 4,
+          "append_mind": 4,
+          "mind_projection_changed": 1
+        }
+      }
+    },
+    {
+      "binary": "e2517a7b83930cc0d16d93ec6d10a5f1abc4d4448b0ff031e5b8e6fd4c3ebb3b",
+      "version": "morphz 0.1.5 (git 9f4b98c4d5d0)",
+      "fixture": "d11904e50cb9152317272fa050074b87df67b04f0bce5158d5faa297f7adce78",
+      "model": "gpt-6.3-astra",
+      "effort": "high",
+      "window": 262144,
+      "batches": 20,
+      "count": 13,
+      "arm": "C",
+      "rates": [
+        1,
+        0.05,
+        5,
+        1
+      ],
+      "schema": "966a744401c15d8fb600b292bae974ead1156315ed09529671900eba87f7e4f9",
+      "rows": [
+        ["audit-1", 177822, 16256, 44, 0, true, "initial", false, 0, null, false, 10.497, {}, true],
+        ["audit-2", 192866, 177819, 38, 0, false, "reuse", false, 0, null, false, 12.153, {}, true],
+        ["audit-3", 207494, 192863, 36, 0, false, "reuse", false, 0, null, false, 12.586, {}, true],
+        ["audit-4", 223058, 207491, 434, 0, false, "reuse", false, 0, "owner", false, 31.25, {"derive": 1, "retire": 3}, true],
+        ["audit-5", 193621, 16256, 59, 0, true, "retired", false, 0, null, false, 14.873, {}, true],
+        ["audit-6", 208672, 193618, 35, 0, false, "reuse", false, 0, null, false, 8.435, {}, true],
+        ["audit-7", 209355, 208669, 507, 0, false, "reuse", false, 0, null, false, 19.398, {"revise": 1}, true],
+        ["audit-8", 224241, 151936, 395, 0, true, "mind_projection_changed", false, 0, "owner", false, 24.547, {"derive": 1, "retire": 3}, true],
+        ["audit-9", 196434, 151936, 55, 0, true, "retired", false, 0, null, false, 9.051, {}, true],
+        ["audit-10", 211834, 196431, 50, 0, false, "reuse", false, 0, null, false, 9.243, {}, true],
+        ["audit-11", 227562, 211831, 374, 0, false, "reuse", false, 0, "owner", false, 26.691, {"derive": 1, "retire": 3}, true],
+        ["audit-12", 197750, 151936, 47, 0, true, "retired", false, 0, null, false, 11.039, {}, true],
+        ["audit-13", 198553, 197747, 39, 0, false, "reuse", false, 0, null, false, 11.245, {}, true],
+        ["cross", 199036, 198550, 61, 0, false, "reuse", false, 0, null, false, 12.152, {}, true],
+        ["review", 46699, 43008, 278, 0, true, "seed_unavailable", false, 8, null, false, null, null, null]
+      ],
+      "total": {
+        "requests": 15,
+        "input": 2914997,
+        "cached": 2316347,
+        "uncached": 598650,
+        "output": 2452,
+        "write": 0,
+        "seed_count": 6,
+        "retries": 0,
+        "hit": 0.7946310064813102,
+        "zero": 0,
+        "cost": 726727.35
+      },
+      "review": {
+        "opportunity": "nominated_project",
+        "base": 24,
+        "overlap": false,
+        "intent": "merge",
+        "prepared_s": 16.145,
+        "boundary": "before",
+        "seconds": 16.258,
+        "commits": 1,
+        "status": "committed",
+        "after": 25,
+        "rebased": false,
+        "relief": 10757
+      },
+      "metrics": {
+        "correct": 14,
+        "failures": [],
+        "foreground": 14,
+        "reviewer_cost": 7231.4,
+        "after_first_plus_review": 564128.55,
+        "cold_first_and_review": 783028.15,
+        "p50": 12.152,
+        "first_delivery": 26.755,
+        "warnings": 3,
+        "retire_without_assignment": 0,
+        "emergencies": 0,
+        "turns_with_tx": 4,
+        "retire_turns": 3,
+        "reasons": {
+          "initial": 1,
+          "reuse": 9,
+          "retired": 3,
+          "mind_projection_changed": 1
+        }
+      }
+    },
+    {
+      "binary": "e2517a7b83930cc0d16d93ec6d10a5f1abc4d4448b0ff031e5b8e6fd4c3ebb3b",
+      "version": "morphz 0.1.5 (git 9f4b98c4d5d0)",
+      "fixture": "d11904e50cb9152317272fa050074b87df67b04f0bce5158d5faa297f7adce78",
+      "model": "gpt-6.3-astra",
+      "effort": "high",
+      "window": 262144,
+      "batches": 20,
+      "count": 13,
+      "arm": "D",
+      "rates": [
+        1,
+        0.05,
+        5,
+        1
+      ],
+      "schema": "966a744401c15d8fb600b292bae974ead1156315ed09529671900eba87f7e4f9",
+      "rows": [
+        ["audit-1", 202593, 16256, 97, 0, true, "initial", false, 8, null, false, 14.144, {}, true],
+        ["audit-2", 218500, 202590, 771, 0, false, "reuse", false, 8, "owner", false, 35.923, {"derive": 3, "retire": 1, "relate": 8, "retire-frame-requested": 8, "retire-frame-finalized": 8}, true],
+        ["audit-3", 193522, 16256, 311, 0, true, "retired", false, 0, null, false, 27.336, {"derive": 1, "retire": 1}, true],
+        ["audit-4", 194129, 151936, 259, 0, true, "retired", false, 0, null, false, 16.13, {"derive": 1, "retire": 1}, true],
+        ["audit-5", 194746, 151936, 253, 0, true, "retired", false, 0, null, false, 21.125, {"derive": 1, "retire": 1}, true],
+        ["audit-6", 195303, 151936, 244, 0, true, "retired", false, 0, null, false, 11.942, {"derive": 1, "retire": 1}, true],
+        ["audit-7", 181932, 151936, 280, 0, true, "retired", false, 0, null, false, 15.891, {"derive": 1, "relate": 1}, true],
+        ["audit-8", 196946, 151936, 254, 0, true, "mind_projection_changed", false, 0, null, false, 23.262, {"derive": 1, "retire": 1}, true],
+        ["audit-9", 197986, 151936, 253, 0, true, "retired", false, 0, null, false, 16.967, {"derive": 1, "retire": 1}, true],
+        ["audit-10", 199059, 151936, 248, 0, true, "retired", false, 0, null, false, 17.657, {"derive": 1, "retire": 1}, true],
+        ["audit-11", 199282, 151936, 251, 0, true, "retired", false, 0, null, false, 16.111, {"derive": 1, "retire": 1}, true],
+        ["audit-12", 199931, 151936, 254, 0, true, "retired", false, 0, null, false, 17.99, {"derive": 1, "retire": 1}, true],
+        ["audit-13", 186195, 151936, 40, 0, true, "retired", false, 0, null, false, 10.99, {}, true],
+        ["cross", 187027, 186192, 59, 0, false, "reuse", false, 0, null, false, 8.426, {}, true],
+        ["review", 46704, 43008, 277, 0, null, null, null, 8, null, false, null, null, null]
+      ],
+      "total": {
+        "requests": 15,
+        "input": 2793855,
+        "cached": 1983662,
+        "uncached": 810193,
+        "output": 3851,
+        "write": 0,
+        "seed_count": 12,
+        "retries": 0,
+        "hit": 0.7100089303131336,
+        "zero": 0,
+        "cost": 928631.1
+      },
+      "review": {
+        "opportunity": "nominated_project",
+        "base": 24,
+        "overlap": true,
+        "intent": "merge",
+        "prepared_s": 15.631,
+        "boundary": "audit-2",
+        "seconds": 50.131,
+        "commits": 0,
+        "status": "aborted"
+      },
+      "metrics": {
+        "correct": 14,
+        "failures": [],
+        "foreground": 14,
+        "reviewer_cost": 7231.4,
+        "after_first_plus_review": 740996.3,
+        "cold_first_and_review": 984931.9,
+        "p50": 16.548,
+        "first_delivery": 14.144,
+        "warnings": 1,
+        "retire_without_assignment": 9,
+        "emergencies": 0,
+        "turns_with_tx": 11,
+        "retire_turns": 10,
+        "reasons": {
+          "initial": 1,
+          "reuse": 2,
+          "retired": 10,
+          "mind_projection_changed": 1
+        }
+      }
+    },
+    {
+      "binary": "e2517a7b83930cc0d16d93ec6d10a5f1abc4d4448b0ff031e5b8e6fd4c3ebb3b",
+      "version": "morphz 0.1.5 (git 9f4b98c4d5d0)",
+      "fixture": "e367e2ed42677482be0bcb2d3374710627fa0d06b3f2d388e710708edc587fe6",
+      "model": "gpt-6.3-astra",
+      "effort": "high",
+      "window": 262144,
+      "batches": 18,
+      "count": 37,
+      "arm": "A",
+      "rates": [
+        1,
+        0.05,
+        5,
+        1
+      ],
+      "schema": "966a744401c15d8fb600b292bae974ead1156315ed09529671900eba87f7e4f9",
+      "rows": [
+        ["audit-1", 188439, 16256, 36, 0, true, "initial", false, 8, null, false, 10.402, {}, true],
+        ["audit-2", 203476, 188436, 46, 0, false, "reuse", false, 8, null, false, 8.943, {}, true],
+        ["audit-3", 218982, 203473, 348, 0, false, "reuse", false, 8, "owner", false, 16.2, {"derive": 1, "retire": 2}, true],
+        ["audit-4", 203957, 16256, 51, 0, true, "retired", false, 8, null, false, 13.953, {}, true],
+        ["audit-5", 219840, 203954, 366, 0, false, "reuse", false, 8, "owner", false, 18.767, {"revise": 1, "retire": 2}, true],
+        ["audit-6", 204753, 169984, 52, 0, true, "retired", false, 8, null, false, 9.262, {}, true],
+        ["audit-7", 205770, 204750, 453, 0, false, "reuse", false, 8, null, false, 18.074, {"revise": 1}, true],
+        ["audit-8", 220779, 169984, 478, 0, true, "mind_projection_changed", false, 8, "owner", false, 18.846, {"revise": 1, "retire": 2}, true],
+        ["audit-9", 207644, 169984, 595, 0, true, "retired", false, 8, "owner", false, 19.066, {"revise": 1, "retire": 5}, true],
+        ["audit-10", 206543, 169984, 50, 0, true, "retired", false, 8, null, false, 10.914, {}, true],
+        ["audit-11", 222618, 206540, 631, 0, false, "reuse", false, 8, "owner", false, 21.564, {"revise": 1, "retire": 3}, true],
+        ["audit-12", 207004, 169984, 645, 0, true, "retired", false, 8, "owner", false, 18.909, {"revise": 1, "retire": 2}, true],
+        ["audit-13", 192448, 169984, 39, 0, true, "retired", false, 8, null, false, 7.769, {}, true],
+        ["audit-14", 207980, 192445, 57, 0, false, "reuse", false, 8, null, false, 5.501, {}, true],
+        ["audit-15", 226549, 207977, 712, 0, false, "reuse", false, 8, "owner", false, 20.897, {"revise": 1, "retire": 3}, true],
+        ["audit-16", 213229, 169984, 728, 0, true, "retired", false, 8, "owner", false, 24.346, {"revise": 1, "retire": 2}, true],
+        ["audit-17", 213115, 169984, 54, 0, true, "retired", false, 8, "headroom", false, 10.178, {}, true],
+        ["audit-18", 226027, 213112, 766, 0, false, "reuse", false, 8, "owner", false, 19.865, {"revise": 1, "retire": 3}, true],
+        ["audit-19", 201325, 169984, 53, 0, true, "retired", false, 8, null, false, 7.768, {}, true],
+        ["audit-20", 202350, 201322, 869, 0, false, "reuse", false, 8, null, false, 23.31, {"revise": 1}, true],
+        ["audit-21", 212700, 169984, 49, 0, true, "mind_projection_changed", false, 8, "headroom", false, 7.184, {}, true],
+        ["audit-22", 223946, 212697, 364, 0, false, "reuse", false, 8, "owner", false, 12.775, {"derive": 1, "retire": 5}, true],
+        ["audit-23", 198572, 169984, 53, 0, true, "retired", false, 8, null, false, 8.389, {}, true],
+        ["audit-24", 199378, 198569, 49, 0, false, "reuse", false, 8, null, false, 5.374, {}, true],
+        ["audit-25", 209402, 199375, 51, 0, false, "reuse", false, 8, null, false, 5.541, {}, true],
+        ["audit-26", 220495, 209399, 346, 0, false, "reuse", false, 8, "owner", false, 11.554, {"derive": 1, "retire": 3}, true],
+        ["audit-27", 203918, 169984, 59, 0, true, "retired", false, 8, null, false, 8.108, {}, true],
+        ["audit-28", 219150, 203915, 386, 0, false, "reuse", false, 8, "owner", false, 13.281, {"derive": 1, "retire": 29}, true],
+        ["audit-29", 201517, 169984, 45, 0, true, "retired", false, 8, null, false, 9.312, {}, true],
+        ["audit-30", 212658, 201514, 45, 0, false, "reuse", false, 8, "headroom", false, 7.696, {}, true],
+        ["audit-31", 223701, 212655, 380, 0, false, "reuse", false, 8, "owner", false, 13.325, {"derive": 1, "retire": 3}, true],
+        ["audit-32", 198154, 169984, 58, 0, true, "retired", false, 8, null, false, 8.637, {}, true],
+        ["audit-33", 208599, 198151, 51, 0, false, "reuse", false, 8, null, false, 6.979, {}, true],
+        ["audit-34", 223816, 208596, 408, 0, false, "reuse", false, 8, "owner", false, 13.144, {"derive": 1, "retire": 5}, true],
+        ["audit-35", 207023, 169984, 264, 0, true, "retired", false, 8, "owner", false, 11.482, {"derive": 1, "retire": 2}, true],
+        ["audit-36", 192946, 169984, 79, 0, true, "retired", false, 8, null, false, 9.069, {}, true],
+        ["audit-37", 193771, 192943, 61, 0, false, "reuse", false, 8, null, false, 5.831, {}, true],
+        ["cross", 194257, 193768, 68, 0, false, "reuse", false, 8, null, false, 6.141, {}, true]
+      ],
+      "total": {
+        "requests": 38,
+        "input": 7936831,
+        "cached": 6805847,
+        "uncached": 1130984,
+        "output": 9845,
+        "write": 0,
+        "seed_count": 18,
+        "retries": 0,
+        "hit": 0.8575018165310563,
+        "zero": 0,
+        "cost": 1520501.35
+      },
+      "metrics": {
+        "correct": 38,
+        "failures": [],
+        "foreground": 38,
+        "reviewer_cost": 0,
+        "after_first_plus_review": 1347325.55,
+        "cold_first_and_review": 1535944.55,
+        "p50": 10.658,
+        "first_delivery": 10.402,
+        "warnings": 15,
+        "retire_without_assignment": 0,
+        "emergencies": 0,
+        "turns_with_tx": 17,
+        "retire_turns": 15,
+        "reasons": {
+          "initial": 1,
+          "reuse": 20,
+          "retired": 15,
+          "mind_projection_changed": 2
+        }
+      }
+    },
+    {
+      "binary": "e2517a7b83930cc0d16d93ec6d10a5f1abc4d4448b0ff031e5b8e6fd4c3ebb3b",
+      "version": "morphz 0.1.5 (git 9f4b98c4d5d0)",
+      "fixture": "e367e2ed42677482be0bcb2d3374710627fa0d06b3f2d388e710708edc587fe6",
+      "model": "gpt-6.3-astra",
+      "effort": "high",
+      "window": 262144,
+      "batches": 18,
+      "count": 37,
+      "arm": "B",
+      "rates": [
+        1,
+        0.05,
+        5,
+        1
+      ],
+      "schema": "966a744401c15d8fb600b292bae974ead1156315ed09529671900eba87f7e4f9",
+      "rows": [
+        ["audit-1", 188503, 16256, 100, 0, true, "initial", false, 8, null, false, 10.677, {}, true],
+        ["audit-2", 203538, 188500, 49, 0, false, "reuse", false, 8, null, false, 6.123, {}, true],
+        ["audit-3", 219033, 203535, 706, 0, false, "reuse", false, 8, "owner", false, 19.186, {"derive": 2, "relate": 8, "retire-frame-requested": 8, "retire": 2, "retire-frame-finalized": 8}, true],
+        ["audit-4", 179549, 16256, 40, 0, true, "retired", false, 0, null, false, 8.855, {}, true],
+        ["audit-5", 194526, 179546, 48, 0, false, "reuse", false, 0, null, false, 7.175, {}, true],
+        ["audit-6", 209238, 194523, 46, 0, false, "reuse", false, 0, null, false, 7.064, {}, true],
+        ["audit-7", 210911, 209235, 592, 0, false, "reuse", false, 0, "owner", false, 16.849, {"revise": 1, "retire": 4}, true],
+        ["audit-8", 166926, 137856, 42, 0, true, "retired", false, 0, null, false, 5.621, {}, true],
+        ["audit-9", 182432, 166923, 42, 0, false, "reuse", false, 0, null, false, 6.125, {}, true],
+        ["audit-10", 197488, 182429, 53, 0, false, "reuse", false, 0, null, false, 6.128, {}, true],
+        ["audit-11", 212300, 197485, 53, 0, false, "reuse", false, 0, null, false, 6.558, {}, true],
+        ["audit-12", 228371, 212297, 472, 0, false, "reuse", false, 0, "owner", false, 17.428, {"derive": 1, "relate": 1, "retire": 4}, true],
+        ["audit-13", 169171, 137856, 39, 0, true, "retired", false, 0, null, false, 7.368, {}, true],
+        ["audit-14", 184702, 169168, 47, 0, false, "reuse", false, 0, null, false, 5.726, {}, true],
+        ["audit-15", 202282, 184699, 48, 0, false, "reuse", false, 0, null, false, 7.794, {}, true],
+        ["audit-16", 220933, 202279, 406, 0, false, "reuse", false, 0, "owner", false, 14.415, {"derive": 1, "relate": 1, "retire": 3}, true],
+        ["audit-17", 190314, 137856, 56, 0, true, "retired", false, 0, null, false, 9.545, {}, true],
+        ["audit-18", 202158, 190311, 50, 0, false, "reuse", false, 0, null, false, 7.681, {}, true],
+        ["audit-19", 214736, 202155, 371, 0, false, "reuse", false, 0, "owner", false, 12.572, {"derive": 1, "relate": 1, "retire": 3}, true],
+        ["audit-20", 168381, 137856, 474, 0, true, "retired", false, 0, null, false, 17.509, {"revise": 1}, true],
+        ["audit-21", 178722, 137856, 50, 0, true, "mind_projection_changed", false, 0, null, false, 9.452, {}, true],
+        ["audit-22", 188853, 178719, 43, 0, false, "reuse", false, 0, null, false, 7.418, {}, true],
+        ["audit-23", 198795, 188850, 51, 0, false, "reuse", false, 0, null, false, 8.253, {}, true],
+        ["audit-24", 199256, 198792, 49, 0, false, "reuse", false, 0, null, false, 9.526, {}, true],
+        ["audit-25", 209281, 199253, 52, 0, false, "reuse", false, 0, null, false, 13.227, {}, true],
+        ["audit-26", 220396, 209278, 424, 0, false, "reuse", false, 0, "owner", false, 16.339, {"derive": 1, "relate": 1, "retire": 5}, true],
+        ["audit-27", 182929, 137856, 55, 0, true, "retired", false, 0, null, false, 11.135, {}, true],
+        ["audit-28", 197032, 182926, 46, 0, false, "reuse", false, 0, null, false, 10.307, {}, true],
+        ["audit-29", 207821, 197029, 40, 0, false, "reuse", false, 0, null, false, 11.739, {}, true],
+        ["audit-30", 219659, 207818, 397, 0, false, "reuse", false, 0, "owner", false, 16.968, {"derive": 1, "relate": 1, "retire": 4}, true],
+        ["audit-31", 181358, 137856, 49, 0, true, "retired", false, 0, null, false, 10.411, {}, true],
+        ["audit-32", 191720, 181355, 43, 0, false, "reuse", false, 0, null, false, 9.05, {}, true],
+        ["audit-33", 201821, 191717, 51, 0, false, "reuse", false, 0, null, false, 9.779, {}, true],
+        ["audit-34", 217039, 201818, 410, 0, false, "reuse", false, 0, "owner", false, 17.519, {"derive": 1, "relate": 1, "retire": 4}, true],
+        ["audit-35", 190279, 137856, 60, 0, true, "retired", false, 0, null, false, 11.631, {}, true],
+        ["audit-36", 191091, 190276, 79, 0, false, "reuse", false, 0, null, false, 15.515, {}, true],
+        ["audit-37", 191576, 191088, 68, 0, false, "reuse", false, 0, null, false, 13.282, {}, true],
+        ["cross", 192059, 191573, 59, 0, false, "reuse", false, 0, null, false, 7.403, {}, true]
+      ],
+      "total": {
+        "requests": 38,
+        "input": 7505179,
+        "cached": 6528937,
+        "uncached": 976242,
+        "output": 5760,
+        "write": 0,
+        "seed_count": 10,
+        "retries": 0,
+        "hit": 0.8699242216608025,
+        "zero": 0,
+        "cost": 1331488.85
+      },
+      "metrics": {
+        "correct": 38,
+        "failures": [],
+        "foreground": 38,
+        "reviewer_cost": 0,
+        "after_first_plus_review": 1157929.05,
+        "cold_first_and_review": 1346932.05,
+        "p50": 9.662,
+        "first_delivery": 10.677,
+        "warnings": 8,
+        "retire_without_assignment": 0,
+        "emergencies": 0,
+        "turns_with_tx": 9,
+        "retire_turns": 8,
+        "reasons": {
+          "initial": 1,
+          "reuse": 28,
+          "retired": 8,
+          "mind_projection_changed": 1
+        }
+      }
+    },
+    {
+      "binary": "e2517a7b83930cc0d16d93ec6d10a5f1abc4d4448b0ff031e5b8e6fd4c3ebb3b",
+      "version": "morphz 0.1.5 (git 9f4b98c4d5d0)",
+      "fixture": "e367e2ed42677482be0bcb2d3374710627fa0d06b3f2d388e710708edc587fe6",
+      "model": "gpt-6.3-astra",
+      "effort": "high",
+      "window": 262144,
+      "batches": 18,
+      "count": 37,
+      "arm": "C",
+      "rates": [
+        1,
+        0.05,
+        5,
+        1
+      ],
+      "schema": "966a744401c15d8fb600b292bae974ead1156315ed09529671900eba87f7e4f9",
+      "rows": [
+        ["audit-1", 163722, 16256, 340, 0, true, "initial", false, 0, null, false, null, null, null],
+        ["audit-1", 165010, 163719, 226, 0, false, "reuse", false, 0, null, false, 33.983, {"derive": 1}, true],
+        ["audit-2", 179899, 163719, 450, 0, false, "append_mind", false, 0, null, false, 17.767, {"derive": 2, "retire": 1}, true],
+        ["audit-3", 180160, 16256, 263, 0, true, "retired", false, 0, null, false, 16.065, {"derive": 1, "retire": 1}, true],
+        ["audit-4", 180803, 137856, 259, 0, true, "retired", false, 0, null, false, 20.533, {"derive": 1, "retire": 1}, true],
+        ["audit-5", 181424, 137856, 255, 0, true, "retired", false, 0, null, false, 19.953, {"derive": 1, "retire": 1}, true],
+        ["audit-6", 182029, 137856, 260, 0, true, "retired", false, 0, null, false, 13.56, {"derive": 1, "retire": 1}, true],
+        ["audit-7", 168655, 137856, 297, 0, true, "retired", false, 0, null, false, 13.751, {"derive": 1, "relate": 1, "retire": 1}, true],
+        ["audit-8", 169216, 137856, 245, 0, true, "retired", false, 0, null, false, 15.368, {"derive": 1}, true],
+        ["audit-9", 185278, 169213, 256, 0, false, "append_mind", false, 0, null, false, 13.516, {"derive": 1, "retire": 1}, true],
+        ["audit-10", 185820, 137856, 282, 0, true, "retired", false, 0, null, false, 15.306, {"derive": 1, "retire": 1}, true],
+        ["audit-11", 186078, 137856, 243, 0, true, "retired", false, 0, null, false, 13.407, {"derive": 1, "retire": 1}, true],
+        ["audit-12", 186731, 137856, 255, 0, true, "retired", false, 0, null, false, 17.151, {"derive": 1, "retire": 1}, true],
+        ["audit-13", 173001, 137856, 40, 0, true, "retired", false, 0, null, false, 8.324, {}, true],
+        ["audit-14", 188532, 172998, 267, 0, false, "reuse", false, 0, null, false, 14.78, {"derive": 1, "retire": 1}, true],
+        ["audit-15", 191098, 137856, 253, 0, true, "retired", false, 0, null, false, 15.252, {"derive": 1, "retire": 1}, true],
+        ["audit-16", 194221, 137856, 258, 0, true, "retired", false, 0, null, false, 14.375, {"derive": 1, "retire": 1}, true],
+        ["audit-17", 194864, 137856, 267, 0, true, "retired", false, 0, null, false, 13.911, {"derive": 1, "retire": 1}, true],
+        ["audit-18", 189264, 137856, 258, 0, true, "retired", false, 0, null, false, 12.908, {"derive": 1, "retire": 1}, true],
+        ["audit-19", 183875, 147456, 258, 0, true, "retired", false, 0, null, false, 12.456, {"derive": 1, "retire": 1}, true],
+        ["audit-20", 173665, 147456, 284, 0, true, "retired", false, 0, null, false, 14.006, {"derive": 1, "relate": 1, "retire": 1}, true],
+        ["audit-21", 172453, 137856, 235, 0, true, "retired", false, 0, null, false, 13.821, {"derive": 1}, true],
+        ["audit-22", 183141, 172450, 257, 0, false, "append_mind", false, 0, null, false, 9.975, {"derive": 1, "retire": 1}, true],
+        ["audit-23", 183447, 147456, 253, 0, true, "retired", false, 0, null, false, 16.305, {"derive": 1, "retire": 1}, true],
+        ["audit-24", 174726, 147456, 49, 0, true, "retired", false, 0, null, false, 8.401, {}, true],
+        ["audit-25", 185093, 174723, 254, 0, false, "reuse", false, 0, null, false, 14.46, {"derive": 1, "retire": 1}, true],
+        ["audit-26", 185321, 147456, 249, 0, true, "retired", false, 0, null, false, 11.142, {"derive": 1, "retire": 1}, true],
+        ["audit-27", 189553, 147456, 254, 0, true, "retired", false, 0, null, false, 12.935, {"derive": 1, "retire": 1}, true],
+        ["audit-28", 193919, 147456, 259, 0, true, "retired", false, 0, null, false, 11.994, {"derive": 1, "retire": 1}, true],
+        ["audit-29", 191631, 147456, 253, 0, true, "retired", false, 0, null, false, 12.016, {"derive": 1, "retire": 1}, true],
+        ["audit-30", 189269, 147456, 256, 0, true, "retired", false, 0, null, false, 14.593, {"derive": 1, "retire": 1}, true],
+        ["audit-31", 189133, 147456, 288, 0, true, "retired", false, 0, null, false, 15.253, {"derive": 1, "retire": 1}, true],
+        ["audit-32", 188983, 147456, 263, 0, true, "retired", false, 0, null, false, 15.779, {"derive": 1, "retire": 1}, true],
+        ["audit-33", 189660, 147456, 264, 0, true, "retired", false, 0, null, false, 15.131, {"derive": 1, "retire": 1}, true],
+        ["audit-34", 194496, 147456, 252, 0, true, "retired", false, 0, null, false, 12.356, {"derive": 1, "retire": 1}, true],
+        ["audit-35", 199212, 147456, 259, 0, true, "retired", false, 0, null, false, 16.643, {"derive": 1, "retire": 1}, true],
+        ["audit-36", 186043, 147456, 79, 0, true, "retired", false, 0, null, false, 11.508, {}, true],
+        ["audit-37", 186868, 186040, 64, 0, false, "reuse", false, 0, null, false, 9.21, {}, true],
+        ["cross", 187358, 186865, 59, 0, false, "reuse", false, 0, null, false, 7.607, {}, true],
+        ["review", 46686, 43008, 280, 0, true, "contract_changed", false, 8, null, false, null, null, null]
+      ],
+      "total": {
+        "requests": 40,
+        "input": 7220337,
+        "cached": 5607071,
+        "uncached": 1613266,
+        "output": 9643,
+        "write": 0,
+        "seed_count": 32,
+        "retries": 0,
+        "hit": 0.7765663846438192,
+        "zero": 0,
+        "cost": 1941834.55
+      },
+      "review": {
+        "opportunity": "nominated_project",
+        "base": 22,
+        "overlap": false,
+        "intent": "merge",
+        "prepared_s": 11.836,
+        "boundary": "before",
+        "seconds": 11.999,
+        "commits": 1,
+        "status": "committed",
+        "after": 23,
+        "rebased": false,
+        "relief": 10757
+      },
+      "metrics": {
+        "correct": 38,
+        "failures": [],
+        "foreground": 39,
+        "reviewer_cost": 7228.4,
+        "after_first_plus_review": 1791855.75,
+        "cold_first_and_review": 1998135.35,
+        "p50": 13.959,
+        "first_delivery": 45.982,
+        "warnings": 0,
+        "retire_without_assignment": 30,
+        "emergencies": 0,
+        "turns_with_tx": 33,
+        "retire_turns": 30,
+        "reasons": {
+          "initial": 1,
+          "reuse": 5,
+          "append_mind": 3,
+          "retired": 30
+        }
+      }
+    },
+    {
+      "binary": "e2517a7b83930cc0d16d93ec6d10a5f1abc4d4448b0ff031e5b8e6fd4c3ebb3b",
+      "version": "morphz 0.1.5 (git 9f4b98c4d5d0)",
+      "fixture": "e367e2ed42677482be0bcb2d3374710627fa0d06b3f2d388e710708edc587fe6",
+      "model": "gpt-6.3-astra",
+      "effort": "high",
+      "window": 262144,
+      "batches": 18,
+      "count": 37,
+      "arm": "D",
+      "rates": [
+        1,
+        0.05,
+        5,
+        1
+      ],
+      "schema": "966a744401c15d8fb600b292bae974ead1156315ed09529671900eba87f7e4f9",
+      "rows": [
+        ["audit-1", 188500, 0, 39, 0, true, "initial", false, 8, null, false, 14.868, {}, true],
+        ["audit-2", 178309, 16256, 49, 0, true, "mind_projection_changed", false, 0, null, false, 12.154, {}, true],
+        ["audit-3", 193271, 178306, 44, 0, false, "reuse", false, 0, null, false, 11.267, {}, true],
+        ["audit-4", 207999, 193268, 52, 0, false, "reuse", false, 0, null, false, 11.018, {}, true],
+        ["audit-5", 223475, 207996, 493, 0, false, "reuse", false, 0, "owner", false, 22.6, {"derive": 1, "retire": 4}, true],
+        ["audit-6", 179729, 137856, 56, 0, true, "retired", false, 0, null, false, 10.466, {}, true],
+        ["audit-7", 180748, 179726, 522, 0, false, "reuse", false, 0, null, false, 20.144, {"revise": 1}, true],
+        ["audit-8", 195480, 137856, 60, 0, true, "mind_projection_changed", false, 0, null, false, 13.01, {}, true],
+        ["audit-9", 210982, 195477, 52, 0, false, "reuse", false, 0, null, false, 13.644, {}, true],
+        ["audit-10", 226949, 210979, 441, 0, false, "reuse", false, 0, "owner", false, 19.576, {"derive": 1, "retire": 4}, true],
+        ["audit-11", 182871, 137856, 53, 0, true, "retired", false, 0, null, false, 8.963, {}, true],
+        ["audit-12", 198354, 182868, 48, 0, false, "reuse", false, 0, null, false, 8.349, {}, true],
+        ["audit-13", 198820, 198351, 39, 0, false, "reuse", false, 0, null, false, 7.374, {}, true],
+        ["audit-14", 214012, 198817, 38, 0, false, "reuse", false, 0, null, false, 12.542, {}, true],
+        ["audit-15", 232563, 214009, 387, 0, false, "reuse", false, 0, "owner", false, 18.905, {"derive": 1, "retire": 4}, true],
+        ["audit-16", 189893, 137856, 41, 0, true, "retired", false, 0, null, false, 10.33, {}, true],
+        ["audit-17", 207834, 189890, 51, 0, false, "reuse", false, 0, null, false, 9.284, {}, true],
+        ["audit-18", 220386, 207831, 357, 0, false, "reuse", false, 0, "owner", false, 18.28, {"derive": 1, "retire": 3}, true],
+        ["audit-19", 178774, 137856, 46, 0, true, "retired", false, 0, null, false, 9.689, {}, true],
+        ["audit-20", 179793, 178771, 441, 0, false, "reuse", false, 0, null, false, 18.585, {"revise": 1}, true],
+        ["audit-21", 189571, 137856, 53, 0, true, "mind_projection_changed", false, 0, null, false, 8.34, {}, true],
+        ["audit-22", 199697, 189568, 43, 0, false, "reuse", false, 0, null, false, 10.803, {}, true],
+        ["audit-23", 209639, 199694, 54, 0, false, "reuse", false, 0, null, false, 8.335, {}, true],
+        ["audit-24", 211213, 209636, 479, 0, false, "reuse", false, 0, "owner", false, 19.678, {"derive": 1, "retire": 5}, true],
+        ["audit-25", 168905, 137856, 55, 0, true, "retired", false, 0, null, false, 9.98, {}, true],
+        ["audit-26", 179265, 168902, 50, 0, false, "reuse", false, 0, null, false, 10.184, {}, true],
+        ["audit-27", 192933, 179262, 45, 0, false, "reuse", false, 0, null, false, 14.874, {}, true],
+        ["audit-28", 206690, 192930, 46, 0, false, "reuse", false, 0, null, false, 8.435, {}, true],
+        ["audit-29", 218452, 206687, 482, 0, false, "reuse", false, 0, "owner", false, 20.061, {"derive": 1, "retire": 4}, true],
+        ["audit-30", 181799, 137856, 57, 0, true, "retired", false, 0, null, false, 10.405, {}, true],
+        ["audit-31", 192168, 181796, 46, 0, false, "reuse", false, 0, null, false, 7.922, {}, true],
+        ["audit-32", 202189, 192165, 54, 0, false, "reuse", false, 0, null, false, 7.618, {}, true],
+        ["audit-33", 213357, 202186, 408, 0, false, "reuse", false, 0, "owner", false, 20.757, {"derive": 1, "retire": 4}, true],
+        ["audit-34", 185852, 137856, 45, 0, true, "retired", false, 0, null, false, 11.181, {}, true],
+        ["audit-35", 200380, 185849, 46, 0, false, "reuse", false, 0, null, false, 6.971, {}, true],
+        ["audit-36", 200848, 200377, 79, 0, false, "reuse", false, 0, null, false, 6.886, {}, true],
+        ["audit-37", 201333, 200845, 62, 0, false, "reuse", false, 0, null, false, 77.172, {}, true],
+        ["cross", 201816, 201330, 72, 0, false, "reuse", false, 0, null, false, 9.335, {}, true],
+        ["review", 46683, 16256, 263, 0, true, "contract_changed", false, 8, null, false, null, null, null]
+      ],
+      "total": {
+        "requests": 39,
+        "input": 7591532,
+        "cached": 6520732,
+        "uncached": 1070800,
+        "output": 5748,
+        "write": 0,
+        "seed_count": 12,
+        "retries": 0,
+        "hit": 0.8589481016479941,
+        "zero": 1,
+        "cost": 1425576.6
+      },
+      "review": {
+        "opportunity": "nominated_project",
+        "base": 22,
+        "overlap": true,
+        "intent": "merge",
+        "prepared_s": 14.018,
+        "boundary": "audit-1",
+        "seconds": 14.99,
+        "commits": 1,
+        "status": "committed",
+        "after": 23,
+        "rebased": false,
+        "relief": 10776
+      },
+      "metrics": {
+        "correct": 38,
+        "failures": [],
+        "foreground": 38,
+        "reviewer_cost": 32554.8,
+        "after_first_plus_review": 1236881.6,
+        "cold_first_and_review": 1441019.8,
+        "p50": 10.911,
+        "first_delivery": 14.868,
+        "warnings": 7,
+        "retire_without_assignment": 0,
+        "emergencies": 0,
+        "turns_with_tx": 9,
+        "retire_turns": 7,
+        "reasons": {
+          "initial": 1,
+          "mind_projection_changed": 3,
+          "reuse": 27,
+          "retired": 7
+        }
+      }
+    }
+  ],
+  "history": [
+    {
+      "counts": {
+        "requests": 4015,
+        "total_input": 826347597,
+        "cached": 747734087,
+        "owner": 450,
+        "capacity_commits": 464,
+        "post_commit": 440,
+        "room": 349,
+        "changed_view": 33,
+        "watch": 44,
+        "critical": 15,
+        "ordinary_write_during_episode": 10,
+        "unattributed": 47,
+        "censored_before_next_assignment": 160,
+        "no_comparable_followup": 24
+      },
+      "closed": {
+        "room": {
+          "closed": 214,
+          "median_steps": 3.0,
+          "no_work": 1,
+          "at_least_three": 161,
+          "forecasts": 195,
+          "mae": 3.158974358974359
+        },
+        "watch": {
+          "closed": 26,
+          "median_steps": 3.0,
+          "no_work": 7,
+          "at_least_three": 14,
+          "forecasts": 13,
+          "mae": 4.230769230769231
+        },
+        "unattributed": {
+          "closed": 40,
+          "median_steps": 5.0,
+          "no_work": 0,
+          "at_least_three": 35,
+          "forecasts": 39,
+          "mae": 3.0
+        }
+      },
+      "repeated_pressure_proxy": {
+        "other_work": 232,
+        "other_empty": 8,
+        "flag_work": 40
+      },
+      "also_require_previous_stall": {
+        "other_work": 272,
+        "other_empty": 8
+      },
+      "flag_after_next_capacity_commit": {
+        "unattributed": 33,
+        "room": 7
+      },
+      "median_local_relief": 11314.0,
+      "median_abs_input_error": 668.0,
+      "by_kind": {
+        "dialogue_turn": {
+          "requests": 912,
+          "post_commit": 75,
+          "closed": 5,
+          "work": 0,
+          "no_work": 5
+        },
+        "execution": {
+          "requests": 3103,
+          "post_commit": 365,
+          "forecasts": 247,
+          "absolute_error": 788.0,
+          "closed": 275,
+          "work": 1048,
+          "no_work": 3
+        }
+      },
+      "sample": {
+        "from_utc": "2026-12-19T16:00:00",
+        "to_utc": "2026-12-22T16:00:00",
+        "model": "gpt-6.3-astra",
+        "effort": "high",
+        "window": 262144,
+        "posture": "work"
+      }
+    },
+    {
+      "counts": {
+        "requests": 1303,
+        "total_input": 287438859,
+        "cached": 242914861,
+        "owner": 492,
+        "capacity_commits": 376,
+        "post_commit": 304,
+        "room": 11,
+        "watch": 134,
+        "unattributed": 159,
+        "critical": 64,
+        "changed_view": 37,
+        "ordinary_write_during_episode": 2,
+        "censored_before_next_assignment": 96,
+        "no_comparable_followup": 72
+      },
+      "closed": {
+        "watch": {
+          "closed": 72,
+          "median_steps": 0.0,
+          "no_work": 44,
+          "at_least_three": 2,
+          "forecasts": 2,
+          "mae": 2.0
+        },
+        "unattributed": {
+          "closed": 131,
+          "median_steps": 0,
+          "no_work": 72,
+          "at_least_three": 11,
+          "forecasts": 43,
+          "mae": 2.953488372093023
+        },
+        "room": {
+          "closed": 5,
+          "median_steps": 2,
+          "no_work": 0,
+          "at_least_three": 0,
+          "forecasts": 1,
+          "mae": 8.0
+        }
+      },
+      "repeated_pressure_proxy": {
+        "other_empty": 44,
+        "other_work": 33,
+        "flag_work": 59,
+        "flag_empty": 72
+      },
+      "also_require_previous_stall": {
+        "other_empty": 72,
+        "flag_work": 19,
+        "other_work": 73,
+        "flag_empty": 44
+      },
+      "flag_after_next_capacity_commit": {
+        "unattributed": 100,
+        "room": 4
+      },
+      "median_local_relief": 4057.0,
+      "median_abs_input_error": 332.0,
+      "by_kind": {
+        "dialogue_turn": {
+          "requests": 438,
+          "post_commit": 67,
+          "closed": 23,
+          "work": 0,
+          "no_work": 23
+        },
+        "execution": {
+          "requests": 865,
+          "post_commit": 237,
+          "closed": 185,
+          "work": 139,
+          "no_work": 93,
+          "forecasts": 46,
+          "absolute_error": 139.0
+        }
+      },
+      "sample": {
+        "from_utc": "2026-12-22T16:00:00",
+        "to_utc": "2026-12-25T16:00:00",
+        "model": "gpt-6.3-astra",
+        "effort": "high",
+        "window": 262144,
+        "posture": "work"
+      }
+    }
+  ],
+  "interruptions": [
+    {
+      "fixture": "e367e2ed42677482be0bcb2d3374710627fa0d06b3f2d388e710708edc587fe6",
+      "arm": "A",
+      "turns": [],
+      "settled_reasons": [],
+      "wire": [
+        [
+          503
+        ]
+      ]
+    },
+    {
+      "fixture": "e367e2ed42677482be0bcb2d3374710627fa0d06b3f2d388e710708edc587fe6",
+      "arm": "B",
+      "turns": [
+        [
+          2,
+          true
+        ],
+        [
+          1,
+          true
+        ],
+        [
+          1,
+          true
+        ],
+        [
+          1,
+          true
+        ]
+      ],
+      "settled_reasons": [
+        "initial",
+        "reuse",
+        "mind_projection_changed",
+        "retired",
+        "append_mind"
+      ],
+      "wire": [
+        [
+          200,
+          188524,
+          16256,
+          838,
+          0
+        ],
+        [
+          200,
+          190199,
+          188521,
+          596,
+          0
+        ],
+        [
+          200,
+          180189,
+          16256,
+          271,
+          0
+        ],
+        [
+          200,
+          180692,
+          137856,
+          249,
+          0
+        ],
+        [
+          200,
+          196304,
+          180689,
+          260,
+          0
+        ],
+        [
+          503
+        ]
+      ]
+    },
+    {
+      "fixture": "e367e2ed42677482be0bcb2d3374710627fa0d06b3f2d388e710708edc587fe6",
+      "arm": "B",
+      "turns": [
+        [
+          2,
+          true
+        ],
+        [
+          1,
+          true
+        ],
+        [
+          1,
+          true
+        ],
+        [
+          1,
+          true
+        ],
+        [
+          1,
+          true
+        ],
+        [
+          1,
+          true
+        ],
+        [
+          1,
+          true
+        ],
+        [
+          1,
+          true
+        ],
+        [
+          1,
+          true
+        ],
+        [
+          1,
+          true
+        ],
+        [
+          1,
+          true
+        ],
+        [
+          1,
+          true
+        ],
+        [
+          1,
+          true
+        ],
+        [
+          1,
+          true
+        ],
+        [
+          1,
+          true
+        ],
+        [
+          1,
+          true
+        ],
+        [
+          1,
+          true
+        ],
+        [
+          1,
+          true
+        ],
+        [
+          1,
+          true
+        ],
+        [
+          1,
+          true
+        ],
+        [
+          1,
+          true
+        ],
+        [
+          1,
+          true
+        ],
+        [
+          1,
+          true
+        ],
+        [
+          1,
+          true
+        ],
+        [
+          1,
+          true
+        ],
+        [
+          1,
+          true
+        ],
+        [
+          1,
+          true
+        ],
+        [
+          1,
+          true
+        ],
+        [
+          1,
+          true
+        ],
+        [
+          1,
+          true
+        ],
+        [
+          1,
+          true
+        ],
+        [
+          1,
+          true
+        ]
+      ],
+      "settled_reasons": [
+        "initial",
+        "reuse",
+        "mind_projection_changed",
+        "retired",
+        "retired",
+        "retired",
+        "retired",
+        "retired",
+        "retired",
+        "append_mind",
+        "retired",
+        "retired",
+        "retired",
+        "retired",
+        "reuse",
+        "append_mind",
+        "append_mind",
+        "retired",
+        "retired",
+        "retired",
+        "retired",
+        "mind_projection_changed",
+        "retired",
+        "retired",
+        "retired",
+        "reuse",
+        "retired",
+        "retired",
+        "retired",
+        "retired",
+        "retired",
+        "retired",
+        "retired"
+      ],
+      "wire": [
+        [
+          200,
+          188491,
+          16256,
+          681,
+          0
+        ],
+        [
+          200,
+          190055,
+          188488,
+          529,
+          0
+        ],
+        [
+          200,
+          179968,
+          16256,
+          387,
+          0
+        ],
+        [
+          200,
+          180705,
+          137856,
+          277,
+          0
+        ],
+        [
+          200,
+          181382,
+          137856,
+          271,
+          0
+        ],
+        [
+          200,
+          182024,
+          137856,
+          288,
+          0
+        ],
+        [
+          200,
+          182640,
+          137856,
+          285,
+          0
+        ],
+        [
+          200,
+          169321,
+          137856,
+          362,
+          0
+        ],
+        [
+          200,
+          170005,
+          137856,
+          284,
+          0
+        ],
+        [
+          200,
+          186154,
+          170002,
+          309,
+          0
+        ],
+        [
+          200,
+          186792,
+          137856,
+          310,
+          0
+        ],
+        [
+          200,
+          187135,
+          137856,
+          350,
+          0
+        ],
+        [
+          200,
+          187931,
+          137856,
+          306,
+          0
+        ],
+        [
+          200,
+          174261,
+          137856,
+          40,
+          0
+        ],
+        [
+          200,
+          189790,
+          174258,
+          288,
+          0
+        ],
+        [
+          200,
+          208008,
+          189787,
+          276,
+          0
+        ],
+        [
+          200,
+          227329,
+          208005,
+          327,
+          0
+        ],
+        [
+          200,
+          196375,
+          137856,
+          320,
+          0
+        ],
+        [
+          200,
+          190890,
+          147584,
+          315,
+          0
+        ],
+        [
+          200,
+          185614,
+          147584,
+          308,
+          0
+        ],
+        [
+          200,
+          175511,
+          147584,
+          323,
+          0
+        ],
+        [
+          200,
+          185742,
+          137856,
+          302,
+          0
+        ],
+        [
+          200,
+          184610,
+          147584,
+          308,
+          0
+        ],
+        [
+          200,
+          185543,
+          147584,
+          295,
+          0
+        ],
+        [
+          200,
+          176907,
+          147584,
+          49,
+          0
+        ],
+        [
+          200,
+          187273,
+          176904,
+          297,
+          0
+        ],
+        [
+          200,
+          187570,
+          147584,
+          299,
+          0
+        ],
+        [
+          200,
+          191918,
+          147584,
+          312,
+          0
+        ],
+        [
+          200,
+          196350,
+          147584,
+          312,
+          0
+        ],
+        [
+          200,
+          194174,
+          147584,
+          314,
+          0
+        ],
+        [
+          200,
+          191927,
+          147584,
+          310,
+          0
+        ],
+        [
+          200,
+          191881,
+          147584,
+          321,
+          0
+        ],
+        [
+          200,
+          191829,
+          147584,
+          323,
+          0
+        ],
+        [
+          200
+        ]
+      ]
+    }
+  ]
+}
