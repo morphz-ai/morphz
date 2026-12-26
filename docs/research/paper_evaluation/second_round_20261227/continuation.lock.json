@@ -1,0 +1,42 @@
+{
+ "commit": "35985f3ae5437c3440ca33c2b47466e063532300",
+ "effort": "high",
+ "formal_pairs": 51,
+ "model": "gpt-6.3-astra",
+ "parent": "b613e38c2a366233dda5a47799e9e2d91f0c15db",
+ "phase": "p1",
+ "policy": "Do not replay completed pilot pairs. Keep separate from formal results. Retain the existing database migration trial and switch only for unstarted Morphz trials.",
+ "prior_formal_morphz": [
+  "p1-53-morphz"
+ ],
+ "prior_only": [
+  1,
+  3,
+  7
+ ],
+ "prior_pilots": [
+  "p0-01-morphz",
+  "p0-01-codex",
+  "p0-03-morphz",
+  "p0-03-codex",
+  "p0-07-morphz",
+  "p0-07-codex"
+ ],
+ "same_codex": "codex-cli 0.180.0",
+ "sha256": {
+  "amend/bin.sha256": "dc7defb5ded8b16c8a51d6ec56b2f5a45d5374d9d949882c18228926a27807c5",
+  "amend/bin/morphz": "c0aebf51ddf53dd3ccc0cb481f77a461d84bcadadbf6ef8f0bc8f064f5ed42d9",
+  "amend/build": "0963c85933a2320ac9a1d4b3c3734a805a38343caf8464c513e84c9d24366161",
+  "amend/changes.tgz": "a60a67bf0a3573d626fe9c55d3d4230abab097ac2379296a913124a016e8cabf",
+  "compose.lock.json": "114dd4bc6b078f833e3f88056bb164667619bf887fd67ca6ca1c0104ccd0546b",
+  "continued.sh": "12f2e835dcefac70b7b802a381a86fcf21e09e981b310a88ec13c5d25bc7ff62",
+  "ecs_compose_continued.py": "5dbf14a573fa07f5de8c1439e3c9212076583e94a92121e60b05a273013595d5",
+  "ecs_queue_continued.py": "f12302223efd7067e350db87f555b19ef008517549ee0c7e2d3943457bce66fc",
+  "ecs_resume.py": "798e346ff3ef2b91b13a0b56bee1daa6715a998173b1c51bd7f043a9cb1f77b7",
+  "large.lock.json": "1bc7bd7cb799c12f75cbe0d3c73fe7167f45f81ab80ff58b9252df6500c5311f",
+  "paired.lock.json": "e943afbfa71263b4f5cebce41fa55417a4789416b45ce44485bd68a6128de8e5",
+  "paired_continuation.py": "ab9987b527f39b058ea3a45b51455b0ded724bdcc0401a723729881b38630a88",
+  "watcher-v2/morphz-harbor-wait": "915d6de36478f936995eb7fe5e0573406e3736573929b3de5506f89cd7161a73"
+ },
+ "tree": "3996d268f96903e1a7490d865590ed088ba676fe"
+}

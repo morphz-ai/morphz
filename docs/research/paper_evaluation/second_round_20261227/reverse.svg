@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 360" role="img" aria-labelledby="t d">
+<title id="t">双会话累计加权用量</title>
+<desc id="d">横轴为已完成的相同任务指令数，纵轴为百万加权单位。虚线表示重启，圆点表示收到维护提示，菱形表示重新生成上下文。</desc>
+<rect width="820" height="360" fill="#fff"/>
+<g font-family="system-ui,sans-serif" fill="#263949" font-size="13">
+<text x="24" y="25" font-size="16" font-weight="bold">ME-09　累计加权用量（百万单位）</text>
+<path stroke="#e2e7eb" d="M65 292.0 H680"/><text x="29" y="297.0">0</text>
+<path stroke="#e2e7eb" d="M65 245.0 H680"/><text x="29" y="250.0">0.5</text>
+<path stroke="#e2e7eb" d="M65 198.0 H680"/><text x="29" y="203.0">1</text>
+<path stroke="#e2e7eb" d="M65 151.0 H680"/><text x="29" y="156.0">1.5</text>
+<path stroke="#e2e7eb" d="M65 104.0 H680"/><text x="29" y="109.0">2</text>
+<path stroke="#e2e7eb" d="M65 57.0 H680"/><text x="29" y="62.0">2.5</text>
+<text x="65.0" y="316" text-anchor="middle">0</text>
+<text x="211.3" y="316" text-anchor="middle">20</text>
+<text x="357.5" y="316" text-anchor="middle">40</text>
+<text x="503.8" y="316" text-anchor="middle">60</text>
+<text x="672.0" y="316" text-anchor="middle">83</text>
+<path d="M145.44578313253012 52 V292" stroke="#999" stroke-dasharray="5 5"/><text x="133.44578313253012" y="46">重启</text>
+<path d="M328.27710843373495 52 V292" stroke="#999" stroke-dasharray="5 5"/><text x="316.27710843373495" y="46">重启</text>
+<path d="M525.7349397590361 52 V292" stroke="#999" stroke-dasharray="5 5"/><text x="513.7349397590361" y="46">重启</text>
+<polyline points="65.0,292.0 79.6,289.4 94.3,287.6 108.9,285.8 123.5,283.9 138.1,282.0 145.4,281.8 160.1,281.1 174.7,279.1 189.3,278.3 204.0,276.2 218.6,274.0 233.2,271.8 247.8,269.4 262.5,267.0 277.1,265.9 291.7,263.4 306.3,260.2 321.0,255.7 328.3,255.5 342.9,254.9 357.5,252.8 372.2,251.1 386.8,249.4 401.4,248.4 416.0,239.0 430.7,237.3 445.3,235.6 459.9,234.7 474.5,232.9 489.2,231.0 503.8,228.8 518.4,226.5 525.7,226.2 540.4,225.1 555.0,223.0 569.6,220.8 584.2,218.4 598.9,214.8 613.5,213.3 628.1,211.4 642.7,209.5 657.4,208.7 672.0,208.0" fill="none" stroke="#1768a5" stroke-width="2.8"/>
+<circle cx="306.3" cy="260.2" r="5" fill="#1768a5" stroke="white"/>
+<path d="M321.0 250.7l5 5-5 5-5-5z" fill="white" stroke="#1768a5" stroke-width="1.6"/>
+<path d="M416.0 234.0l5 5-5 5-5-5z" fill="white" stroke="#1768a5" stroke-width="1.6"/>
+<circle cx="584.2" cy="218.4" r="5" fill="#1768a5" stroke="white"/>
+<path d="M598.9 209.8l5 5-5 5-5-5z" fill="white" stroke="#1768a5" stroke-width="1.6"/>
+<text x="688" y="212.0" fill="#1768a5" font-weight="bold">独立 0.894</text>
+<polyline points="65.0,292.0 79.6,285.8 94.3,282.2 108.9,275.8 123.5,269.2 138.1,265.3 145.4,263.3 160.1,262.0 174.7,259.3 189.3,256.3 204.0,235.8 218.6,230.0 233.2,222.6 247.8,212.3 262.5,207.5 277.1,203.9 291.7,200.2 306.3,194.7 321.0,180.4 328.3,178.1 342.9,175.1 357.5,170.3 372.2,162.8 386.8,159.2 401.4,154.4 416.0,139.6 430.7,136.1 445.3,130.6 459.9,124.1 474.5,116.6 489.2,112.7 503.8,108.4 518.4,103.1 525.7,96.0 540.4,94.2 555.0,91.9 569.6,87.5 584.2,81.1 598.9,75.0 613.5,71.5 628.1,67.7 642.7,63.3 657.4,60.0 672.0,58.0" fill="none" stroke="#bd4d23" stroke-width="2.8"/>
+<path d="M204.0 230.8l5 5-5 5-5-5z" fill="white" stroke="#bd4d23" stroke-width="1.6"/>
+<circle cx="306.3" cy="194.7" r="5" fill="#bd4d23" stroke="white"/>
+<path d="M321.0 175.4l5 5-5 5-5-5z" fill="white" stroke="#bd4d23" stroke-width="1.6"/>
+<path d="M416.0 134.6l5 5-5 5-5-5z" fill="white" stroke="#bd4d23" stroke-width="1.6"/>
+<circle cx="518.4" cy="103.1" r="5" fill="#bd4d23" stroke="white"/>
+<path d="M525.7 91.0l5 5-5 5-5-5z" fill="white" stroke="#bd4d23" stroke-width="1.6"/>
+<path d="M540.4 89.2l5 5-5 5-5-5z" fill="white" stroke="#bd4d23" stroke-width="1.6"/>
+<text x="688" y="62.0" fill="#bd4d23" font-weight="bold">共享 2.489</text>
+<text x="65" y="345">已完成指令数</text><text x="400" y="345">● 维护提示　◇ 新上下文前缀　末点为最终交付</text></g></svg>

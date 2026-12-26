@@ -116,7 +116,12 @@ def mac(m,wire,private):
     reports={}
     pairs={}
     indexed=[]
-    for file in sorted(m.glob("me0[69]*.json")):
+    candidates=sorted(m.glob("me0[69]*.json"))
+    extra=[m/f"reverse-{k}.json" for k in ("shared","isolated")]
+    if (m/"order-replay.closed").exists():
+        assert all(read(f)["complete"] for f in extra)
+        candidates.extend(extra)
+    for file in candidates:
         name=file.stem
         if name not in wire:
             continue
@@ -190,8 +195,9 @@ def mac(m,wire,private):
                                   warning=warning,rebuild=rebuild,weighted=sums["weighted"]))
         assert not todo
         report.update(reasons=dict(reasons),joined=len(accum))
-    if len(pairs)==2:
-        assert pairs["me09-concurrent-shared"]==pairs["me09-concurrent-isolated"]
+    if pairs:
+        assert len(pairs) in (2,4)
+        assert all(x==pairs["me09-concurrent-isolated"] for x in pairs.values())
     save(private/"mac.requests.jsonl",indexed,jsonl=True)
     return reports
 
@@ -203,6 +209,17 @@ def state(m,wire,private):
     assert len(started)==sum(r["phase"]=="start" for r in q)
     assert len(ends)==sum(r["phase"]=="end" for r in q)
     assert ends.keys()<=started.keys()
+    revision={}
+    cut=m/"state-transition.lock.json"
+    if cut.is_file():
+        lock=read(cut)
+        old=list(started)[:lock["before_count"]]
+        assert hashlib.sha256(json.dumps(old).encode()).hexdigest()==lock["before_order_sha256"]
+        assert old[-1]==lock["last_prior"]
+        for index,label in enumerate(started):
+            key="parent" if index<len(old) else "commit"
+            sha=lock["sha256"]["state-agent-3" if key=="parent" else "state-agent-4"]
+            revision[label]=(lock[key],sha)
     buckets=defaultdict(list)
     roles=defaultdict(list)
     jobs=[]
@@ -214,6 +231,8 @@ def state(m,wire,private):
         j=read(cells[0])
         trial=read(m/"state-cells"/name/"trial.json")
         assert trial["phase"]=="formal" and trial["snapshot"]==started[name]["snapshot"]
+        if revision:
+            assert revision[name][1]==trial["binary_sha256"], name
         n=int(name.split("-n")[-1])
         d=j["domain"]
         assert d in DOMAINS and n in SIZES
@@ -226,8 +245,10 @@ def state(m,wire,private):
                 tags[r["response_id"]]=k
         w=wire["me07-"+name]
         assert len(w)==e["requests"]
+        usage_by_role=defaultdict(list)
         for r in w:
             who=tags.pop(r.get("id"),"agent" if r["stream"] else "unknown")
+            usage_by_role[who].append(r)
             roles[who].append(r)
             roles[(d,n,who)].append(r)
         assert not tags
@@ -235,6 +256,8 @@ def state(m,wire,private):
         good=bool(e["verified"])
         assert not good or (j["matched_custom_score"] and e["score"]==t["task_completion_pass"] and e["score"] in (0,1))
         entry=dict(label=name,domain=d,size=n,task=j["task_file_sha256"],valid=good,
+            commit=revision[name][0] if revision else None,binary=trial["binary_sha256"],
+            roles={k:total(v) for k,v in usage_by_role.items()},
             score=e["score"],ux=t.get("ux_score"),sha256=fingerprint(cells[0]),
             snapshot=trial["snapshot"],elapsed=j["elapsed_seconds"],usage=total(w))
         jobs.append(entry)

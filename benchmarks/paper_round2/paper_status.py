@@ -5,6 +5,8 @@ from datetime import datetime,timedelta,timezone
 from pathlib import Path
 import sys
 from benchmarks.paper_round2.paired_statistics import stats
+from benchmarks.paper_round2.round2_costs import state_costs,harbor_costs,infrastructure
+from benchmarks.paper_round2.ecs_resume import PILOTS, PARENT, REVISION
 from benchmarks.paper_round2.reconcile_live import read,save,lines,DOMAINS,SIZES,fingerprint
 
 ZONE=timezone(timedelta(hours=8))
@@ -59,6 +61,38 @@ def graph(local):
     return '\n'.join(out)+'\n'
 
 
+def long_horizon(record):
+    data=record["curve"]
+    assert len(data)==37 and data[-1]["weighted"]<800000
+    x=lambda i:62+i*18.8
+    y=lambda v:276-220*v/800000
+    lines=['<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 340" role="img" aria-labelledby="t d">',
+           '<title id="t">ME-06 长任务累计加权用量</title>',
+           '<desc id="d">37 轮连续交付，维护提示出现在第 15 和 32 轮。第 37 轮结束观测。</desc>',
+           '<rect width="820" height="340" fill="white"/>',
+           '<g font-family="system-ui,sans-serif" font-size="13" fill="#25394c">',
+           '<text x="24" y="25" font-size="16" font-weight="bold">ME-06　连续任务的累计加权用量（万单位）</text>']
+    for v in range(0,81,20):
+        py=y(v*10000)
+        lines.append(f'<path stroke="#dfe7ec" d="M62 {py}H765"/><text x="30" y="{py+4}">{v}</text>')
+    for step in (0,5,10,15,20,25,30,35,37):
+        lines.append(f'<text x="{x(step)}" y="299" text-anchor="middle">{step}</text>')
+    points=" ".join(f'{x(p["step"]):.1f},{y(p["weighted"]):.1f}' for p in data)
+    lines.append(f'<polyline points="62,276 {points}" fill="none" stroke-width="2.8" stroke="#136a7f"/>')
+    for p in data:
+        i=p['step']
+        px,py=x(i),y(p['weighted'])
+        if p['warning']:
+            lines.append(f'<path stroke="#ba532d" d="M{px} {py}V276" stroke-dasharray="5 4"/>'
+                         f'<circle cx="{px}" cy="{py}" r="5" fill="#ba532d"/>'
+                         f'<text x="{px-7}" y="{py-14}" text-anchor="end">维护提示 · 第 {i} 轮</text>')
+        if i>1 and p['rebuild']:
+            lines.append(f'<path d="M{px} {py-5}l5 5-5 5-5-5z" fill="white" stroke="#136a7f" stroke-width="2"/>')
+    lines.append(f'<text x="760" y="48" text-anchor="end" font-weight="bold">交付 {data[-1]["weighted"]/10000:.2f}</text>'
+                 '<text x="62" y="325">已完成轮数</text><text x="464" y="325">◇ 上下文前缀重建　末段未触发下一次维护</text></g></svg>')
+    return '\n'.join(lines)+'\n'
+
+
 def write_text(path,s):
     p=path.with_suffix(path.suffix+".tmp")
     p.write_text(s)
@@ -90,6 +124,10 @@ def build(m,d):
     for job in plan["jobs"]:
         n=job["rank"]
         tag=f'p1-{n:02d}-'
+        if n in PILOTS:
+            assert all(tag+k not in ecs["trials"] for k in ("morphz","codex"))
+            pairs.append([n,job["task"],"—","—","预试已完成，不重复执行"])
+            continue
         missing=job["missing"] if n!=53 else None
         if missing:
             reason={"security":"安全范围","live_process_modification":"运行中进程修改",
@@ -101,27 +139,58 @@ def build(m,d):
             l,r=[ecs["trials"][tag+k] for k in ("morphz","codex")]
             assert l["task_checksum"] and l["task_checksum"]==r["task_checksum"]
             assert l["evidence"]["agent/instruction.md"]==r["evidence"]["agent/instruction.md"]
-        pairs.append([n,job["task"],x,y,"16 核独占" if n in (53,61) else "常规批次"])
+        pairs.append([n,job["task"],x,y,("16 核独占" if n in (53,61) else "常规批次")
+                      +" · "+(PARENT if n==53 else REVISION)[:9]])
     completed=[(x,y)for _,_,x,y,_ in pairs if type(x)==type(y)==int]
     scored=sum(type(i)==int for r in pairs for i in r[2:4])
     audit=stats(m,pairs,ecs)
+    if ecs.get("continuation"):
+        assert fingerprint(d/"continuation.lock.json")==ecs["continuation"]
+        assert fingerprint(d/"compose.lock.json")==ecs["compose"]
+    costs=state_costs(list(lines(a/"state.jobs.jsonl")),read(d/"training.json"))
+    costs["harbor"]=harbor_costs(ecs,s["ecs"])
+    costs["cloud"]=infrastructure(ecs)
+    save(d/"usage.json",costs)
     u=s["total"]
     title=f'数据截至北京时间 2026-{stamp}，东京主机快照采于 {tstamp(ecs["epoch"])}。'
     t=['# Morphz 第二轮实测进度','',title,'',
        f'- ME-06 长任务通过 37/37 轮，出现 2 次维护提示。三项目小样本对照两组各通过 3/3。',
        f'- ME-07 已启动 {st["started"]}/600 个独立留出测试，已完成 {st["ended"]} 个，其中 {st["valid"]} 个有可核验评分，{st["passed"]} 个通过。不同经验量和领域仍需分开统计。',
-       f'- ME-08 正式批次有 {scored}/108 个单侧评分，{len(completed)}/54 个完整配对。CPU 数据集共 63 题，保留 9 个范围外条目。另有 3 道 H100 题未纳入 CPU 分母。',
+       f'- ME-08 正式批次有 {scored}/102 个单侧评分，{len(completed)}/51 个完整配对。CPU 数据集共 63 题，另有 3 道只做过预试，9 道范围外。GPU 版增加的 3 道 H100 题未纳入 CPU 分母。',
        '- ME-09 独立与共享各通过 83/83 条指令。按相同进度累计，共享组加权用量为独立组的 2.57 倍。','',
        '本页汇总本轮独立实验。[方法与证据边界](README.md)说明协议、缺项、口径和已知限制。','',
        '## ME-07 经验量消融','',
-       '每格为通过数 / 已核验评分数，每个领域每个经验量计划 50 题。任务成功与体验分是不同指标。','',
+       '每格为通过数 / 已核验评分数，每个领域每个经验量计划 50 题。下表仅核对执行进度。版本切换后，跨版本的通过率差不能用于推断经验收益。','',
        '| 领域 | 已确认训练条数 | 0 | 10 | 30 | 100 |','|---|---:|---:|---:|---:|---:|']
     for domain in DOMAINS:
         count=sum(l.split()[0].isdigit() and l.split()[1]=='True' for l in (m/f'me07-train1-{domain}.log').read_text().splitlines() if len(l.split())>1)
         receipt=m/f'train1/{domain}/{domain}-morphz-training-receipt.json'
         if receipt.exists() and read(receipt).get("passed"):count=str(count)+'（重载通过）'
         t.extend(rows([[domain,count,*[str(x["passed"])+" / "+str(x["valid"]) if x["valid"] else '待计分' for x in st["cells"] if x["domain"]==domain]]]))
-    t+=['','## ME-08 容器预试','','本表全部排除在正式统计以外。耗时含环境准备、执行和评分。资源列为同一采样时刻所有关联容器内存之和的最大观测值。','',
+    t+=["","## 分版本核算","","留出任务按实际执行二进制分组。三领域训练一次，按各前缀累积。下列每成功题的分子包含同组已结束的失败任务。最后一列另计三个领域的全部前缀训练，用于比较各自从头开始部署的情形。共享的训练不能在总账上重复相加。","",
+        "| 版本 | 经验 | 已结束 / 计划 | 通过 / 核验 | 平均体验分 | Agent 命中率 | Agent 每成功题 | 含模拟和评审每成功题 | Agent 含训练每成功题 |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
+    for rec in costs["arms"]:
+        ag=rec["agent"]
+        t+=rows([[rec["commit"][:9],rec["experience"],f'{ag["tasks"]}/{rec["planned"]}',f'{ag["passed"]}/{rec["scored"]}',
+                 fmt(rec["ux"]),f'{ag["hit"]:.2%}' if ag["hit"] is not None else "未知",
+                 fmt(ag["per_success"]),fmt(rec["all"]["per_success"]),fmt(rec["amortized_agent_per_success"])]])
+    t+=["","终端对照的版本列指同题 Morphz 的版本，Codex CLI 均为 0.180.0。各组未全部结束前，两个系统已完成的任务集合可能不同。","",
+        "| 批次 | 版本 | 系统 | 已结束 / 计划 | 通过 / 核验 | 命中率 | 加权单位 | 每成功题 |",
+        "|---|---|---|---:|---:|---:|---:|---:|"]
+    for rec in costs["harbor"]:
+        h=rec["all"]
+        t+=rows([[rec["phase"],rec["commit"][:9],rec["arm"],f'{h["tasks"]}/{rec["plan"]}',f'{h["passed"]}/{rec["valid"]}',
+                  f'{h["hit"]:.2%}' if h["hit"] is not None else "未知",fmt(h["weighted"]),fmt(h["per_success"])]])
+    cloud=costs["cloud"]
+    if cloud:
+        t+=["",f'东京机按配置报价与运行时段估算约 {cloud["estimate"]:.2f} 元。主机累计发送约 {cloud["tx_gib"]:.2f} GiB，'
+             '其中可能含内网流量。估算未含公网流量、停机后保留的存储费用及变配过渡时间。以下仅作预算参考，实际扣费未知。',"",
+             "| vCPU | 开始 | 结束或采样 | 小时 | 元 / 小时 | 估算元 |","|---:|---|---|---:|---:|---:|"]
+        for w in cloud["windows"]:
+            t+=rows([[w["cpu"],tstamp(w["start"]),tstamp(w["end"])+("" if w["closed"] else " 采样"),
+                      fmt(w["seconds"]/3600),w["hourly"],fmt(w["cny"])]])
+    t+=['','## ME-08 容器预试' ,'','本表全部排除在正式统计以外。耗时含环境准备、执行和评分。资源列为同一采样时刻所有关联容器内存之和的最大观测值。','',
         '| 任务 | 系统 | 原始分 | 总秒数 | 评分秒数 | 请求数 | 采样峰值 GiB | CPU 限流秒数 |',
         '|---|---|---:|---:|---:|---:|---:|---:|']
     for n in [1,3,7]:
@@ -132,7 +201,9 @@ def build(m,d):
             t+=rows([[plan['jobs'][n-1]['task'],arm,get(k),fmt(rec.get("elapsed")),fmt(rec.get("phases",{}).get("verifier")),
                      s["ecs"].get(k,{}).get("requests","—"),fmt(r['sample_sum_peak']/2**30) if r else '—',
                      fmt(r['throttled_usec']/1e6) if r else '—']])
-    t+=['','## 相同进度下的 ME-09 双会话对照','','![双会话累计加权用量](paired.svg)','',
+    write_text(d/'long-horizon.svg',long_horizon(me["me06-resource"]))
+    t+=['','## ME-06 长任务交付','','![长任务累计加权用量](long-horizon.svg)','',
+        '## 相同进度下的 ME-09 双会话对照' ,'','![双会话累计加权用量](paired.svg)','',
         '## 分项模型用量','','加权单位 = 未命中输入 + 0.05 × 命中输入 + 5 × 输出。推理量已包含在输出中。未上报的缓存写入不另行估算。','',
         '| 场景 | 通过 / 核验 | 请求 | 输入 | 命中 | 输出 | 其中推理 | 命中率 | 加权单位 |',
         '|---|---:|---:|---:|---:|---:|---:|---:|---:|']
@@ -146,6 +217,14 @@ def build(m,d):
     t+=['',f'全链路计量包含预试、已结束的失败请求和在途任务已结算部分，共 {u["requests"]:,} 次收尾，另有 {s["in_flight"]} 次待回执。缺失供应商 ID {u["missing_id"]} 次，HTTP 非 200 共 {u["non200"]} 次，模型或推理档位未确认 {u["unknown_model"]} 次，缓存写入量未上报 {u["missing"]["write"]} 次。模型实际费用和剩余额度未知。','',
         '## ME-08 正式清单','','同一列的 0 表示评分器明确返回零。尚未执行、尚无合法评分和范围外的题单列。','',
         '| 顺序号 | 官方任务 | Morphz | Codex | 批次或缺项原因 |','|---:|---|---:|---:|---|',*rows(pairs),'']
+    if "reverse-shared" in me:
+        a1,a2=[me["reverse-"+k] for k in ("shared","isolated")]
+        t+=["","## ME-09 顺序核查","",
+            f'首组结果出来后追加一轮，先共享、后隔离。共享通过 {a1["passed"]}/{a1["planned"]}，'
+            f'隔离通过 {a2["passed"]}/{a2["planned"]}。按本轮权重计算，两者用量比为 '
+            f'{a1["usage"]["weighted"]/a2["usage"]["weighted"]:.2f}。与首组分别报告。',""]
+        write_text(d/"reverse.svg",graph({"me09-concurrent-shared":a1,"me09-concurrent-isolated":a2}))
+        t+=["![反向次序补充核查](reverse.svg)",""]
     def interval(a):
         lo,hi=a["paired_bootstrap_95"]
         return [a["pairs"],*a["passed"],*a["only"],f'{a["rate_difference"]*100:+.2f}',
@@ -157,14 +236,21 @@ def build(m,d):
            '完整样本确定后计算差异区间，避免按执行先后反复检验。',""]
     params=[]
     if audit["cpu_estimate"]:
-        params+=rows([["Morphz 对 Codex",*interval(audit["cpu_estimate"])]])
-    for n,z in audit["state"].items():
-        if z["estimate"]:
-            params+=rows([[f"{n} 对 0 条经验",*interval(z["estimate"])]])
+        params+=rows([["Morphz 35985f3ae 对 Codex",*interval(audit["cpu_estimate"])]])
+    notes=[]
+    for rec in costs["contrasts"]:
+        label=f'{rec["commit"][:9]} · {rec["experience"]} 对 {rec["base"]} 条'
+        params+=rows([[label,*interval(rec["estimate"])]])
+        v=rec["break_even"]
+        if v:
+            payoff=(f'约需 {v["attempts"]:,} 次任务摊平' if v["attempts"] is not None else "按观测均值无法摊平")
+            notes.append(f'- {label}。每题平均节省 {v["saved_per_attempt"]:+,.1f} 个加权单位，追加训练 {v["extra_weighted"]:,.1f} 个单位，{payoff}。')
     if params:
         t+=["| 左组对右组 | 配对数 | 左通过 | 右通过 | 左独赢 | 右独赢 | 差值（百分点） | 配对重采样 95% 区间 | 双侧精确 p |",
             "|---|---:|---:|---:|---:|---:|---:|---:|---:|",*params,"",
             "按题配对重采样 10,000 次，种子 20261226，精确 McNemar 仅使用不一致题。区间仅反映任务间变异，未估计同一任务多次运行的随机性。样本仅来自实际执行的任务范围。",""]
+    if notes:
+        t+=["### 训练用量摊销","","只计 Agent，同一版本同一题集按尝试求均值，保留失败。假设领域构成、任务难度和命中率延续。负值表示用量增加。","",*notes,""]
     write_text(d/'paired.svg',graph(me))
     write_text(d/'STATUS.md','\n'.join(t))
 

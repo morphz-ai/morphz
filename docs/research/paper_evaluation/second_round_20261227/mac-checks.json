@@ -1,0 +1,3952 @@
+{
+ "me06-autonomy-A": {
+  "complete": true,
+  "sha256": "12cb3deccdf0579d31f798f1658e16c612f2d8cd92e2502725cfac1e6e4de684",
+  "usage": {
+   "input": 2893216,
+   "cached": 2558355,
+   "output": 2600,
+   "reasoning": 247,
+   "write": null,
+   "requests": 14,
+   "missing": {
+    "input": 0,
+    "cached": 0,
+    "output": 0,
+    "reasoning": 0,
+    "write": 14
+   },
+   "unknown_model": 0,
+   "missing_id": 0,
+   "non200": 0,
+   "disconnected": 0,
+   "zero_hits": 0,
+   "hit": 0.8842599377301936,
+   "weighted": 475778.75,
+   "uncached": 334861,
+   "elapsed": 153.061,
+   "sum_request_s": 148.58
+  },
+  "curve": [
+   {
+    "step": 1,
+    "progress": 1,
+    "requests": 1,
+    "warning": false,
+    "rebuild": true,
+    "weighted": 26435.2
+   },
+   {
+    "step": 2,
+    "progress": 2,
+    "requests": 2,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 51040.05
+   },
+   {
+    "step": 3,
+    "progress": 3,
+    "requests": 3,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 78778.8
+   },
+   {
+    "step": 4,
+    "progress": 4,
+    "requests": 4,
+    "warning": false,
+    "rebuild": true,
+    "weighted": 120985.0
+   },
+   {
+    "step": 5,
+    "progress": 5,
+    "requests": 5,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 148419.4
+   },
+   {
+    "step": 6,
+    "progress": 6,
+    "requests": 6,
+    "warning": false,
+    "rebuild": true,
+    "weighted": 191597.6
+   },
+   {
+    "step": 7,
+    "progress": 7,
+    "requests": 7,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 204908.6
+   },
+   {
+    "step": 8,
+    "progress": 8,
+    "requests": 8,
+    "warning": false,
+    "rebuild": true,
+    "weighted": 265404.8
+   },
+   {
+    "step": 9,
+    "progress": 9,
+    "requests": 9,
+    "warning": false,
+    "rebuild": true,
+    "weighted": 312471.0
+   },
+   {
+    "step": 10,
+    "progress": 10,
+    "requests": 10,
+    "warning": false,
+    "rebuild": true,
+    "weighted": 359380.2
+   },
+   {
+    "step": 11,
+    "progress": 11,
+    "requests": 11,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 387680.0
+   },
+   {
+    "step": 12,
+    "progress": 12,
+    "requests": 12,
+    "warning": false,
+    "rebuild": true,
+    "weighted": 434181.2
+   },
+   {
+    "step": 13,
+    "progress": 13,
+    "requests": 13,
+    "warning": false,
+    "rebuild": true,
+    "weighted": 465086.4
+   },
+   {
+    "step": 14,
+    "progress": 14,
+    "requests": 14,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 475778.75
+   }
+  ],
+  "passed": 14,
+  "planned": 14,
+  "reasons": {
+   "initial": 1,
+   "reuse": 6,
+   "retired": 6,
+   "mind_projection_changed": 1
+  },
+  "joined": 14
+ },
+ "me06-image-maintenance": {
+  "complete": true,
+  "sha256": "78d29b3d0a80e82d99fd4c30d8b61db9648405e92bdbfda71d645922ecb67839",
+  "usage": {
+   "input": 3915233,
+   "cached": 3336940,
+   "output": 2907,
+   "reasoning": 54,
+   "write": null,
+   "requests": 36,
+   "missing": {
+    "input": 0,
+    "cached": 0,
+    "output": 0,
+    "reasoning": 0,
+    "write": 36
+   },
+   "unknown_model": 0,
+   "missing_id": 0,
+   "non200": 0,
+   "disconnected": 0,
+   "zero_hits": 0,
+   "hit": 0.8522966576957234,
+   "weighted": 759675.0,
+   "uncached": 578293,
+   "elapsed": 269.2,
+   "sum_request_s": 261.122
+  },
+  "curve": [
+   {
+    "step": 1,
+    "progress": null,
+    "requests": 1,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 72100.8
+   },
+   {
+    "step": 2,
+    "progress": null,
+    "requests": 2,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 78910.1
+   },
+   {
+    "step": 3,
+    "progress": null,
+    "requests": 3,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 86985.4
+   },
+   {
+    "step": 4,
+    "progress": null,
+    "requests": 4,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 96328.7
+   },
+   {
+    "step": 5,
+    "progress": null,
+    "requests": 5,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 106907.0
+   },
+   {
+    "step": 6,
+    "progress": null,
+    "requests": 6,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 118722.3
+   },
+   {
+    "step": 7,
+    "progress": null,
+    "requests": 7,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 132354.6
+   },
+   {
+    "step": 8,
+    "progress": null,
+    "requests": 8,
+    "warning": false,
+    "rebuild": true,
+    "weighted": 211977.4
+   },
+   {
+    "step": 9,
+    "progress": null,
+    "requests": 9,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 267697.4
+   },
+   {
+    "step": 10,
+    "progress": null,
+    "requests": 10,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 275716.2
+   },
+   {
+    "step": 11,
+    "progress": null,
+    "requests": 11,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 283777.0
+   },
+   {
+    "step": 12,
+    "progress": null,
+    "requests": 12,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 291978.4
+   },
+   {
+    "step": 13,
+    "progress": null,
+    "requests": 13,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 300209.8
+   },
+   {
+    "step": 14,
+    "progress": null,
+    "requests": 14,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 308451.2
+   },
+   {
+    "step": 15,
+    "progress": null,
+    "requests": 15,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 316830.2
+   },
+   {
+    "step": 16,
+    "progress": null,
+    "requests": 16,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 326049.2
+   },
+   {
+    "step": 17,
+    "progress": null,
+    "requests": 17,
+    "warning": false,
+    "rebuild": true,
+    "weighted": 391050.2
+   },
+   {
+    "step": 18,
+    "progress": null,
+    "requests": 18,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 400418.8
+   },
+   {
+    "step": 19,
+    "progress": null,
+    "requests": 19,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 409770.4
+   },
+   {
+    "step": 20,
+    "progress": null,
+    "requests": 20,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 419153.0
+   },
+   {
+    "step": 21,
+    "progress": null,
+    "requests": 21,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 428776.8
+   },
+   {
+    "step": 22,
+    "progress": null,
+    "requests": 22,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 438424.6
+   },
+   {
+    "step": 23,
+    "progress": null,
+    "requests": 23,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 448209.0
+   },
+   {
+    "step": 24,
+    "progress": null,
+    "requests": 24,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 457999.4
+   },
+   {
+    "step": 25,
+    "progress": null,
+    "requests": 25,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 468688.8
+   },
+   {
+    "step": 26,
+    "progress": null,
+    "requests": 26,
+    "warning": false,
+    "rebuild": true,
+    "weighted": 544995.8
+   },
+   {
+    "step": 27,
+    "progress": null,
+    "requests": 27,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 555885.8
+   },
+   {
+    "step": 28,
+    "progress": null,
+    "requests": 28,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 566746.8
+   },
+   {
+    "step": 29,
+    "progress": null,
+    "requests": 29,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 577616.8
+   },
+   {
+    "step": 30,
+    "progress": null,
+    "requests": 30,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 588658.4
+   },
+   {
+    "step": 31,
+    "progress": null,
+    "requests": 31,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 599833.6
+   },
+   {
+    "step": 32,
+    "progress": null,
+    "requests": 32,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 611038.8
+   },
+   {
+    "step": 33,
+    "progress": null,
+    "requests": 33,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 622384.6
+   },
+   {
+    "step": 34,
+    "progress": null,
+    "requests": 34,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 634591.4
+   },
+   {
+    "step": 35,
+    "progress": null,
+    "requests": 35,
+    "warning": false,
+    "rebuild": true,
+    "weighted": 748169.2
+   },
+   {
+    "step": 36,
+    "progress": null,
+    "requests": 36,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 759675.0
+   }
+  ],
+  "commits": 4,
+  "correct": true,
+  "passed": 7,
+  "planned": 7,
+  "reasons": {
+   "append_mind": 1,
+   "reuse": 31,
+   "retired": 4
+  },
+  "joined": 36
+ },
+ "me06-recall": {
+  "complete": true,
+  "sha256": "2773384b6bfa22036f750c258812f79715ff9522fa2b6b46015dd02007598448",
+  "usage": {
+   "input": 380800,
+   "cached": 359589,
+   "output": 63,
+   "reasoning": 22,
+   "write": null,
+   "requests": 2,
+   "missing": {
+    "input": 0,
+    "cached": 0,
+    "output": 0,
+    "reasoning": 0,
+    "write": 2
+   },
+   "unknown_model": 0,
+   "missing_id": 0,
+   "non200": 0,
+   "disconnected": 0,
+   "zero_hits": 0,
+   "hit": 0.9442988445378151,
+   "weighted": 39505.45,
+   "uncached": 21211,
+   "elapsed": 14.99,
+   "sum_request_s": 14.831
+  },
+  "curve": [
+   {
+    "step": 1,
+    "progress": 1,
+    "requests": 2,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 39505.45
+   }
+  ],
+  "passed": 1,
+  "planned": 1,
+  "reasons": {
+   "reuse": 2
+  },
+  "joined": 2
+ },
+ "me06-resource": {
+  "complete": true,
+  "sha256": "5d13cca1d1e60252660eb0f1c4541b952fc6cac956bbc013c39dc681ab8419d9",
+  "usage": {
+   "input": 4698359,
+   "cached": 4177629,
+   "output": 3373,
+   "reasoning": 1068,
+   "write": null,
+   "requests": 37,
+   "missing": {
+    "input": 0,
+    "cached": 0,
+    "output": 0,
+    "reasoning": 0,
+    "write": 37
+   },
+   "unknown_model": 0,
+   "missing_id": 0,
+   "non200": 0,
+   "disconnected": 0,
+   "zero_hits": 0,
+   "hit": 0.889167685994195,
+   "weighted": 746476.45,
+   "uncached": 520730,
+   "elapsed": 335.055,
+   "sum_request_s": 325.328
+  },
+  "curve": [
+   {
+    "step": 1,
+    "progress": 1,
+    "requests": 1,
+    "warning": false,
+    "rebuild": true,
+    "weighted": 21300.8
+   },
+   {
+    "step": 2,
+    "progress": 2,
+    "requests": 2,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 38323.35
+   },
+   {
+    "step": 3,
+    "progress": 3,
+    "requests": 3,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 55724.0
+   },
+   {
+    "step": 4,
+    "progress": 4,
+    "requests": 4,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 73929.8
+   },
+   {
+    "step": 5,
+    "progress": 5,
+    "requests": 5,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 92868.95
+   },
+   {
+    "step": 6,
+    "progress": 6,
+    "requests": 6,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 112565.05
+   },
+   {
+    "step": 7,
+    "progress": 7,
+    "requests": 7,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 118980.85
+   },
+   {
+    "step": 8,
+    "progress": 8,
+    "requests": 8,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 139381.8
+   },
+   {
+    "step": 9,
+    "progress": 9,
+    "requests": 9,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 161079.45
+   },
+   {
+    "step": 10,
+    "progress": 10,
+    "requests": 10,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 183411.2
+   },
+   {
+    "step": 11,
+    "progress": 11,
+    "requests": 11,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 206264.85
+   },
+   {
+    "step": 12,
+    "progress": 12,
+    "requests": 12,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 230149.1
+   },
+   {
+    "step": 13,
+    "progress": 13,
+    "requests": 13,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 240092.95
+   },
+   {
+    "step": 14,
+    "progress": 14,
+    "requests": 14,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 264813.55
+   },
+   {
+    "step": 15,
+    "progress": 15,
+    "requests": 15,
+    "warning": true,
+    "rebuild": false,
+    "weighted": 297355.6
+   },
+   {
+    "step": 16,
+    "progress": 16,
+    "requests": 16,
+    "warning": false,
+    "rebuild": true,
+    "weighted": 343334.4
+   },
+   {
+    "step": 17,
+    "progress": 17,
+    "requests": 17,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 364614.85
+   },
+   {
+    "step": 18,
+    "progress": 18,
+    "requests": 18,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 380290.8
+   },
+   {
+    "step": 19,
+    "progress": 19,
+    "requests": 19,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 396694.65
+   },
+   {
+    "step": 20,
+    "progress": 20,
+    "requests": 20,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 404053.55
+   },
+   {
+    "step": 21,
+    "progress": 21,
+    "requests": 21,
+    "warning": false,
+    "rebuild": true,
+    "weighted": 462711.35
+   },
+   {
+    "step": 22,
+    "progress": 22,
+    "requests": 22,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 478658.45
+   },
+   {
+    "step": 23,
+    "progress": 23,
+    "requests": 23,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 494939.3
+   },
+   {
+    "step": 24,
+    "progress": 24,
+    "requests": 24,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 502255.25
+   },
+   {
+    "step": 25,
+    "progress": 25,
+    "requests": 25,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 519143.95
+   },
+   {
+    "step": 26,
+    "progress": 26,
+    "requests": 26,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 536523.65
+   },
+   {
+    "step": 27,
+    "progress": 27,
+    "requests": 27,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 558049.35
+   },
+   {
+    "step": 28,
+    "progress": 28,
+    "requests": 28,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 580376.55
+   },
+   {
+    "step": 29,
+    "progress": 29,
+    "requests": 29,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 600392.65
+   },
+   {
+    "step": 30,
+    "progress": 30,
+    "requests": 30,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 620983.95
+   },
+   {
+    "step": 31,
+    "progress": 31,
+    "requests": 31,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 641348.0
+   },
+   {
+    "step": 32,
+    "progress": 32,
+    "requests": 32,
+    "warning": true,
+    "rebuild": false,
+    "weighted": 666323.45
+   },
+   {
+    "step": 33,
+    "progress": 33,
+    "requests": 33,
+    "warning": false,
+    "rebuild": true,
+    "weighted": 701751.25
+   },
+   {
+    "step": 34,
+    "progress": 34,
+    "requests": 34,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 719128.15
+   },
+   {
+    "step": 35,
+    "progress": 35,
+    "requests": 35,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 736853.9
+   },
+   {
+    "step": 36,
+    "progress": 36,
+    "requests": 36,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 741689.0
+   },
+   {
+    "step": 37,
+    "progress": 37,
+    "requests": 37,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 746476.45
+   }
+  ],
+  "passed": 37,
+  "planned": 37,
+  "reasons": {
+   "initial": 1,
+   "reuse": 33,
+   "retired": 2,
+   "mind_projection_changed": 1
+  },
+  "joined": 37
+ },
+ "me06-urgent-IMI": {
+  "complete": true,
+  "sha256": "45e1f12acfc4c744d0c01947b1d0477146c78323426d1f34c4f78422223781ed",
+  "usage": {
+   "input": 945722,
+   "cached": 81280,
+   "output": 1464,
+   "reasoning": 127,
+   "write": null,
+   "requests": 5,
+   "missing": {
+    "input": 0,
+    "cached": 0,
+    "output": 0,
+    "reasoning": 0,
+    "write": 5
+   },
+   "unknown_model": 0,
+   "missing_id": 0,
+   "non200": 0,
+   "disconnected": 0,
+   "zero_hits": 0,
+   "hit": 0.08594491827408055,
+   "weighted": 875826.0,
+   "uncached": 864442,
+   "elapsed": 88.036,
+   "sum_request_s": 86.79
+  },
+  "curve": [
+   {
+    "step": 1,
+    "progress": 1,
+    "requests": 1,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 204633.8
+   },
+   {
+    "step": 2,
+    "progress": 2,
+    "requests": 2,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 410294.6
+   },
+   {
+    "step": 3,
+    "progress": 3,
+    "requests": 3,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 595262.4
+   },
+   {
+    "step": 4,
+    "progress": 4,
+    "requests": 4,
+    "warning": false,
+    "rebuild": true,
+    "weighted": 735340.2
+   },
+   {
+    "step": 5,
+    "progress": 5,
+    "requests": 5,
+    "warning": false,
+    "rebuild": true,
+    "weighted": 875826.0
+   }
+  ],
+  "passed": 5,
+  "planned": 5,
+  "reasons": {
+   "critical_projection": 3,
+   "mind_projection_changed": 2
+  },
+  "joined": 5
+ },
+ "me06-urgent-MIM": {
+  "complete": true,
+  "sha256": "9d9ed92063f460aab83282e9149b4b7e71fa908cc6b75b4a05a59441b0bea420",
+  "usage": {
+   "input": 857239,
+   "cached": 339840,
+   "output": 1464,
+   "reasoning": 251,
+   "write": null,
+   "requests": 5,
+   "missing": {
+    "input": 0,
+    "cached": 0,
+    "output": 0,
+    "reasoning": 0,
+    "write": 5
+   },
+   "unknown_model": 0,
+   "missing_id": 0,
+   "non200": 0,
+   "disconnected": 0,
+   "zero_hits": 1,
+   "hit": 0.3964355331476986,
+   "weighted": 541711.0,
+   "uncached": 517399,
+   "elapsed": 75.583,
+   "sum_request_s": 74.193
+  },
+  "curve": [
+   {
+    "step": 1,
+    "progress": 1,
+    "requests": 1,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 219803.0
+   },
+   {
+    "step": 2,
+    "progress": 2,
+    "requests": 2,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 282798.4
+   },
+   {
+    "step": 3,
+    "progress": 3,
+    "requests": 3,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 408013.2
+   },
+   {
+    "step": 4,
+    "progress": 4,
+    "requests": 4,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 416228.2
+   },
+   {
+    "step": 5,
+    "progress": 5,
+    "requests": 5,
+    "warning": false,
+    "rebuild": true,
+    "weighted": 541711.0
+   }
+  ],
+  "passed": 5,
+  "planned": 5,
+  "reasons": {
+   "critical_projection": 2,
+   "reuse": 2,
+   "mind_projection_changed": 1
+  },
+  "joined": 5
+ },
+ "me06-urgent-join": {
+  "complete": true,
+  "sha256": "f22ef9f32a8d9cd2e125453c11f83a36ae40f35304a5d2755065a23fb9314974",
+  "usage": {
+   "input": 1540701,
+   "cached": 786313,
+   "output": 1120,
+   "reasoning": 144,
+   "write": null,
+   "requests": 10,
+   "missing": {
+    "input": 0,
+    "cached": 0,
+    "output": 0,
+    "reasoning": 0,
+    "write": 10
+   },
+   "unknown_model": 0,
+   "missing_id": 0,
+   "non200": 0,
+   "disconnected": 0,
+   "zero_hits": 0,
+   "hit": 0.5103605436746,
+   "weighted": 799303.65,
+   "uncached": 754388,
+   "elapsed": 95.359,
+   "sum_request_s": 93.785
+  },
+  "curve": [
+   {
+    "step": 1,
+    "progress": 1,
+    "requests": 3,
+    "warning": false,
+    "rebuild": true,
+    "weighted": 226992.45
+   },
+   {
+    "step": 2,
+    "progress": 2,
+    "requests": 6,
+    "warning": false,
+    "rebuild": true,
+    "weighted": 518233.25
+   },
+   {
+    "step": 3,
+    "progress": 3,
+    "requests": 8,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 621115.65
+   },
+   {
+    "step": 4,
+    "progress": 4,
+    "requests": 9,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 672717.85
+   },
+   {
+    "step": 5,
+    "progress": 5,
+    "requests": 10,
+    "warning": false,
+    "rebuild": true,
+    "weighted": 799303.65
+   }
+  ],
+  "passed": 5,
+  "planned": 5,
+  "reasons": {
+   "critical_projection": 2,
+   "retired": 2,
+   "reuse": 5,
+   "mind_projection_changed": 1
+  },
+  "joined": 10
+ },
+ "me09-concurrent-isolated": {
+  "complete": true,
+  "sha256": "36286ff55ea9662852af09ee13aa477db36ea508827ed4ed6501502d685cfa76",
+  "usage": {
+   "input": 6309833,
+   "cached": 5761044,
+   "output": 4400,
+   "reasoning": 1144,
+   "write": null,
+   "requests": 83,
+   "missing": {
+    "input": 0,
+    "cached": 0,
+    "output": 0,
+    "reasoning": 0,
+    "write": 83
+   },
+   "unknown_model": 0,
+   "missing_id": 0,
+   "non200": 0,
+   "disconnected": 0,
+   "zero_hits": 0,
+   "hit": 0.9130263827901626,
+   "weighted": 858841.2,
+   "uncached": 548789,
+   "elapsed": 336.883,
+   "sum_request_s": 510.529
+  },
+  "curve": [
+   {
+    "step": 1,
+    "progress": 2,
+    "requests": 2,
+    "warning": false,
+    "rebuild": true,
+    "weighted": 28052.6
+   },
+   {
+    "step": 2,
+    "progress": 4,
+    "requests": 4,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 47038.5
+   },
+   {
+    "step": 3,
+    "progress": 6,
+    "requests": 6,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 66042.05
+   },
+   {
+    "step": 4,
+    "progress": 8,
+    "requests": 8,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 85945.4
+   },
+   {
+    "step": 5,
+    "progress": 10,
+    "requests": 10,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 106453.7
+   },
+   {
+    "step": 6,
+    "progress": 11,
+    "requests": 11,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 108697.3
+   },
+   {
+    "step": 7,
+    "progress": 13,
+    "requests": 13,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 116097.5
+   },
+   {
+    "step": 8,
+    "progress": 15,
+    "requests": 15,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 137519.45
+   },
+   {
+    "step": 9,
+    "progress": 17,
+    "requests": 17,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 145783.1
+   },
+   {
+    "step": 10,
+    "progress": 19,
+    "requests": 19,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 167918.25
+   },
+   {
+    "step": 11,
+    "progress": 21,
+    "requests": 21,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 191432.5
+   },
+   {
+    "step": 12,
+    "progress": 23,
+    "requests": 23,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 215564.35
+   },
+   {
+    "step": 13,
+    "progress": 25,
+    "requests": 25,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 240220.5
+   },
+   {
+    "step": 14,
+    "progress": 27,
+    "requests": 27,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 265985.75
+   },
+   {
+    "step": 15,
+    "progress": 29,
+    "requests": 29,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 277814.25
+   },
+   {
+    "step": 16,
+    "progress": 31,
+    "requests": 31,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 304464.3
+   },
+   {
+    "step": 17,
+    "progress": 33,
+    "requests": 33,
+    "warning": true,
+    "rebuild": false,
+    "weighted": 338657.55
+   },
+   {
+    "step": 18,
+    "progress": 35,
+    "requests": 35,
+    "warning": false,
+    "rebuild": true,
+    "weighted": 386687.9
+   },
+   {
+    "step": 19,
+    "progress": 36,
+    "requests": 36,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 389211.05
+   },
+   {
+    "step": 20,
+    "progress": 38,
+    "requests": 38,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 395496.8
+   },
+   {
+    "step": 21,
+    "progress": 40,
+    "requests": 40,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 418469.15
+   },
+   {
+    "step": 22,
+    "progress": 42,
+    "requests": 42,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 436190.9
+   },
+   {
+    "step": 23,
+    "progress": 44,
+    "requests": 44,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 454615.0
+   },
+   {
+    "step": 24,
+    "progress": 46,
+    "requests": 46,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 466089.3
+   },
+   {
+    "step": 25,
+    "progress": 48,
+    "requests": 48,
+    "warning": false,
+    "rebuild": true,
+    "weighted": 527598.35
+   },
+   {
+    "step": 26,
+    "progress": 50,
+    "requests": 50,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 545738.85
+   },
+   {
+    "step": 27,
+    "progress": 52,
+    "requests": 52,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 564198.75
+   },
+   {
+    "step": 28,
+    "progress": 54,
+    "requests": 54,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 573710.4
+   },
+   {
+    "step": 29,
+    "progress": 56,
+    "requests": 56,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 592814.5
+   },
+   {
+    "step": 30,
+    "progress": 58,
+    "requests": 58,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 612436.25
+   },
+   {
+    "step": 31,
+    "progress": 60,
+    "requests": 60,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 636201.45
+   },
+   {
+    "step": 32,
+    "progress": 62,
+    "requests": 62,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 660838.45
+   },
+   {
+    "step": 33,
+    "progress": 63,
+    "requests": 63,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 663630.65
+   },
+   {
+    "step": 34,
+    "progress": 65,
+    "requests": 65,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 675875.45
+   },
+   {
+    "step": 35,
+    "progress": 67,
+    "requests": 67,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 698265.85
+   },
+   {
+    "step": 36,
+    "progress": 69,
+    "requests": 69,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 721239.95
+   },
+   {
+    "step": 37,
+    "progress": 71,
+    "requests": 71,
+    "warning": true,
+    "rebuild": false,
+    "weighted": 748035.45
+   },
+   {
+    "step": 38,
+    "progress": 73,
+    "requests": 73,
+    "warning": false,
+    "rebuild": true,
+    "weighted": 786857.95
+   },
+   {
+    "step": 39,
+    "progress": 75,
+    "requests": 75,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 802505.55
+   },
+   {
+    "step": 40,
+    "progress": 77,
+    "requests": 77,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 822506.95
+   },
+   {
+    "step": 41,
+    "progress": 79,
+    "requests": 79,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 843145.95
+   },
+   {
+    "step": 42,
+    "progress": 81,
+    "requests": 81,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 850989.05
+   },
+   {
+    "step": 43,
+    "progress": 83,
+    "requests": 83,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 858841.2
+   }
+  ],
+  "restart_after": [
+   6,
+   19,
+   33
+  ],
+  "passed": 83,
+  "planned": 83,
+  "reasons": {
+   "initial": 2,
+   "reuse": 75,
+   "append_mind": 3,
+   "retired": 2,
+   "mind_projection_changed": 1
+  },
+  "joined": 83
+ },
+ "me09-concurrent-shared": {
+  "complete": true,
+  "sha256": "3330292b191e288b871878c128a05e5c5e8e1138f4b5a82fe2e31902db443e18",
+  "usage": {
+   "input": 10282159,
+   "cached": 8526209,
+   "output": 4472,
+   "reasoning": 1392,
+   "write": null,
+   "requests": 83,
+   "missing": {
+    "input": 0,
+    "cached": 0,
+    "output": 0,
+    "reasoning": 0,
+    "write": 83
+   },
+   "unknown_model": 0,
+   "missing_id": 0,
+   "non200": 0,
+   "disconnected": 0,
+   "zero_hits": 0,
+   "hit": 0.8292236095551527,
+   "weighted": 2204620.45,
+   "uncached": 1755950,
+   "elapsed": 361.548,
+   "sum_request_s": 595.905
+  },
+  "curve": [
+   {
+    "step": 1,
+    "progress": 2,
+    "requests": 2,
+    "warning": false,
+    "rebuild": true,
+    "weighted": 29099.6
+   },
+   {
+    "step": 2,
+    "progress": 4,
+    "requests": 4,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 64594.1
+   },
+   {
+    "step": 3,
+    "progress": 6,
+    "requests": 6,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 130020.6
+   },
+   {
+    "step": 4,
+    "progress": 8,
+    "requests": 8,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 225474.1
+   },
+   {
+    "step": 5,
+    "progress": 10,
+    "requests": 10,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 350846.6
+   },
+   {
+    "step": 6,
+    "progress": 11,
+    "requests": 11,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 371556.0
+   },
+   {
+    "step": 7,
+    "progress": 13,
+    "requests": 13,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 385747.4
+   },
+   {
+    "step": 8,
+    "progress": 15,
+    "requests": 15,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 413949.6
+   },
+   {
+    "step": 9,
+    "progress": 17,
+    "requests": 17,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 443076.0
+   },
+   {
+    "step": 10,
+    "progress": 19,
+    "requests": 19,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 472805.0
+   },
+   {
+    "step": 11,
+    "progress": 21,
+    "requests": 21,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 517850.6
+   },
+   {
+    "step": 12,
+    "progress": 23,
+    "requests": 23,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 564882.0
+   },
+   {
+    "step": 13,
+    "progress": 25,
+    "requests": 25,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 613019.4
+   },
+   {
+    "step": 14,
+    "progress": 27,
+    "requests": 27,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 663050.6
+   },
+   {
+    "step": 15,
+    "progress": 29,
+    "requests": 29,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 700065.4
+   },
+   {
+    "step": 16,
+    "progress": 31,
+    "requests": 31,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 738052.6
+   },
+   {
+    "step": 17,
+    "progress": 33,
+    "requests": 33,
+    "warning": true,
+    "rebuild": false,
+    "weighted": 797130.2
+   },
+   {
+    "step": 18,
+    "progress": 35,
+    "requests": 35,
+    "warning": false,
+    "rebuild": true,
+    "weighted": 883217.8
+   },
+   {
+    "step": 19,
+    "progress": 36,
+    "requests": 36,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 905449.55
+   },
+   {
+    "step": 20,
+    "progress": 38,
+    "requests": 38,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 934176.45
+   },
+   {
+    "step": 21,
+    "progress": 40,
+    "requests": 40,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 981593.35
+   },
+   {
+    "step": 22,
+    "progress": 42,
+    "requests": 42,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 1058693.25
+   },
+   {
+    "step": 23,
+    "progress": 44,
+    "requests": 44,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 1094069.45
+   },
+   {
+    "step": 24,
+    "progress": 46,
+    "requests": 46,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 1122955.65
+   },
+   {
+    "step": 25,
+    "progress": 48,
+    "requests": 48,
+    "warning": false,
+    "rebuild": true,
+    "weighted": 1325326.25
+   },
+   {
+    "step": 26,
+    "progress": 50,
+    "requests": 50,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 1359728.3
+   },
+   {
+    "step": 27,
+    "progress": 52,
+    "requests": 52,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 1414380.35
+   },
+   {
+    "step": 28,
+    "progress": 54,
+    "requests": 54,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 1479956.4
+   },
+   {
+    "step": 29,
+    "progress": 56,
+    "requests": 56,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 1556721.45
+   },
+   {
+    "step": 30,
+    "progress": 58,
+    "requests": 58,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 1594802.65
+   },
+   {
+    "step": 31,
+    "progress": 60,
+    "requests": 60,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 1637221.65
+   },
+   {
+    "step": 32,
+    "progress": 62,
+    "requests": 62,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 1684979.85
+   },
+   {
+    "step": 33,
+    "progress": 63,
+    "requests": 63,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 1709577.25
+   },
+   {
+    "step": 34,
+    "progress": 65,
+    "requests": 65,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 1733243.45
+   },
+   {
+    "step": 35,
+    "progress": 67,
+    "requests": 67,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 1766830.45
+   },
+   {
+    "step": 36,
+    "progress": 69,
+    "requests": 69,
+    "warning": true,
+    "rebuild": false,
+    "weighted": 1814561.25
+   },
+   {
+    "step": 37,
+    "progress": 71,
+    "requests": 71,
+    "warning": false,
+    "rebuild": true,
+    "weighted": 1902249.85
+   },
+   {
+    "step": 38,
+    "progress": 73,
+    "requests": 73,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 1931582.8
+   },
+   {
+    "step": 39,
+    "progress": 75,
+    "requests": 75,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 1981659.75
+   },
+   {
+    "step": 40,
+    "progress": 77,
+    "requests": 77,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 2056675.7
+   },
+   {
+    "step": 41,
+    "progress": 79,
+    "requests": 79,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 2160368.65
+   },
+   {
+    "step": 42,
+    "progress": 81,
+    "requests": 81,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 2188895.25
+   },
+   {
+    "step": 43,
+    "progress": 83,
+    "requests": 83,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 2204620.45
+   }
+  ],
+  "restart_after": [
+   6,
+   19,
+   33
+  ],
+  "passed": 83,
+  "planned": 83,
+  "reasons": {
+   "initial": 2,
+   "reuse": 69,
+   "append_mind": 6,
+   "mind_receipt_missing": 1,
+   "retired": 3,
+   "mind_projection_changed": 2
+  },
+  "joined": 83
+ },
+ "me09-delegate": {
+  "complete": true,
+  "sha256": "7f3a68e2e10f9abfca2cf820f8b854b41ebb71eeafa63bd218fe127b92b6dfd4",
+  "usage": {
+   "input": 6477292,
+   "cached": 5510114,
+   "output": 5839,
+   "reasoning": 1138,
+   "write": null,
+   "requests": 58,
+   "missing": {
+    "input": 0,
+    "cached": 0,
+    "output": 0,
+    "reasoning": 0,
+    "write": 58
+   },
+   "unknown_model": 0,
+   "missing_id": 0,
+   "non200": 0,
+   "disconnected": 0,
+   "zero_hits": 3,
+   "hit": 0.8506817355153975,
+   "weighted": 1271878.7,
+   "uncached": 967178,
+   "elapsed": 516.324,
+   "sum_request_s": 507.216
+  },
+  "curve": [
+   {
+    "step": 1,
+    "progress": 1,
+    "requests": 1,
+    "warning": false,
+    "rebuild": true,
+    "weighted": 21254.8
+   },
+   {
+    "step": 2,
+    "progress": 2,
+    "requests": 2,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 38342.55
+   },
+   {
+    "step": 3,
+    "progress": 3,
+    "requests": 3,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 55808.25
+   },
+   {
+    "step": 4,
+    "progress": 4,
+    "requests": 4,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 74089.2
+   },
+   {
+    "step": 5,
+    "progress": 5,
+    "requests": 5,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 93039.35
+   },
+   {
+    "step": 6,
+    "progress": 6,
+    "requests": 12,
+    "warning": false,
+    "rebuild": true,
+    "weighted": 136573.3
+   },
+   {
+    "step": 7,
+    "progress": 7,
+    "requests": 13,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 157309.3
+   },
+   {
+    "step": 8,
+    "progress": 8,
+    "requests": 14,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 163758.65
+   },
+   {
+    "step": 9,
+    "progress": 9,
+    "requests": 15,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 184165.05
+   },
+   {
+    "step": 10,
+    "progress": 10,
+    "requests": 16,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 205882.15
+   },
+   {
+    "step": 11,
+    "progress": 11,
+    "requests": 17,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 228279.3
+   },
+   {
+    "step": 12,
+    "progress": 12,
+    "requests": 18,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 251213.1
+   },
+   {
+    "step": 13,
+    "progress": 13,
+    "requests": 19,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 275217.5
+   },
+   {
+    "step": 14,
+    "progress": 14,
+    "requests": 20,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 285233.75
+   },
+   {
+    "step": 15,
+    "progress": 15,
+    "requests": 21,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 310049.1
+   },
+   {
+    "step": 16,
+    "progress": 16,
+    "requests": 22,
+    "warning": true,
+    "rebuild": false,
+    "weighted": 342380.1
+   },
+   {
+    "step": 17,
+    "progress": 17,
+    "requests": 23,
+    "warning": false,
+    "rebuild": true,
+    "weighted": 389416.9
+   },
+   {
+    "step": 18,
+    "progress": 18,
+    "requests": 30,
+    "warning": false,
+    "rebuild": true,
+    "weighted": 429508.2
+   },
+   {
+    "step": 19,
+    "progress": 19,
+    "requests": 31,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 451463.0
+   },
+   {
+    "step": 20,
+    "progress": 20,
+    "requests": 32,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 467269.65
+   },
+   {
+    "step": 21,
+    "progress": 21,
+    "requests": 33,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 483772.25
+   },
+   {
+    "step": 22,
+    "progress": 22,
+    "requests": 34,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 491445.85
+   },
+   {
+    "step": 23,
+    "progress": 23,
+    "requests": 35,
+    "warning": false,
+    "rebuild": true,
+    "weighted": 590837.65
+   },
+   {
+    "step": 24,
+    "progress": 24,
+    "requests": 36,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 606929.25
+   },
+   {
+    "step": 25,
+    "progress": 25,
+    "requests": 37,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 623329.3
+   },
+   {
+    "step": 26,
+    "progress": 26,
+    "requests": 38,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 630766.4
+   },
+   {
+    "step": 27,
+    "progress": 27,
+    "requests": 39,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 647802.3
+   },
+   {
+    "step": 28,
+    "progress": 28,
+    "requests": 40,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 665311.3
+   },
+   {
+    "step": 29,
+    "progress": 29,
+    "requests": 41,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 686938.25
+   },
+   {
+    "step": 30,
+    "progress": 30,
+    "requests": 42,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 709354.5
+   },
+   {
+    "step": 31,
+    "progress": 31,
+    "requests": 49,
+    "warning": false,
+    "rebuild": true,
+    "weighted": 1106794.45
+   },
+   {
+    "step": 32,
+    "progress": 32,
+    "requests": 50,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 1127981.9
+   },
+   {
+    "step": 33,
+    "progress": 33,
+    "requests": 51,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 1148754.9
+   },
+   {
+    "step": 34,
+    "progress": 34,
+    "requests": 52,
+    "warning": true,
+    "rebuild": false,
+    "weighted": 1172770.75
+   },
+   {
+    "step": 35,
+    "progress": 35,
+    "requests": 53,
+    "warning": false,
+    "rebuild": true,
+    "weighted": 1211459.55
+   },
+   {
+    "step": 36,
+    "progress": 36,
+    "requests": 54,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 1224826.5
+   },
+   {
+    "step": 37,
+    "progress": 37,
+    "requests": 55,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 1242544.5
+   },
+   {
+    "step": 38,
+    "progress": 38,
+    "requests": 56,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 1260888.5
+   },
+   {
+    "step": 39,
+    "progress": 39,
+    "requests": 57,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 1266388.95
+   },
+   {
+    "step": 40,
+    "progress": 40,
+    "requests": 58,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 1271878.7
+   }
+  ],
+  "passed": 40,
+  "planned": 40,
+  "reasons": {
+   "initial": 4,
+   "reuse": 48,
+   "work_escalation": 3,
+   "retired": 2,
+   "mind_projection_changed": 1
+  },
+  "joined": 58
+ },
+ "me09-shared": {
+  "complete": true,
+  "sha256": "6921456de624adb84af6251210c453cdece337ad47eb1c96c974cfc5a322efa1",
+  "usage": {
+   "input": 7451424,
+   "cached": 6705443,
+   "output": 5191,
+   "reasoning": 1167,
+   "write": null,
+   "requests": 58,
+   "missing": {
+    "input": 0,
+    "cached": 0,
+    "output": 0,
+    "reasoning": 0,
+    "write": 58
+   },
+   "unknown_model": 0,
+   "missing_id": 0,
+   "non200": 0,
+   "disconnected": 0,
+   "zero_hits": 0,
+   "hit": 0.8998874577530416,
+   "weighted": 1107208.15,
+   "uncached": 745981,
+   "elapsed": 509.076,
+   "sum_request_s": 492.241
+  },
+  "curve": [
+   {
+    "step": 1,
+    "progress": 1,
+    "requests": 1,
+    "warning": false,
+    "rebuild": true,
+    "weighted": 21372.8
+   },
+   {
+    "step": 2,
+    "progress": 2,
+    "requests": 2,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 38469.7
+   },
+   {
+    "step": 3,
+    "progress": 3,
+    "requests": 3,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 55876.55
+   },
+   {
+    "step": 4,
+    "progress": 4,
+    "requests": 4,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 74138.5
+   },
+   {
+    "step": 5,
+    "progress": 5,
+    "requests": 5,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 93014.75
+   },
+   {
+    "step": 6,
+    "progress": 6,
+    "requests": 9,
+    "warning": false,
+    "rebuild": true,
+    "weighted": 181479.95
+   },
+   {
+    "step": 7,
+    "progress": 7,
+    "requests": 10,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 188297.85
+   },
+   {
+    "step": 8,
+    "progress": 8,
+    "requests": 11,
+    "warning": false,
+    "rebuild": true,
+    "weighted": 206041.85
+   },
+   {
+    "step": 9,
+    "progress": 9,
+    "requests": 12,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 220613.8
+   },
+   {
+    "step": 10,
+    "progress": 10,
+    "requests": 13,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 240814.65
+   },
+   {
+    "step": 11,
+    "progress": 11,
+    "requests": 14,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 247692.45
+   },
+   {
+    "step": 12,
+    "progress": 12,
+    "requests": 15,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 268496.3
+   },
+   {
+    "step": 13,
+    "progress": 13,
+    "requests": 16,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 290665.8
+   },
+   {
+    "step": 14,
+    "progress": 14,
+    "requests": 17,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 313466.3
+   },
+   {
+    "step": 15,
+    "progress": 15,
+    "requests": 18,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 336809.45
+   },
+   {
+    "step": 16,
+    "progress": 16,
+    "requests": 19,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 361192.25
+   },
+   {
+    "step": 17,
+    "progress": 17,
+    "requests": 20,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 371629.9
+   },
+   {
+    "step": 18,
+    "progress": 18,
+    "requests": 21,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 396856.55
+   },
+   {
+    "step": 19,
+    "progress": 19,
+    "requests": 22,
+    "warning": true,
+    "rebuild": false,
+    "weighted": 429290.75
+   },
+   {
+    "step": 20,
+    "progress": 20,
+    "requests": 23,
+    "warning": false,
+    "rebuild": true,
+    "weighted": 484116.55
+   },
+   {
+    "step": 21,
+    "progress": 21,
+    "requests": 27,
+    "warning": false,
+    "rebuild": true,
+    "weighted": 506574.5
+   },
+   {
+    "step": 22,
+    "progress": 22,
+    "requests": 28,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 511422.75
+   },
+   {
+    "step": 23,
+    "progress": 23,
+    "requests": 29,
+    "warning": false,
+    "rebuild": true,
+    "weighted": 522390.55
+   },
+   {
+    "step": 24,
+    "progress": 24,
+    "requests": 30,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 529988.35
+   },
+   {
+    "step": 25,
+    "progress": 25,
+    "requests": 31,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 551508.05
+   },
+   {
+    "step": 26,
+    "progress": 26,
+    "requests": 32,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 567799.6
+   },
+   {
+    "step": 27,
+    "progress": 27,
+    "requests": 33,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 584836.1
+   },
+   {
+    "step": 28,
+    "progress": 28,
+    "requests": 34,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 594046.55
+   },
+   {
+    "step": 29,
+    "progress": 29,
+    "requests": 35,
+    "warning": false,
+    "rebuild": true,
+    "weighted": 656502.35
+   },
+   {
+    "step": 30,
+    "progress": 30,
+    "requests": 36,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 673088.95
+   },
+   {
+    "step": 31,
+    "progress": 31,
+    "requests": 37,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 689984.05
+   },
+   {
+    "step": 32,
+    "progress": 32,
+    "requests": 38,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 697919.25
+   },
+   {
+    "step": 33,
+    "progress": 33,
+    "requests": 39,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 715438.45
+   },
+   {
+    "step": 34,
+    "progress": 34,
+    "requests": 40,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 733441.95
+   },
+   {
+    "step": 35,
+    "progress": 35,
+    "requests": 41,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 755561.4
+   },
+   {
+    "step": 36,
+    "progress": 36,
+    "requests": 42,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 778456.05
+   },
+   {
+    "step": 37,
+    "progress": 37,
+    "requests": 46,
+    "warning": false,
+    "rebuild": true,
+    "weighted": 888950.8
+   },
+   {
+    "step": 38,
+    "progress": 38,
+    "requests": 47,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 899867.3
+   },
+   {
+    "step": 39,
+    "progress": 39,
+    "requests": 48,
+    "warning": false,
+    "rebuild": true,
+    "weighted": 917050.9
+   },
+   {
+    "step": 40,
+    "progress": 40,
+    "requests": 49,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 930499.35
+   },
+   {
+    "step": 41,
+    "progress": 41,
+    "requests": 50,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 951323.15
+   },
+   {
+    "step": 42,
+    "progress": 42,
+    "requests": 51,
+    "warning": true,
+    "rebuild": false,
+    "weighted": 976348.75
+   },
+   {
+    "step": 43,
+    "progress": 43,
+    "requests": 52,
+    "warning": false,
+    "rebuild": true,
+    "weighted": 1027528.55
+   },
+   {
+    "step": 44,
+    "progress": 44,
+    "requests": 53,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 1041469.05
+   },
+   {
+    "step": 45,
+    "progress": 45,
+    "requests": 54,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 1055636.55
+   },
+   {
+    "step": 46,
+    "progress": 46,
+    "requests": 55,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 1074477.0
+   },
+   {
+    "step": 47,
+    "progress": 47,
+    "requests": 56,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 1093980.3
+   },
+   {
+    "step": 48,
+    "progress": 48,
+    "requests": 57,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 1100609.0
+   },
+   {
+    "step": 49,
+    "progress": 49,
+    "requests": 58,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 1107208.15
+   }
+  ],
+  "passed": 49,
+  "planned": 49,
+  "reasons": {
+   "initial": 2,
+   "reuse": 45,
+   "retired": 6,
+   "append_mind": 3,
+   "mind_projection_changed": 2
+  },
+  "joined": 58
+ },
+ "me09-single": {
+  "complete": true,
+  "sha256": "d5c927ae397cf3fa5772b78d797e809dfee213f0998b2df61b53d46b79240f1f",
+  "usage": {
+   "input": 987791,
+   "cached": 876204,
+   "output": 497,
+   "reasoning": 186,
+   "write": null,
+   "requests": 12,
+   "missing": {
+    "input": 0,
+    "cached": 0,
+    "output": 0,
+    "reasoning": 0,
+    "write": 12
+   },
+   "unknown_model": 0,
+   "missing_id": 0,
+   "non200": 0,
+   "disconnected": 0,
+   "zero_hits": 0,
+   "hit": 0.8870337956106099,
+   "weighted": 157882.2,
+   "uncached": 111587,
+   "elapsed": 84.408,
+   "sum_request_s": 81.49
+  },
+  "curve": [
+   {
+    "step": 1,
+    "progress": 1,
+    "requests": 1,
+    "warning": false,
+    "rebuild": true,
+    "weighted": 21265.8
+   },
+   {
+    "step": 2,
+    "progress": 2,
+    "requests": 2,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 38294.1
+   },
+   {
+    "step": 3,
+    "progress": 3,
+    "requests": 3,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 41740.35
+   },
+   {
+    "step": 4,
+    "progress": 4,
+    "requests": 4,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 45129.1
+   },
+   {
+    "step": 5,
+    "progress": 5,
+    "requests": 5,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 62575.6
+   },
+   {
+    "step": 6,
+    "progress": 6,
+    "requests": 6,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 80897.6
+   },
+   {
+    "step": 7,
+    "progress": 7,
+    "requests": 7,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 99831.85
+   },
+   {
+    "step": 8,
+    "progress": 8,
+    "requests": 8,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 105520.9
+   },
+   {
+    "step": 9,
+    "progress": 9,
+    "requests": 9,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 111083.4
+   },
+   {
+    "step": 10,
+    "progress": 10,
+    "requests": 10,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 130893.4
+   },
+   {
+    "step": 11,
+    "progress": 11,
+    "requests": 11,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 137432.35
+   },
+   {
+    "step": 12,
+    "progress": 12,
+    "requests": 12,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 157882.2
+   }
+  ],
+  "passed": 12,
+  "planned": 12,
+  "reasons": {
+   "initial": 1,
+   "reuse": 9,
+   "append_mind": 2
+  },
+  "joined": 12
+ },
+ "me09-threads": {
+  "complete": true,
+  "sha256": "859429a33439d8bc108255aa79205d4f90161a7a768a9c2c0f8eb3f96a8b1223",
+  "usage": {
+   "input": 8779411,
+   "cached": 7376025,
+   "output": 6751,
+   "reasoning": 1046,
+   "write": null,
+   "requests": 67,
+   "missing": {
+    "input": 0,
+    "cached": 0,
+    "output": 0,
+    "reasoning": 0,
+    "write": 67
+   },
+   "unknown_model": 0,
+   "missing_id": 0,
+   "non200": 0,
+   "disconnected": 0,
+   "zero_hits": 2,
+   "hit": 0.8401503244352041,
+   "weighted": 1805942.25,
+   "uncached": 1403386,
+   "elapsed": 460.741,
+   "sum_request_s": 552.968
+  },
+  "curve": [
+   {
+    "step": 1,
+    "progress": 1,
+    "requests": 1,
+    "warning": false,
+    "rebuild": true,
+    "weighted": 21264.8
+   },
+   {
+    "step": 2,
+    "progress": 2,
+    "requests": 2,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 38381.55
+   },
+   {
+    "step": 3,
+    "progress": 3,
+    "requests": 3,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 55862.15
+   },
+   {
+    "step": 4,
+    "progress": 4,
+    "requests": 4,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 74135.7
+   },
+   {
+    "step": 5,
+    "progress": 5,
+    "requests": 5,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 93095.55
+   },
+   {
+    "step": 6,
+    "progress": 6,
+    "requests": 17,
+    "warning": false,
+    "rebuild": true,
+    "weighted": 393503.4
+   },
+   {
+    "step": 7,
+    "progress": 7,
+    "requests": 18,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 426318.35
+   },
+   {
+    "step": 8,
+    "progress": 8,
+    "requests": 19,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 433386.2
+   },
+   {
+    "step": 9,
+    "progress": 9,
+    "requests": 20,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 454353.25
+   },
+   {
+    "step": 10,
+    "progress": 10,
+    "requests": 21,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 476638.0
+   },
+   {
+    "step": 11,
+    "progress": 11,
+    "requests": 22,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 499654.9
+   },
+   {
+    "step": 12,
+    "progress": 12,
+    "requests": 23,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 523166.65
+   },
+   {
+    "step": 13,
+    "progress": 13,
+    "requests": 24,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 547749.1
+   },
+   {
+    "step": 14,
+    "progress": 14,
+    "requests": 25,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 558411.25
+   },
+   {
+    "step": 15,
+    "progress": 15,
+    "requests": 26,
+    "warning": true,
+    "rebuild": false,
+    "weighted": 587560.25
+   },
+   {
+    "step": 16,
+    "progress": 16,
+    "requests": 27,
+    "warning": false,
+    "rebuild": true,
+    "weighted": 636723.05
+   },
+   {
+    "step": 17,
+    "progress": 17,
+    "requests": 28,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 658252.7
+   },
+   {
+    "step": 18,
+    "progress": 18,
+    "requests": 37,
+    "warning": false,
+    "rebuild": true,
+    "weighted": 848171.05
+   },
+   {
+    "step": 19,
+    "progress": 19,
+    "requests": 38,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 875569.35
+   },
+   {
+    "step": 20,
+    "progress": 20,
+    "requests": 39,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 892589.3
+   },
+   {
+    "step": 21,
+    "progress": 21,
+    "requests": 40,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 910229.15
+   },
+   {
+    "step": 22,
+    "progress": 22,
+    "requests": 41,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 919947.9
+   },
+   {
+    "step": 23,
+    "progress": 23,
+    "requests": 42,
+    "warning": false,
+    "rebuild": true,
+    "weighted": 1002704.5
+   },
+   {
+    "step": 24,
+    "progress": 24,
+    "requests": 43,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 1020045.7
+   },
+   {
+    "step": 25,
+    "progress": 25,
+    "requests": 44,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 1037694.45
+   },
+   {
+    "step": 26,
+    "progress": 26,
+    "requests": 45,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 1046382.3
+   },
+   {
+    "step": 27,
+    "progress": 27,
+    "requests": 46,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 1064643.1
+   },
+   {
+    "step": 28,
+    "progress": 28,
+    "requests": 47,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 1083412.1
+   },
+   {
+    "step": 29,
+    "progress": 29,
+    "requests": 48,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 1106338.15
+   },
+   {
+    "step": 30,
+    "progress": 30,
+    "requests": 49,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 1130008.8
+   },
+   {
+    "step": 31,
+    "progress": 31,
+    "requests": 58,
+    "warning": true,
+    "rebuild": true,
+    "weighted": 1613864.4
+   },
+   {
+    "step": 32,
+    "progress": 32,
+    "requests": 59,
+    "warning": true,
+    "rebuild": false,
+    "weighted": 1644355.25
+   },
+   {
+    "step": 33,
+    "progress": 33,
+    "requests": 60,
+    "warning": false,
+    "rebuild": true,
+    "weighted": 1698267.05
+   },
+   {
+    "step": 34,
+    "progress": 34,
+    "requests": 61,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 1712307.9
+   },
+   {
+    "step": 35,
+    "progress": 35,
+    "requests": 62,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 1727666.45
+   },
+   {
+    "step": 36,
+    "progress": 36,
+    "requests": 63,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 1751930.0
+   },
+   {
+    "step": 37,
+    "progress": 37,
+    "requests": 64,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 1771355.95
+   },
+   {
+    "step": 38,
+    "progress": 38,
+    "requests": 65,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 1791457.8
+   },
+   {
+    "step": 39,
+    "progress": 39,
+    "requests": 66,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 1798723.0
+   },
+   {
+    "step": 40,
+    "progress": 40,
+    "requests": 67,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 1805942.25
+   }
+  ],
+  "passed": 40,
+  "planned": 40,
+  "reasons": {
+   "initial": 1,
+   "reuse": 57,
+   "contract_changed": 6,
+   "retired": 2,
+   "mind_projection_changed": 1
+  },
+  "joined": 67
+ },
+ "reverse-shared": {
+  "complete": true,
+  "sha256": "3bd837630fba6ffbd2b3e5b5a72ca7b1e65167e74a4e383ad8d93729e5822609",
+  "usage": {
+   "input": 11821409,
+   "cached": 9855974,
+   "output": 6193,
+   "reasoning": 1058,
+   "write": null,
+   "requests": 86,
+   "missing": {
+    "input": 0,
+    "cached": 0,
+    "output": 0,
+    "reasoning": 0,
+    "write": 86
+   },
+   "unknown_model": 0,
+   "missing_id": 0,
+   "non200": 0,
+   "disconnected": 0,
+   "zero_hits": 2,
+   "hit": 0.833739362202932,
+   "weighted": 2489198.7,
+   "uncached": 1965435,
+   "elapsed": 387.981,
+   "sum_request_s": 595.379
+  },
+  "curve": [
+   {
+    "step": 1,
+    "progress": 2,
+    "requests": 3,
+    "warning": false,
+    "rebuild": true,
+    "weighted": 65484.8
+   },
+   {
+    "step": 2,
+    "progress": 4,
+    "requests": 5,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 103805.65
+   },
+   {
+    "step": 3,
+    "progress": 6,
+    "requests": 7,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 172750.5
+   },
+   {
+    "step": 4,
+    "progress": 8,
+    "requests": 9,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 242313.5
+   },
+   {
+    "step": 5,
+    "progress": 10,
+    "requests": 11,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 283796.9
+   },
+   {
+    "step": 6,
+    "progress": 11,
+    "requests": 12,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 304870.7
+   },
+   {
+    "step": 7,
+    "progress": 13,
+    "requests": 14,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 319481.5
+   },
+   {
+    "step": 8,
+    "progress": 15,
+    "requests": 16,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 348320.9
+   },
+   {
+    "step": 9,
+    "progress": 17,
+    "requests": 18,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 379715.5
+   },
+   {
+    "step": 10,
+    "progress": 19,
+    "requests": 20,
+    "warning": false,
+    "rebuild": true,
+    "weighted": 598156.1
+   },
+   {
+    "step": 11,
+    "progress": 21,
+    "requests": 22,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 659593.15
+   },
+   {
+    "step": 12,
+    "progress": 23,
+    "requests": 24,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 737999.2
+   },
+   {
+    "step": 13,
+    "progress": 25,
+    "requests": 26,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 847669.25
+   },
+   {
+    "step": 14,
+    "progress": 27,
+    "requests": 28,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 899414.25
+   },
+   {
+    "step": 15,
+    "progress": 29,
+    "requests": 30,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 937542.25
+   },
+   {
+    "step": 16,
+    "progress": 31,
+    "requests": 32,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 976507.65
+   },
+   {
+    "step": 17,
+    "progress": 33,
+    "requests": 34,
+    "warning": true,
+    "rebuild": false,
+    "weighted": 1035190.85
+   },
+   {
+    "step": 18,
+    "progress": 35,
+    "requests": 36,
+    "warning": false,
+    "rebuild": true,
+    "weighted": 1187698.45
+   },
+   {
+    "step": 19,
+    "progress": 36,
+    "requests": 37,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 1211453.35
+   },
+   {
+    "step": 20,
+    "progress": 38,
+    "requests": 39,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 1243459.0
+   },
+   {
+    "step": 21,
+    "progress": 40,
+    "requests": 41,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 1294326.65
+   },
+   {
+    "step": 22,
+    "progress": 42,
+    "requests": 43,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 1374711.3
+   },
+   {
+    "step": 23,
+    "progress": 44,
+    "requests": 45,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 1413208.7
+   },
+   {
+    "step": 24,
+    "progress": 46,
+    "requests": 49,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 1463335.3
+   },
+   {
+    "step": 25,
+    "progress": 48,
+    "requests": 51,
+    "warning": false,
+    "rebuild": true,
+    "weighted": 1620778.1
+   },
+   {
+    "step": 26,
+    "progress": 50,
+    "requests": 53,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 1658687.8
+   },
+   {
+    "step": 27,
+    "progress": 52,
+    "requests": 55,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 1716778.5
+   },
+   {
+    "step": 28,
+    "progress": 54,
+    "requests": 57,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 1785930.2
+   },
+   {
+    "step": 29,
+    "progress": 56,
+    "requests": 59,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 1866100.9
+   },
+   {
+    "step": 30,
+    "progress": 58,
+    "requests": 61,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 1907420.1
+   },
+   {
+    "step": 31,
+    "progress": 60,
+    "requests": 63,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 1953601.3
+   },
+   {
+    "step": 32,
+    "progress": 62,
+    "requests": 65,
+    "warning": true,
+    "rebuild": false,
+    "weighted": 2009394.5
+   },
+   {
+    "step": 33,
+    "progress": 63,
+    "requests": 66,
+    "warning": false,
+    "rebuild": true,
+    "weighted": 2084722.3
+   },
+   {
+    "step": 34,
+    "progress": 65,
+    "requests": 68,
+    "warning": false,
+    "rebuild": true,
+    "weighted": 2104410.9
+   },
+   {
+    "step": 35,
+    "progress": 67,
+    "requests": 70,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 2128884.65
+   },
+   {
+    "step": 36,
+    "progress": 69,
+    "requests": 72,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 2175220.4
+   },
+   {
+    "step": 37,
+    "progress": 71,
+    "requests": 74,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 2243130.15
+   },
+   {
+    "step": 38,
+    "progress": 73,
+    "requests": 76,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 2308966.5
+   },
+   {
+    "step": 39,
+    "progress": 75,
+    "requests": 78,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 2345220.7
+   },
+   {
+    "step": 40,
+    "progress": 77,
+    "requests": 80,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 2386495.7
+   },
+   {
+    "step": 41,
+    "progress": 79,
+    "requests": 82,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 2433191.7
+   },
+   {
+    "step": 42,
+    "progress": 81,
+    "requests": 84,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 2467699.1
+   },
+   {
+    "step": 43,
+    "progress": 83,
+    "requests": 86,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 2489198.7
+   }
+  ],
+  "restart_after": [
+   6,
+   19,
+   33
+  ],
+  "passed": 83,
+  "planned": 83,
+  "reasons": {
+   "initial": 2,
+   "reuse": 48,
+   "append_mind": 28,
+   "mind_projection_changed": 4,
+   "retired": 4
+  },
+  "joined": 86
+ },
+ "reverse-isolated": {
+  "complete": true,
+  "sha256": "8ef4b140221443e6e448e3ced2b7eb8d2bd19a13f5b05291a0c981cf4e516f71",
+  "usage": {
+   "input": 6299373,
+   "cached": 5711142,
+   "output": 3973,
+   "reasoning": 1096,
+   "write": null,
+   "requests": 83,
+   "missing": {
+    "input": 0,
+    "cached": 0,
+    "output": 0,
+    "reasoning": 0,
+    "write": 83
+   },
+   "unknown_model": 0,
+   "missing_id": 0,
+   "non200": 0,
+   "disconnected": 0,
+   "zero_hits": 0,
+   "hit": 0.9066207065369839,
+   "weighted": 893653.1,
+   "uncached": 588231,
+   "elapsed": 291.498,
+   "sum_request_s": 432.564
+  },
+  "curve": [
+   {
+    "step": 1,
+    "progress": 2,
+    "requests": 2,
+    "warning": false,
+    "rebuild": true,
+    "weighted": 28102.6
+   },
+   {
+    "step": 2,
+    "progress": 4,
+    "requests": 4,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 47081.75
+   },
+   {
+    "step": 3,
+    "progress": 6,
+    "requests": 6,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 66075.25
+   },
+   {
+    "step": 4,
+    "progress": 8,
+    "requests": 8,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 85886.6
+   },
+   {
+    "step": 5,
+    "progress": 10,
+    "requests": 10,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 106365.85
+   },
+   {
+    "step": 6,
+    "progress": 11,
+    "requests": 11,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 108564.75
+   },
+   {
+    "step": 7,
+    "progress": 13,
+    "requests": 13,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 115970.85
+   },
+   {
+    "step": 8,
+    "progress": 15,
+    "requests": 15,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 137387.05
+   },
+   {
+    "step": 9,
+    "progress": 17,
+    "requests": 17,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 145568.75
+   },
+   {
+    "step": 10,
+    "progress": 19,
+    "requests": 19,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 167656.7
+   },
+   {
+    "step": 11,
+    "progress": 21,
+    "requests": 21,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 191128.75
+   },
+   {
+    "step": 12,
+    "progress": 23,
+    "requests": 23,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 215272.65
+   },
+   {
+    "step": 13,
+    "progress": 25,
+    "requests": 25,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 239956.05
+   },
+   {
+    "step": 14,
+    "progress": 27,
+    "requests": 27,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 265692.5
+   },
+   {
+    "step": 15,
+    "progress": 29,
+    "requests": 29,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 277507.85
+   },
+   {
+    "step": 16,
+    "progress": 31,
+    "requests": 31,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 304121.2
+   },
+   {
+    "step": 17,
+    "progress": 33,
+    "requests": 33,
+    "warning": true,
+    "rebuild": false,
+    "weighted": 337843.3
+   },
+   {
+    "step": 18,
+    "progress": 35,
+    "requests": 35,
+    "warning": false,
+    "rebuild": true,
+    "weighted": 385716.8
+   },
+   {
+    "step": 19,
+    "progress": 36,
+    "requests": 36,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 388196.15
+   },
+   {
+    "step": 20,
+    "progress": 38,
+    "requests": 38,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 394453.45
+   },
+   {
+    "step": 21,
+    "progress": 40,
+    "requests": 40,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 417371.65
+   },
+   {
+    "step": 22,
+    "progress": 42,
+    "requests": 42,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 435083.05
+   },
+   {
+    "step": 23,
+    "progress": 44,
+    "requests": 44,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 453516.8
+   },
+   {
+    "step": 24,
+    "progress": 46,
+    "requests": 46,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 464231.25
+   },
+   {
+    "step": 25,
+    "progress": 48,
+    "requests": 48,
+    "warning": false,
+    "rebuild": true,
+    "weighted": 563888.75
+   },
+   {
+    "step": 26,
+    "progress": 50,
+    "requests": 50,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 581999.95
+   },
+   {
+    "step": 27,
+    "progress": 52,
+    "requests": 52,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 600456.65
+   },
+   {
+    "step": 28,
+    "progress": 54,
+    "requests": 54,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 609952.5
+   },
+   {
+    "step": 29,
+    "progress": 56,
+    "requests": 56,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 629041.05
+   },
+   {
+    "step": 30,
+    "progress": 58,
+    "requests": 58,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 648651.5
+   },
+   {
+    "step": 31,
+    "progress": 60,
+    "requests": 60,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 672479.85
+   },
+   {
+    "step": 32,
+    "progress": 62,
+    "requests": 62,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 697094.65
+   },
+   {
+    "step": 33,
+    "progress": 63,
+    "requests": 63,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 699859.7
+   },
+   {
+    "step": 34,
+    "progress": 65,
+    "requests": 65,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 712076.65
+   },
+   {
+    "step": 35,
+    "progress": 67,
+    "requests": 67,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 734450.75
+   },
+   {
+    "step": 36,
+    "progress": 69,
+    "requests": 69,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 757402.2
+   },
+   {
+    "step": 37,
+    "progress": 71,
+    "requests": 71,
+    "warning": true,
+    "rebuild": false,
+    "weighted": 783509.9
+   },
+   {
+    "step": 38,
+    "progress": 73,
+    "requests": 73,
+    "warning": false,
+    "rebuild": true,
+    "weighted": 821791.5
+   },
+   {
+    "step": 39,
+    "progress": 75,
+    "requests": 75,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 837408.8
+   },
+   {
+    "step": 40,
+    "progress": 77,
+    "requests": 77,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 857395.95
+   },
+   {
+    "step": 41,
+    "progress": 79,
+    "requests": 79,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 878021.8
+   },
+   {
+    "step": 42,
+    "progress": 81,
+    "requests": 81,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 885834.9
+   },
+   {
+    "step": 43,
+    "progress": 83,
+    "requests": 83,
+    "warning": false,
+    "rebuild": false,
+    "weighted": 893653.1
+   }
+  ],
+  "restart_after": [
+   6,
+   19,
+   33
+  ],
+  "passed": 83,
+  "planned": 83,
+  "reasons": {
+   "initial": 2,
+   "reuse": 75,
+   "append_mind": 3,
+   "retired": 2,
+   "mind_projection_changed": 1
+  },
+  "joined": 83
+ }
+}

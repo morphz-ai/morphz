@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 340" role="img" aria-labelledby="t d">
+<title id="t">ME-06 长任务累计加权用量</title>
+<desc id="d">37 轮连续交付，维护提示出现在第 15 和 32 轮。第 37 轮结束观测。</desc>
+<rect width="820" height="340" fill="white"/>
+<g font-family="system-ui,sans-serif" font-size="13" fill="#25394c">
+<text x="24" y="25" font-size="16" font-weight="bold">ME-06　连续任务的累计加权用量（万单位）</text>
+<path stroke="#dfe7ec" d="M62 276.0H765"/><text x="30" y="280.0">0</text>
+<path stroke="#dfe7ec" d="M62 221.0H765"/><text x="30" y="225.0">20</text>
+<path stroke="#dfe7ec" d="M62 166.0H765"/><text x="30" y="170.0">40</text>
+<path stroke="#dfe7ec" d="M62 111.0H765"/><text x="30" y="115.0">60</text>
+<path stroke="#dfe7ec" d="M62 56.0H765"/><text x="30" y="60.0">80</text>
+<text x="62.0" y="299" text-anchor="middle">0</text>
+<text x="156.0" y="299" text-anchor="middle">5</text>
+<text x="250.0" y="299" text-anchor="middle">10</text>
+<text x="344.0" y="299" text-anchor="middle">15</text>
+<text x="438.0" y="299" text-anchor="middle">20</text>
+<text x="532.0" y="299" text-anchor="middle">25</text>
+<text x="626.0" y="299" text-anchor="middle">30</text>
+<text x="720.0" y="299" text-anchor="middle">35</text>
+<text x="757.6" y="299" text-anchor="middle">37</text>
+<polyline points="62,276 80.8,270.1 99.6,265.5 118.4,260.7 137.2,255.7 156.0,250.5 174.8,245.0 193.6,243.3 212.4,237.7 231.2,231.7 250.0,225.6 268.8,219.3 287.6,212.7 306.4,210.0 325.2,203.2 344.0,194.2 362.8,181.6 381.6,175.7 400.4,171.4 419.2,166.9 438.0,164.9 456.8,148.8 475.6,144.4 494.4,139.9 513.2,137.9 532.0,133.2 550.8,128.5 569.6,122.5 588.4,116.4 607.2,110.9 626.0,105.2 644.8,99.6 663.6,92.8 682.4,83.0 701.2,78.2 720.0,73.4 738.8,72.0 757.6,70.7" fill="none" stroke-width="2.8" stroke="#136a7f"/>
+<path stroke="#ba532d" d="M344.0 194.22721V276" stroke-dasharray="5 4"/><circle cx="344.0" cy="194.22721" r="5" fill="#ba532d"/><text x="337.0" y="180.22721" text-anchor="end">维护提示 · 第 15 轮</text>
+<path d="M362.8 176.58303999999998l5 5-5 5-5-5z" fill="white" stroke="#136a7f" stroke-width="2"/>
+<path d="M456.8 143.75437875l5 5-5 5-5-5z" fill="white" stroke="#136a7f" stroke-width="2"/>
+<path stroke="#ba532d" d="M663.6 92.76105125000001V276" stroke-dasharray="5 4"/><circle cx="663.6" cy="92.76105125000001" r="5" fill="#ba532d"/><text x="656.6" y="78.76105125000001" text-anchor="end">维护提示 · 第 32 轮</text>
+<path d="M682.4 78.01840625l5 5-5 5-5-5z" fill="white" stroke="#136a7f" stroke-width="2"/>
+<text x="760" y="48" text-anchor="end" font-weight="bold">交付 74.65</text><text x="62" y="325">已完成轮数</text><text x="464" y="325">◇ 上下文前缀重建　末段未触发下一次维护</text></g></svg>

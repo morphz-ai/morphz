@@ -87,7 +87,10 @@ def export():
             record["wire_count"]=len(witness)
             record["wire_signature"]=hashlib.sha256(json.dumps(sorted(witness,key=lambda x:str(x[1]))).encode()).hexdigest()
         info[trial.name]=record
+    boundaries=[list(map(int,line.split())) for line in Path('uptime.phase').read_text().splitlines()]
     print(json.dumps(dict(epoch=time.time(),trials=info,last_sample=last,min_free=minimum,
+         phase_boundaries=boundaries,boot=int(next(x.split()[1] for x in Path('/proc/stat').read_text().splitlines() if x.startswith('btime '))),
+         continuation=sha(Path('continuation.lock.json')),compose=sha(Path('compose.lock.json')),
          plan=sha(Path("paired.lock.json")),large=sha(Path("large.lock.json")),
          node_tx=Path("/sys/class/net/eth0/statistics/tx_bytes").read_text().strip())))
 if __name__=="__main__":

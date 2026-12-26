@@ -1,0 +1,29 @@
+{
+ "prior": "c29bbc4490f1ea667ac373a05edad5d3bcba2a8a4698a0fa659e3cba95338a4c",
+ "parent": "b613e38c2a366233dda5a47799e9e2d91f0c15db",
+ "commit": "35985f3ae5437c3440ca33c2b47466e063532300",
+ "tree": "3996d268f96903e1a7490d865590ed088ba676fe",
+ "sha256": {
+  "state-agent-4": "715f899a16e93ccb731a49f34bdcfc106e2e9bcaa88cd1e823ca71921ad86934",
+  "state-4.patch": "6d121c71643ec41f7da09b075f7ec7b3cbaf6f1699d7daa52b5973d6cde26c2d",
+  "state-agent-3": "1474ed311dba4b1414c5651859ff1b147b1c8d33c4ca8c14f863738596a50158",
+  "state_cell.py": "dee051b966c55230c3a4ca5ec202df2b20d525833c0dd03b3e9089651913cdc8",
+  "critical.patch": "7a8280d4c64d25ab4dc0078fcf5fd4ae3ca1ae2a74df17ed72d38a6889dab26d",
+  "state-queue.plan.json": "66e387e6b306561f6b079d0289aa96d652774672fec02085b8a30c8ae6feafb1"
+ },
+ "before_count": 230,
+ "before_by_prefix": {
+  "0": 150,
+  "100": 80
+ },
+ "last_prior": "hold-shopping_assistant-26-n100",
+ "pending_prior": [
+  "hold-customer_support-12-n0",
+  "hold-travel-14-n0"
+ ],
+ "before_order_sha256": "36fb26c3b24b8204b7355029a37e8b633b4a9aafe6e43accf94c5309013de00b",
+ "at": 1798310437.8345568,
+ "protocol": "same 12 training snapshots, schedule, driver and one run per domain/experience/task. Retain prior and active tasks. Change evaluation binary on unstarted tasks only. No additional live gate or retries.",
+ "model": "gpt-6.3-astra",
+ "effort": "high"
+}

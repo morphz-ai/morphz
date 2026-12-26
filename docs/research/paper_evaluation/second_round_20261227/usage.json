@@ -1,0 +1,175 @@
+{
+ "arms": [
+  {
+   "commit": "b613e38c2a366233dda5a47799e9e2d91f0c15db",
+   "experience": 0,
+   "planned": 150,
+   "scored": 148,
+   "all": {
+    "tasks": 148,
+    "passed": 115,
+    "hit": 0.6794855892241565,
+    "per_success": 61816.88391304348,
+    "requests": 1788,
+    "input": 16873519,
+    "cached": 11465313,
+    "output": 225494,
+    "reasoning": 39488,
+    "weighted": 7108941.65
+   },
+   "ux": 3.92722972972973,
+   "ux_n": 148,
+   "agent": {
+    "tasks": 148,
+    "passed": 115,
+    "hit": 0.8133204402342759,
+    "per_success": 33406.65565217391,
+    "requests": 1079,
+    "input": 14090225,
+    "cached": 11459868,
+    "output": 127683,
+    "reasoning": 12594,
+    "weighted": 3841765.4
+   },
+   "training": 0,
+   "amortized_agent_per_success": 33406.65565217391
+  },
+  {
+   "commit": "b613e38c2a366233dda5a47799e9e2d91f0c15db",
+   "experience": 100,
+   "planned": 80,
+   "scored": 80,
+   "all": {
+    "tasks": 80,
+    "passed": 70,
+    "hit": 0.8294152373035586,
+    "per_success": 269594.8542857143,
+    "requests": 900,
+    "input": 86222959,
+    "cached": 71514636,
+    "output": 117517,
+    "reasoning": 16879,
+    "weighted": 18871639.8
+   },
+   "ux": 4.267625000000001,
+   "ux_n": 80,
+   "agent": {
+    "tasks": 80,
+    "passed": 70,
+    "hit": 0.8428732479544294,
+    "per_success": 246516.18285714288,
+    "requests": 548,
+    "input": 84846252,
+    "cached": 71514636,
+    "output": 69757,
+    "reasoning": 6879,
+    "weighted": 17256132.8
+   },
+   "training": 15557932.6,
+   "amortized_agent_per_success": 468772.3628571428
+  },
+  {
+   "commit": "35985f3ae5437c3440ca33c2b47466e063532300",
+   "experience": 100,
+   "planned": 70,
+   "scored": 20,
+   "all": {
+    "tasks": 20,
+    "passed": 17,
+    "hit": 0.84904061510622,
+    "per_success": 255553.0294117647,
+    "requests": 244,
+    "input": 21660389,
+    "cached": 18390550,
+    "output": 31007,
+    "reasoning": 5437,
+    "weighted": 4344401.5
+   },
+   "ux": 4.1705,
+   "ux_n": 20,
+   "agent": {
+    "tasks": 20,
+    "passed": 17,
+    "hit": 0.8651195273418048,
+    "per_success": 228311.85294117648,
+    "requests": 143,
+    "input": 21257814,
+    "cached": 18390550,
+    "output": 18902,
+    "reasoning": 2290,
+    "weighted": 3881301.5
+   },
+   "training": 15557932.6,
+   "amortized_agent_per_success": 1143484.3588235294
+  }
+ ],
+ "contrasts": [],
+ "harbor": [
+  {
+   "phase": "p0",
+   "commit": "b613e38c2a366233dda5a47799e9e2d91f0c15db",
+   "arm": "morphz",
+   "plan": 3,
+   "valid": 3,
+   "all": {
+    "tasks": 3,
+    "passed": 2,
+    "hit": 0.9265197657593267,
+    "per_success": 479992.375,
+    "requests": 107,
+    "input": 6167332,
+    "cached": 5714155,
+    "output": 44220,
+    "reasoning": 15108,
+    "weighted": 959984.75
+   },
+   "elapsed_sum": 2082.685
+  },
+  {
+   "phase": "p0",
+   "commit": "b613e38c2a366233dda5a47799e9e2d91f0c15db",
+   "arm": "codex",
+   "plan": 3,
+   "valid": 3,
+   "all": {
+    "tasks": 3,
+    "passed": 2,
+    "hit": 0.968444914190827,
+    "per_success": 324902.575,
+    "requests": 133,
+    "input": 5144147,
+    "cached": 4981823,
+    "output": 47678,
+    "reasoning": 12915,
+    "weighted": 649805.15
+   },
+   "elapsed_sum": 2103.838
+  }
+ ],
+ "cloud": {
+  "windows": [
+   {
+    "cpu": 8,
+    "hourly": 2.616945,
+    "start": 1798305642,
+    "end": 1798309792,
+    "closed": true,
+    "seconds": 4150,
+    "tx_bytes": 626664265,
+    "cny": 3.0167560416666666
+   },
+   {
+    "cpu": 16,
+    "hourly": 4.313,
+    "start": 1798309868,
+    "end": 1798310910.1773012,
+    "closed": false,
+    "seconds": 1042.1773011684418,
+    "tx_bytes": 189776506,
+    "cny": 1.248586305538747
+   }
+  ],
+  "estimate": 4.265342347205413,
+  "tx_gib": 0.7603697208687663
+ }
+}

@@ -1,0 +1,66 @@
+import json
+from pathlib import Path
+import sqlite3
+from unittest import TestCase
+
+from .ecs_resume import pending_scope, PARENT, REVISION, replace_once
+from .paired_statistics import matched_state
+from .round2_costs import aggregate, break_even, harbor_costs, infrastructure
+from .usage_events import QUERY, check, records, signature
+
+
+class ContinuationTests(TestCase):
+    def test_already_spent_trials_are_excluded(self):
+        path=Path(__file__).resolve().parents[2]/"docs/research/paper_evaluation/second_round_20261227/paired.lock.json"
+        doc=json.loads(path.read_text())
+        todo=pending_scope(doc)
+        planned=[j["rank"] for j in todo["jobs"] if j.get("order")]
+        self.assertEqual(len(doc['jobs']),63)
+        self.assertEqual(len(planned),49)
+        self.assertFalse(set(planned).intersection((1,3,7,53,61)))
+        with self.assertRaises(AssertionError):
+            replace_once("duplicated string string","string","x")
+
+    def test_cohorts_and_missing_prices(self):
+        self.assertIsNone(aggregate([{'weighted':1},{}],1)['per_success'])
+        self.assertEqual(aggregate([{'weighted':1},{'weighted':4}],1)['per_success'],5)
+        self.assertIsNone(aggregate([{'weighted':2}],0)['per_success'])
+        self.assertEqual(break_even(12,[1,3],[5,4])['attempts'],5)
+        self.assertIsNone(break_even(12,[1,2],[1,2])['attempts'])
+        self.assertIsNone(break_even(12,[1,None],[1,2]))
+        a=dict(domain='travel',size=0,task='x',valid=True,score=1,snapshot='a',commit=PARENT)
+        with self.assertRaises(ValueError):
+            matched_state([a,dict(a,size=100,commit=REVISION)])
+        doc={'trials':{k:dict(finished='yes',valid=True,reward=0,error=None,elapsed=9)
+                       for k in ['p0-01-codex','p1-53-codex','p1-61-codex']}}
+        self.assertEqual([(x['phase'],x['commit'],x['all']['tasks']) for x in harbor_costs(doc,{})],
+                         [('p0',PARENT,1),('p1',PARENT,1),('p1',REVISION,1)])
+
+    def test_elapsed_not_sum_of_parallel_durations(self):
+        doc=dict(phase_boundaries=[[1798309242,8,100],[1798309940,16,120]],
+                 epoch=1798313468,node_tx='210',boot=1798309868)
+        result=infrastructure(doc)
+        self.assertEqual(len(result["windows"]),2)
+        self.assertAlmostEqual(result['estimate'],2.616945+4.313)
+        self.assertFalse(result['windows'][-1]['closed'])
+
+    def test_prefix_and_index(self):
+        with sqlite3.connect(':memory:') as db:
+            db.executescript('CREATE TABLE events(topic TEXT,payload TEXT); CREATE INDEX idx_events_topic ON events(topic);')
+            db.executemany('INSERT INTO events VALUES (?,?)',[('runtime/model_usage','{}')]*34)
+            plan=str(db.execute('EXPLAIN QUERY PLAN '+QUERY,(1,)).fetchall())
+            self.assertIn('idx_events_topic',plan)
+            self.assertIn('rowid>?',plan)
+            self.assertEqual(len(list(records(db,2))),32)
+            self.assertEqual(len(list(records(db,33))),1)
+
+    def test_usage_match_requires_whole_filtered_sequence(self):
+        row=dict(ordinal=1,model='m',effort='high',input=12,cached=8,output=4,reasoning=1,digest='12'*32)
+        evt=['before_filter','critical_projection',1,0,12,8,4,1,'m','high']
+        self.assertEqual(check([evt],[row])['matched'],0)
+        self.assertEqual(check([evt],[row],filtered=True)['ordered_usage_matches'],1)
+        self.assertEqual(check([evt,evt],[row],filtered=True)['matched'],0)
+        self.assertEqual(check([evt],[dict(row,input=5)],filtered=True)['matched'],0)
+        evt[0]=signature(row)
+        self.assertEqual(check([evt],[row])['critical_projection'],1)
+        self.assertEqual(check([evt],[row,row])['ambiguous'],1)
