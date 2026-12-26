@@ -17,7 +17,7 @@ import { ExecutionStatusIcon } from "./ExecutionStatusIcon.js";
 import { ApprovalDetails, ApprovalActions } from "./ApprovalCard.js";
 import { isSecretInputApproval } from "../../../packages/core/src/execution.js";
 import { SecretInputApprovalCard } from "./features/keychain/SecretInputApprovalCard.js";
-import { type ExecutionReadScope } from "../../../packages/core/src/execution.js";
+import type { ExecutionReadScope, SealedForkRound } from "../../../packages/core/src/execution.js";
 import type { WorkspaceClient } from "./client.js";
 import {
   executionModelLabel,
@@ -46,11 +46,30 @@ function formatSealedElapsed(ms: number): string {
   return `${mins}m ${secs}s`;
 }
 
-function sealedRoundStatusLabel(status: string): string {
-  if (status === "running") return t("execution.sealed.roundRunning");
-  if (status === "continued") return t("execution.sealed.roundContinued");
-  if (status === "failed") return t("execution.sealed.roundFailed");
-  return t("execution.sealed.roundCompleted");
+function sealedActivityLabels(round: SealedForkRound): string[] {
+  const actions = round.actions ?? [];
+  if (!actions.length) {
+    if (round.status === "failed") return [t("execution.sealed.roundFailed")];
+    if (round.status === "completed") return [t("execution.sealed.roundCompleted")];
+    return [t("execution.sealed.unconfirmed")];
+  }
+  const labels = actions.map((a) => {
+    let label = a.tool === "recall"
+      ? t("execution.sealed.recall")
+      : a.tool === "context_tx"
+        ? t("execution.sealed.editMind")
+        : a.file ? t("execution.sealed.readFile", { file: a.file }) : t("execution.sealed.read");
+    if (a.page) label += t("execution.sealed.page", { page: a.page });
+    if (a.offset) {
+      label += a.file && /\.(md|txt|markdown)$/i.test(a.file)
+        ? t("execution.sealed.fromChar", { start: (a.offset + 1).toLocaleString() })
+        : t("execution.sealed.offset", { offset: a.offset.toLocaleString() });
+    }
+    return a.ok === false ? t("execution.sealed.toolFailed", { label }) : label;
+  });
+  const more = (round.actionCount ?? labels.length) - labels.length;
+  if (more > 0) labels.push(t("execution.sealed.moreActions", { count: more }));
+  return labels;
 }
 
 function sealedFailureReasonLabel(reason: string): string {
@@ -69,6 +88,23 @@ function sealedFailureReasonLabel(reason: string): string {
       return t("execution.sealed.reasonOutcomeUnknown");
     case "authorization_revoked":
       return t("execution.sealed.reasonAuthorizationRevoked");
+    case "tool_not_available":
+    case "invalid_tool_batch":
+    case "ambiguous_tool_request":
+      return t("execution.sealed.reasonTool");
+    case "file_version_changed":
+    case "material_unavailable":
+      return t("execution.sealed.reasonChanged");
+    case "model_media_unsupported":
+      return t("execution.sealed.reasonMedia");
+    case "journal_quota_exceeded":
+    case "journal_record_too_large":
+      return t("execution.sealed.reasonJournal");
+    case "replay_mismatch":
+      return t("execution.sealed.reasonReplay");
+    case "model_response_incomplete":
+    case "invalid_answer":
+      return t("execution.sealed.reasonIncomplete");
     default:
       return t("execution.sealed.reasonGeneric", { reason });
   }
@@ -394,48 +430,47 @@ export function ExecutionDialog({
       )}
       {(sealedFork.rounds.length > 0 || sealedFork.activeRound != null) && (
         <ul className="execution-sealed-rounds">
-          {sealedFork.rounds.map((round) => (
-            <li
-              key={round.round}
-              className="execution-sealed-round"
-              data-status={round.status}
-            >
-              <span className="execution-sealed-round-name">
-                {t("execution.sealed.roundLabel", { round: round.round })}
-              </span>
-              <span className="execution-sealed-round-status">
-                {sealedRoundStatusLabel(round.status)}
-              </span>
-              <span className="execution-sealed-round-metrics">
-                {round.elapsedMs > 0 ? formatSealedElapsed(round.elapsedMs) : ""}
-                {round.elapsedMs > 0 && round.usage?.totalTokens ? " · " : ""}
-                {round.usage?.totalTokens
-                  ? t("execution.sealed.tokens", {
-                      count: round.usage.totalTokens.toLocaleString(),
-                    })
-                  : ""}
-              </span>
-            </li>
-          ))}
           {sealedFork.activeRound != null &&
-            !sealedFork.rounds.some(
-              (round) => round.round === sealedFork.activeRound,
-            ) && (
-              <li
-                key={`active-${sealedFork.activeRound}`}
-                className="execution-sealed-round"
-                data-status="running"
-              >
-                <span className="execution-sealed-round-name">
-                  {t("execution.sealed.roundLabel", {
-                    round: sealedFork.activeRound,
-                  })}
-                </span>
+            !sealedFork.rounds.some((r) => r.round === sealedFork.activeRound) && (
+              <li className="execution-sealed-round" data-status="running">
                 <span className="execution-sealed-round-status">
                   {t("execution.sealed.roundRunning")}
                 </span>
               </li>
             )}
+          {sealedFork.rounds.map((round) => {
+            const labels = sealedActivityLabels(round);
+            return (
+              <li key={round.round} className="execution-sealed-round" data-status={round.status}>
+                <div className="execution-sealed-round-name">
+                  {labels.length === 1 ? labels[0] : (
+                    <details>
+                      <summary>
+                        {t("execution.sealed.batch", {
+                          first: labels[0]!,
+                          count: round.actionCount ?? labels.length,
+                        })}
+                      </summary>
+                      {labels.slice(1).map((label, i) => <div key={i}>{label}</div>)}
+                    </details>
+                  )}
+                </div>
+                <div className="execution-sealed-round-metrics">
+                  {round.repeated && <span className="execution-sealed-round-status">{t("execution.sealed.repeated")} · </span>}
+                  {round.elapsedMs > 0 ? formatSealedElapsed(round.elapsedMs) : ""}
+                  {round.elapsedMs > 0 && round.usage?.totalTokens ? " · " : ""}
+                  {round.usage?.totalTokens
+                    ? t("execution.sealed.tokens", { count: round.usage.totalTokens.toLocaleString() })
+                    : ""}
+                </div>
+              </li>
+            );
+          })}
+          {sealedFork.completedRounds > sealedFork.rounds.length && (
+            <li className="muted">{t("execution.sealed.recent", {
+              shown: sealedFork.rounds.length, total: sealedFork.completedRounds,
+            })}</li>
+          )}
         </ul>
       )}
       {sealedFork.resultPreview !== undefined && (

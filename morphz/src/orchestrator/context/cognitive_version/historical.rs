@@ -415,9 +415,6 @@ pub(super) fn first_input(p: &snapshot::Basis, s: &sealed::Start) -> ResultOf<Op
         }
         return Ok(None);
     };
-    if s.spec.execution.profile != "sealed" {
-        return Err("HISTORY_REQUIRES_SEALED: use execution.profile=sealed".into());
-    }
     if s.task != ORIGINAL {
         return Ok(Some(Original {
             index: None,
@@ -446,6 +443,41 @@ pub(super) fn first_input(p: &snapshot::Basis, s: &sealed::Start) -> ResultOf<Op
 }
 
 impl Versions {
+    // Attached failures wake the parent through the native delivery path.
+    // Also keep the diagnostic on the same private result surface as detached.
+    pub(crate) async fn record_attached_failure(
+        &self,
+        o: &Owner,
+        id: &str,
+        reason: &str,
+    ) -> ResultOf<()> {
+        with_native!(self, k, db, {
+            let mut tx = k::enter(db, o).await?;
+            let Some(meta) = k::private(&self.workspace, &mut tx, o, &audit::metadata(id)).await?
+            else {
+                return Ok(());
+            };
+            let key = format!("fork_{id}_result_1");
+            if k::private(&self.workspace, &mut tx, o, &key)
+                .await?
+                .is_none()
+            {
+                let until = meta["expires_at"].as_i64().ok_or("missing audit expiry")?;
+                k::write_private(
+                    &mut tx,
+                    o,
+                    &key,
+                    &json!({"delegation_id":id,"status":"failed","reason":reason}),
+                    until,
+                )
+                .await?;
+                tx.commit().await?;
+                self.expiry.notify(until);
+            }
+            Ok(())
+        })
+    }
+
     // Only the sealed runner owns settlement. A private result is already
     // durable at this point; crash recovery uses it without another request.
     pub(crate) async fn finish_historical(
@@ -559,6 +591,9 @@ impl Versions {
                 || meta["version"] != f.info.manifest_digest
             {
                 return Err("not a historical fork".into());
+            }
+            if meta["execution"] == "normal" {
+                return Err("Normal forks return via delegate; use context_snapshot.audit summary for status and result_event_id".into());
             }
             let status = k::fork_status(&mut tx, o, id).await?.0;
             let mut item = json!({"status":status,"delegation_id":id,"model":meta["model"],"requested_model":meta["requested_model"]});

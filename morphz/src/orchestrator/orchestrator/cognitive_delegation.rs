@@ -160,7 +160,13 @@ impl Orchestrator {
                     .reasoning_effort()
                     .map(|m| m.as_str().to_string())
             }),
-            deadline: Utc::now().timestamp_millis() + i64::from(spec.execution.timeout_secs) * 1000,
+            // Without an explicit timeout a run is valid for the lifetime
+            // of its private journal; no independent five-minute watchdog.
+            deadline: Utc::now().timestamp_millis()
+                + spec.execution.timeout_secs.map_or(
+                    crate::orchestrator::context::cognitive_version::PRIVATE_LIFE,
+                    |secs| i64::from(secs) * 1000,
+                ),
             intent: intent(request, spec)?,
         };
         if let Some(first) = start.spec.execution.files.first() {
@@ -177,7 +183,12 @@ impl Orchestrator {
             None
         };
         tokio::time::timeout(
-            Duration::from_secs(spec.execution.timeout_secs.into()),
+            Duration::from_millis(
+                start
+                    .deadline
+                    .saturating_sub(Utc::now().timestamp_millis())
+                    .max(0) as u64,
+            ),
             v.preflight(
                 start,
                 &self.context_engine,
@@ -425,8 +436,23 @@ impl Orchestrator {
                     "FORK_READ_VERSION_CHANGED" => "file_version_changed",
                     "FORK_READ_UNAVAILABLE" => "material_unavailable",
                     "FORK_MEDIA_UNSUPPORTED" => "model_media_unsupported",
+                    "ambiguous tool request" => "ambiguous_tool_request",
+                    "invalid fork tool batch" => "invalid_tool_batch",
+                    "tool outside cognitive fork policy" | "tool calls are disabled" => {
+                        "tool_not_available"
+                    }
+                    "fork record budget" => "journal_record_too_large",
+                    "FORK_QUOTA_EXCEEDED" => "journal_quota_exceeded",
+                    "fork replay mismatch" | "fork journal diverged" => "replay_mismatch",
+                    "invalid sealed answer" => "invalid_answer",
+                    "incomplete fork response" => "model_response_incomplete",
                     _ => "sealed_execution_failed",
                 };
+                if attached {
+                    if v.record_attached_failure(&o, &d.id, reason).await.is_err() {
+                        tracing::warn!(event_code="runtime.fork.missing_diagnostic",delegation_id=%d.id,reason,"Failed to persist fork diagnostic");
+                    }
+                }
                 (
                     "error",
                     json!({"delegation_id":d.id,"status":"failed","reason":reason}).to_string(),

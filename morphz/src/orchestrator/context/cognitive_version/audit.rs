@@ -37,7 +37,7 @@ pub(super) fn metadata(id: &str) -> String {
     format!("fork_{id}_audit_{METADATA}")
 }
 pub(super) fn round_id(id: &str, n: u32) -> String {
-    format!("fork_{id}_audit_{}", METADATA + n)
+    format!("fork_{id}_audit_{}", u64::from(METADATA) + u64::from(n))
 }
 pub(super) fn redact(change: &CognitivePatch) -> ResultOf<Value> {
     let mut v = json!(change);
@@ -129,7 +129,17 @@ impl Versions {
                 Sources => f.counts[3],
                 Patch => count("patch_count")?,
                 PrunedEdges => count("pruned_count")?,
-                Rounds => count("max_rounds")?,
+                Rounds => k::latest_private_ordinal(
+                    &self.workspace,
+                    &mut tx,
+                    o,
+                    id,
+                    "audit",
+                    i64::from(METADATA) + 1,
+                    LAST_ROUND_ORDINAL,
+                )
+                .await?
+                .map_or(0, |n| (n - i64::from(METADATA)) as usize),
             };
             let token = |i: usize| {
                 digest(&(
@@ -246,6 +256,7 @@ impl Versions {
 
 pub const SEALED_RESULT_PREVIEW_MAX_BYTES: usize = 24 * 1024;
 const SEALED_ROUND_SCAN_CAP: u32 = 64;
+const LAST_ROUND_ORDINAL: i64 = METADATA as i64 + u32::MAX as i64;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SealedForkSummary {
@@ -270,11 +281,30 @@ pub struct SealedForkRoundUsage {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SealedForkAction {
+    pub tool: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub offset: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ok: Option<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SealedForkRound {
     pub round: u32,
     pub model: Option<String>,
     pub status: String,
     pub elapsed_ms: u64,
+    #[serde(default)]
+    pub actions: Vec<SealedForkAction>,
+    #[serde(default)]
+    pub action_count: usize,
+    #[serde(default)]
+    pub repeated: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<SealedForkRoundUsage>,
 }
@@ -350,8 +380,10 @@ fn parse_round_audit(ordinal: i64, row: &Value) -> SealedForkRound {
         .and_then(Value::as_u64)
         .and_then(|n| u32::try_from(n).ok())
         .unwrap_or_else(|| (ordinal - i64::from(METADATA)).max(0) as u32);
-    let usage = row.get("usage").and_then(Value::as_object).map(|u| {
-        SealedForkRoundUsage {
+    let usage = row
+        .get("usage")
+        .and_then(Value::as_object)
+        .map(|u| SealedForkRoundUsage {
             input_tokens: u.get("input_tokens").and_then(Value::as_u64).unwrap_or(0),
             output_tokens: u.get("output_tokens").and_then(Value::as_u64).unwrap_or(0),
             reasoning_tokens: u
@@ -359,14 +391,56 @@ fn parse_round_audit(ordinal: i64, row: &Value) -> SealedForkRound {
                 .and_then(Value::as_u64)
                 .unwrap_or(0),
             total_tokens: u.get("total_tokens").and_then(Value::as_u64).unwrap_or(0),
-        }
-    });
+        });
     SealedForkRound {
         round,
         model: non_empty_str(row, "model"),
         status: non_empty_str(row, "status").unwrap_or_else(|| "completed".to_string()),
         elapsed_ms: row.get("elapsed_ms").and_then(Value::as_u64).unwrap_or(0),
+        actions: vec![],
+        action_count: row["requested_tools"].as_u64().unwrap_or_default() as usize,
+        repeated: false,
         usage,
+    }
+}
+
+// Project committed steps only. Arguments, recalled text, paths outside the
+// admitted file list, and free-form errors never become operator metadata.
+fn project_step(round: &mut SealedForkRound, step: &Value, pins: &HashSet<&str>) {
+    let Some(calls) = step["calls"].as_array() else {
+        return;
+    };
+    round.action_count = calls.len();
+    // Bound display metadata independently of execution, reporting the total.
+    for (i, call) in calls.iter().take(32).enumerate() {
+        let Some(tool @ ("read" | "recall" | "context_tx")) = call["func_name"].as_str() else {
+            continue;
+        };
+        let mut action = SealedForkAction {
+            tool: tool.to_string(),
+            file: None,
+            offset: None,
+            page: None,
+            ok: step["ok"][i].as_bool(),
+        };
+        if tool == "read" {
+            if let Some(req) = call["arguments"]
+                .as_str()
+                .and_then(|a| crate::tool::resource_read::ReadRequest::parse(a).ok())
+            {
+                let reference = req.reference();
+                if reference.source == "file" && pins.contains(reference.id.as_str()) {
+                    action.file = reference
+                        .id
+                        .rsplit('/')
+                        .next()
+                        .map(|s| s.chars().take(160).collect());
+                }
+                action.offset = req.select.offset.or(req.offset);
+                action.page = req.select.page;
+            }
+        }
+        round.actions.push(action);
     }
 }
 
@@ -415,8 +489,8 @@ impl Versions {
         };
         with_native!(self, k, db, {
             let mut tx = k::begin_read(db).await?;
-            let Some(meta) = k::private(&self.workspace, &mut tx, &o, &metadata(&delegation.id))
-                .await?
+            let Some(meta) =
+                k::private(&self.workspace, &mut tx, &o, &metadata(&delegation.id)).await?
             else {
                 return Ok(None);
             };
@@ -424,8 +498,7 @@ impl Versions {
                 return Ok(None);
             }
             let max_rounds = u32_field(&meta, "max_rounds");
-            let cap = max_rounds.clamp(1, SEALED_ROUND_SCAN_CAP);
-            let completed_rounds = if max_rounds > 0 {
+            let completed_rounds = {
                 k::latest_private_ordinal(
                     &self.workspace,
                     &mut tx,
@@ -433,17 +506,13 @@ impl Versions {
                     &delegation.id,
                     "audit",
                     i64::from(METADATA + 1),
-                    i64::from(METADATA + cap),
+                    LAST_ROUND_ORDINAL,
                 )
                 .await?
                 .map(|ord| (ord - i64::from(METADATA)).max(0) as u32)
                 .unwrap_or(0)
-            } else {
-                0
             };
-            let active_round = if delegation.status == crate::memory::DelegationStatus::Running
-                && max_rounds > 0
-            {
+            let active_round = if delegation.status == crate::memory::DelegationStatus::Running {
                 k::latest_private_ordinal(
                     &self.workspace,
                     &mut tx,
@@ -451,7 +520,7 @@ impl Versions {
                     &delegation.id,
                     "request",
                     1,
-                    i64::from(cap),
+                    i64::from(u32::MAX),
                 )
                 .await?
                 .and_then(|ord| u32::try_from(ord).ok())
@@ -494,8 +563,8 @@ impl Versions {
         };
         with_native!(self, k, db, {
             let mut tx = k::begin_read(db).await?;
-            let Some(meta) = k::private(&self.workspace, &mut tx, &o, &metadata(&delegation.id))
-                .await?
+            let Some(meta) =
+                k::private(&self.workspace, &mut tx, &o, &metadata(&delegation.id)).await?
             else {
                 return Ok(SealedForkDetail::unavailable(delegation));
             };
@@ -503,16 +572,28 @@ impl Versions {
                 return Ok(SealedForkDetail::unavailable(delegation));
             }
             let max_rounds = u32_field(&meta, "max_rounds");
-            let cap = max_rounds.clamp(1, SEALED_ROUND_SCAN_CAP);
-            let rounds = if max_rounds > 0 {
+            let completed_rounds = k::latest_private_ordinal(
+                &self.workspace,
+                &mut tx,
+                &o,
+                &delegation.id,
+                "audit",
+                i64::from(METADATA) + 1,
+                LAST_ROUND_ORDINAL,
+            )
+            .await?
+            .map_or(0, |n| (n - i64::from(METADATA)) as u32);
+            let mut rounds = if completed_rounds > 0 {
                 k::list_private_range(
                     &self.workspace,
                     &mut tx,
                     &o,
                     &delegation.id,
                     "audit",
-                    i64::from(METADATA + 1),
-                    i64::from(METADATA + cap),
+                    i64::from(METADATA)
+                        + i64::from(completed_rounds.saturating_sub(SEALED_ROUND_SCAN_CAP))
+                        + 1,
+                    i64::from(METADATA) + i64::from(completed_rounds),
                     i64::from(SEALED_ROUND_SCAN_CAP),
                 )
                 .await?
@@ -522,10 +603,52 @@ impl Versions {
             } else {
                 Vec::new()
             };
-            let completed_rounds = rounds.len() as u32;
-            let active_round = if delegation.status == crate::memory::DelegationStatus::Running
-                && max_rounds > 0
-            {
+            if rounds.iter().any(|r| r.status == "continued") {
+                let steps = k::list_private_range(
+                    &self.workspace,
+                    &mut tx,
+                    &o,
+                    &delegation.id,
+                    "step",
+                    i64::from(completed_rounds.saturating_sub(SEALED_ROUND_SCAN_CAP)) + 1,
+                    i64::from(completed_rounds),
+                    i64::from(SEALED_ROUND_SCAN_CAP),
+                )
+                .await?;
+                let start = if steps.iter().any(|(_, step)| {
+                    step["calls"]
+                        .as_array()
+                        .is_some_and(|cc| cc.iter().any(|c| c["func_name"] == "read"))
+                }) {
+                    k::private(
+                        &self.workspace,
+                        &mut tx,
+                        &o,
+                        &format!("fork_{}_start_0", delegation.id),
+                    )
+                    .await?
+                } else {
+                    None
+                };
+                let pins = start
+                    .as_ref()
+                    .and_then(|v| v["start"]["spec"]["execution"]["files"].as_array())
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|p| p["path"].as_str())
+                    .collect::<HashSet<_>>();
+                let mut seen = HashSet::new();
+                for (ordinal, step) in &steps {
+                    if let Ok(i) = rounds.binary_search_by_key(ordinal, |r| i64::from(r.round)) {
+                        project_step(&mut rounds[i], step, &pins);
+                        rounds[i].repeated = step["after"]
+                            .as_str()
+                            .is_some_and(|hash| !seen.insert(hash));
+                    }
+                }
+            }
+            rounds.reverse();
+            let active_round = if delegation.status == crate::memory::DelegationStatus::Running {
                 k::latest_private_ordinal(
                     &self.workspace,
                     &mut tx,
@@ -533,7 +656,7 @@ impl Versions {
                     &delegation.id,
                     "request",
                     1,
-                    i64::from(cap),
+                    i64::from(u32::MAX),
                 )
                 .await?
                 .and_then(|ord| u32::try_from(ord).ok())

@@ -2019,6 +2019,8 @@ test("cognitive_sealed 委派在无子 threads 时可见、可读详情且随终
           model: "gpt-6.3-astra",
           status: "continued",
           elapsed_ms: 1200,
+          actions: [{ tool: "read", file: "paper.md", offset: 8000, ok: true }],
+          repeated: true,
           usage: {
             input_tokens: 100,
             output_tokens: 40,
@@ -2103,6 +2105,10 @@ test("cognitive_sealed 委派在无子 threads 时可见、可读详情且随终
     assert.equal(detail.threads?.[0]?.sealedFork?.completedRounds, 2);
     assert.equal(detail.threads?.[0]?.sealedFork?.activeRound, 3);
     assert.equal(detail.threads?.[0]?.sealedFork?.rounds.length, 2);
+    const recent = detail.threads?.[0]?.sealedFork?.rounds;
+    assert.deepEqual(recent?.map((r) => r.round), [2, 1]);
+    assert.equal(recent?.[1]?.repeated, true);
+    assert.deepEqual(recent?.[1]?.actions, [{ tool: "read", file: "paper.md", offset: 8000, ok: true }]);
     assert.equal(detail.threads?.[0]?.sealedFork?.resultPreview, "盲审结论正文");
 
     sealedDetail404 = true;
@@ -2380,7 +2386,8 @@ test("historical @original 密封委派缺 model_alias 时回退到 sealed_summa
       }),
       "自定义历史重放分析",
     );
-    assert.equal(executionActivitySummary(projected, true), "第 3 / 32 轮");
+    assert.equal(executionActivitySummary(projected, true), "正在等待模型返回");
+    assert.equal(executionActivitySummary({ ...projected, sealedSummary: { ...projected.sealedSummary!, maxRounds: 0 } }, true), "正在等待模型返回");
   } finally {
     await f.close();
   }

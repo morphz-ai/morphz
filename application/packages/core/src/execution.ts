@@ -187,8 +187,18 @@ export const sealedForkRoundUsageSchema = z.object({
 });
 export type SealedForkRoundUsage = z.infer<typeof sealedForkRoundUsageSchema>;
 
+export const sealedForkActionSchema = z.object({
+  tool: z.enum(["read", "recall", "context_tx"]),
+  file: z.string().optional(),
+  offset: z.number().int().nonnegative().optional(),
+  page: z.number().int().positive().optional(),
+  ok: z.boolean().optional(),
+});
 export const sealedForkRoundSchema = z.object({
   round: z.number().int().positive(),
+  actions: z.array(sealedForkActionSchema).optional(),
+  actionCount: z.number().int().nonnegative().optional(),
+  repeated: z.boolean().optional(),
   model: z.string().nullable(),
   status: z.string(),
   elapsedMs: z.number().int().nonnegative(),

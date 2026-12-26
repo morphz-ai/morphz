@@ -484,7 +484,7 @@ impl crate::tool::Tool for SnapshotTool {
     fn definition(&self) -> crate::llm::ToolDefinition {
         crate::llm::ToolDefinition {
             name: self.name().into(),
-            description: "delegate.initial_context: capture now, inputs → before_input(input_event_id), or evaluations → before_evaluation(call_event_id). Historical sealed: task=@original or new input; attached wakes on completion, detached stays private. Read result(delegation_id). list(snapshot_id).".into(),
+            description: "delegate.initial_context: capture now, inputs → before_input(input_event_id), or evaluations → before_evaluation(call_event_id). History: @original or new task. normal: live tools, delegate return. sealed: result(delegation_id). attached wakes parent. list(snapshot_id).".into(),
             parameters:json!({"type":"object","properties":{"op":{"enum":["capture","inputs","evaluations","before_input","before_evaluation","result","list","release","audit","capabilities"],"type":"string"},"input_event_id":{"type":"string"},"call_event_id":{"type":"string"},"delegation_id":{"type":"string"},"snapshot_id":{"type":"string"},"collection":{"type":"string","enum":["mind","inbox","relations","sources","summary","patch","pruned_edges","rounds"]},"cursor":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":50}},"required":["op"],"additionalProperties":false})
         }
     }
@@ -539,7 +539,7 @@ impl crate::tool::Tool for SnapshotTool {
                     .await?
             ),
             Action::Capabilities => {
-                json!({"profiles":["normal","sealed"],"historical":{"op":"before_evaluation","before_input":"input_event_id","profile":"sealed","task":"@original or literal input","mode":["attached","detached"],"files":"execution.files: [{path,sha256}]","mind":"all","inbox":"all","result":"private"},"independent":{"available":false,"workspace":["project_revision","workspace_id"]},"audit":["summary","mind","inbox","patch","pruned_edges","sources","rounds"]})
+                json!({"profiles":["normal","sealed"],"historical":{"op":"before_evaluation","before_input":"input_event_id","profiles":["normal","sealed"],"task":"@original or literal input","mode":["attached","detached"],"normal":"authorized live tools and shared workspace; result via delegate","sealed":"private result via context_snapshot.result; optional execution.files: [{path,sha256}]","mind":"all or only","inbox":"all or only"},"independent":{"available":false,"workspace":["project_revision","workspace_id"]},"audit":["summary","mind","inbox","patch","pruned_edges","sources","rounds"]})
             }
             Action::Audit {
                 delegation_id,

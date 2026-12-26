@@ -253,7 +253,9 @@ async fn wechat(
     }
     // A real attached Work invocation, not a registry-only call. The parent
     // must resume without an alarm and without receiving the private answer.
-    std::fs::write(root.join("review.md"), "PINNED_PAPER")?;
+    for (path, text) in paper_files() {
+        std::fs::write(root.join(path), text)?;
+    }
     std::fs::write(root.join("other.md"), "NOT_AUTHORIZED_PAPER")?;
     let test_input = format!(
         "WX_FORK_REQUEST_WHATIF {}",
@@ -283,8 +285,13 @@ async fn wechat(
             .iter()
             .filter(|p| is_child(p))
             .collect::<Vec<_>>();
-        assert_eq!(branch.len(), 2);
+        assert_eq!(branch.len(), 3);
         assert!(branch[1].to_string().contains("PINNED_PAPER"));
+        let last = branch[2].to_string();
+        assert!(last.contains("PAGE_TWO_MARKER") && last.contains("PINNED_PAPER"));
+        for i in 1..7 {
+            assert!(last.contains(&format!("MATERIAL_MARKER_{i}")));
+        }
         for p in &sent[before..] {
             assert!(!p.to_string().contains("NOT_AUTHORIZED_PAPER"));
             assert!(!p.to_string().contains("PRIVATE_BRANCH_ANSWER"));
@@ -311,6 +318,17 @@ async fn wechat(
         .historical_fork_result_as_principal(OWNER, &key, None, 16)
         .await?;
     assert_eq!(answer.items[0]["result"], "PRIVATE_BRANCH_ANSWER");
+    let record = rt.get_delegation(&key).await?.unwrap();
+    let trace = rt.inspect_sealed_fork(&record, true).await?;
+    assert_eq!(trace.rounds[0].round, 3);
+    assert_eq!(
+        trace.rounds[1].actions[0].file.as_deref(),
+        Some("review.md")
+    );
+    assert_eq!(trace.rounds[1].actions[0].offset, Some(8000));
+    assert_eq!(trace.rounds[2].action_count, 9);
+    assert_eq!(trace.rounds[2].actions[7].ok, Some(false));
+    assert!(!serde_json::to_string(&trace)?.contains("other.md"));
     gateway(rt, "morphz:owner:ffffffffffffffff").await?;
     assert!(a.evaluations_as_principal(OWNER, None, 1).await.is_err());
     assert!(a
@@ -337,6 +355,14 @@ fn content(message: &Value) -> &str {
         .unwrap()
 }
 
+fn paper_files() -> Vec<(String, String)> {
+    let mut papers = vec![(
+        "review.md".into(),
+        format!("PINNED_PAPER{}PAGE_TWO_MARKER", "x".repeat(8100)),
+    )];
+    papers.extend((1..7).map(|i| (format!("part{i}.md"), format!("MATERIAL_MARKER_{i}"))));
+    papers
+}
 fn wechat_turn(request: &Value) -> (Value, &'static str) {
     let raw = request.to_string();
     let tools = request["tools"].as_array().unwrap();
@@ -394,7 +420,7 @@ fn wechat_turn(request: &Value) -> (Value, &'static str) {
             if raw.contains("WX_FORK_REQUEST_WHATIF") {
                 use sha2::Digest;
                 branch["task"] = json!("WX_HISTORICAL_CHILD");
-                branch["execution"]["files"] = json!([{"path":"review.md","sha256":format!("{:x}",sha2::Sha256::digest(b"PINNED_PAPER"))}]);
+                branch["execution"]["files"] = json!(paper_files().into_iter().map(|(path,text)|json!({"path":path,"sha256":format!("{:x}",sha2::Sha256::digest(text.as_bytes()))})).collect::<Vec<_>>());
             }
             branch["mode"] = json!("attached");
             branch["model"] = json!("deepseek");
@@ -533,20 +559,57 @@ async fn endpoint(
         .iter()
         .filter(|p| p["model"] == request["model"] && is_child(p))
         .count();
-    let (delta, stop) = if child && request.to_string().contains("WX_HISTORICAL_CHILD") {
-        if request.to_string().contains("last_results") && request.to_string().contains("outcome") {
+    let raw = request.to_string();
+    let (delta, stop) = if !child
+        && raw.contains("Complete this delegated task in the shared workspace")
+    {
+        if raw.contains("NATIVE_WHAT_IF")
+            && !raw.contains("native_doc")
+            && !raw.contains("NATIVE_FILE_MARKER")
+        {
+            (
+                json!({"role":"assistant","tool_calls":[
+                    {"index":0,"id":"native_doc","type":"function","function":{"name":"read","arguments":json!({"path":"native-proof.md"}).to_string()}}
+                ]}),
+                "tool_calls",
+            )
+        } else {
+            (
+                json!({"role":"assistant","content":"NATIVE_DELIVERED"}),
+                "stop",
+            )
+        }
+    } else if child && raw.contains("LONG_FORK_AUDIT") {
+        let n = packets
+            .iter()
+            .filter(|p| is_child(p) && p.to_string().contains("LONG_FORK_AUDIT"))
+            .count();
+        if n < 65 {
+            (
+                json!({"role":"assistant","tool_calls":[{"index":0,"id":format!("call_{n}"),"type":"function","function":{"name":"recall","arguments":"{\"query\":\"needle\"}"}}]}),
+                "tool_calls",
+            )
+        } else {
+            (
+                json!({"role":"assistant","content":"FINISHED_LONG_FORK"}),
+                "stop",
+            )
+        }
+    } else if child && raw.contains("WX_HISTORICAL_CHILD") {
+        if raw.contains("PAGE_TWO_MARKER") {
             (
                 json!({"role":"assistant","content":"PRIVATE_BRANCH_ANSWER"}),
                 "stop",
             )
-        } else {
+        } else if raw.contains("outcome") {
             (
-                json!({"role":"assistant","tool_calls":[
-                    {"index":0,"id":"read_doc","type":"function","function":{"name":"read","arguments":json!({"path":"review.md"}).to_string()}},
-                    {"index":1,"id":"read_no","type":"function","function":{"name":"read","arguments":json!({"path":"other.md"}).to_string()}}
-                ]}),
+                json!({"role":"assistant","tool_calls":[{"index":0,"id":"next","type":"function","function":{"name":"read","arguments":json!({"path":"review.md","view":"text","select":{"offset":8000}}).to_string()}}]}),
                 "tool_calls",
             )
+        } else {
+            let calls = paper_files().into_iter().map(|(p,_)|p).chain(["other.md".to_owned(),"review.md".to_owned()]).enumerate().map(|(i,p)|
+                json!({"index":i,"id":format!("read_{i}"),"type":"function","function":{"name":"read","arguments":json!({"path":p,"view":"text","select":{"limit":8000}}).to_string()}})).collect::<Vec<_>>();
+            (json!({"role":"assistant","tool_calls":calls}), "tool_calls")
         }
     } else if child && request.to_string().contains("WX_CHILD_TASK") {
         (
@@ -1024,15 +1087,15 @@ pub(in crate::runtime::tests) async fn run_case(
             "HISTORY_MODEL_MISMATCH",
         ),
         (
-            "unsafe",
-            json!({"execution":{"profile":"normal"}}),
-            "sealed",
+            "normal-denied",
+            json!({"model":"unauthorized","execution":{"profile":"normal"}}),
+            "not authorized",
         ),
         ("empty-override", json!({"task":"   "}), "empty"),
         (
-            "unsafe-override",
-            json!({"task":"EXPECTED_ANSWER","execution":{"profile":"normal"}}),
-            "HISTORY_REQUIRES_SEALED",
+            "normal-ambiguous",
+            json!({"model":"ambiguous","task":"EXPECTED_ANSWER","execution":{"profile":"normal"}}),
+            "HISTORY_MODEL_MISMATCH",
         ),
     ] {
         let mut bad = plan.clone();
@@ -1381,6 +1444,96 @@ pub(in crate::runtime::tests) async fn run_case(
         );
     }
     assert_eq!(packets.lock().unwrap().len(), before + 12);
+    std::fs::write(tmp.path().join("native-proof.md"), "NATIVE_FILE_MARKER")?;
+    let caps: Value = serde_json::from_str(
+        &send_tool(&rt, "cap", "context_snapshot", json!({"op":"capabilities"})).await?,
+    )?;
+    assert_eq!(caps["historical"]["profiles"], json!(["normal", "sealed"]));
+    for (key, point, original) in [
+        ("native-input", &prior, true),
+        ("native-eval", &snap, true),
+        ("native-change", &snap, false),
+        ("native-replace", &prior, false),
+    ] {
+        let mut spec = args(
+            &point.snapshot_id,
+            true,
+            true,
+            if original {
+                "@original"
+            } else {
+                "NATIVE_WHAT_IF"
+            },
+        );
+        spec["execution"] = json!({"profile":"normal"});
+        spec["model"] = json!("deepseek");
+        let offset = packets.lock().unwrap().len();
+        let receipt: Value = serde_json::from_str(&send(&rt, key, spec.clone()).await?)?;
+        assert!(receipt.get("result").is_none());
+        let id = receipt["delegation_id"].as_str().unwrap();
+        wait(&rt, id, DelegationStatus::Completed).await?;
+        let record = rt.get_delegation(id).await?.unwrap();
+        assert!(record.result_event_id.is_some());
+        assert_eq!(record.context_scope, "cognitive_normal");
+        assert_eq!(
+            serde_json::from_str::<Value>(&send(&rt, key, spec).await?)?["delegation_id"],
+            id
+        );
+        let sent = packets.lock().unwrap();
+        let native = sent[offset..]
+            .iter()
+            .filter(|p| {
+                p.to_string()
+                    .contains("Complete this delegated task in the shared workspace")
+            })
+            .collect::<Vec<_>>();
+        assert!(!native.is_empty());
+        let raw = native[0].to_string();
+        assert_eq!(native[0]["model"], "deepseek-test-physical");
+        assert!(raw.contains("EARLY_MATERIAL"));
+        assert_eq!(
+            raw.contains("EARLY_FRAME"),
+            key == "native-eval" || key == "native-change"
+        );
+        assert_eq!(raw.matches("站台的钟").count(), usize::from(original));
+        assert_eq!(raw.matches("VISIBLE_PREFIX").count(), usize::from(original));
+        assert_eq!(raw.contains("NATIVE_WHAT_IF"), !original);
+        for banned in [
+            "LATER_FRAME",
+            "LATER_USER_MARKER",
+            "LATER_HIDDEN_MIDDLE",
+            "SECRET_JUDGE",
+            "previous_response_id",
+            "@original",
+        ] {
+            assert!(!raw.contains(banned), "{key}: {banned}");
+        }
+        if !original {
+            assert!(
+                native
+                    .iter()
+                    .skip(1)
+                    .any(|p| p.to_string().contains("NATIVE_FILE_MARKER")),
+                "{key}: native read not observed"
+            );
+        }
+    }
+    if !pg && !responses {
+        let mut spec = args(&prior.snapshot_id, false, false, "LONG_FORK_AUDIT");
+        spec["model"] = json!("astra");
+        spec["execution"] = json!({"profile":"sealed"});
+        let receipt: Value = serde_json::from_str(&send(&rt, "long-fork", spec).await?)?;
+        let id = receipt["delegation_id"].as_str().unwrap();
+        wait(&rt, id, DelegationStatus::Completed).await?;
+        let row = rt.get_delegation(id).await?.unwrap();
+        let summary = rt.sealed_fork_summary(&row).await?.unwrap();
+        assert_eq!((summary.completed_rounds, summary.max_rounds), (66, 0));
+        let detail = rt.inspect_sealed_fork(&row, true).await?;
+        assert_eq!(detail.rounds.len(), 64);
+        assert_eq!((detail.rounds[0].round, detail.rounds[63].round), (66, 3));
+        assert!(detail.rounds[1].repeated);
+        assert_eq!(detail.result_preview.as_deref(), Some("FINISHED_LONG_FORK"));
+    }
     for status in [
         crate::memory::SessionStatus::Archived,
         crate::memory::SessionStatus::Active,

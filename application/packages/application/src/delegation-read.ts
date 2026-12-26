@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { sealedForkActionSchema } from "../../core/src/execution.js";
 import type {
   DelegationLink,
   ExecutionThread,
@@ -34,6 +35,9 @@ export const sealedForkRoundUsageWireSchema = z.object({
 
 export const sealedForkRoundWireSchema = z.object({
   round: z.number().int().positive(),
+  actions: z.array(sealedForkActionSchema).default([]),
+  action_count: z.number().int().nonnegative().optional(),
+  repeated: z.boolean().default(false),
   model: z.string().nullable().optional(),
   status: z.string(),
   elapsed_ms: z.number().int().nonnegative().default(0),
@@ -181,8 +185,11 @@ export function toCoreSealedForkDetail(
     frames: detail.frames,
     observations: detail.observations,
     executionProfile: detail.execution_profile ?? null,
-    rounds: detail.rounds.map((r) => ({
+    rounds: [...detail.rounds].sort((a, b) => b.round - a.round).map((r) => ({
       round: r.round,
+      actions: r.actions,
+      actionCount: r.action_count ?? r.actions.length,
+      repeated: r.repeated,
       model: r.model ?? null,
       status: r.status,
       elapsedMs: r.elapsed_ms,

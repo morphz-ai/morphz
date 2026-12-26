@@ -90,15 +90,8 @@ export function executionLivePhaseLabel({
   if (runningMorph) return modelActivityLabels.reasoning;
   if (modelActivity) return modelActivityLabels[modelActivity];
   if (sealedSummary || isHistoricalReplay) {
-    if (sealedSummary && sealedSummary.maxRounds > 0) {
-      const round =
-        sealedSummary.activeRound ??
-        Math.min(sealedSummary.completedRounds + 1, sealedSummary.maxRounds);
-      return t("execution.sealed.roundActive", {
-        round,
-        max: sealedSummary.maxRounds,
-      });
-    }
+    if (sealedSummary?.activeRound) return t("execution.sealed.roundRunning");
+    if (sealedSummary?.completedRounds) return t("execution.sidebar.waitingNextResponse");
     return t("execution.sealed.starting");
   }
   return t("execution.sidebar.waitingNextResponse");

@@ -168,18 +168,8 @@ export function executionActivitySummary(
   const sealed = thread.sealedSummary;
   if (sealed) {
     if (thread.lifecycle === "open") {
-      if (sealed.activeRound && sealed.maxRounds > 0) {
-        return t("execution.sealed.roundProgressSummary", {
-          round: sealed.activeRound,
-          max: sealed.maxRounds,
-        });
-      }
-      if (sealed.completedRounds > 0 && sealed.maxRounds > 0) {
-        return t("execution.sealed.roundProgressSummary", {
-          round: Math.min(sealed.completedRounds + 1, sealed.maxRounds),
-          max: sealed.maxRounds,
-        });
-      }
+      if (sealed.activeRound) return t("execution.sealed.roundRunning");
+      if (sealed.completedRounds) return t("execution.sidebar.waitingNextResponse");
       return t("execution.sealed.starting");
     }
     if (sealed.completedRounds > 0) {

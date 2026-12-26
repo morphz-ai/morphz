@@ -14,8 +14,8 @@ pub(super) fn validate(e: &Execution) -> ResultOf<()> {
     if e.files.is_empty() {
         return Ok(());
     }
-    if e.profile != "sealed" || e.files.len() > 32 {
-        return Err("execution.files requires sealed and at most 32 pins".into());
+    if e.profile != "sealed" {
+        return Err("execution.files requires sealed".into());
     }
     let mut paths = HashSet::new();
     for pin in &e.files {
@@ -39,10 +39,90 @@ pub(super) struct Materials {
     files: BTreeMap<String, String>,
     attachments: BTreeMap<String, Value>,
     results: HashMap<String, Value>,
+    // Only immutable read results, reconstructed from this branch's steps.
+    // No extra journal copies and no replay of live resources or media bytes.
+    pages: std::collections::VecDeque<(String, String)>,
+    bytes: usize,
+    pub(super) evicted: u64,
     pub(super) media: Vec<crate::llm::ModelAttachment>,
 }
 
 impl Materials {
+    // Keep repeated admission attempts logarithmic in the retained byte count.
+    pub(super) fn evict_for_budget(&mut self) -> bool {
+        if self.pages.is_empty() {
+            return false;
+        }
+        let target = self.bytes / 2;
+        while self.bytes > target && self.evict_oldest() {}
+        true
+    }
+
+    pub(super) fn evict_oldest(&mut self) -> bool {
+        let Some((_, page)) = self.pages.pop_front() else {
+            return false;
+        };
+        self.bytes -= page.len();
+        self.evicted += 1;
+        true
+    }
+
+    pub(super) fn remember(&mut self, feedback: &mut Vec<Value>) -> ResultOf<()> {
+        for item in feedback.drain(..) {
+            let result = &item["outcome"]["result"];
+            if item["name"] != "read" || result["kind"] != "resource_read" {
+                continue;
+            }
+            let key = digest(result)?;
+            if self.pages.iter().any(|(k, _)| k == &key) {
+                continue;
+            }
+            let page = serde_json::to_string(result)?;
+            self.bytes += page.len();
+            self.pages.push_back((key, page));
+            while self.bytes > MAX_BASE_BYTES && self.evict_oldest() {}
+        }
+        Ok(())
+    }
+
+    pub(super) fn deduplicate(&mut self, latest: &[Value]) -> ResultOf<()> {
+        let mut seen = HashSet::new();
+        for item in latest.iter().filter(|i| i["name"] == "read") {
+            seen.insert(digest(&item["outcome"]["result"])?);
+        }
+        self.pages.retain(|(key, page)| {
+            if !seen.contains(key) {
+                return true;
+            }
+            self.bytes -= page.len();
+            false
+        });
+        Ok(())
+    }
+
+    pub(super) fn append_reads(&self, messages: &mut Vec<Message>) -> ResultOf<()> {
+        if !self.pages.is_empty() || self.evicted != 0 {
+            let pages = self
+                .pages
+                .iter()
+                .map(|(_, p)| p.as_str())
+                .collect::<Vec<_>>()
+                .join(",");
+            messages.push(message(
+                "user",
+                format!(
+                    r#"{{"previous_reads":[{}],"evicted_pages":{}}}"#,
+                    pages, self.evicted
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn into_attachments(self) -> BTreeMap<String, Value> {
+        self.attachments
+    }
+
     pub(super) fn selected(s: &Start, p: &snapshot::Basis) -> Self {
         let mut m = Self::default();
         for pin in &s.spec.execution.files {
@@ -204,8 +284,7 @@ impl Local {
         self.materials.media.clear();
         if calls.iter().any(|c| c.func_name == "read") {
             let mut seen = HashSet::new();
-            if calls.len() > 8
-                || serde_json::to_vec(calls)?.len() > 64 * 1024
+            if serde_json::to_vec(calls)?.len() > 64 * 1024
                 || calls.iter().any(|c| {
                     c.r#type != "function"
                         || c.id.is_empty()
@@ -215,8 +294,23 @@ impl Local {
             {
                 return Err("invalid fork tool batch".into());
             }
+            let mut result_bytes = 0;
             for c in calls.iter().filter(|c| c.func_name == "read") {
                 self.materials.read(s, c, m).await?;
+                if let Some(value) = self.materials.results.get(&c.id) {
+                    result_bytes += serde_json::to_vec(value)?.len();
+                }
+                if result_bytes > MAX_BASE_BYTES
+                    || self
+                        .materials
+                        .media
+                        .iter()
+                        .map(|a| a.data_base64.len())
+                        .sum::<usize>()
+                        > MAX_SNAPSHOT_READ_BYTES
+                {
+                    return Err("INPUT_TOO_LARGE".into());
+                }
             }
         }
         self.step(calls)

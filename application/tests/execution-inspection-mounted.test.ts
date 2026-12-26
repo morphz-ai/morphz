@@ -1026,6 +1026,53 @@ test(
         assert.deepEqual(businessReads, []);
       },
     );
+    await context.test("sealed activity shows live work, latest first, with local disclosure only", async () => {
+      phase = "sealed-activity";
+      const mounted = await pair({ surface: "renderer", currentOnly: true });
+      const initial = await mounted.jobs([], {
+        threads: [{
+          id: "thread-original", sessionId: "session-original", contextId: "context-original",
+          rootId: "root-original", parentThreadId: null, title: "合成资料核对",
+          phase: "running", lifecycle: "open", revision: 1, updatedAt: "2026-10-04T00:00:00.000Z",
+          sealedFork: {
+            available: true, historical: true, model: "test", requestedModel: "test",
+            reasoningEffort: null, maxRounds: 0, completedRounds: 3, activeRound: 4,
+            frames: 661, observations: 32, executionProfile: "sealed", resultTruncated: false,
+            rounds: [
+              { round: 3, model: "test", status: "continued", elapsedMs: 12100, repeated: true,
+                actions: [{ tool: "read", file: "评审材料.md", offset: 8000 },
+                  { tool: "read", file: "附录.pdf", page: 2 }, { tool: "read", ok: false }] },
+              { round: 2, model: "test", status: "continued", elapsedMs: 6200, actions: [{ tool: "context_tx" }] },
+              { round: 1, model: "test", status: "continued", elapsedMs: 5200, actions: [{ tool: "recall" }] },
+            ],
+          },
+        }],
+      });
+      for (const page of mounted.pages) {
+        await page.setViewportSize({ width: 360, height: 620 });
+        const rows = page.locator(".execution-sealed-round");
+        const labels = await rows.allInnerTexts();
+        assert.equal(labels.length, 4);
+        assert.match(labels[0]!, /正在等待模型返回/);
+        assert.match(labels[1]!, /评审材料\.md.*8,?001/);
+        assert.match(labels[1]!, /与先前结果相同/);
+        assert.match(labels[2]!, /更新分身认知/);
+        assert.match(labels[3]!, /检索分身记忆/);
+        assert.doesNotMatch(labels.join(""), /第 \d+ 轮|继续探索/);
+        await rows.nth(1).locator("summary").click();
+        assert.match(await rows.nth(1).innerText(), /附录\.pdf · 第 2 页/);
+        assert.match(await rows.nth(1).innerText(), /未成功/);
+        assert.ok(await rows.evaluateAll(items => items.every(el => el.scrollWidth <= el.clientWidth)));
+        if (process.env.MORPHZ_TRACE_VIEWS) {
+          await page.screenshot({path:resolve(process.env.MORPHZ_TRACE_VIEWS,"tools.png"),fullPage:true});
+          await page.locator(".app").evaluate(node=>node.setAttribute("data-appearance","dark"));
+          await page.setViewportSize({width:510,height:590});
+          await page.screenshot({path:resolve(process.env.MORPHZ_TRACE_VIEWS,"dark.png"),fullPage:true});
+        }
+      }
+      assert.equal((await mounted.read()).requests.length, initial.requests.length);
+      await mounted.close();
+    });
     if (!context.signal.aborted) observation.complete();
   },
 );

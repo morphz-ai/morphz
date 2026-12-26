@@ -590,9 +590,11 @@ impl Tool for DelegateTool {
             let ids = serde_json::json!({"type":"array","items":{"type":"string"}});
             let pick = serde_json::json!({"type":"object","properties":{"base":{"type":"string","enum":["all","only"]},"include":ids,"exclude":ids},"required":["base"],"additionalProperties":false});
             props["initial_context"] = serde_json::json!({"type":"object","description":"Replaces context_scope. context_snapshot ID; all may exclude, only requires include. execution.profile=sealed (private cognition) or normal (shared workspace).","properties":{"snapshot_id":{"type":"string"},"mind":pick,"inbox":pick,"patch":{"type":"array","items":{"type":"object","description":"op: add_frame, replace_frame (expected_revision), remove_frame, relate, unrelate, append_observation."}}},"required":["snapshot_id","mind","inbox"],"additionalProperties":false});
-            props["execution"] = serde_json::json!({"type":"object","properties":{"profile":{"type":"string","enum":["sealed","normal"]},"max_rounds":{"type":"integer","minimum":1,"maximum":32},"timeout_secs":{"type":"integer","minimum":1,"maximum":1800}},"required":["profile"],"additionalProperties":false});
-            props["task"]["description"]=serde_json::json!("Historical sealed: exact new input or @original. Read private answer via context_snapshot.result.");
-            props["execution"]["properties"]["files"] = serde_json::json!({"type":"array","description":"Sealed read-only files, relative to caller's local workspace.","maxItems":32,"items":{"type":"object","properties":{"path":{"type":"string"},"sha256":{"type":"string","pattern":"^[0-9a-fA-F]{64}$"}},"required":["path","sha256"],"additionalProperties":false}});
+            props["execution"] = serde_json::json!({"type":"object","properties":{"profile":{"type":"string","enum":["sealed","normal"]},"max_rounds":{"type":"integer","minimum":1},"timeout_secs":{"type":"integer","minimum":1}},"required":["profile"],"additionalProperties":false});
+            props["task"]["description"]=serde_json::json!("History: new input or @original. normal uses authorized live tools and returns via delegate; sealed uses context_snapshot.result.");
+            props["execution"]["description"] =
+                serde_json::json!("max_rounds, timeout_secs and files apply only to sealed.");
+            props["execution"]["properties"]["files"] = serde_json::json!({"type":"array","description":"Sealed read-only files, relative to caller's local workspace.","items":{"type":"object","properties":{"path":{"type":"string"},"sha256":{"type":"string","pattern":"^[0-9a-fA-F]{64}$"}},"required":["path","sha256"],"additionalProperties":false}});
         }
         def
     }
@@ -619,11 +621,9 @@ impl Tool for DelegateTool {
         };
         let mut args: DelegateArgs = serde_json::from_str(arguments)?;
         if args.task.trim() == crate::orchestrator::context::cognitive_version::historical::ORIGINAL
-            && fork.as_ref().is_none_or(|(_, spec, _, implicit)| {
-                *implicit || spec.execution.profile != "sealed"
-            })
+            && fork.as_ref().is_none_or(|(_, _, _, implicit)| *implicit)
         {
-            return Err("@original requires an explicit sealed historical snapshot".into());
+            return Err("@original requires an explicit historical snapshot".into());
         }
         let calling_model = CURRENT_CALLING_MODEL.try_with(Clone::clone).ok().flatten();
         args.model_selection.authorize_delegate(

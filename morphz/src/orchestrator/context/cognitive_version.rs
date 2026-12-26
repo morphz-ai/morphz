@@ -36,7 +36,7 @@ struct Verified {
     sources: BTreeMap<String, String>,
 }
 type ResultOf<T> = Result<T, DynError>;
-const PRIVATE_LIFE: i64 = 7 * 86400 * 1000;
+pub(in crate::orchestrator) const PRIVATE_LIFE: i64 = 7 * 86400 * 1000;
 const QUOTA: i64 = 256 * 1024 * 1024;
 const SLOTS: usize = 32;
 const MAX_PACK: usize = 48 * 1024;
