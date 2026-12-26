@@ -4,6 +4,8 @@
 > [基准复算、真实模型配对实验与自动调整准入判断](morphz_context_maintenance_shadow_eval_20261213.md)
 > 本文不改变现有预算、编码默认值或 Agent 的语义权限。
 
+普通维护后仍然空间不足时，如何评估后台整理和线程内临时聚焦，见[长期认知维护设计讨论稿](architecture/long_term_cognitive_maintenance.md)。
+
 同样做对一件事，Morphz 能否花更少的成本？把上下文看作操作系统的工作内存，
 模型能容纳 1M Token 只说明容量。真正要决定的是：**这批信息还值得在接下来的每一次推理中继续携带吗？**
 
