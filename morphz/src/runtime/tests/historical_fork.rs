@@ -470,6 +470,28 @@ async fn endpoint(
         )
     } else if !child && request.to_string().contains("WX_FORK_REQUEST") {
         wechat_turn(&request)
+    } else if child
+        && request["model"] == "astra-test-physical"
+        && round < 4
+        && request.to_string().contains("VISIBLE_PREFIX")
+    {
+        // Four additive private transactions followed by an answer. Exercise
+        // the real encoder, route, request journal and streaming HTTP client.
+        let edit = if round == 0 {
+            "(create added0 (fact only0))".to_owned()
+        } else {
+            format!(
+                "(derive added{round} (from added{}) (fact only{round}))",
+                round - 1
+            )
+        };
+        let tx = format!("(context-tx (base-version {round}) (reason test) {edit} (relate added{round} supports thesis))");
+        (
+            json!({"role":"assistant","tool_calls":[
+                {"index":0,"id":format!("add-{round}"),"type":"function","function":{"name":"context_tx","arguments":json!({"transaction":tx}).to_string()}}
+            ]}),
+            "tool_calls",
+        )
     } else if child && request["model"] == "deepseek-test-physical" && round != 1 {
         (
             json!({"role":"assistant","tool_calls":[
@@ -985,6 +1007,23 @@ pub(in crate::runtime::tests) async fn run_case(
         send(&rt, alias, plan.clone()).await?;
         if alias == "deepseek" {
             ds = Some(id.to_owned())
+        } else {
+            let rounds = a
+                .fork_audit_as_principal(who, id, ForkAuditCollection::Rounds, None, 5)
+                .await?;
+            assert_eq!(rounds.items.len(), 5);
+            let first = &rounds.items[0]["cache_wire"];
+            for (i, item) in rounds.items.iter().enumerate() {
+                assert_eq!(item["delta_messages"], i);
+                assert!(!item.to_string().contains("EARLY_FRAME"));
+                if responses {
+                    let current = &item["cache_wire"];
+                    assert!(current["key"].is_string());
+                    assert_eq!(current["key"], first["key"]);
+                    assert_eq!(current["properties"], first["properties"]);
+                    assert_eq!(current["prefixes"][1], first["prefixes"][1]);
+                }
+            }
         }
     }
     let answer_id = ds.unwrap();
@@ -995,12 +1034,32 @@ pub(in crate::runtime::tests) async fn run_case(
     {
         let wires = packets.lock().unwrap();
         let child = &wires[before..];
-        assert_eq!(child.len(), 3);
+        assert_eq!(child.len(), 7);
         assert_eq!(child[0]["model"], "deepseek-test-physical");
         assert_eq!(child[2]["model"], "astra-test-physical");
         let key = if responses { "input" } else { "messages" };
         assert_eq!(child[0][key], child[2][key]);
         assert_eq!(child[0]["instructions"], child[2]["instructions"]);
+        assert!(!child[1].to_string().contains("EARLY_FRAME"));
+        for (i, pair) in child[2..].windows(2).enumerate() {
+            let previous = pair[0][key].as_array().unwrap();
+            let current = pair[1][key].as_array().unwrap();
+            // Only the feedback and exact original user input are outside
+            // the immutable prefix. No previously closed item grows.
+            let cut = previous.len() - 2;
+            assert_eq!(&current[..cut], &previous[..cut]);
+            assert_eq!(current.len(), previous.len() + 1);
+            let patch: Value = serde_json::from_str(content(&current[cut]))?;
+            let delta = &patch["append_mind"];
+            assert_eq!(delta["from_version"], i);
+            assert_eq!(delta["to_version"], i + 1);
+            assert_eq!(delta["frames"][0]["id"], format!("added{i}"));
+            assert_eq!(delta["frames"][0]["revision"], 1);
+            assert_eq!(delta["relations"][0]["to"], "thesis");
+            assert!(!patch.to_string().contains("EARLY_FRAME"));
+            assert_eq!(pair[0]["tools"], pair[1]["tools"]);
+            assert_eq!(pair[0]["prompt_cache_key"], pair[1]["prompt_cache_key"]);
+        }
         for wire in child {
             let messages = wire[key].as_array().unwrap();
             assert_eq!(content(messages.last().unwrap()), QUESTION);
@@ -1053,7 +1112,7 @@ pub(in crate::runtime::tests) async fn run_case(
         .unwrap()
         .result_event_id
         .is_none());
-    assert_eq!(packets.lock().unwrap().len(), before + 4);
+    assert_eq!(packets.lock().unwrap().len(), before + 8);
     let main = rt.inner.context_engine.build_view("fork-parent").await?;
     assert_eq!(main.state.version, 2);
     assert!(main.sexpr.contains("LATER_FRAME"));
@@ -1062,7 +1121,7 @@ pub(in crate::runtime::tests) async fn run_case(
         .await?;
     let denied = send(&rt, "account-denied", plan.clone()).await.unwrap_err();
     assert!(denied.to_string().contains("Provider Account"), "{denied}");
-    assert_eq!(packets.lock().unwrap().len(), before + 4);
+    assert_eq!(packets.lock().unwrap().len(), before + 8);
     rt.bind_agent_provider_account(&rt.identity().agent_id, "local")
         .await?;
     // The same input has a different pre-admission and pre-evaluation
@@ -1162,7 +1221,7 @@ pub(in crate::runtime::tests) async fn run_case(
             assert!(!raw.contains(marker), "{marker}");
         }
     }
-    assert_eq!(packets.lock().unwrap().len(), before + 6);
+    assert_eq!(packets.lock().unwrap().len(), before + 10);
     for status in [
         crate::memory::SessionStatus::Archived,
         crate::memory::SessionStatus::Active,

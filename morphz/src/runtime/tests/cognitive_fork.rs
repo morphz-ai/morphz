@@ -4,8 +4,18 @@ use crate::tool::{
     CURRENT_CONTEXT_ID, CURRENT_FORK_CALL, CURRENT_PRINCIPAL_ID, CURRENT_SESSION_ID,
 };
 use serde_json::Value;
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum RestartTransport {
+    #[default]
+    Full,
+    Delta,
+    DeltaAtLimit,
+}
+
 #[derive(Default)]
 struct Probe {
+    transport: RestartTransport,
+    before_restart: std::sync::Mutex<Option<Vec<Message>>>,
     normal_seen: std::sync::Mutex<Vec<String>>,
     seen: std::sync::Mutex<Vec<Vec<Message>>>,
     paused: tokio::sync::Notify,
@@ -13,6 +23,10 @@ struct Probe {
 }
 #[async_trait::async_trait]
 impl Client for Probe {
+    fn prefers_structured_delta_cache_transport(&self, _: Option<&str>) -> bool {
+        self.transport != RestartTransport::Full
+    }
+
     async fn create_completion_bound_stream_with_options(
         &self,
         _: &crate::llm::ModelAttemptBinding,
@@ -45,11 +59,18 @@ impl Client for Probe {
         messages: &[Message],
         tools: &[ToolDefinition],
     ) -> Result<Option<crate::llm::PromptTokenCount>, RuntimeError> {
-        if messages.iter().any(|m| m.content.contains("budget_normal")) {
+        let normal_limit = messages.iter().any(|m| m.content.contains("budget_normal"));
+        if normal_limit {
             assert!(tools.iter().any(|t| t.name == "delegate"));
             assert!(!messages[0]
                 .content
                 .starts_with("Complete the task autonomously."));
+        }
+        let delta_limit = self.transport == RestartTransport::DeltaAtLimit
+            && messages
+                .iter()
+                .any(|m| m.content.contains("\"append_mind\""));
+        if normal_limit || delta_limit {
             return Ok(Some(crate::llm::PromptTokenCount {
                 tokens: usize::MAX,
                 source: "counter".into(),
@@ -67,10 +88,11 @@ impl Client for Probe {
             self.paused.notify_one();
             std::future::pending::<()>().await;
         }
-        if messages.get(2).is_some_and(|m| {
+        if messages.last().is_some_and(|m| {
             m.content.contains("\"task\":\"restart\"") && m.content.contains("\"round\":2")
         }) && !self.seen.lock().unwrap().is_empty()
         {
+            *self.before_restart.lock().unwrap() = Some(messages.to_vec());
             self.paused.notify_one();
             self.resume.notified().await;
         }
@@ -97,7 +119,7 @@ impl Client for Probe {
         );
         assert!(!serde_json::to_string(&messages)?.contains("SECRET_JUDGE"));
         self.seen.lock().unwrap().push(messages.clone());
-        let state: Value = serde_json::from_str(&messages[2].content)?;
+        let state: Value = serde_json::from_str(&messages.last().unwrap().content)?;
         let n = state["round"].as_u64().unwrap();
         let task = state["task"].as_str().unwrap();
         let call = |name: &str, arguments: Value| {
@@ -116,6 +138,12 @@ impl Client for Probe {
                 if task != "restart" {
                     self.paused.notify_one();
                     self.resume.notified().await;
+                }
+                if self.transport != RestartTransport::Full && task == "restart" {
+                    return call(
+                        "context_tx",
+                        json!({"transaction":"(context-tx (base-version 0) (reason private) (derive fact_b (from fact_a) (fact private)))"}),
+                    );
                 }
                 return call(
                     "context_tx",
@@ -1062,7 +1090,12 @@ fn cognitive_fork_restart_retains_step_but_never_repeats_uncertain_dispatch(
     for uncertain in [false, true] {
         restart_case(false, uncertain)?;
     }
+    restart_with_transport(false, false, RestartTransport::Delta)?;
     Ok(())
+}
+#[test]
+fn cognitive_fork_delta_budget_falls_back_before_dispatch() -> Result<(), RuntimeError> {
+    restart_with_transport(false, false, RestartTransport::DeltaAtLimit)
 }
 #[tokio::test]
 #[ignore = "requires private PostgreSQL schema"]
@@ -1086,6 +1119,14 @@ async fn postgres_cognitive_fork_restart() {
     }
 }
 pub(super) fn restart_case(pg: bool, uncertain: bool) -> Result<(), RuntimeError> {
+    restart_with_transport(pg, uncertain, RestartTransport::Full)
+}
+
+fn restart_with_transport(
+    pg: bool,
+    uncertain: bool,
+    transport: RestartTransport,
+) -> Result<(), RuntimeError> {
     {
         let tmp = tempfile::tempdir()?;
         let mut c = AppConfig::default();
@@ -1115,8 +1156,8 @@ pub(super) fn restart_case(pg: bool, uncertain: bool) -> Result<(), RuntimeError
                 .enable_all()
                 .build()
         };
-        let (command,writable) = executor()?.block_on(async {
-            let p = Arc::new(Probe::default());
+        let (command,writable,expected) = executor()?.block_on(async {
+            let p = Arc::new(Probe { transport, ..Default::default() });
             let rt = build(p.clone()).await?;
             rt.start().await?;
             let a = rt
@@ -1153,10 +1194,11 @@ pub(super) fn restart_case(pg: bool, uncertain: bool) -> Result<(), RuntimeError
                     .await?
             );
             assert_eq!(p.seen.lock().unwrap().len(), 1);
-            Ok::<_, RuntimeError>((d["delegation_id"].as_str().unwrap().to_owned(),w))
+            let expected = p.before_restart.lock().unwrap().take();
+            Ok::<_, RuntimeError>((d["delegation_id"].as_str().unwrap().to_owned(),w,expected))
         })?;
         executor()?.block_on(async {
-            let p = Arc::new(Probe::default());
+            let p = Arc::new(Probe { transport, ..Default::default() });
             let rt = build(p.clone()).await?;
             let row = rt.get_delegation(&command).await?.unwrap();
             assert_eq!(row.status, DelegationStatus::Running);
@@ -1204,8 +1246,17 @@ pub(super) fn restart_case(pg: bool, uncertain: bool) -> Result<(), RuntimeError
                 assert!(log.is_empty());
             } else {
                 assert_eq!(log.len(), 1);
-                assert!(log[0][1].content.contains("(fact private)"));
-                assert!(!log[0][1].content.contains("(fact before)"));
+                assert_eq!(log[0], expected.unwrap());
+                if transport == RestartTransport::Delta {
+                    assert!(log[0][1].content.contains("(fact before)"));
+                    assert!(log[0][2].content.contains("(fact private)"));
+                    assert!(log[0][2].content.contains("append_mind"));
+                } else {
+                    assert_eq!(log[0].len(), 3);
+                    assert!(log[0][1].name.is_none());
+                    assert!(log[0][1].content.contains("(fact private)"));
+                    assert_eq!(log[0][1].content.contains("(fact before)"),transport==RestartTransport::DeltaAtLimit);
+                }
             }
             Ok::<_, RuntimeError>(())
         })?;

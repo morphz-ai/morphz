@@ -12,6 +12,8 @@ use crate::llm::{
 };
 use serde_json::Value;
 
+mod delta;
+
 #[derive(Debug)]
 pub(crate) struct DeliveryRevoked;
 impl std::fmt::Display for DeliveryRevoked {
@@ -25,9 +27,16 @@ impl Projection {
     pub(super) fn presentation(&self) -> ResultOf<String> {
         self.render(None, false)
     }
-    fn render(&self, input: Option<usize>, historical: bool) -> ResultOf<String> {
+    // Apply the same visibility, alias and historical-revision rules to
+    // both the complete projection and the additions since a closed round.
+    fn mind_rows(
+        &self,
+        historical: bool,
+        first_frame: usize,
+        first_edge: usize,
+    ) -> (Vec<Value>, Vec<Value>) {
         let active = |id: &String| !self.mind.retired.contains(id);
-        let frames=self.mind.frames.iter().filter(|f|active(&f.id)).map(|f|{
+        let frames=self.mind.frames[first_frame..].iter().filter(|f|active(&f.id)).map(|f|{
             let sources=f.sources.iter().filter(|id|active(id)).collect::<Vec<_>>();
             let mut frame = json!({"id":f.id,"body":f.body,"sources":sources,"constructed":self.constructed.contains(&f.id)});
             if historical {
@@ -35,8 +44,13 @@ impl Projection {
             }
             frame
         }).collect::<Vec<_>>();
-        let edges=self.mind.relations.iter().filter(|e|active(&e.subject)&&active(&e.object)).map(|e|json!({"from":e.subject,"type":e.relation,"to":e.object,
+        let edges=self.mind.relations[first_edge..].iter().filter(|e|active(&e.subject)&&active(&e.object)).map(|e|json!({"from":e.subject,"type":e.relation,"to":e.object,
             "constructed":self.constructed_edges.contains(&relation_logical_id(&e.subject,&e.relation,&e.object))})).collect::<Vec<_>>();
+        (frames, edges)
+    }
+    fn render(&self, input: Option<usize>, historical: bool) -> ResultOf<String> {
+        let active = |id: &String| !self.mind.retired.contains(id);
+        let (frames, edges) = self.mind_rows(historical, 0, 0);
         let inbox = self
             .inbox
             .iter()
@@ -234,7 +248,7 @@ fn tools() -> Vec<ToolDefinition> {
 }
 
 impl Projection {
-    fn mutate(&mut self, args: &str) -> ResultOf<Value> {
+    fn edited_mind(&self, args: &str) -> ResultOf<MindState> {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Edit {
@@ -279,14 +293,14 @@ impl Projection {
         {
             return Err("branch Mind exceeds budget".into());
         }
-        self.mind = next;
-        Ok(json!({"version":self.mind.version}))
+        Ok(next)
     }
 }
 
 struct Local {
     projection: Projection,
     original: Option<historical::Original>,
+    prefix: Option<delta::Prefix>,
     index: Option<local_recall::Index>,
     scope: String,
     feedback: Vec<Value>,
@@ -299,6 +313,7 @@ impl Local {
         }
         self.feedback.clear();
 
+        let mut append_only = true;
         let mut ids = HashSet::new();
         for c in calls {
             if c.r#type != "function" || c.id.is_empty() || !ids.insert(&c.id) {
@@ -307,7 +322,13 @@ impl Local {
             let result = match c.func_name.as_str() {
                 "context_tx" => {
                     self.index = None;
-                    self.projection.mutate(&c.arguments)
+                    self.projection.edited_mind(&c.arguments).map(|next| {
+                        if self.prefix.is_some() {
+                            append_only &= delta::extends(&self.projection.mind, &next);
+                        }
+                        self.projection.mind = next;
+                        json!({"version":self.projection.mind.version})
+                    })
                 }
                 "recall" => {
                     if self.index.is_none() {
@@ -330,35 +351,70 @@ impl Local {
                 .push(json!({"name":c.func_name,"outcome":data}));
             self.count += 1;
         }
+        // Also runs when reconstructing already committed steps after a restart.
+        if let Some(prefix) = &mut self.prefix {
+            prefix.advance(&self.projection, self.original.as_ref(), append_only)?;
+        }
         digest(&(mind_state_hash(&self.projection.mind)?, &self.feedback))
     }
 
     fn messages(&self, s: &Start, round: u32) -> ResultOf<Vec<Message>> {
+        let mut messages = if let Some(prefix) = &self.prefix {
+            prefix.messages.clone()
+        } else {
+            vec![
+                message("system", SYSTEM.into()),
+                message("user", self.projection.view(self.original.as_ref())?),
+            ]
+        };
         if let Some(original) = &self.original {
-            let state = self.projection.render(original.index, true)?;
             let mut feedback = json!({"round":round,"max_rounds":s.spec.execution.max_rounds,
                 "mind_version":self.projection.mind.version,"last_results":self.feedback});
             if let Some(prefix) = &original.prefix {
                 feedback["partial_assistant_reply"] = json!(prefix);
             }
-            return Ok(vec![
-                message("system", SYSTEM.into()),
-                message("user", state),
-                message("user", feedback.to_string()),
-                message("user", original.text.clone()),
-            ]);
+            messages.push(message("user", feedback.to_string()));
+            messages.push(message("user", original.text.clone()));
+            return Ok(messages);
         }
-        let state = self.projection.presentation()?;
         let control = serde_json::to_string(
             &json!({"task":s.task,"round":round,"max_rounds":s.spec.execution.max_rounds,
             "mind_version":self.projection.mind.version,
             "last_results":self.feedback}),
         )?;
-        Ok(vec![
-            message("system", SYSTEM.into()),
-            message("user", state),
-            message("user", control),
-        ])
+        messages.push(message("user", control));
+        Ok(messages)
+    }
+
+    async fn sealed_request(
+        &mut self,
+        s: &Start,
+        round: u32,
+        client: &dyn Client,
+        engine: &ContextEngine,
+    ) -> ResultOf<(Vec<Message>, Option<crate::llm::PromptTokenCount>)> {
+        let tools = tools();
+        loop {
+            let mut messages = self.messages(s, round)?;
+            match measure(
+                client,
+                s,
+                engine,
+                &mut messages,
+                &tools,
+                256,
+                self.prefix.as_ref(),
+            )
+            .await
+            {
+                Err(err) if err.is::<InputTooLarge>() && self.prefix.is_some() => {
+                    // Only retry local admission. Never drop data or dispatch
+                    // an extra completion to fit the transport overhead.
+                    self.prefix = None;
+                }
+                count => return Ok((messages, count?)),
+            }
+        }
     }
 }
 
@@ -553,18 +609,18 @@ impl Versions {
         native: Option<(&str, &[ToolDefinition])>,
     ) -> ResultOf<Admission> {
         let s = &s;
-        let b = self.prepare(s, false).await?;
-        let mut first = b.local.messages(s, 1)?;
+        let mut b = self.prepare(s, false, client).await?;
         let binding = bind(client, s, 1).await?;
         if b.point.info.evaluation.is_some() {
             historical::verify_route(engine, client, s, &binding)?;
         }
         if s.spec.execution.profile == "normal" {
             let (system, definitions) = native.ok_or("missing normal work budget")?;
+            let mut first = b.local.messages(s, 1)?;
             first[0].content = system.to_owned();
-            measure(client, s, engine, &first, definitions, 1000).await?;
+            measure(client, s, engine, &mut first, definitions, 1000, None).await?;
         } else {
-            measure(client, s, engine, &first, &tools(), 256).await?;
+            b.local.sealed_request(s, 1, client, engine).await?;
         }
         let observations = b.local.projection.inbox.len();
         let pruned = b.local.projection.pruned_edges.clone();
@@ -680,7 +736,7 @@ impl Versions {
             Ok(true)
         })
     }
-    async fn prepare(&self, s: &Start, committed: bool) -> ResultOf<Branch> {
+    async fn prepare(&self, s: &Start, committed: bool, client: &dyn Client) -> ResultOf<Branch> {
         s.spec.validate()?;
         let p = self
             .frozen(
@@ -692,6 +748,8 @@ impl Versions {
             .await?;
         // Projection and its digest are CPU-bound. Never run them on an
         // async scheduler worker that is also polling other Context reads.
+        let use_delta = s.spec.execution.profile == "sealed"
+            && client.prefers_structured_delta_cache_transport(s.model.as_deref());
         let start = s.clone();
         tokio::task::spawn_blocking(move || {
             let s = &start;
@@ -717,6 +775,9 @@ impl Versions {
                     .collect::<Vec<_>>(),
                 &projection.simulated,
             ))?;
+            let prefix = use_delta
+                .then(|| delta::Prefix::new(s, &projection, original.as_ref()))
+                .transpose()?;
             Ok(Branch {
                 point: p.frozen,
                 mind,
@@ -725,6 +786,7 @@ impl Versions {
                 local: Local {
                     projection,
                     original,
+                    prefix,
                     index: None,
                     scope: s.command.clone(),
                     count: 0,
@@ -793,13 +855,23 @@ async fn bind(client: &dyn Client, s: &Start, n: u32) -> ResultOf<ModelAttemptBi
         )
         .await?)
 }
+#[derive(Debug)]
+struct InputTooLarge;
+impl std::fmt::Display for InputTooLarge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("INPUT_TOO_LARGE")
+    }
+}
+impl std::error::Error for InputTooLarge {}
+
 async fn measure(
     client: &dyn Client,
     s: &Start,
     engine: &ContextEngine,
-    messages: &[Message],
+    messages: &mut [Message],
     tools: &[ToolDefinition],
     reserve: usize,
+    prefix: Option<&delta::Prefix>,
 ) -> ResultOf<Option<crate::llm::PromptTokenCount>> {
     let capacity = engine
         .context_token_budget_for_model(&s.owner.context, s.model.as_deref())
@@ -809,9 +881,14 @@ async fn measure(
         .saturating_sub(capacity.maintenance_reserve_tokens)
         .min(capacity.physical_prompt_token_limit);
     let estimate =
-        estimate_text_tokens(&serde_json::to_string(&(messages, tools))?).saturating_add(reserve);
+        estimate_text_tokens(&serde_json::to_string(&(&*messages, tools))?).saturating_add(reserve);
     if estimate > limit {
-        return Err("INPUT_TOO_LARGE".into());
+        return Err(InputTooLarge.into());
+    }
+    // The marker adds another JSON escape layer only inside the Runtime.
+    // Count visible content above, then measure and dispatch the same envelope.
+    if let Some(prefix) = prefix {
+        prefix.encode_seed(messages)?;
     }
     let count = client
         .count_prompt_tokens_for_requested_model(
@@ -830,7 +907,7 @@ async fn measure(
             })
             > limit
     }) {
-        return Err("INPUT_TOO_LARGE".into());
+        return Err(InputTooLarge.into());
     }
     Ok(count)
 }
@@ -887,7 +964,7 @@ impl Versions {
         meter: Meter<'_>,
         acquire: impl Fn(String) -> SlotFuture<'a> + Send + Sync,
     ) -> ResultOf<Value> {
-        let mut b = self.prepare(s, true).await?;
+        let mut b = self.prepare(s, true, client).await?;
         let log = self
             .read_fact(&s.owner, &s.id("start", 0))
             .await?
@@ -911,6 +988,9 @@ impl Versions {
                 if claim["before"] != prior {
                     return Err("fork journal diverged".into());
                 }
+                if claim["full_fallback"] == true {
+                    b.local.prefix = None;
+                }
                 let step: Step = serde_json::from_value(
                     self.read_fact(&s.owner, &s.id("step", n))
                         .await?
@@ -924,7 +1004,6 @@ impl Versions {
                 continue;
             }
             self.check(&b.point, Some(&s.command)).await?;
-            let messages = b.local.messages(s, n)?;
             let binding = bind(client, s, n).await?;
             if log["route"] != fingerprint(&binding)? {
                 return Err("fork route changed".into());
@@ -932,7 +1011,9 @@ impl Versions {
             if b.point.info.evaluation.is_some() {
                 historical::verify_route(engine, client, s, &binding)?;
             }
-            let count = measure(client, s, engine, &messages, &tools(), 256).await?;
+            let had_prefix = b.local.prefix.is_some();
+            let (messages, count) = b.local.sealed_request(s, n, client, engine).await?;
+            let full_fallback = had_prefix && b.local.prefix.is_none();
             let _permit = acquire(client.provider_resource_key_for_binding(&binding)).await?;
             if b.point.info.evaluation.is_some() {
                 historical::verify_route(engine, client, s, &binding)?;
@@ -942,7 +1023,7 @@ impl Versions {
                 &b.point,
                 "request",
                 n,
-                json!({"before":prior,"input":digest(&(&messages,tools()))?}),
+                json!({"before":prior,"input":digest(&(&messages,tools()))?,"full_fallback":full_fallback}),
             )
             .await?;
             self.check(&b.point, Some(&s.command)).await?;
@@ -951,8 +1032,18 @@ impl Versions {
                 .publish(s.attempt(n, &binding, None, &Value::Null, "streaming"))
                 .await?;
             let started = std::time::Instant::now();
-            let (response, wire) =
-                measure_wire(complete(client, &binding, messages, tools(), count, effort)).await;
+            let evidence = crate::provider::cache_evidence::Attempt::default();
+            let (response, wire) = evidence
+                .clone()
+                .run(measure_wire(complete(
+                    client,
+                    &binding,
+                    messages,
+                    tools(),
+                    count,
+                    effort,
+                )))
+                .await;
             drop(_permit);
             let spent = response
                 .as_ref()
@@ -970,10 +1061,18 @@ impl Versions {
                 Ok((a, _)) if !a.tool_calls.is_empty() => "continued",
                 _ => "completed",
             };
-            let audit = json!({"round":n,"wire":wire,"model":binding.physical_model,"status":status,"elapsed_ms":started.elapsed().as_millis() as u64,"usage":spent,"charge":charge});
+            let mut audit = json!({"round":n,"wire":wire,"model":binding.physical_model,"status":status,"elapsed_ms":started.elapsed().as_millis() as u64,"usage":spent,"charge":charge});
+            if let Some(prefix) = &b.local.prefix {
+                audit["delta_messages"] = json!(prefix.messages.len() - 2);
+            }
             let mut events = Vec::new();
             if spent.is_some() {
-                events.push(s.attempt(n, &binding, spent.as_ref(), &charge, status));
+                let mut event = s.attempt(n, &binding, spent.as_ref(), &charge, status);
+                if let Some(receipt) = evidence.receipt() {
+                    audit["cache_wire"] = receipt.clone();
+                    event.payload.insert("cache_wire".into(), receipt);
+                }
+                events.push(event);
             }
             events.push(s.attempt(n, &binding, None, &Value::Null, status));
             with_native!(self, k, db, {
@@ -1121,6 +1220,129 @@ mod tests {
                 patch: vec![],
             },
         )
+    }
+
+    #[test]
+    fn sealed_delta_replays_only_closed_visible_additions() -> ResultOf<()> {
+        let (source, inbox, plan) = branch();
+        let start = Start {
+            owner: Owner {
+                context: "ctx".into(),
+                principal: "owner".into(),
+                session: "private".into(),
+            },
+            command: "first".into(),
+            routing: Default::default(),
+            agent: String::new(),
+            spec: Spec::parse(r#"{"execution":{"profile":"sealed"}}"#)?.0,
+            task: "@original".into(),
+            success_when: None,
+            model: None,
+            effort: None,
+            deadline: 0,
+            intent: String::new(),
+        };
+        let new = |s: &Start, enabled: bool| -> ResultOf<Local> {
+            let projection = Projection::compile(&source, &inbox, &plan)?;
+            let original = Some(historical::Original {
+                index: None,
+                text: "QUESTION".into(),
+                prefix: Some("partial".into()),
+            });
+            let prefix = enabled
+                .then(|| delta::Prefix::new(s, &projection, original.as_ref()))
+                .transpose()?;
+            Ok(Local {
+                projection,
+                original,
+                prefix,
+                scope: s.command.clone(),
+                index: None,
+                count: 0,
+                feedback: vec![],
+            })
+        };
+        let sealed = |local: &Local| -> ResultOf<Vec<Message>> {
+            let mut messages = local.messages(&start, 1)?;
+            local.prefix.as_ref().unwrap().encode_seed(&mut messages)?;
+            Ok(messages)
+        };
+        let tx = |n: usize, ops: &str| {
+            ToolCallRepr {
+            id:format!("call{n}"),r#type:"function".into(),func_name:"context_tx".into(),
+            arguments:json!({"transaction":format!("(context-tx (base-version {n}) (reason test) {ops})")}).to_string()
+        }
+        };
+        let mut live = new(&start, true)?;
+        let mut full = new(&start, false)?;
+        let mut peer = start.clone();
+        peer.command = "second".into();
+        assert_ne!(sealed(&live)?[1], sealed(&new(&peer, true)?)?[1]);
+        let journal = [
+            vec![tx(0, "(create a (fact NEW)) (relate a supports base)")],
+            vec![
+                tx(1, "(derive b (from a) (fact B))"),
+                tx(2, "(relate b verifies a)"),
+            ],
+            vec![ToolCallRepr {
+                id: "recall".into(),
+                r#type: "function".into(),
+                func_name: "recall".into(),
+                arguments: json!({"query":"secret"}).to_string(),
+            }],
+            vec![tx(0, "(create bad (fact STALE))")],
+            vec![
+                tx(3, "(create c (fact C))"),
+                tx(4, "(revise a (fact REVISED))"),
+            ],
+            vec![tx(5, "(relate c verifies b)")],
+            vec![tx(6, "(retire a)")],
+            vec![tx(7, "(protect b)")],
+            vec![tx(8, "(place b first)")],
+            vec![tx(9, "(unrelate c verifies b)")],
+        ];
+        for (i, calls) in journal.iter().enumerate() {
+            assert_eq!(live.step(calls)?, full.step(calls)?);
+            assert_eq!(
+                live.feedback[0]["outcome"]["ok"],
+                i != 3,
+                "{:?}",
+                live.feedback
+            );
+            let messages = sealed(&live)?;
+            if i == 1 || i == 6 {
+                let mut recovered = new(&start, true)?;
+                for calls in &journal[..=i] {
+                    let persisted = serde_json::to_vec(calls)?;
+                    recovered.step(&serde_json::from_slice::<Vec<ToolCallRepr>>(&persisted)?)?;
+                }
+                assert_eq!(sealed(&recovered)?, messages);
+            }
+            let end = messages.len() - 2;
+            assert_eq!(end - 2, [1, 2, 2, 2, 0, 1, 0, 0, 0, 0][i]);
+            let mut view: Value =
+                serde_json::from_str(&crate::llm::model_visible_message_text(&messages[1]))?;
+            for message in &messages[2..end] {
+                let patch: Value = serde_json::from_str(&message.content)?;
+                for key in ["frames", "relations"] {
+                    view[key].as_array_mut().unwrap().extend(
+                        patch["append_mind"][key]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .cloned(),
+                    );
+                }
+            }
+            let expected = full.messages(&start, 1)?;
+            assert_eq!(view, serde_json::from_str::<Value>(&expected[1].content)?);
+            assert_eq!(messages[end..], expected[2..]);
+            assert!(!view.to_string().contains("hidden"));
+            if i >= 6 {
+                assert!(!view.to_string().contains("REVISED"));
+            }
+        }
+        Ok(())
     }
 
     #[test]
