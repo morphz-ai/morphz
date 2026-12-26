@@ -22,7 +22,7 @@ import type { TFunction } from 'i18next'
 import ReactMarkdown from 'react-markdown'
 import { SessionIoMessage } from './components/SessionIoMessage'
 import { MessageMarkdown as MarkdownBody } from './components/MessageMarkdown'
-import { inspectIoMessage, isResponseAnnotationsPayload } from './app/sessionIo'
+import { inspectIoMessage } from './app/sessionIo'
 import remarkGfm from 'remark-gfm'
 import remarkBreaks from 'remark-breaks'
 import { useLocation, useNavigate } from 'react-router-dom'
@@ -9481,13 +9481,13 @@ export default function App() {
                   const tintStyle = tintStyleForLineage(lineage)
                   const waitingForModelRead = kind === 'user' && queuedUserInputEventIds.has(event.id)
                   if (kind === 'progress') {
-                    if (isResponseAnnotationsPayload(event.payload)) {
+                    if (inspectIoMessage(event.payload)) {
                       return (
-                        <div className={`progress-note response-annotation-note ${tintStyleForLineage(lineage) ? 'objective-tinted' : ''}`} style={tintStyle} key={event.id} data-event-id={event.id} data-event-actor={event.actor} data-event-time={event.timestamp}>
+                        <div className={`progress-note session-io-progress-note ${tintStyleForLineage(lineage) ? 'objective-tinted' : ''}`} style={tintStyle} key={event.id} data-event-id={event.id} data-event-actor={event.actor} data-event-time={event.timestamp}>
                           <i />
                           <div className="progress-note-body">
                             <CausalIdentifierBadges lineage={lineage} t={t} tintStyleFor={tintStyleFor} />
-                            <SessionIoMessage payload={event.payload} t={t} />
+                            <SessionIoMessage payload={event.payload} compact t={t} />
                           </div>
                           <time>{formatTime(event.timestamp, i18n.language)}</time>
                         </div>
@@ -9651,7 +9651,7 @@ export default function App() {
                             className="message-copy"
                             type="button"
                             title={copiedMessageId === event.id ? t('conversation.copied') : t('conversation.copy')}
-                            onClick={() => void copyMessage(event.payload.text ?? '', event.id)}
+                            onClick={() => void copyMessage(event.payload.text ?? inspectIoMessage(event.payload)?.text ?? '', event.id)}
                           >
                             {copiedMessageId === event.id ? <Check size={14} /> : <Copy size={14} />}
                           </button>
@@ -9782,13 +9782,13 @@ export default function App() {
                         const tintStyle = tintStyleForLineage(lineage)
                         const persistedReasoningSummary = visibleReasoningSummaries.get(event.id) ?? ''
                         if (kind === 'progress') {
-                          if (isResponseAnnotationsPayload(event.payload)) {
+                          if (inspectIoMessage(event.payload)) {
                             return (
-                              <div className={`progress-note response-annotation-note ${tintStyleForLineage(lineage) ? 'objective-tinted' : ''}`} style={tintStyle} key={event.id} data-event-id={event.id} data-event-actor={event.actor} data-event-time={event.timestamp}>
+                              <div className={`progress-note session-io-progress-note ${tintStyleForLineage(lineage) ? 'objective-tinted' : ''}`} style={tintStyle} key={event.id} data-event-id={event.id} data-event-actor={event.actor} data-event-time={event.timestamp}>
                                 <i />
                                 <div className="progress-note-body">
                                   <CausalIdentifierBadges lineage={lineage} t={t} tintStyleFor={tintStyleFor} />
-                                  <SessionIoMessage payload={event.payload} t={t} />
+                                  <SessionIoMessage payload={event.payload} compact t={t} />
                                 </div>
                                 <time>{formatTime(event.timestamp, i18n.language)}</time>
                               </div>
@@ -9888,7 +9888,7 @@ export default function App() {
                                 className="message-copy"
                                 type="button"
                                 title={copiedMessageId === event.id ? t('conversation.copied') : t('conversation.copy')}
-                                onClick={() => void copyMessage(event.payload.text ?? '', event.id)}
+                                onClick={() => void copyMessage(event.payload.text ?? inspectIoMessage(event.payload)?.text ?? '', event.id)}
                               >
                                 {copiedMessageId === event.id ? <Check size={14} /> : <Copy size={14} />}
                               </button>

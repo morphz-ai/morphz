@@ -1829,5 +1829,13 @@
     "toggleHint": "开启后新执行会附带步骤意图与进展说明；仅影响新请求，不重启服务",
     "onShort": "说明: 开",
     "offShort": "说明: 关"
+  },
+  "sessionIo": {
+    "rawJson": "原始 JSON",
+    "metadataCount": "{{count}} 项元数据",
+    "metadataTitle": "元数据",
+    "truncatedItems": "其余 {{count}} 项已省略，展开原始 JSON 查看完整内容",
+    "emptyObject": "{}",
+    "emptyArray": "[]"
   }
 }

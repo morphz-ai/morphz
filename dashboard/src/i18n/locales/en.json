@@ -1824,5 +1824,13 @@
     "toggleHint": "Attach plain-language step intents and progress notes to new executions; applies to new requests without restarting",
     "onShort": "Notes: on",
     "offShort": "Notes: off"
+  },
+  "sessionIo": {
+    "rawJson": "Raw JSON",
+    "metadataCount": "{{count}} metadata fields",
+    "metadataTitle": "Metadata",
+    "truncatedItems": "{{count}} more items omitted; expand Raw JSON for full content",
+    "emptyObject": "{}",
+    "emptyArray": "[]"
   }
 }

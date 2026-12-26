@@ -258,7 +258,7 @@ test('providers page configures system default reasoning effort without a defaul
   assert.doesNotMatch(providersSource, /value="default"/)
 })
 
-test('dashboard exposes response annotation toggle and renders structured annotation cards', () => {
+test('dashboard exposes response annotation toggle and renders generic Session IO messages', () => {
   const sessionIoComponent = readFileSync(
     new URL('../src/components/SessionIoMessage.tsx', import.meta.url),
     'utf8',
@@ -268,8 +268,9 @@ test('dashboard exposes response annotation toggle and renders structured annota
   assert.match(appSource, /\/api\/admin\/response-annotations/)
   assert.match(appSource, /expected_mode: responseAnnotationsMode/)
   assert.match(appSource, /composer-annotations-control/)
-  assert.match(sessionIoComponent, /parseResponseAnnotationsMessage/)
-  assert.match(sessionIoComponent, /response-annotation-card/)
+  assert.match(sessionIoComponent, /presentIoMessage/)
+  assert.match(sessionIoComponent, /session-io-message/)
+  assert.doesNotMatch(sessionIoComponent, /morphz\.response\.annotations/)
 })
 
 test('composer permission presets persist the complete Session policy immediately', () => {

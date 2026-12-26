@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { formatIoData, inspectIoMessage, isResponseAnnotationsPayload, parseResponseAnnotationsMessage } from '../src/app/sessionIo.ts'
+import { formatIoData, inspectIoMessage, isResponseAnnotationsPayload, presentIoMessage } from '../src/app/sessionIo.ts'
 import { conversationEventKind, conversationEventLane } from '../src/app/presentation.ts'
 
 test('the generic inspector preserves numeric lexemes and does not execute content', () => {
@@ -9,6 +9,7 @@ test('the generic inspector preserves numeric lexemes and does not execute conte
   assert.equal(formatIoData({type:'string', value:'<script>bad()</script>'}), '"<script>bad()</script>"')
   assert.throws(() => formatIoData({type:'number', value:'1;bad()'}))
 })
+
 test('input, output and old chat are distinct without hiding typed results', () => {
   assert.equal(inspectIoMessage({text:'legacy'}), null)
   const message = {format:{id:'third.party',version:'2'}, content:{encoding:'json',value:{type:'object',value:{hello:{type:'string',value:'world'}}}}}
@@ -21,14 +22,102 @@ test('input, output and old chat are distinct without hiding typed results', () 
 test('immutable resource metadata is inspectable without evaluating a URL or exposing storage paths', () => {
   const resource_id = 'io-resource:ZXhhbXBsZQ'
   const message = {format:{id:'morphz.data',version:'1'},content:{encoding:'resource',resource_id}}
-  const view = inspectIoMessage({session_io:{request:{message},binding:{resources:[{original_resource_id:resource_id,name:'<script>bad()</script>',sha256:'exact-digest',size_bytes:12}]}}})
+  const payload = {session_io:{request:{message},binding:{resources:[{original_resource_id:resource_id,name:'<script>bad()</script>',sha256:'exact-digest',size_bytes:12}]}}}
+  const view = inspectIoMessage(payload)
   assert.equal(view?.encoding,'resource')
   assert.ok(view?.text.includes('exact-digest'))
   assert.ok(view?.text.includes('<script>bad()</script>'))
   assert.ok(!view?.text.includes('not supported'))
+
+  const presented = presentIoMessage(payload)
+  assert.ok(presented)
+  assert.equal(presented.body.kind, 'resource')
+  const byKey = new Map(presented.body.entries.map(entry => [entry.key, entry.value]))
+  assert.deepEqual(byKey.get('resource_id'), { kind: 'string', value: resource_id })
+  assert.deepEqual(byKey.get('name'), { kind: 'string', value: '<script>bad()</script>' })
+  assert.deepEqual(byKey.get('sha256'), { kind: 'string', value: 'exact-digest' })
+  assert.deepEqual(byKey.get('size_bytes'), { kind: 'number', lexeme: '12' })
 })
 
-test('response annotations parse into structured human-readable fields and route to progress lane', () => {
+test('generic presenter decomposes morphz.application.input@1 without schema hardcoding', () => {
+  const payload = {
+    session_io: {
+      request: {
+        message: {
+          format: { id: 'morphz.application.input', version: '1' },
+          content: {
+            encoding: 'json',
+            value: {
+              type: 'object',
+              value: {
+                author_actant_id: { type: 'string', value: 'local-human' },
+                input_id: { type: 'string', value: '76dcf62a-144b-4004-bdad-362ef500572d' },
+                text: { type: 'string', value: '请把最终 BP 再认真核对一遍。' },
+                workspace_id: { type: 'string', value: 'desk-eb79c7abe4ec9e4389245fbaff6460b' },
+              },
+            },
+          },
+        },
+      },
+    },
+  }
+  const presented = presentIoMessage(payload)
+  assert.ok(presented)
+  assert.equal(presented.format, 'morphz.application.input@1')
+  assert.equal(presented.chat, false)
+  assert.equal(presented.body.kind, 'object')
+  assert.equal(presented.body.primaryKey, 'text')
+  assert.equal(presented.body.primaryText, '请把最终 BP 再认真核对一遍。')
+  assert.deepEqual(presented.body.fields, [])
+  assert.deepEqual(
+    presented.body.metadata.map(entry => entry.key),
+    ['author_actant_id', 'input_id', 'workspace_id'],
+  )
+  assert.ok(presented.rawText.includes('"author_actant_id"'))
+})
+
+test('generic presenter keeps non-metadata structured objects visible on morphz.application.input@17', () => {
+  const payload = {
+    session_io: {
+      request: {
+        message: {
+          format: { id: 'morphz.application.input', version: '17' },
+          content: {
+            encoding: 'json',
+            value: {
+              type: 'object',
+              value: {
+                author_actant_id: { type: 'string', value: 'local-human' },
+                input_id: { type: 'string', value: 'in-17' },
+                workspace_id: { type: 'string', value: 'ws-1' },
+                text: { type: 'string', value: '微信上发来的需求' },
+                channel_origin: {
+                  type: 'object',
+                  value: {
+                    channel: { type: 'string', value: 'wechat' },
+                    account_id: { type: 'string', value: 'acct-1' },
+                    peer_name: { type: 'string', value: 'Eric' },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  }
+  const presented = presentIoMessage(payload)
+  assert.ok(presented)
+  assert.equal(presented.body.kind, 'object')
+  assert.equal(presented.body.primaryText, '微信上发来的需求')
+  assert.deepEqual(presented.body.fields.map(entry => entry.key), ['channel_origin'])
+  assert.deepEqual(
+    presented.body.metadata.map(entry => entry.key),
+    ['author_actant_id', 'input_id', 'workspace_id'],
+  )
+})
+
+test('response annotations decode generically while still routing to progress execution lane', () => {
   const payload = {
     io_message: {
       format: { id: 'morphz.response.annotations', version: '1' },
@@ -75,34 +164,99 @@ test('response annotations parse into structured human-readable fields and route
     },
   }
   assert.equal(isResponseAnnotationsPayload(payload), true)
-  const parsed = parseResponseAnnotationsMessage(payload)
-  assert.ok(parsed)
-  assert.equal(parsed.version, '1')
-  assert.equal(parsed.title, '核对融资材料')
-  assert.equal(parsed.progress, '本机路径未能打开，正在检查已连接的资料来源。')
-  assert.equal(parsed.result, '已定位可用副本。')
-  assert.deepEqual(parsed.calls, [{ index: 0, intent: '确认已授权资料读取方式。' }])
-  assert.deepEqual(parsed.observations, [{ ref: 'obs-1', result: '当前会话仅允许读取项目附件。' }])
-  assert.ok(parsed.rawJson.includes('"progress"'))
+  const presented = presentIoMessage(payload)
+  assert.ok(presented)
+  assert.equal(presented.body.kind, 'object')
+  assert.equal(presented.body.primaryText, undefined)
+  assert.deepEqual(presented.body.fields.map(entry => entry.key), ['execution', 'calls', 'observations'])
+  const callsEntry = presented.body.fields.find(entry => entry.key === 'calls')
+  assert.deepEqual(callsEntry?.value, {
+    kind: 'array',
+    items: [
+      {
+        kind: 'object',
+        entries: [
+          { key: 'index', value: { kind: 'number', lexeme: '0' } },
+          { key: 'intent', value: { kind: 'string', value: '确认已授权资料读取方式。' } },
+        ],
+      },
+    ],
+  })
+  assert.ok(presented.rawText.includes('"progress"'))
   assert.equal(conversationEventKind('session/io_output', payload), 'progress')
   assert.equal(conversationEventLane('session/io_output', payload), 'execution_output')
   assert.equal(conversationEventKind('session/io_output', { io_message: { format: { id: 'third.party', version: '1' }, content: { encoding: 'utf8', value: 'ok' } } }), 'agent')
   assert.equal(conversationEventLane('session/io_output', { io_message: { format: { id: 'third.party', version: '1' }, content: { encoding: 'utf8', value: 'ok' } } }), 'dialogue')
 })
 
-test('empty or corrupt response annotation payloads fall back safely to null', () => {
-  const empty = {
+test('generic presenter preserves title, exact lexemes, untrusted strings, and safeguards id-only objects', () => {
+  const doc = presentIoMessage({
     io_message: {
-      format: { id: 'morphz.response.annotations', version: '1' },
-      content: { encoding: 'json', value: { type: 'object', value: {} } },
+      format: { id: 'example.document', version: '1' },
+      content: {
+        encoding: 'json',
+        value: {
+          type: 'object',
+          value: {
+            title: { type: 'string', value: 'Structured delivery' },
+            count: { type: 'number', value: '9007199254740993123456789' },
+            precision: { type: 'number', value: '1.0' },
+            untrusted: { type: 'string', value: '<script>window.fixtureExecuted = true</script>' },
+            items: { type: 'array', value: [{ type: 'null' }, { type: 'boolean', value: true }] },
+          },
+        },
+      },
     },
-  }
-  const corrupt = {
+  })
+  assert.ok(doc)
+  assert.equal(doc.body.kind, 'object')
+  assert.equal(doc.body.title, 'Structured delivery')
+  assert.deepEqual(doc.body.fields.map(entry => entry.key), ['count', 'precision', 'untrusted', 'items'])
+  assert.deepEqual(doc.body.fields[0].value, { kind: 'number', lexeme: '9007199254740993123456789' })
+  assert.deepEqual(doc.body.fields[1].value, { kind: 'number', lexeme: '1.0' })
+  assert.deepEqual(doc.body.fields[2].value, { kind: 'string', value: '<script>window.fixtureExecuted = true</script>' })
+
+  const idOnly = presentIoMessage({
     io_message: {
-      format: { id: 'morphz.response.annotations', version: '1' },
-      content: { encoding: 'json', value: { type: 'number', value: 'bad' } },
+      format: { id: 'third.party.ack', version: '1' },
+      content: {
+        encoding: 'json',
+        value: {
+          type: 'object',
+          value: {
+            request_id: { type: 'string', value: 'req-42' },
+            workspace_id: { type: 'string', value: 'ws-9' },
+          },
+        },
+      },
     },
-  }
-  assert.equal(parseResponseAnnotationsMessage(empty), null)
-  assert.equal(parseResponseAnnotationsMessage(corrupt), null)
+  })
+  assert.ok(idOnly)
+  assert.equal(idOnly.body.kind, 'object')
+  assert.deepEqual(idOnly.body.fields.map(entry => entry.key), ['request_id', 'workspace_id'])
+  assert.deepEqual(idOnly.body.metadata, [])
+})
+
+test('generic presenter handles utf8, primitive root json, and corrupt/unsupported payloads safely', () => {
+  const utf8 = presentIoMessage({
+    io_message: { format: { id: 'third.party', version: '1' }, content: { encoding: 'utf8', value: 'hello world' } },
+  })
+  assert.equal(utf8?.body.kind, 'text')
+  assert.equal(utf8?.body.text, 'hello world')
+
+  const primitive = presentIoMessage({
+    io_message: { format: { id: 'third.party.metric', version: '1' }, content: { encoding: 'json', value: { type: 'number', value: '42.00' } } },
+  })
+  assert.deepEqual(primitive?.body, { kind: 'value', value: { kind: 'number', lexeme: '42.00' } })
+
+  const corrupt = presentIoMessage({
+    io_message: { format: { id: 'morphz.response.annotations', version: '1' }, content: { encoding: 'json', value: { type: 'number', value: 'bad' } } },
+  })
+  assert.equal(corrupt?.body.kind, 'diagnostic')
+
+  const unsupported = presentIoMessage({
+    io_message: { format: { id: 'third.party', version: '1' }, content: { encoding: 'cbor', value: 'abc' } },
+  })
+  assert.equal(unsupported?.body.kind, 'diagnostic')
+  assert.equal(presentIoMessage({ text: 'legacy' }), null)
 })
