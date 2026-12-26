@@ -686,7 +686,7 @@ where
     }
     ReasoningEffort::parse(value).map(Some).ok_or_else(|| {
         serde::de::Error::custom(
-            "reasoning_effort supports only default, none, low, medium, high, xhigh, or max",
+            "reasoning_effort supports only none, low, medium, high, xhigh, or max",
         )
     })
 }

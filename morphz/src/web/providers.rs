@@ -1421,15 +1421,57 @@ pub(super) async fn handle_update_inference(
             format!("model '{model}' is not in the discovered and enabled model catalog; runtime switch rejected"),
         );
     }
+    let target_option = model_options.iter().find(|option| option.id == model);
+    let target_supported_efforts: Option<Vec<ReasoningEffort>> = target_option
+        .and_then(|option| option.supported_reasoning_efforts.as_ref())
+        .map(|levels| {
+            levels
+                .iter()
+                .filter_map(|level| ReasoningEffort::parse(level))
+                .collect()
+        });
     let effort = match request.reasoning_effort.as_deref().map(str::trim) {
-        None => state.runtime.reasoning_effort(),
-        Some(value) if value.is_empty() || value.eq_ignore_ascii_case("default") => None,
+        None => {
+            let previous = state.runtime.reasoning_effort();
+            if model != current_model {
+                match target_supported_efforts.as_deref() {
+                    Some(levels) => {
+                        crate::provider::resolve_reasoning_effort(levels, previous)
+                    }
+                    None => previous,
+                }
+            } else {
+                previous
+            }
+        }
+        Some(value) if value.is_empty() => {
+            if matches!(target_supported_efforts.as_deref(), Some([])) {
+                None
+            } else {
+                return error_response(
+                    StatusCode::BAD_REQUEST,
+                    "reasoning_effort supports only none, low, medium, high, xhigh, or max",
+                );
+            }
+        }
+        Some(value)
+            if value.eq_ignore_ascii_case("default")
+                || value.eq_ignore_ascii_case("auto")
+                || value.eq_ignore_ascii_case("provider_default") =>
+        {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "reasoning_effort supports only none, low, medium, high, xhigh, or max",
+            );
+        }
         Some(value) => match ReasoningEffort::parse(value) {
             Some(effort) => Some(effort),
-            None => return error_response(
-                StatusCode::BAD_REQUEST,
-                "reasoning_effort supports only default, none, low, medium, high, xhigh, or max",
-            ),
+            None => {
+                return error_response(
+                    StatusCode::BAD_REQUEST,
+                    "reasoning_effort supports only none, low, medium, high, xhigh, or max",
+                )
+            }
         },
     };
     if let Some(effort) = effort {

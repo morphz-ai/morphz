@@ -589,7 +589,7 @@ test("default model writes only the requested setting, is retry safe, and reject
     });
     assert.deepEqual(f.calls.find((c) => c.method === "PUT")?.body, {
       model: "second",
-      reasoning_effort: "default",
+      reasoning_effort: "",
     });
     await f.apply({
       action: "default",
@@ -599,6 +599,178 @@ test("default model writes only the requested setting, is retry safe, and reject
     assert.equal(f.calls.filter((c) => c.method === "PUT").length, 1);
   } finally {
     await f.close();
+  }
+});
+
+test("switching default model clamps reasoning effort to a concrete supported level without sending default", async () => {
+  const calls: { url: string; method: string; body: any }[] = [];
+  let model = "astra";
+  let effort = "xhigh";
+  const server = createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    calls.push({
+      url: req.url!,
+      method: req.method!,
+      body: body ? JSON.parse(body) : undefined,
+    });
+    res.setHeader("Content-Type", "application/json");
+    if (req.url === "/api/admin/inference") {
+      if (req.method === "PUT") {
+        const data = JSON.parse(body);
+        model = data.model;
+        if (typeof data.reasoning_effort === "string") effort = data.reasoning_effort;
+      }
+      return res.end(
+        JSON.stringify({
+          model,
+          models: ["astra", "compact"],
+          reasoning_effort: effort,
+          model_options: [
+            {
+              id: "astra",
+              label: "gpt-6.3-astra",
+              supported_reasoning_efforts: ["low", "medium", "high", "xhigh", "max"],
+            },
+            {
+              id: "compact",
+              label: "Compact",
+              supported_reasoning_efforts: ["low", "medium"],
+            },
+          ],
+        }),
+      );
+    }
+    res.end("{}");
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const port = (server.address() as { port: number }).port;
+    const config = {
+      url: `http://127.0.0.1:${port}`,
+      token: "test",
+      namespace: randomUUID(),
+    };
+    const settings = new RuntimeModelSettings(() => config);
+    await settings.apply(
+      { action: "default", model: "compact", expectedCurrent: "astra" },
+      new AbortController().signal,
+      () => {},
+    );
+    assert.deepEqual(calls.find((c) => c.method === "PUT")?.body, {
+      model: "compact",
+      reasoning_effort: "medium",
+    });
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("account-refresh preserves discovered_model_profiles and account-models persists supported_reasoning_efforts", async () => {
+  const calls: { url: string; method: string; body: any }[] = [];
+  const server = createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    calls.push({
+      url: req.url!,
+      method: req.method!,
+      body: body ? JSON.parse(body) : undefined,
+    });
+    res.setHeader("Content-Type", "application/json");
+    if (req.url === "/api/admin/providers") {
+      return res.end(
+        JSON.stringify({
+          provider_instances: {
+            codex: { models: {} },
+          },
+          auth_accounts: {
+            "acc-1": {
+              config: { provider: "codex", label: "Codex" },
+              effective_enabled: true,
+              oauth: true,
+              authenticated: true,
+            },
+          },
+          model_routes: {},
+          discovered_models: [
+            { auth_account_id: "acc-1", physical_model: "gpt-6.3-astra" },
+          ],
+        }),
+      );
+    }
+    if (req.url === "/api/admin/providers/accounts/acc-1/refresh-models") {
+      return res.end(
+        JSON.stringify({
+          catalog_error: null,
+          discovered_model_profiles: {
+            "gpt-6.3-astra": {
+              supported_reasoning_efforts: ["low", "medium", "high", "xhigh", "max"],
+              context_window_tokens: 262144,
+            },
+          },
+        }),
+      );
+    }
+    if (req.url === "/api/admin/response-annotations") {
+      return res.end(JSON.stringify({ mode: "off" }));
+    }
+    if (req.url === "/api/admin/inference") {
+      return res.end(
+        JSON.stringify({
+          model: "",
+          models: [],
+          model_options: [],
+          reasoning_effort: null,
+        }),
+      );
+    }
+    if (req.url === "/api/admin/providers/oauth/services") {
+      return res.end(JSON.stringify({ services: [] }));
+    }
+    if (req.url === "/api/admin/providers/accounts/acc-1/models") {
+      return res.end(JSON.stringify({ ok: true }));
+    }
+    res.end("{}");
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const port = (server.address() as { port: number }).port;
+    const config = {
+      url: `http://127.0.0.1:${port}`,
+      token: "test",
+      namespace: randomUUID(),
+    };
+    const settings = new RuntimeModelSettings(() => config);
+    await settings.apply(
+      { action: "account-refresh", accountId: "acc-1" },
+      new AbortController().signal,
+      () => {},
+    );
+    const snapshot = await settings.read(new AbortController().signal, () => {});
+    const version = snapshot.accounts[0]!.version;
+    await settings.apply(
+      {
+        action: "account-models",
+        accountId: "acc-1",
+        expectedVersion: version,
+        models: ["gpt-6.3-astra"],
+      },
+      new AbortController().signal,
+      () => {},
+    );
+    const putBody = calls.find(
+      (c) => c.url === "/api/admin/providers/accounts/acc-1/models",
+    )?.body;
+    assert.deepEqual(putBody.models[0].supported_reasoning_efforts, [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max",
+    ]);
+    assert.equal(putBody.models[0].context_window_tokens, 262144);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
 test("API onboarding reuses Runtime atomic setup with stable identities and never returns the secret", async () => {

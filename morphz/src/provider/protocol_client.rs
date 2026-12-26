@@ -171,7 +171,17 @@ impl ProtocolClient {
                 .map(|effort| *effort)
                 .unwrap_or(None)
         });
-        normalize_reasoning_effort_for_model(self.adapter.as_str(), model, reasoning_effort)
+        match reasoning_effort {
+            Some(effort) => {
+                normalize_reasoning_effort_for_model(self.adapter.as_str(), model, Some(effort))
+            }
+            None => default_reasoning_effort_for_model(
+                self.adapter.as_str(),
+                self.protocol_for_model(model),
+                model,
+                self.model_profiles.get(model),
+            ),
+        }
     }
 
     pub(in crate::provider) fn prepare_prompt_cache_messages(
@@ -1794,6 +1804,14 @@ impl Client for ProtocolClient {
             .write()
             .map_err(|_| "reasoning effort configuration lock is poisoned".to_string())? = effort;
         Ok(())
+    }
+
+    fn effective_reasoning_effort_for_binding(
+        &self,
+        binding: &ModelAttemptBinding,
+        requested: Option<ReasoningEffort>,
+    ) -> Option<ReasoningEffort> {
+        self.request_reasoning_effort(&binding.physical_model, Some(requested))
     }
 
     async fn count_prompt_tokens(

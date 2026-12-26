@@ -20,21 +20,24 @@ const catalog = {
   reasoning: { current: "high" as const, levels: ["low", "high"] as const },
 };
 
-test("会话继承 Runtime 的 low 或未指定，不从支持列表猜出 medium", () => {
-  for (const current of ["low", null] as const) {
+test("未单独指定时优先显示 Runtime 当前具体档位，null 时才按 medium->low->high 解析", () => {
+  for (const [current, expected] of [
+    ["low", "low"],
+    ["high", "high"],
+    [null, "medium"],
+  ] as const) {
     const input = {
       current: catalog.current,
       options: catalog.options,
       reasoning: { current, levels: ["low", "medium", "high"] as ("low" | "medium" | "high")[] },
     };
-    assert.equal(composerSettingsSummary({ inherit: true, catalog: input }).resolvedReasoning,
-      current ?? undefined);
-    assert.equal(composerSettingsSummary({ inherit: true, catalog: input, reasoning: "high" }).resolvedReasoning,
+    assert.equal(composerSettingsSummary({ catalog: input }).resolvedReasoning, expected);
+    assert.equal(composerSettingsSummary({ catalog: input, reasoning: "high" }).resolvedReasoning,
       "high");
   }
 });
 
-test("底栏使用真实物理模型，并按所选模型支持档位显式解析强度（无隐式默认）", () => {
+test("底栏使用真实物理模型，并按所选模型支持档位与 Runtime 当前档位解析具体强度", () => {
   assert.deepEqual(
     composerSettingsSummary({
       catalog: {
@@ -47,8 +50,8 @@ test("底栏使用真实物理模型，并按所选模型支持档位显式解�
     }),
     {
       model: "gpt-6.1-sol",
-      reasoning: "中",
-      resolvedReasoning: "medium",
+      reasoning: "高",
+      resolvedReasoning: "high",
       explicit: true,
       configured: true,
     },
@@ -67,6 +70,32 @@ test("底栏使用真实物理模型，并按所选模型支持档位显式解�
       model: "gpt-6.1-sol",
       reasoning: "低",
       resolvedReasoning: "low",
+      explicit: true,
+      configured: true,
+    },
+  );
+  assert.deepEqual(
+    composerSettingsSummary({
+      catalog: {
+        current: "astra",
+        options: [
+          {
+            id: "astra",
+            label: "Astra",
+            physical_models: ["gpt-6.3-astra"],
+            supported_reasoning_efforts: ["low", "medium", "high", "xhigh", "max"],
+          },
+        ],
+        reasoning: {
+          current: "xhigh",
+          levels: ["none", "low", "medium", "high", "xhigh", "max"],
+        },
+      },
+    }),
+    {
+      model: "gpt-6.3-astra",
+      reasoning: "极高",
+      resolvedReasoning: "xhigh",
       explicit: true,
       configured: true,
     },

@@ -126,8 +126,6 @@ export const conversationZh = {
 
     // ComposerReasoningControl.tsx
     "conversation.reasoning.groupLabel": "本次输入推理强度",
-    "conversation.reasoning.defaultWithLevel": "默认 · {level}",
-    "conversation.reasoning.default": "默认",
     "conversation.reasoning.unavailable": "不可调",
     "conversation.reasoning.heading": "思考强度",
     "conversation.reasoning.unsupportedHint": "当前模型不支持调节思考强度",

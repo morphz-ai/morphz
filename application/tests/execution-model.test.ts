@@ -23,7 +23,7 @@ test("activity model labels use only physical recorded facts, with explicit unkn
   assert.match(executionModelDescription(physical), /请求名：审阅者/);
   assert.equal(
     executionModelLabel({ ...physical, reasoning_effort: null }),
-    "gpt-6.1-sol · default",
+    "gpt-6.1-sol",
   );
   assert.equal(
     executionModelLabel({ ...physical, reasoning_effort: "none" }),

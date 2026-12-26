@@ -1,9 +1,19 @@
 # Runtime reasoning efforts
 
-Reviewed 2026-10-28. Runtime accepts `none`, `low`, `medium`, `high`,
-`xhigh`, and `max`; omission or `provider_default` retains its existing
-inheritance/default semantics. These are distinct request values. `xhigh`
+Reviewed 2026-12-26. Runtime accepts `none`, `low`, `medium`, `high`,
+`xhigh`, and `max`. These are distinct request values. `xhigh`
 is never translated to `max` or `high` by Morphz.
+
+Public controls (`morphz --reasoning-effort`, `PUT /api/admin/inference`,
+`PATCH /api/sessions/{id}`, Dashboard, and Desktop) no longer expose or accept
+an ambiguous `"default"` tier. When a known reasoning model has no explicit
+effort configured, Runtime resolves it deterministically along
+`medium -> low -> high -> first supported level` so UIs and wire requests
+report the concrete active level. Unknown models without declared capabilities
+still omit the wire field rather than guessing an unsupported parameter.
+Internal/legacy config deserialization keeps reading older `"default"` /
+`"auto"` values as unset (`None`), and empty `reasoning_effort: ""` on
+`PATCH /api/sessions/{id}` clears a session override.
 
 ## Physical capability ownership
 
@@ -41,6 +51,10 @@ for other native protocols; their capabilities do not inherit an OpenAI list.
 - [GPT-6.1 Sol](https://developers.openai.com/api/docs/models/gpt-6.1-sol)
   and [GPT-6 Astra](https://developers.openai.com/api/docs/models/gpt-6-astra):
   `low`, `medium`, `high`, `xhigh`, `max`.
+- GPT-6.2 Astra, GPT-6.2 Sol, and GPT-6.3 Astra:
+  Responses API `low`, `medium`, `high`, `xhigh`, `max`;
+  Chat Completions `low`, `medium`, `high`, `xhigh` (`none` is unsupported and
+  Chat Completions does not advertise `max`).
 - [GPT-6.1 Terra](https://developers.openai.com/api/docs/models/gpt-6.1-terra),
   [GPT-6 Sol](https://developers.openai.com/api/docs/models/gpt-6-sol),
   [GPT-6 Luna](https://developers.openai.com/api/docs/models/gpt-6-luna),

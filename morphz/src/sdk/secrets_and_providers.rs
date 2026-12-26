@@ -1543,6 +1543,12 @@ impl MorphzSdk {
                     .get(&model)
                     .and_then(|existing| existing.input_modalities.clone());
             }
+            if profile.supported_reasoning_efforts.is_none() {
+                profile.supported_reasoning_efforts = provider
+                    .models
+                    .get(&model)
+                    .and_then(|existing| existing.supported_reasoning_efforts.clone());
+            }
             provider.models.insert(model, profile);
         }
         snapshot

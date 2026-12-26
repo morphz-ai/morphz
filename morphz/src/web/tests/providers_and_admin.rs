@@ -1532,6 +1532,20 @@ async fn enabled_account_models_remain_visible_without_discovery_cache() {
     let managed_before_rejection =
         std::fs::read_to_string(state.managed_config_path.as_deref().unwrap()).unwrap();
     assert!(managed_before_rejection.contains("input_modalities = [\"audio\"]"));
+    let parsed_managed: toml::Value = toml::from_str(&managed_before_rejection).unwrap();
+    assert_eq!(
+        parsed_managed
+            .get("services")
+            .and_then(|v| v.get("subscription-provider"))
+            .and_then(|v| v.get("models"))
+            .and_then(|v| v.get("physical-subscription-model"))
+            .and_then(|v| v.get("supported_reasoning_efforts")),
+        Some(&toml::Value::Array(vec![
+            toml::Value::String("high".to_string()),
+            toml::Value::String("xhigh".to_string()),
+        ])),
+        "managed config was:\n{managed_before_rejection}"
+    );
     let rejected = handle_put_provider_account_models(
         State(Arc::clone(&state)),
         Path("subscription-account".to_string()),
@@ -3420,6 +3434,36 @@ async fn dashboard_session_policy_controls_are_scoped_persistent_and_catalog_val
         Some("fixture-model")
     );
 
+    for ambiguous in ["default", "provider_default"] {
+        let rejected_session = handle_update_session(
+            State(Arc::clone(&state)),
+            Path(session_id.to_string()),
+            HeaderMap::new(),
+            Query(AuthQuery::default()),
+            Json(UpdateSessionRequest {
+                reasoning_effort: Some(ambiguous.to_string()),
+                ..Default::default()
+            }),
+        )
+        .await
+        .into_response();
+        assert_eq!(rejected_session.status(), StatusCode::BAD_REQUEST);
+
+        let rejected_inference = handle_update_inference(
+            State(Arc::clone(&state)),
+            HeaderMap::new(),
+            Query(AuthQuery::default()),
+            Json(UpdateInferenceRequest {
+                model: None,
+                reasoning_effort: Some(ambiguous.to_string()),
+                prompt_token_limit: None,
+            }),
+        )
+        .await
+        .into_response();
+        assert_eq!(rejected_inference.status(), StatusCode::BAD_REQUEST);
+    }
+
     let inherited = handle_update_session(
         State(state),
         Path(session_id.to_string()),
@@ -3427,7 +3471,7 @@ async fn dashboard_session_policy_controls_are_scoped_persistent_and_catalog_val
         Query(AuthQuery::default()),
         Json(UpdateSessionRequest {
             model_alias: Some(String::new()),
-            reasoning_effort: Some("provider_default".to_string()),
+            reasoning_effort: Some(String::new()),
             ..Default::default()
         }),
     )

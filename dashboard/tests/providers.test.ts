@@ -245,7 +245,8 @@ test('evaluation model policy configures one default and an explicit Agent allow
 test('reasoning selector follows the selected model native capability list', () => {
   assert.match(appSource, /selectedModelOption\?\.supported_reasoning_efforts/)
   assert.match(appSource, /reasoningEffortOptions\.includes\('high'\)/)
-  assert.match(appSource, /const selectedReasoningEffort = selectedSession\?\.reasoning_effort/)
+  assert.match(appSource, /const selectedReasoningEffort = resolveReasoningEffort\(\s*reasoningEffortOptions,\s*selectedSession\?\.reasoning_effort \?\? status\?\.reasoning_effort,\s*\)/)
+  assert.doesNotMatch(appSource, /value="default"/)
   assert.doesNotMatch(appSource, /function inferredProviderReasoningEffort/)
   assert.doesNotMatch(appSource, /inferredProviderReasoningEffort\(/)
 })

@@ -1272,6 +1272,19 @@ pub trait Client: Send + Sync {
         Err("current model client does not support dynamic reasoning-effort changes".to_string())
     }
 
+    /// Concrete reasoning effort actually sent for a bound physical model.
+    fn effective_reasoning_effort_for_binding(
+        &self,
+        binding: &ModelAttemptBinding,
+        requested: Option<ReasoningEffort>,
+    ) -> Option<ReasoningEffort> {
+        crate::provider::normalize_reasoning_effort_for_model(
+            &binding.provider_adapter,
+            &binding.physical_model,
+            requested,
+        )
+    }
+
     /// Resolve one immutable physical binding before request-state persistence.
     /// Basic clients return a single-resource binding; routed clients override
     /// this to choose a Provider Instance and Auth Account.

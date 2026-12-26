@@ -45,7 +45,10 @@ mod native_message_tests;
 mod native_output_tests;
 mod reasoning;
 mod refresh_diagnostics;
-pub(crate) use reasoning::{common_reasoning_efforts, model_reasoning_efforts};
+pub(crate) use reasoning::{
+    common_reasoning_efforts, common_reasoning_efforts_typed, default_reasoning_effort_for_levels,
+    default_reasoning_effort_for_model, model_reasoning_efforts, resolve_reasoning_effort,
+};
 pub mod routing;
 
 pub(crate) type ProviderError = Box<dyn std::error::Error + Send + Sync>;

@@ -3526,7 +3526,7 @@ function WorkspaceApp({
     cachedCatalog?.reasoning && cachedCatalogHasConfiguredModel
       ? resolveReasoningEffort(
           reasoningLevels(cachedCatalog, modelPreference ?? ""),
-          chosenReasoning,
+          chosenReasoning ?? cachedCatalog.reasoning.current,
         )
       : undefined;
   const effectiveReasoning =
@@ -10218,11 +10218,18 @@ function WorkspaceApp({
                               const catalog = modelCatalogCache.get(
                                 `${applicationIdentity()}:models`,
                               ) as ModelCatalog | undefined;
-                              const nextReasoning = catalog?.reasoning && (!sessionEvaluation.enabled || effectiveReasoning)
+                              const currentEffort =
+                                effectiveReasoning !== undefined
+                                  ? effectiveReasoning
+                                  : requestEvaluation &&
+                                      sessionEvaluation.defaults.reasoningEffort !== null
+                                    ? sessionEvaluation.defaults.reasoningEffort
+                                    : catalog?.reasoning?.current ?? undefined;
+                              const nextReasoning = catalog?.reasoning
                                 ? resolveReasoningEffort(
                                     reasoningLevels(catalog, model ||
                                       (requestEvaluation && sessionEvaluation.defaults.model) || ""),
-                                    effectiveReasoning,
+                                    currentEffort,
                                   )
                                 : effectiveReasoning;
                               editInference(model || null, nextReasoning ?? null);

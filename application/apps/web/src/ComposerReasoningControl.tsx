@@ -9,11 +9,10 @@ import {
   type ReasoningEffort,
 } from "../../../packages/core/src/inference.js";
 
-/** In session mode, an unset level follows Runtime, not the picker's fallback. */
+/** Stepped intensity segmented control over Runtime-declared effort levels.
+ * Every supported model selects an explicit effort without an ambiguous default. */
 export function ComposerReasoningControl({
   value,
-  inherit,
-  inherited,
   levels,
   model,
   label: labelProp,
@@ -22,8 +21,6 @@ export function ComposerReasoningControl({
   onChange,
 }: {
   value?: ReasoningEffort;
-  inherit?: boolean;
-  inherited?: ReasoningEffort;
   levels: ReasoningEffort[];
   model: string;
   label?: string;
@@ -37,18 +34,17 @@ export function ComposerReasoningControl({
   const stops = reasoningEffortSchema.options.filter((level) =>
     levels.includes(level),
   );
-  const activeLevel = inherit ? value : resolveReasoningEffort(stops, value);
+  const activeLevel = resolveReasoningEffort(stops, value);
   const activeIndex = activeLevel ? stops.indexOf(activeLevel) : -1;
-  const caption = activeLevel ? reasoningDisplayLabels[activeLevel]
-    : inherit && stops.length ? (inherited ? t("conversation.reasoning.defaultWithLevel", { level: reasoningDisplayLabels[inherited] }) : t("conversation.reasoning.default"))
+  const caption = activeLevel
+    ? reasoningDisplayLabels[activeLevel]
     : t("conversation.reasoning.unavailable");
-  const canInherit = inherit && stops.length > 0;
 
   return (
     <div
       tabIndex={-1}
       className="composer-reasoning composer-setting-row composer-reasoning-control"
-      data-state={activeLevel ? "explicit" : canInherit ? "inherited" : "unavailable"}
+      data-state={activeLevel ? "explicit" : "unavailable"}
       data-level={activeLevel ?? "none"}
       title={title}
     >
@@ -72,22 +68,10 @@ export function ComposerReasoningControl({
         data-empty={!stops.length || undefined}
         style={
           {
-            "--reasoning-count": Math.max(1, stops.length + (canInherit ? 1 : 0)),
+            "--reasoning-count": Math.max(1, stops.length),
           } as CSSProperties
         }
       >
-        {canInherit && (
-          <label className="composer-reasoning-segment"
-            data-selected={!activeLevel ? "true" : undefined}
-            data-disabled={disabled ? "true" : undefined}>
-            <Radio unstyled className="visually-hidden" name={`${id}-effort`}
-              value="" checked={!activeLevel} disabled={disabled}
-              onChange={() => onChange(undefined)} />
-            <span className="composer-reasoning-segment-label">
-              {t("conversation.reasoning.default")}
-            </span>
-          </label>
-        )}
         {stops.map((level, point) => {
           const isSelected = activeLevel === level;
           const isTrail =

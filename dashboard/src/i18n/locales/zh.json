@@ -942,7 +942,7 @@
   "reasoning": {
     "label": "推理",
     "title": "设置当前会话后续求值的推理强度；可选档位由当前物理模型的原生能力决定",
-    "defaultUnknown": "default",
+    "unavailable": "不可调",
     "off": "none",
     "low": "low",
     "medium": "medium",

@@ -2257,6 +2257,32 @@ impl Client for RoutedClient {
         Ok(())
     }
 
+    fn effective_reasoning_effort_for_binding(
+        &self,
+        binding: &ModelAttemptBinding,
+        requested: Option<ReasoningEffort>,
+    ) -> Option<ReasoningEffort> {
+        match requested {
+            Some(effort) => crate::provider::normalize_reasoning_effort_for_model(
+                &binding.provider_adapter,
+                &binding.physical_model,
+                Some(effort),
+            ),
+            None => {
+                let catalog = self.catalog.read().ok()?;
+                let provider = catalog
+                    .provider_instances
+                    .get(&binding.provider_instance_id)?;
+                crate::provider::default_reasoning_effort_for_model(
+                    provider.adapter.as_str(),
+                    provider.protocol,
+                    &binding.physical_model,
+                    provider.models.get(&binding.physical_model),
+                )
+            }
+        }
+    }
+
     fn model_is_agent_allowed(&self, model: &str) -> bool {
         let model = model.trim();
         let Ok(llm) = self.llm.read() else {

@@ -942,7 +942,7 @@
   "reasoning": {
     "label": "Reasoning",
     "title": "Sets the reasoning effort for subsequent Evaluations in this Session; choices follow the current physical model's native capabilities.",
-    "defaultUnknown": "default",
+    "unavailable": "unavailable",
     "off": "none",
     "low": "low",
     "medium": "medium",

@@ -509,9 +509,7 @@ fn global_args(locale: Locale) -> Vec<Arg> {
             "LEVEL",
             locale.text("Set model reasoning effort", "设置模型推理强度"),
         )
-        .value_parser([
-            "default", "auto", "none", "off", "low", "medium", "high", "xhigh", "max",
-        ]),
+        .value_parser(["none", "off", "low", "medium", "high", "xhigh", "max"]),
         value_arg(
             "agent",
             "agent",

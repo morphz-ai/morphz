@@ -1,7 +1,11 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { DomainError } from "../../core/src/model.js";
-import { modelOptionSchema } from "../../core/src/inference.js";
+import {
+  modelOptionSchema,
+  reasoningEffortSchema,
+  resolveReasoningEffort,
+} from "../../core/src/inference.js";
 import {
   apiConnectionSettingsSchema,
   apiProtocolSchema,
@@ -125,6 +129,12 @@ export class RuntimeModelSettings {
   // Login capabilities are owned by this application identity, never arbitrary
   // Runtime login IDs supplied by another window or an Agent.
   private logins = new Set<string>();
+  // Cached account-scoped metadata returned by refresh-models so enabling a
+  // newly discovered model persists declared reasoning/capacity profiles.
+  private discoveredProfiles = new Map<
+    string,
+    Record<string, Record<string, unknown>>
+  >();
   constructor(
     private configuration: () => RuntimeConfig,
     private readonly transport: typeof fetch = (...args) =>
@@ -504,13 +514,24 @@ export class RuntimeModelSettings {
         const levels = current.model_options?.find(
           (m) => m.id === action.model,
         )?.supported_reasoning_efforts;
-        await call("/api/admin/inference", "PUT", {
-          model: action.model,
-          ...(current.reasoning_effort &&
+        const parsedCurrent = reasoningEffortSchema.safeParse(
+          current.reasoning_effort,
+        );
+        const reasoningPatch =
+          current.reasoning_effort &&
           levels &&
           !levels.some((level) => level === current.reasoning_effort)
-            ? { reasoning_effort: "default" }
-            : {}),
+            ? {
+                reasoning_effort:
+                  resolveReasoningEffort(
+                    levels,
+                    parsedCurrent.success ? parsedCurrent.data : undefined,
+                  ) ?? "",
+              }
+            : {};
+        await call("/api/admin/inference", "PUT", {
+          model: action.model,
+          ...reasoningPatch,
         });
         this.onDefaultModelObserved?.(action.model);
         return { kind: "saved" };
@@ -641,6 +662,7 @@ export class RuntimeModelSettings {
               "invalid",
               "运行服务未确认账号删除，请刷新设置后检查。",
             );
+          this.discoveredProfiles.delete(action.accountId);
           return { kind: "removed", accountId: action.accountId };
         }
         if (!account)
@@ -651,6 +673,7 @@ export class RuntimeModelSettings {
             .object({
               catalog_error: z.string().nullish(),
               health_verified: z.boolean().optional(),
+              discovered_model_profiles: z.record(z.string(), profile).optional(),
             })
             .parse(await call(path + "/refresh-models", "POST", {}));
           if (diagnostic.catalog_error)
@@ -658,6 +681,12 @@ export class RuntimeModelSettings {
               "invalid",
               "未能读取服务商的模型列表，原有配置已保留。请稍后重试。",
             );
+          if (diagnostic.discovered_model_profiles) {
+            this.discoveredProfiles.set(
+              action.accountId,
+              diagnostic.discovered_model_profiles,
+            );
+          }
           return {
             kind: "saved",
             accountId: action.accountId,
@@ -677,6 +706,7 @@ export class RuntimeModelSettings {
           const profiles =
             snapshot.provider_instances[account.config.provider ?? ""]
               ?.models ?? {};
+          const discovered = this.discoveredProfiles.get(action.accountId) ?? {};
           const allowed = new Set([
             ...Object.keys(profiles),
             ...snapshot.discovered_models
@@ -687,6 +717,7 @@ export class RuntimeModelSettings {
             throw new DomainError("invalid", "请选择此账号已发现的模型。");
           await call(path + "/models", "PUT", {
             models: [...new Set(action.models)].map((id) => ({
+              ...discovered[id],
               ...profiles[id],
               id,
               alias:

@@ -6,6 +6,13 @@ import { ObjectRelations } from "./ObjectRelations.js";
 import { createPortal } from "react-dom";
 import { SafeMarkdown } from "./SafeMarkdown.js";
 import { ModelPicker } from "./ModelPicker.js";
+import { applicationIdentity } from "./application-transport.js";
+import { modelCatalogCache } from "./cache/workspace-caches.js";
+import {
+  reasoningLevels,
+  resolveReasoningEffort,
+  type ModelCatalog,
+} from "../../../packages/core/src/inference.js";
 import { ComposerOptions } from "./ComposerOptions.js";
 import { scopeCloudApiUrl } from "./cloud-workspace-agent.js";
 import { hasPrimaryShortcutModifier } from "./keyboard-shortcuts.js";
@@ -2198,7 +2205,23 @@ export function TaskFields({
           label={t("library.artifact.executionModel")}
           value={value.model ?? ""}
           disabled={!editable}
-          onChange={(model) => onChange({ ...value, model: model || null })}
+          onChange={(model) => {
+            const catalog = modelCatalogCache.get(
+              `${applicationIdentity()}:models`,
+            ) as ModelCatalog | undefined;
+            const nextReasoning =
+              catalog?.reasoning && value.reasoningEffort
+                ? (resolveReasoningEffort(
+                    reasoningLevels(catalog, model),
+                    value.reasoningEffort,
+                  ) ?? null)
+                : value.reasoningEffort;
+            onChange({
+              ...value,
+              model: model || null,
+              reasoningEffort: nextReasoning,
+            });
+          }}
           reasoning={{
             value: value.reasoningEffort ?? undefined,
             onChange: (reasoningEffort) =>

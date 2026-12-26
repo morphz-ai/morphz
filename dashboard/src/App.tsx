@@ -1,4 +1,5 @@
 import { mergeJobPage } from './app/jobPage'
+import { resolveReasoningEffort, type ReasoningEffortSetting } from './app/reasoning'
 import { CommentDiscussionPanel, CommentDiscussionMarks } from './components/CommentDiscussions'
 import { StreamStatus } from './components/StreamStatus'
 import { useCommentDiscussions } from './components/useCommentDiscussions'
@@ -1160,7 +1161,6 @@ export function ConversationReadError({ message, onRetry }: { message: string; o
   )
 }
 
-type ReasoningEffortSetting = 'none' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 type SandboxModeSetting = 'workspace-write' | 'danger-full-access'
 type PermissionModeSetting = 'request_approval' | 'auto_review' | 'full_access' | 'custom'
 
@@ -8640,10 +8640,15 @@ export default function App() {
   const selectedModelOption = resolveSelectedModelOption(modelOptions, effectiveSessionModel)
   const reasoningEffortOptions = selectedModelOption?.supported_reasoning_efforts
     ?? (['none', 'low', 'medium', 'high', 'max'] satisfies ReasoningEffortSetting[])
-  const selectedReasoningEffort = selectedSession?.reasoning_effort
-    && reasoningEffortOptions.includes(selectedSession.reasoning_effort)
-    ? selectedSession.reasoning_effort
-    : 'default'
+  const selectedReasoningEffort = resolveReasoningEffort(
+    reasoningEffortOptions,
+    selectedSession?.reasoning_effort ?? status?.reasoning_effort,
+  )
+  const runtimeModelOption = resolveSelectedModelOption(modelOptions, status?.model)
+  const runtimeReasoningEffort = resolveReasoningEffort(
+    runtimeModelOption?.supported_reasoning_efforts ?? [],
+    status?.reasoning_effort,
+  ) ?? status?.reasoning_effort ?? null
   const commentDiscussions=useCommentDiscussions({api:DASHBOARD_API,sessionId:selectedSessionId,principalId:principalScope?.principal.id,actorIdentity:activePrincipalId??'',readOnly:observingForeignPrincipal||!activePrincipalId,model:effectiveSessionModel,reasoning:selectedReasoningEffort,visible:view==='dialogue',connected:wsStatus==='connected',sources:events,title:selectedSession?.title})
   useEffect(()=>{if(view!=='dialogue')commentDiscussions.controller.close()},[view,commentDiscussions.controller])
   const selectedPermissionMode: PermissionModeSetting = isPermissionModeSetting(selectedSession?.permission_mode)
@@ -10289,7 +10294,7 @@ export default function App() {
               model={status?.model ?? t('model.unavailable')}
               provider={status?.provider ?? t('runtime.providerUnknown')}
               toolCount={status?.tool_count ?? 0}
-              reasoning={String(status?.reasoning_effort ?? 'default')}
+              reasoning={runtimeReasoningEffort ?? '—'}
               pressure={statusLabel(activeContextPressure?.level ?? 'normal', t)}
               estimatedTokens={compactTokens(activeContextPressure?.estimated_tokens)}
               softLimit={compactTokens(activeContextPressure?.soft_limit)}
@@ -10901,11 +10906,13 @@ export default function App() {
                 <Gauge size={11} />
                 <select
                   aria-label={t('reasoning.label')}
-                  disabled={changingReasoning || !selectedSessionId}
-                  value={selectedReasoningEffort}
-                  onChange={event => void changeReasoningEffort(event.target.value)}
+                  disabled={changingReasoning || !selectedSessionId || reasoningEffortOptions.length === 0}
+                  value={selectedReasoningEffort ?? ''}
+                  onChange={event => {
+                    if (event.target.value) void changeReasoningEffort(event.target.value)
+                  }}
                 >
-                  <option value="default">{t('reasoning.defaultUnknown')}</option>
+                  {reasoningEffortOptions.length === 0 && <option value="">{t('reasoning.unavailable')}</option>}
                   {reasoningEffortOptions.includes('none') && <option value="none">{t('reasoning.off')}</option>}
                   {reasoningEffortOptions.includes('low') && <option value="low">{t('reasoning.low')}</option>}
                   {reasoningEffortOptions.includes('medium') && <option value="medium">{t('reasoning.medium')}</option>}

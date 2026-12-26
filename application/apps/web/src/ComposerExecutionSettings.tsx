@@ -527,7 +527,6 @@ export function ComposerExecutionSettings({
                   label: sessionDefault
                     ? t("conversation.execution.sessionReasoningLabel")
                     : undefined,
-                  inherit: !!evaluation,
                   inherited: evaluation?.once ? evaluation.defaults.reasoningEffort ?? undefined : undefined,
                 }}
                 onSummaryChange={handleSummaryChange}

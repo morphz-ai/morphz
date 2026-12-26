@@ -692,7 +692,6 @@ export const commonEn: Readonly<Record<keyof typeof commonZh, string>> = {
     "common.modelPicker.hintTaskExecution": "Applies to future runs of this task without switching active runs.",
     "common.modelPicker.reasoning": "Reasoning",
     "common.modelPicker.reasoningAriaLabel": "Reasoning effort for this message",
-    "common.modelPicker.reasoningDefault": "Default",
     "common.modelPicker.reasoningNotSupported": "{label} · Unsupported",
     "common.modelPicker.reasoningInvalid": "Please choose a different reasoning effort",
 

@@ -462,11 +462,8 @@ impl Orchestrator {
             })?;
         }
         let model_request_started_at = Utc::now();
-        let effective_reasoning_effort = crate::provider::normalize_reasoning_effort_for_model(
-            &model_binding.provider_adapter,
-            &model_binding.physical_model,
-            request_reasoning_effort,
-        );
+        let effective_reasoning_effort =
+            client.effective_reasoning_effort_for_binding(&model_binding, request_reasoning_effort);
         stream_route.push((
             "effective_reasoning_effort".to_string(),
             effective_reasoning_effort

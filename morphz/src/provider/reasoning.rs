@@ -48,6 +48,17 @@ pub(crate) fn model_reasoning_efforts(
     if ["gpt-6-astra", "gpt-6.1-sol"].iter().any(|name| is(name)) {
         return Some(vec![Low, Medium, High, XHigh, Max]);
     }
+    if ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.3-astra"]
+        .iter()
+        .any(|name| is(name))
+    {
+        return Some(if protocol == ModelProtocol::OpenaiResponses {
+            vec![Low, Medium, High, XHigh, Max]
+        } else {
+            // Chat Completions rejects `max` on these models; keep `xhigh` as the top level.
+            vec![Low, Medium, High, XHigh]
+        });
+    }
     if [
         "gpt-6-sol",
         "gpt-6-luna",
@@ -84,11 +95,81 @@ pub(crate) fn model_reasoning_efforts(
     super::supported_reasoning_efforts_for_model(adapter, &model).map(<[_]>::to_vec)
 }
 
+pub(crate) const DEFAULT_REASONING_EFFORT_PREFERENCE: [ReasoningEffort; 3] = [
+    ReasoningEffort::Medium,
+    ReasoningEffort::Low,
+    ReasoningEffort::High,
+];
+
+/// Resolve a concrete, supported effort without inventing an opaque "default" tier.
+/// When `preferred` is unsupported, picks the nearest level in canonical order (ties go lower).
+pub(crate) fn resolve_reasoning_effort(
+    supported: &[ReasoningEffort],
+    preferred: Option<ReasoningEffort>,
+) -> Option<ReasoningEffort> {
+    let ordered: Vec<ReasoningEffort> = ReasoningEffort::ALL
+        .into_iter()
+        .filter(|level| supported.contains(level))
+        .collect();
+    if ordered.is_empty() {
+        return None;
+    }
+    if let Some(target) = preferred {
+        if ordered.contains(&target) {
+            return Some(target);
+        }
+        let target_index = ReasoningEffort::ALL
+            .iter()
+            .position(|level| *level == target)
+            .unwrap_or(0);
+        let mut best = ordered[0];
+        let mut best_distance = ReasoningEffort::ALL
+            .iter()
+            .position(|level| *level == best)
+            .unwrap_or(0)
+            .abs_diff(target_index);
+        for &candidate in &ordered[1..] {
+            let distance = ReasoningEffort::ALL
+                .iter()
+                .position(|level| *level == candidate)
+                .unwrap_or(0)
+                .abs_diff(target_index);
+            if distance < best_distance {
+                best = candidate;
+                best_distance = distance;
+            }
+        }
+        return Some(best);
+    }
+    for fallback in DEFAULT_REASONING_EFFORT_PREFERENCE {
+        if ordered.contains(&fallback) {
+            return Some(fallback);
+        }
+    }
+    Some(ordered[0])
+}
+
+pub(crate) fn default_reasoning_effort_for_levels(
+    supported: &[ReasoningEffort],
+) -> Option<ReasoningEffort> {
+    resolve_reasoning_effort(supported, None)
+}
+
+pub(crate) fn default_reasoning_effort_for_model(
+    adapter: &str,
+    protocol: ModelProtocol,
+    model: &str,
+    profile: Option<&ProviderModelConfig>,
+) -> Option<ReasoningEffort> {
+    let levels = model_reasoning_efforts(adapter, protocol, model, profile)?;
+    default_reasoning_effort_for_levels(&levels)
+}
+
 /// A failover route can offer only levels common to every physical candidate.
 /// An unknown candidate cannot certify the newly added xhigh level.
-pub(crate) fn common_reasoning_efforts(
+pub(crate) fn common_reasoning_efforts_typed(
     capabilities: &[Option<Vec<ReasoningEffort>>],
-) -> Option<Vec<String>> {
+) -> Option<Vec<ReasoningEffort>> {
     if capabilities.is_empty() || capabilities.iter().all(Option::is_none) {
         return None;
     }
@@ -101,9 +182,19 @@ pub(crate) fn common_reasoning_efforts(
                     None => *level != ReasoningEffort::XHigh,
                 })
             })
-            .map(|effort| effort.as_str().to_string())
             .collect(),
     )
+}
+
+pub(crate) fn common_reasoning_efforts(
+    capabilities: &[Option<Vec<ReasoningEffort>>],
+) -> Option<Vec<String>> {
+    common_reasoning_efforts_typed(capabilities).map(|levels| {
+        levels
+            .into_iter()
+            .map(|effort| effort.as_str().to_string())
+            .collect()
+    })
 }
 
 #[cfg(test)]
@@ -153,6 +244,67 @@ mod tests {
         assert_eq!(
             levels("gpt-6.1-sol"),
             Some(vec![Low, Medium, High, XHigh, Max])
+        );
+        assert_eq!(
+            levels("gpt-6.3-astra"),
+            Some(vec![Low, Medium, High, XHigh, Max])
+        );
+        assert_eq!(
+            levels("gpt-6.3-astra-2026-12-01"),
+            Some(vec![Low, Medium, High, XHigh, Max])
+        );
+        assert_eq!(
+            levels("gpt-6.2-astra"),
+            Some(vec![Low, Medium, High, XHigh, Max])
+        );
+        assert_eq!(
+            levels("gpt-6.2-sol"),
+            Some(vec![Low, Medium, High, XHigh, Max])
+        );
+        assert_eq!(
+            model_reasoning_efforts(
+                "openai-compatible",
+                ModelProtocol::OpenaiChat,
+                "gpt-6.3-astra",
+                None
+            ),
+            Some(vec![Low, Medium, High, XHigh])
+        );
+        assert_eq!(
+            default_reasoning_effort_for_model(
+                "openai-compatible",
+                ModelProtocol::OpenaiResponses,
+                "gpt-6.3-astra",
+                None
+            ),
+            Some(Medium)
+        );
+        assert_eq!(
+            default_reasoning_effort_for_model(
+                "openai-compatible",
+                ModelProtocol::OpenaiResponses,
+                "deepseek-flash",
+                None
+            ),
+            Some(Low)
+        );
+        assert_eq!(
+            default_reasoning_effort_for_model(
+                "openai-compatible",
+                ModelProtocol::OpenaiResponses,
+                "unrecognized-model",
+                None
+            ),
+            None
+        );
+        assert_eq!(default_reasoning_effort_for_levels(&[]), None);
+        assert_eq!(
+            resolve_reasoning_effort(&[Off, Low, High, Max], Some(XHigh)),
+            Some(High)
+        );
+        assert_eq!(
+            resolve_reasoning_effort(&[Low, Medium, High, XHigh, Max], Some(Off)),
+            Some(Low)
         );
         assert_eq!(
             levels("gpt-5.5-2026-04-23"),

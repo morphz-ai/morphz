@@ -128,8 +128,6 @@ export const conversationEn: Readonly<Record<keyof typeof conversationZh, string
 
     // ComposerReasoningControl.tsx
     "conversation.reasoning.groupLabel": "Reasoning effort for this message",
-    "conversation.reasoning.defaultWithLevel": "Default · {level}",
-    "conversation.reasoning.default": "Default",
     "conversation.reasoning.unavailable": "Unavailable",
     "conversation.reasoning.heading": "Reasoning effort",
     "conversation.reasoning.unsupportedHint": "This model does not support reasoning effort settings",

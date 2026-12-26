@@ -690,7 +690,6 @@ export const commonZh = {
     "common.modelPicker.hintTaskExecution": "用于这件事项的后续执行，不切换正在运行的模型。",
     "common.modelPicker.reasoning": "推理",
     "common.modelPicker.reasoningAriaLabel": "本次输入推理强度",
-    "common.modelPicker.reasoningDefault": "默认",
     "common.modelPicker.reasoningNotSupported": "{label} · 不支持",
     "common.modelPicker.reasoningInvalid": "请重新选择推理强度",
 

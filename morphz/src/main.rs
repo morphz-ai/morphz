@@ -1072,14 +1072,11 @@ fn apply_cli_config(
         app_config.llm.model = model.to_string();
     }
     if let Some(effort) = option_value(invocation, "reasoning-effort") {
-        app_config.llm.reasoning_effort = match effort.trim().to_ascii_lowercase().as_str() {
-            "default" | "auto" => None,
-            value => Some(ReasoningEffort::parse(value).ok_or_else(|| {
-                format!(
-                    "未知推理深度 '{effort}'；可用 default、none、low、medium、high、xhigh、max"
-                )
-            })?),
-        };
+        app_config.llm.reasoning_effort = Some(
+            ReasoningEffort::parse(effort).ok_or_else(|| {
+                format!("未知推理深度 '{effort}'；可用 none、low、medium、high、xhigh、max")
+            })?,
+        );
     }
     if let Some(bind) = option_value(invocation, "bind") {
         app_config.server.bind = bind.to_string();
@@ -7084,7 +7081,7 @@ mod tests {
     }
 
     #[test]
-    fn cli_reasoning_effort_is_explicit_and_can_return_to_provider_default() {
+    fn cli_reasoning_effort_requires_an_explicit_level() {
         let high = morphz_command_line_parser()
             .parse(["--reasoning-effort=high"])
             .unwrap();
@@ -7104,14 +7101,11 @@ mod tests {
         apply_cli_config(&max, &mut config).unwrap();
         assert_eq!(config.llm.reasoning_effort, Some(ReasoningEffort::Max));
 
-        let provider_default = morphz_command_line_parser()
-            .parse(["--reasoning-effort=default"])
-            .unwrap();
-        apply_cli_config(&provider_default, &mut config).unwrap();
-        assert_eq!(config.llm.reasoning_effort, None);
-
-        let invalid = morphz_command_line_parser().parse(["--reasoning-effort=ultra"]);
-        assert!(invalid.is_err());
+        for rejected in ["default", "auto", "ultra"] {
+            let parsed =
+                morphz_command_line_parser().parse([format!("--reasoning-effort={rejected}")]);
+            assert!(parsed.is_err(), "expected {rejected} to be rejected");
+        }
     }
 
     #[test]

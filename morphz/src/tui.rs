@@ -8987,7 +8987,7 @@ async fn execute_control_action(
         ControlAction::SetReasoningEffort(effort) => {
             match persist_tui_session_reasoning_effort(runtime, session.id(), effort).await {
                 Ok(_) => {
-                    let value = effort.map(ReasoningEffort::as_str).unwrap_or("default");
+                    let value = effort.map(ReasoningEffort::as_str).unwrap_or("—");
                     state.status = if state.locale.is_chinese() {
                         format!("当前会话推理强度 · {value}")
                     } else {

@@ -285,7 +285,7 @@ test("亮暗四主题下分段块扁平无底线且呈阶梯色深尾迹，对�
   expect(f.writes).toEqual([]);
 });
 
-test("初始即选中明确档位（无默认字样），可切到关闭并跨刷新保留", async ({
+test("初始即选中 Runtime 当前具体档位（无默认字样），可切到关闭并跨刷新保留", async ({
   page,
 }) => {
   const f = await prepare(page, (route) =>
@@ -296,8 +296,11 @@ test("初始即选中明确档位（无默认字样），可切到关闭并跨�
   const summary = page.locator(
     ".composer-settings-trigger .composer-settings-effort",
   );
-  await expect(f.control.locator(".composer-reasoning-value")).toHaveText("中");
-  await expect(summary).toHaveText("中");
+  await expect(f.control.locator(".composer-reasoning-value")).toHaveText("低");
+  await expect(summary).toHaveText("低");
+  await expect(
+    f.group.getByRole("radio", { name: "默认", exact: true }),
+  ).toHaveCount(0);
   await expect(
     f.settings.getByRole("button", { name: "恢复默认推理强度" }),
   ).toHaveCount(0);
@@ -317,6 +320,55 @@ test("初始即选中明确档位（无默认字样），可切到关闭并跨�
   expect(f.writes).toEqual([]);
 });
 
+test("gpt-6.3-astra 展示极高（xhigh）等五档且无默认和关闭选项", async ({
+  page,
+}) => {
+  const f = await prepare(page, (route) =>
+    route.fulfill({
+      json: {
+        current: "gpt-6.3-astra",
+        options: [
+          {
+            id: "gpt-6.3-astra",
+            label: "gpt-6.3-astra",
+            physical_models: ["gpt-6.3-astra"],
+            supported_reasoning_efforts: [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max",
+            ],
+          },
+        ],
+        reasoning: {
+          current: "high",
+          levels: ["none", "low", "medium", "high", "xhigh", "max"],
+        },
+      },
+    }),
+  );
+  await expect(f.group).toHaveAttribute(
+    "data-efforts",
+    "low,medium,high,xhigh,max",
+  );
+  await expect(
+    f.group.getByRole("radio", { name: "默认", exact: true }),
+  ).toHaveCount(0);
+  await expect(
+    f.group.getByRole("radio", { name: "关闭", exact: true }),
+  ).toHaveCount(0);
+  await expect(
+    f.group.getByRole("radio", { name: "极高", exact: true }),
+  ).toBeVisible();
+  await chooseReasoning(f.group, "xhigh");
+  await expect(f.control.locator(".composer-reasoning-value")).toHaveText(
+    "极高",
+  );
+  await expect(f.input).toHaveValue(f.draft);
+  expect(f.writes).toEqual([]);
+});
+
 test("分段块支持点击与键盘方向键切换，不包含重置按钮且保留草稿", async ({
   page,
 }) => {
@@ -329,7 +381,7 @@ test("分段块支持点击与键盘方向键切换，不包含重置按钮且�
     "none,low,medium,high,max",
   );
   await expect(f.control).toHaveAttribute("data-state", "explicit");
-  await expect(f.control.locator(".composer-reasoning-value")).toHaveText("中");
+  await expect(f.control.locator(".composer-reasoning-value")).toHaveText("高");
   await expect(f.control.locator("select")).toHaveCount(0);
   await chooseReasoning(f.group, "none");
   await expect(f.control.locator(".composer-reasoning-value")).toHaveText("关闭");

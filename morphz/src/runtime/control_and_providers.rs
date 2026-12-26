@@ -2485,31 +2485,83 @@ impl MorphzRuntime {
     }
 
     /// Effective level sent to the selected route after applying the native
-    /// vocabulary of every physical candidate. This keeps old provider-neutral
-    /// settings readable without presenting a compatibility alias as a second
-    /// model capability in the Dashboard.
+    /// vocabulary of every physical candidate. Known reasoning models resolve
+    /// to an explicit supported level instead of exposing an ambiguous default.
     pub fn effective_reasoning_effort(&self) -> Option<ReasoningEffort> {
-        let configured = self.reasoning_effort()?;
-        let config = self.provider_catalog_config().ok()?;
-        let catalog = EffectiveProviderCatalog::from_config(&config).ok()?;
         let model = self.model();
-        let Ok((_, route)) = catalog.resolve_route(&model) else {
-            return Some(configured);
-        };
-        let mut effective = route.candidates.iter().filter_map(|candidate| {
-            let provider = catalog.provider_instances.get(&candidate.provider)?;
-            Some(normalize_reasoning_effort_for_model(
-                provider.adapter.as_str(),
-                candidate.model.as_str(),
-                Some(configured),
-            ))
-        });
-        let first = effective.next().unwrap_or(Some(configured));
-        if effective.all(|candidate| candidate == first) {
-            first
+        self.effective_reasoning_effort_for_model(&model)
+    }
+
+    pub(in crate::runtime) fn effective_reasoning_effort_for_model(
+        &self,
+        model: &str,
+    ) -> Option<ReasoningEffort> {
+        let configured = self.reasoning_effort();
+        let config = self.provider_catalog_config().ok()?;
+        let catalog = EffectiveProviderCatalog::from_config(&config).ok();
+        let route = catalog
+            .as_ref()
+            .and_then(|catalog| catalog.resolve_route(model).ok())
+            .map(|(_, route)| route);
+        let common_supported = if let (Some(catalog), Some(route)) = (catalog.as_ref(), route) {
+            let capabilities = route
+                .candidates
+                .iter()
+                .filter_map(|candidate| {
+                    let provider = catalog.provider_instances.get(&candidate.provider)?;
+                    Some(crate::provider::model_reasoning_efforts(
+                        provider.adapter.as_str(),
+                        provider.protocol,
+                        candidate.model.as_str(),
+                        provider.models.get(&candidate.model),
+                    ))
+                })
+                .collect::<Vec<_>>();
+            crate::provider::common_reasoning_efforts_typed(&capabilities)
         } else {
-            None
+            config
+                .llm
+                .provider
+                .as_deref()
+                .and_then(|id| config.providers.get(id))
+                .and_then(|provider| {
+                    crate::provider::model_reasoning_efforts(
+                        "openai-compatible",
+                        provider.protocol,
+                        model,
+                        provider.models.get(model),
+                    )
+                })
+        };
+        let Some(configured) = configured else {
+            return common_supported
+                .as_deref()
+                .and_then(crate::provider::default_reasoning_effort_for_levels);
+        };
+        let resolved = if let (Some(catalog), Some(route)) = (catalog.as_ref(), route) {
+            let mut effective = route.candidates.iter().filter_map(|candidate| {
+                let provider = catalog.provider_instances.get(&candidate.provider)?;
+                Some(normalize_reasoning_effort_for_model(
+                    provider.adapter.as_str(),
+                    candidate.model.as_str(),
+                    Some(configured),
+                ))
+            });
+            let first = effective.next().unwrap_or(Some(configured));
+            if effective.all(|candidate| candidate == first) {
+                first
+            } else {
+                None
+            }
+        } else {
+            Some(configured)
+        }?;
+        if let Some(levels) = common_supported.as_deref() {
+            if !levels.contains(&resolved) {
+                return crate::provider::resolve_reasoning_effort(levels, Some(resolved));
+            }
         }
+        Some(resolved)
     }
 
     pub fn model(&self) -> String {

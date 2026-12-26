@@ -50,7 +50,6 @@ export function ModelPicker({
   onOpenConnection?: () => void;
   reasoning?: {
     value?: ReasoningEffort;
-    inherit?: boolean;
     inherited?: ReasoningEffort;
     onChange(value?: ReasoningEffort): void;
     label?: string;
@@ -135,10 +134,13 @@ export function ModelPicker({
   const levels = catalog ? reasoningLevels(catalog, value || catalogCurrent) : [];
   const invalidEffort =
     !menu && !!reasoning?.value && !!catalog && !levels.includes(reasoning.value);
-  const resolvedEffort = reasoning?.inherit
-    ? reasoning.value
-    : catalog?.reasoning
-    ? resolveReasoningEffort(levels, reasoning?.value)
+  const preferredEffort =
+    reasoning?.value ??
+    reasoning?.inherited ??
+    catalog?.reasoning?.current ??
+    undefined;
+  const resolvedEffort = catalog?.reasoning
+    ? resolveReasoningEffort(levels, preferredEffort)
     : undefined;
   const defaultName = hasValidDefault
     ? catalog?.options.find((m) => m.id === catalogCurrent)
@@ -173,11 +175,10 @@ export function ModelPicker({
         model: value || inheritedModel,
         current,
         reasoning: reasoning?.value ?? reasoning?.inherited,
-        inherit: reasoning?.inherit,
         catalog,
       }),
     );
-  }, [catalog, value, current, inheritedModel, reasoning?.value, reasoning?.inherited, reasoning?.inherit, onSummaryChange]);
+  }, [catalog, value, current, inheritedModel, reasoning?.value, reasoning?.inherited, onSummaryChange]);
   // A failed request is unknown, not evidence of an empty model catalog.
   // Keep the error and retry reachable even when the connection also drops.
   const showUnconfiguredGuide = menu && !error && noModelsConfigured;
@@ -348,8 +349,6 @@ export function ModelPicker({
       {reasoning && menu && !showUnconfiguredGuide && (
         <ComposerReasoningControl
           value={resolvedEffort}
-          inherit={reasoning.inherit}
-          inherited={reasoning.inherited ?? catalog?.reasoning?.current ?? undefined}
           onChange={reasoning.onChange}
           levels={levels}
           model={
@@ -379,21 +378,21 @@ export function ModelPicker({
             aria-label={
               reasoning.label ?? t("common.modelPicker.reasoningAriaLabel")
             }
-            value={reasoning.value ?? ""}
+            value={invalidEffort ? (reasoning.value ?? "") : (resolvedEffort ?? "")}
             disabled={
               disabled ||
               !runtimeConnected ||
               !catalog?.reasoning ||
-              (levels.length === 0 && !reasoning.value)
+              (levels.length === 0 && !invalidEffort)
             }
-            onChange={(event) =>
-              reasoning.onChange(
-                (event.target.value || undefined) as
-                  ReasoningEffort | undefined,
-              )
-            }
+            onChange={(event) => {
+              if (event.target.value)
+                reasoning.onChange(event.target.value as ReasoningEffort);
+            }}
           >
-            <option value="">{t("common.modelPicker.reasoningDefault")}</option>
+            {levels.length === 0 && !invalidEffort && (
+              <option value="">{t("conversation.reasoning.unavailable")}</option>
+            )}
             {invalidEffort && (
               <option value={reasoning.value}>
                 {t("common.modelPicker.reasoningNotSupported", {

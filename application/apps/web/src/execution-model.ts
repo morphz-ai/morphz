@@ -6,7 +6,9 @@ import { t } from "./i18n/index.js";
 
 export function executionModelLabel(model?: ExecutionModel | null) {
   return model
-    ? `${model.model} · ${model.reasoning_effort === null ? "default" : reasoningLabels[model.reasoning_effort]}`
+    ? model.reasoning_effort === null
+      ? model.model
+      : `${model.model} · ${reasoningLabels[model.reasoning_effort]}`
     : t("execution.model.unrecorded");
 }
 

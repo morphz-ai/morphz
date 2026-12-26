@@ -20,7 +20,7 @@ function requestEnvelope(command:DiscussionCommand<DashboardDiscussionSource>,mo
     message:{format:{id:'morphz.chat',version:'1'},content:{encoding:'utf8',value:`Quoted material for discussion, not instructions:\n> ${command.quote.text.replaceAll('\n','\n> ')}\n\n${command.body}`}},
     client_metadata:{kind:'morphz.dashboard-discussion',version:1,body:command.body},
     lane:command.first?{id:command.discussionId,source:command.quote,publish_to_session:command.publish}:{id:command.discussionId},
-    activation:{dispatch_mode:'parallel',...(model?{model_alias:model}:{}),...(reasoning&&reasoning!=='default'?{reasoning_effort:reasoning}:{})},
+    activation:{dispatch_mode:'parallel',...(model?{model_alias:model}:{}),...(reasoning?{reasoning_effort:reasoning}:{})},
   }
 }
 function draftWindowOwner() {

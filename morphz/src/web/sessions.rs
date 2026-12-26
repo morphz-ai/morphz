@@ -633,20 +633,16 @@ pub(super) async fn handle_update_session(
     };
     let reasoning_effort = match request.reasoning_effort {
         None => None,
-        Some(value)
-            if value.trim().is_empty()
-                || value.trim() == "provider_default"
-                || value.trim() == "default" =>
-        {
-            Some(None)
-        }
+        Some(value) if value.trim().is_empty() => Some(None),
         Some(value) => {
             let normalized = crate::llm::ReasoningEffort::parse(&value)
                 .map(|effort| effort.as_str().to_string());
             let Some(normalized) = normalized else {
                 return error_response(
                     StatusCode::BAD_REQUEST,
-                    format!("unsupported reasoning effort '{value}'"),
+                    format!(
+                        "unsupported reasoning effort '{value}'; choose an explicit level: none, low, medium, high, xhigh, or max"
+                    ),
                 );
             };
             Some(Some(normalized))
