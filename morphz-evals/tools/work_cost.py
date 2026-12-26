@@ -286,6 +286,8 @@ class Meter(http.server.BaseHTTPRequestHandler):
         s.rows.append(meta)
         if gate := getattr(s, "before_forward", None):
             gate(q, meta)
+        if (admission := getattr(s, "admit_request", None)) and not admission(meta):
+            return self.send_error(409, "Experiment request outside budget")
         if s.script is not None:
             s.script(self, q, meta)
             return
@@ -318,13 +320,20 @@ class Meter(http.server.BaseHTTPRequestHandler):
             )
             r = conn.getresponse()
             meta["http"] = r.status
+            # Only a bounded, isolated maintenance experiment can stage a
+            # response. All normal measurements keep their original stream.
+            stream = r
+            if stage := getattr(s, "stage_response", None):
+                stream = stage(r, meta)
+                if stream is None:
+                    return self.send_error(409, "Experiment candidate abandoned")
             self.send_response(r.status)
             self.send_header(
                 "Content-Type", r.getheader("Content-Type", "text/event-stream")
             )
             self.send_header("Connection", "close")
             self.end_headers()
-            while line := r.readline():
+            while line := stream.readline():
                 if line.startswith(b"data:") and b"[DONE]" not in line:
                     part = json.loads(line[5:])
                     if part.get("type") == "response.completed":
@@ -598,7 +607,7 @@ cognitive_store="context_db"
         yield meter, ipc, conn, api, sid
 
 
-def run_turn(env, msg, timeout=540):
+def run_turn(env, msg, timeout=540, *, separate_session=False):
     meter, ipc, conn, api, sid = env
     first = len(meter.rows)
     mark = conn.execute("SELECT coalesce(max(rowid),0) FROM events").fetchone()[0]
@@ -613,9 +622,10 @@ def run_turn(env, msg, timeout=540):
             ).fetchone()
             if thread:
                 root_thread = thread[0]
+        restriction = "AND session_id=?" if separate_session else ""
         batch = conn.execute(
-            """SELECT rowid,topic,payload FROM events WHERE rowid>? ORDER BY rowid LIMIT 128""",
-            (mark,),
+            f"SELECT rowid,topic,payload FROM events WHERE rowid>? {restriction} ORDER BY rowid LIMIT 128",
+            (mark, sid) if separate_session else (mark,),
         ).fetchall()
         for mark, topic, body in batch:
             if topic in (
