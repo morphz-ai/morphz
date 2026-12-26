@@ -10,7 +10,7 @@ mod tests;
 pub use ledger::{CostReport, Phase, ShadowCounts, Subtotal, TaskCosts};
 pub use shadow::{
     Advice, Calibration, Decision, DeltaReason, Estimate, FinalBudget, History,
-    MaintenanceAssignment, PeerExposure, Segment, View,
+    MaintenanceAssignment, MaintenanceSpace, PeerExposure, Segment, View,
 };
 pub(crate) use shadow::{Monitor, Ticket};
 

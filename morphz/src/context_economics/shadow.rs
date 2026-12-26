@@ -64,6 +64,17 @@ pub enum FinalBudget {
     Coordinated,
 }
 
+/// Aggregate estimates for the authorized logical view. They can predate
+/// final request packing. Never use these as billable usage or as authority.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MaintenanceSpace {
+    pub total: usize,
+    pub mind: usize,
+    pub inbox: usize,
+    pub protected: usize,
+    pub partial: bool,
+}
+
 #[derive(Debug, Copy, Clone, Default, Serialize, Deserialize)]
 pub struct View {
     pub full: Option<u64>,
@@ -81,6 +92,8 @@ pub struct View {
     pub delta_reason: Option<DeltaReason>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub maintenance_assignment: Option<MaintenanceAssignment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maintenance_space: Option<MaintenanceSpace>,
     /// Candidate discarded before binding. The admitted seed's size cannot
     /// explain why the previous Delta was rejected.
     #[serde(default, skip_serializing_if = "Option::is_none")]

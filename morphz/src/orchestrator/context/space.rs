@@ -2,6 +2,7 @@
 //! when only a small page of its Inbox fits in the emergency request. Never
 //! identify a row outside the current projection or recommend retirement.
 use super::*;
+use crate::context_economics::MaintenanceSpace;
 
 fn target(pressure: &ContextPressure) -> usize {
     // A planning margin, never an admission threshold or a postcondition.
@@ -70,13 +71,18 @@ fn detail(name: &str, rows: &[(&str, usize)], budget: usize) -> Option<SExpr> {
     Some(list(name, fields))
 }
 
-pub(super) fn estimate(
+struct Breakdown<'a> {
+    frames: Vec<(&'a str, usize)>,
+    observed: HashMap<&'a str, usize>,
+    totals: MaintenanceSpace,
+}
+
+fn breakdown<'a>(
     pressure: &ContextPressure,
-    totals: &ContextAttribution,
+    totals: &'a ContextAttribution,
     state: &MindState,
     observations: &[ContextObservation],
-    activation: Option<&ActivationFocus>,
-) -> Option<SExpr> {
+) -> Option<Breakdown<'a>> {
     if !matches!(pressure.level.as_str(), "warning" | "critical")
         || totals.estimated_total_tokens == 0
     {
@@ -115,6 +121,66 @@ pub(super) fn estimate(
         // No stale or partially attributed Mind summary.
         return None;
     }
+    Some(Breakdown {
+        totals: MaintenanceSpace {
+            total: totals.estimated_total_tokens,
+            mind,
+            inbox,
+            protected,
+            partial: observations.len() != observed.len(),
+        },
+        frames,
+        observed,
+    })
+}
+
+pub(super) fn recorded_space(
+    pressure: &ContextPressure,
+    totals: &ContextAttribution,
+    state: &MindState,
+    observations: &[ContextObservation],
+) -> Option<MaintenanceSpace> {
+    let result = breakdown(pressure, totals, state, observations)?;
+    if result.totals.mind.checked_add(result.totals.inbox)? > result.totals.total
+        || observations
+            .iter()
+            .any(|o| !result.observed.contains_key(o.id.as_str()))
+    {
+        return None;
+    }
+    Some(result.totals)
+}
+
+impl ContextView {
+    /// Same source as the alert, with no IDs, prompt changes or store reads.
+    pub(crate) fn maintenance_space(&self) -> Option<MaintenanceSpace> {
+        recorded_space(
+            &self.pressure,
+            &self.attribution,
+            &self.state,
+            &self.observations,
+        )
+    }
+}
+
+pub(super) fn estimate(
+    pressure: &ContextPressure,
+    totals: &ContextAttribution,
+    state: &MindState,
+    observations: &[ContextObservation],
+    activation: Option<&ActivationFocus>,
+) -> Option<SExpr> {
+    let Breakdown {
+        frames,
+        observed,
+        totals,
+    } = breakdown(pressure, totals, state, observations)?;
+    let MaintenanceSpace {
+        mind,
+        inbox,
+        protected,
+        ..
+    } = totals;
     let mut current = HashSet::new();
     if let Some(a) = activation {
         current.insert(a.root_event_id.as_str());

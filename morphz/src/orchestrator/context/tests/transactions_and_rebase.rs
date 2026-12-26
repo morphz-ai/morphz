@@ -530,10 +530,26 @@ fn render_has_kernel_mind_and_inbox_without_fixed_cognitive_schema() {
             &observations,
             Some(&evaluation),
         );
+        let audit = super::super::space::recorded_space(&measured, &totals, &state, &observations);
         if matches!(level, "normal" | "notice") {
             assert!(hint.is_none());
+            assert!(audit.is_none());
             continue;
         }
+        let audit = audit.unwrap();
+        assert!(audit.partial);
+        assert_eq!(
+            (audit.total, audit.mind, audit.inbox),
+            (220_000, 190_500, 3_000)
+        );
+        let encoded = serde_json::to_string(&audit).unwrap();
+        assert!(!encoded.contains("free-form") && !encoded.contains("other-page"));
+        let mut incomplete = totals.clone();
+        incomplete.components.retain(|c| c.id != "free-form");
+        assert!(
+            super::super::space::recorded_space(&measured, &incomplete, &state, &observations)
+                .is_none()
+        );
         let hint = hint.unwrap().to_string();
         for expected in [
             "(mind 190500)",

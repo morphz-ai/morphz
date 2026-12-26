@@ -3266,6 +3266,11 @@ impl Orchestrator {
                             final_budget,
                             final_candidate_tokens,
                             maintenance_assignment,
+                            maintenance_space: if selected_input.is_none() && request_index == 0 {
+                                context.maintenance_space()
+                            } else {
+                                None
+                            },
                             critical_at: context.pressure.hard_limit.saturating_sub(context.pressure.maintenance_reserve) as u64,
                             // Reclaiming a frozen Activation starts a new physical
                             // attempt even when the local loop restarts at zero.
