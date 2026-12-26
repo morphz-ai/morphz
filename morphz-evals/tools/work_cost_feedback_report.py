@@ -19,30 +19,35 @@ ORIGINAL = (
 )
 
 
-def check_signals(study):
+def rolling_signal(arm, previous, row):
+    sample = previous[-5:]
+    reason = next(
+        (
+            r["reason"]
+            for r in reversed(previous)
+            if r["seed"] and r["reason"] not in (None, "initial")
+        ),
+        None,
+    )
+    expected = None
+    if sample and arm in ("E", "F"):
+        count = sum(r["input"] for r in sample)
+        hits = sum(r["cached"] for r in sample)
+        require(count > 0, "scripted usage in feedback")
+        expected = f"(cache (recent-hit-rate {hits / count:.2%})"
+        if arm == "F" and reason:
+            expected += f" (last-seed-rebuild {reason})"
+        expected += ")"
+    return expected
+
+
+def check_signals(study, signal=rolling_signal):
     """Reconstruct what was knowable BEFORE each request from the published ledger."""
     previous = []
     arm = study["arm"]
     for turn in study["turns"]:
         for row in turn["rows"]:
-            sample = previous[-5:]
-            reason = next(
-                (
-                    r["reason"]
-                    for r in reversed(previous)
-                    if r["seed"] and r["reason"] not in (None, "initial")
-                ),
-                None,
-            )
-            expected = None
-            if sample and arm in ("E", "F"):
-                count = sum(r["input"] for r in sample)
-                hits = sum(r["cached"] for r in sample)
-                require(count > 0, "scripted usage in feedback")
-                expected = f"(cache (recent-hit-rate {hits / count:.2%})"
-                if arm == "F" and reason:
-                    expected += f" (last-seed-rebuild {reason})"
-                expected += ")"
+            expected = signal(arm, previous, row)
             require(row["feedback"] == expected, "unexpected cache signal")
             require(
                 (row["before_feedback"] != row["sent"]) == bool(expected),
@@ -69,13 +74,18 @@ def check_signals(study):
 
 
 def validate(studies):
-    validate_matrix(studies, {a: "D" for a in ARMS})
     prior = json.loads(ORIGINAL.read_text())
     validate_original(prior)
+    validate_controls(studies, ARMS, "maintenance-feedback-v1", prior, rolling_signal)
+
+
+def validate_controls(studies, arms, name, prior, signal, *, check_stop=None):
+    """All interventions share a fixed maintenance policy and task envelope."""
+    validate_matrix(studies, {a: "D" for a in arms}, check_stop=check_stop)
     originals = {(d["model"], d["scenario"]): d for d in prior if d["arm"] == "D"}
     old = {r["receipt"] for d in prior for t in d["turns"] for r in t["rows"]}
     for d in studies:
-        require(d.get("study") == "maintenance-feedback-v1", "not a feedback run")
+        require(d.get("study") == name, "wrong study")
         original = originals[d["model"], d["scenario"]]
         for k in ("fixture", "binary", "version", "effort", "rates", "window"):
             require(d[k] == original[k], "unmatched original " + k)
@@ -88,7 +98,7 @@ def validate(studies):
                     and r["sent_schema"] == ref["sent_schema"],
                     "not original D",
                 )
-        check_signals(d)
+        check_signals(d, signal)
 
 
 def metrics(studies):
@@ -116,10 +126,12 @@ def metrics(studies):
                     counts["retire_again"] += bool(r["ops"].get("retire"))
                 previous = r
                 shown = r["feedback"] or ""
-                counts["rate"] += bool(shown)
+                counts["rate"] += shown.startswith("(cache (recent-hit-rate ")
                 counts["explanation"] += "last-seed-rebuild" in shown
                 if r["emergency"]:
-                    counts["urgent_rate"] += bool(shown)
+                    counts["urgent_rate"] += shown.startswith(
+                        "(cache (recent-hit-rate "
+                    )
                     counts["urgent_explanation"] += "last-seed-rebuild" in shown
                 counts["reasons"] += r["has_reason"]
                 counts["mentions"] += r["mentions_cache"]

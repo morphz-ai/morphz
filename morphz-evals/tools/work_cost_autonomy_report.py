@@ -22,7 +22,15 @@ def validate(studies):
         )
 
 
-def validate_matrix(studies, base_arms):
+def turn_labels(scenario):
+    return (
+        [f"audit-{i}" for i in range(1, 14)]
+        if scenario == "audit"
+        else ["wave-1", "wave-2", "wave-3", "correction"]
+    ) + ["cross"]
+
+
+def validate_matrix(studies, base_arms, *, check_stop=None):
     """Validate the paired tasks and the original prompt policy under each variant."""
     expected = {(m, s, a) for m in STUDY_MODELS for s in SCENARIOS for a in base_arms}
     versions, sources, sent = set(), set(), set()
@@ -32,7 +40,13 @@ def validate_matrix(studies, base_arms):
         require(key in expected, "duplicate or unknown arm")
         expected.remove(key)
         a = base_arms[variant]
-        require(d["live"] and d["complete"] and not d.get("failed"), "unfinished")
+        require(d["live"], "unfinished")
+        if d["complete"]:
+            require(not d.get("failed"), "unfinished")
+        else:
+            require(check_stop is not None and d.get("failed"), "unfinished")
+            check_stop(d)
+
         require(
             d["window"] == WINDOW
             and d["effort"] == "high"
@@ -43,11 +57,14 @@ def validate_matrix(studies, base_arms):
         require(
             fixtures.setdefault(s, d["fixture"]) == d["fixture"], "different inputs"
         )
-        labels = (
-            [f"audit-{i}" for i in range(1, 14)]
-            if s == "audit"
-            else ["wave-1", "wave-2", "wave-3", "correction"]
-        ) + ["cross"]
+        labels = turn_labels(s)
+        if not d["complete"]:
+            n = len(d["turns"])
+            require(
+                0 < n < len(labels) and labels[n] == d["failed"]["label"],
+                "wrong stopping point",
+            )
+            labels = labels[:n]
         require([t["task"] for t in d["turns"]] == labels, "missing turn")
         for index, t in enumerate(d["turns"]):
             require(
