@@ -4,35 +4,37 @@
    "commit": "b613e38c2a366233dda5a47799e9e2d91f0c15db",
    "experience": 0,
    "planned": 150,
-   "scored": 148,
+   "scored": 150,
    "all": {
-    "tasks": 148,
-    "passed": 115,
-    "hit": 0.6794855892241565,
-    "per_success": 61816.88391304348,
-    "requests": 1788,
-    "input": 16873519,
-    "cached": 11465313,
-    "output": 225494,
-    "reasoning": 39488,
-    "weighted": 7108941.65
+    "tasks": 150,
+    "passed": 117,
+    "hit": 0.6801336524545585,
+    "per_success": 61563.21452991453,
+    "requests": 1819,
+    "input": 17122020,
+    "cached": 11645262,
+    "output": 228775,
+    "reasoning": 40216,
+    "weighted": 7202896.1
    },
-   "ux": 3.92722972972973,
-   "ux_n": 148,
+   "raw_count": 150,
+   "raw_passed": 117,
+   "ux": 3.9408666666666665,
+   "ux_n": 150,
    "agent": {
-    "tasks": 148,
-    "passed": 115,
-    "hit": 0.8133204402342759,
-    "per_success": 33406.65565217391,
-    "requests": 1079,
-    "input": 14090225,
-    "cached": 11459868,
-    "output": 127683,
-    "reasoning": 12594,
-    "weighted": 3841765.4
+    "tasks": 150,
+    "passed": 117,
+    "hit": 0.8139911678697259,
+    "per_success": 33182.48205128205,
+    "requests": 1095,
+    "input": 14278322,
+    "cached": 11622428,
+    "output": 129067,
+    "reasoning": 12744,
+    "weighted": 3882350.4
    },
    "training": 0,
-   "amortized_agent_per_success": 33406.65565217391
+   "amortized_agent_per_success": 33182.48205128205
   },
   {
    "commit": "b613e38c2a366233dda5a47799e9e2d91f0c15db",
@@ -51,6 +53,8 @@
     "reasoning": 16879,
     "weighted": 18871639.8
    },
+   "raw_count": 80,
+   "raw_passed": 70,
    "ux": 4.267625000000001,
    "ux_n": 80,
    "agent": {
@@ -70,40 +74,471 @@
   },
   {
    "commit": "35985f3ae5437c3440ca33c2b47466e063532300",
+   "experience": 10,
+   "planned": 150,
+   "scored": 150,
+   "all": {
+    "tasks": 150,
+    "passed": 123,
+    "hit": 0.882930374282351,
+    "per_success": 91225.718699187,
+    "requests": 1836,
+    "input": 62314934,
+    "cached": 55019748,
+    "output": 234918,
+    "reasoning": 39926,
+    "weighted": 11220763.4
+   },
+   "raw_count": 150,
+   "raw_passed": 123,
+   "ux": 4.213333333333333,
+   "ux_n": 150,
+   "agent": {
+    "tasks": 150,
+    "passed": 123,
+    "hit": 0.9238472668956605,
+    "per_success": 64891.7918699187,
+    "requests": 1105,
+    "input": 59555026,
+    "cached": 55019748,
+    "output": 139085,
+    "reasoning": 16143,
+    "weighted": 7981690.4
+   },
+   "training": 250912.6,
+   "amortized_agent_per_success": 66931.73170731707
+  },
+  {
+   "commit": "35985f3ae5437c3440ca33c2b47466e063532300",
+   "experience": 30,
+   "planned": 150,
+   "scored": 150,
+   "all": {
+    "tasks": 150,
+    "passed": 121,
+    "hit": 0.867380503560958,
+    "per_success": 250075.11198347108,
+    "requests": 1938,
+    "input": 164407305,
+    "cached": 142603691,
+    "output": 265058,
+    "reasoning": 42557,
+    "weighted": 30259088.55
+   },
+   "raw_count": 150,
+   "raw_passed": 121,
+   "ux": 4.278133333333334,
+   "ux_n": 150,
+   "agent": {
+    "tasks": 150,
+    "passed": 121,
+    "hit": 0.8851483856216757,
+    "per_success": 218575.04421487605,
+    "requests": 1164,
+    "input": 161091484,
+    "cached": 142589867,
+    "output": 163294,
+    "reasoning": 15565,
+    "weighted": 26447580.35
+   },
+   "training": 1091006.9,
+   "amortized_agent_per_success": 227591.63016528924
+  },
+  {
+   "commit": "35985f3ae5437c3440ca33c2b47466e063532300",
    "experience": 100,
    "planned": 70,
-   "scored": 20,
+   "scored": 69,
    "all": {
-    "tasks": 20,
-    "passed": 17,
-    "hit": 0.84904061510622,
-    "per_success": 255553.0294117647,
-    "requests": 244,
-    "input": 21660389,
-    "cached": 18390550,
-    "output": 31007,
-    "reasoning": 5437,
-    "weighted": 4344401.5
+    "tasks": 70,
+    "passed": 52,
+    "hit": null,
+    "per_success": null,
+    "requests": 1030,
+    "input": null,
+    "cached": null,
+    "output": null,
+    "reasoning": null,
+    "weighted": null
    },
-   "ux": 4.1705,
-   "ux_n": 20,
+   "raw_count": 70,
+   "raw_passed": 53,
+   "ux": 3.8757971014492756,
+   "ux_n": 69,
    "agent": {
-    "tasks": 20,
-    "passed": 17,
-    "hit": 0.8651195273418048,
-    "per_success": 228311.85294117648,
-    "requests": 143,
-    "input": 21257814,
-    "cached": 18390550,
-    "output": 18902,
-    "reasoning": 2290,
-    "weighted": 3881301.5
+    "tasks": 70,
+    "passed": 52,
+    "hit": 0.8545271541595172,
+    "per_success": 370623.6403846154,
+    "requests": 615,
+    "input": 99709770,
+    "cached": 85204706,
+    "output": 101426,
+    "reasoning": 11150,
+    "weighted": 19272429.3
    },
    "training": 15557932.6,
-   "amortized_agent_per_success": 1143484.3588235294
+   "amortized_agent_per_success": 669814.651923077
   }
  ],
- "contrasts": [],
+ "contrasts": [
+  {
+   "commit": "b613e38c2a366233dda5a47799e9e2d91f0c15db",
+   "experience": 100,
+   "base": 0,
+   "eligible": 80,
+   "estimate": {
+    "pairs": 80,
+    "left_available": 80,
+    "right_available": 80,
+    "passed": [
+     70,
+     64
+    ],
+    "only": [
+     10,
+     4
+    ],
+    "both_pass": 60,
+    "both_fail": 6,
+    "rate_difference": 0.075,
+    "rate_wilson_95": [
+     [
+      0.7849719790084033,
+      0.9306644238399513
+     ],
+     [
+      0.6995375627182917,
+      0.8729715595603921
+     ]
+    ],
+    "paired_bootstrap_95": [
+     -0.0125,
+     0.1625
+    ],
+    "mcnemar_exact_two_sided": 0.1795654296875
+   },
+   "scored_sensitivity": null,
+   "agent": [
+    {
+     "tasks": 80,
+     "passed": 70,
+     "hit": 0.8428732479544294,
+     "per_success": 246516.18285714288,
+     "requests": 548,
+     "input": 84846252,
+     "cached": 71514636,
+     "output": 69757,
+     "reasoning": 6879,
+     "weighted": 17256132.8
+    },
+    {
+     "tasks": 80,
+     "passed": 64,
+     "hit": 0.7827036750620362,
+     "per_success": 28358.58125,
+     "requests": 515,
+     "input": 5994892,
+     "cached": 4692224,
+     "output": 55534,
+     "reasoning": 4495,
+     "weighted": 1814949.2
+    }
+   ],
+   "domains": {
+    "customer_support": 27,
+    "shopping_assistant": 27,
+    "travel": 26
+   },
+   "break_even": {
+    "extra_weighted": 15557932.6,
+    "saved_per_attempt": -193014.795,
+    "attempts": null
+   }
+  },
+  {
+   "commit": "35985f3ae5437c3440ca33c2b47466e063532300",
+   "experience": 30,
+   "base": 10,
+   "eligible": 150,
+   "estimate": {
+    "pairs": 150,
+    "left_available": 150,
+    "right_available": 150,
+    "passed": [
+     121,
+     123
+    ],
+    "only": [
+     5,
+     7
+    ],
+    "both_pass": 116,
+    "both_fail": 22,
+    "rate_difference": -0.013333333333333334,
+    "rate_wilson_95": [
+     [
+      0.7361371418228314,
+      0.8618811082980816
+     ],
+     [
+      0.7507767216820398,
+      0.873242321922391
+     ]
+    ],
+    "paired_bootstrap_95": [
+     -0.06,
+     0.03333333333333333
+    ],
+    "mcnemar_exact_two_sided": 0.7744140625
+   },
+   "scored_sensitivity": null,
+   "agent": [
+    {
+     "tasks": 150,
+     "passed": 121,
+     "hit": 0.8851483856216757,
+     "per_success": 218575.04421487605,
+     "requests": 1164,
+     "input": 161091484,
+     "cached": 142589867,
+     "output": 163294,
+     "reasoning": 15565,
+     "weighted": 26447580.35
+    },
+    {
+     "tasks": 150,
+     "passed": 123,
+     "hit": 0.9238472668956605,
+     "per_success": 64891.7918699187,
+     "requests": 1105,
+     "input": 59555026,
+     "cached": 55019748,
+     "output": 139085,
+     "reasoning": 16143,
+     "weighted": 7981690.4
+    }
+   ],
+   "domains": {
+    "customer_support": 50,
+    "shopping_assistant": 50,
+    "travel": 50
+   },
+   "break_even": {
+    "extra_weighted": 840094.3,
+    "saved_per_attempt": -123105.933,
+    "attempts": null
+   }
+  },
+  {
+   "commit": "35985f3ae5437c3440ca33c2b47466e063532300",
+   "experience": 100,
+   "base": 10,
+   "eligible": 70,
+   "estimate": {
+    "pairs": 69,
+    "left_available": 69,
+    "right_available": 69,
+    "passed": [
+     52,
+     55
+    ],
+    "only": [
+     3,
+     6
+    ],
+    "both_pass": 49,
+    "both_fail": 11,
+    "rate_difference": -0.043478260869565216,
+    "rate_wilson_95": [
+     [
+      0.6403933718423956,
+      0.8401022218298245
+     ],
+     [
+      0.6877595975522071,
+      0.875106669320965
+     ]
+    ],
+    "paired_bootstrap_95": [
+     -0.13043478260869565,
+     0.043478260869565216
+    ],
+    "mcnemar_exact_two_sided": 0.5078125
+   },
+   "scored_sensitivity": {
+    "pairs": 70,
+    "left_available": 70,
+    "right_available": 70,
+    "passed": [
+     53,
+     56
+    ],
+    "only": [
+     3,
+     6
+    ],
+    "both_pass": 50,
+    "both_fail": 11,
+    "rate_difference": -0.04285714285714286,
+    "rate_wilson_95": [
+     [
+      0.6450496077036256,
+      0.8424813887710942
+     ],
+     [
+      0.6918335550374695,
+      0.8769526075163705
+     ]
+    ],
+    "paired_bootstrap_95": [
+     -0.12857142857142856,
+     0.04285714285714286
+    ],
+    "mcnemar_exact_two_sided": 0.5078125
+   },
+   "agent": [
+    {
+     "tasks": 70,
+     "passed": 52,
+     "hit": 0.8545271541595172,
+     "per_success": 370623.6403846154,
+     "requests": 615,
+     "input": 99709770,
+     "cached": 85204706,
+     "output": 101426,
+     "reasoning": 11150,
+     "weighted": 19272429.3
+    },
+    {
+     "tasks": 70,
+     "passed": 56,
+     "hit": 0.9280529356840986,
+     "per_success": 69182.2625,
+     "requests": 537,
+     "input": 29702157,
+     "cached": 27565174,
+     "output": 71793,
+     "reasoning": 8824,
+     "weighted": 3874206.7
+    }
+   ],
+   "domains": {
+    "customer_support": 22,
+    "shopping_assistant": 23,
+    "travel": 24
+   },
+   "break_even": {
+    "extra_weighted": 15307020.0,
+    "saved_per_attempt": -219974.609,
+    "attempts": null
+   }
+  },
+  {
+   "commit": "35985f3ae5437c3440ca33c2b47466e063532300",
+   "experience": 100,
+   "base": 30,
+   "eligible": 70,
+   "estimate": {
+    "pairs": 69,
+    "left_available": 69,
+    "right_available": 69,
+    "passed": [
+     52,
+     54
+    ],
+    "only": [
+     2,
+     4
+    ],
+    "both_pass": 50,
+    "both_fail": 13,
+    "rate_difference": -0.028985507246376812,
+    "rate_wilson_95": [
+     [
+      0.6403933718423956,
+      0.8401022218298245
+     ],
+     [
+      0.6718170359123908,
+      0.8635923398937974
+     ]
+    ],
+    "paired_bootstrap_95": [
+     -0.10144927536231885,
+     0.043478260869565216
+    ],
+    "mcnemar_exact_two_sided": 0.6875
+   },
+   "scored_sensitivity": {
+    "pairs": 70,
+    "left_available": 70,
+    "right_available": 70,
+    "passed": [
+     53,
+     55
+    ],
+    "only": [
+     2,
+     4
+    ],
+    "both_pass": 51,
+    "both_fail": 13,
+    "rate_difference": -0.02857142857142857,
+    "rate_wilson_95": [
+     [
+      0.6450496077036256,
+      0.8424813887710942
+     ],
+     [
+      0.676088137365211,
+      0.8656129698289221
+     ]
+    ],
+    "paired_bootstrap_95": [
+     -0.1,
+     0.04285714285714286
+    ],
+    "mcnemar_exact_two_sided": 0.6875
+   },
+   "agent": [
+    {
+     "tasks": 70,
+     "passed": 52,
+     "hit": 0.8545271541595172,
+     "per_success": 370623.6403846154,
+     "requests": 615,
+     "input": 99709770,
+     "cached": 85204706,
+     "output": 101426,
+     "reasoning": 11150,
+     "weighted": 19272429.3
+    },
+    {
+     "tasks": 70,
+     "passed": 55,
+     "hit": 0.8892775876507568,
+     "per_success": 229855.63545454544,
+     "requests": 549,
+     "input": 78629013,
+     "cached": 69923019,
+     "output": 87983,
+     "reasoning": 7889,
+     "weighted": 12642059.95
+    }
+   ],
+   "domains": {
+    "customer_support": 22,
+    "shopping_assistant": 23,
+    "travel": 24
+   },
+   "break_even": {
+    "extra_weighted": 14466925.7,
+    "saved_per_attempt": -94719.562,
+    "attempts": null
+   }
+  }
+ ],
  "harbor": [
   {
    "phase": "p0",
@@ -144,6 +579,86 @@
     "weighted": 649805.15
    },
    "elapsed_sum": 2103.838
+  },
+  {
+   "phase": "p1",
+   "commit": "b613e38c2a366233dda5a47799e9e2d91f0c15db",
+   "arm": "morphz",
+   "plan": 1,
+   "valid": 1,
+   "all": {
+    "tasks": 1,
+    "passed": 0,
+    "hit": 0.9262478096316566,
+    "per_success": null,
+    "requests": 88,
+    "input": 7746414,
+    "cached": 7175099,
+    "output": 36768,
+    "reasoning": 12928,
+    "weighted": 1113909.95
+   },
+   "elapsed_sum": 1741.214
+  },
+  {
+   "phase": "p1",
+   "commit": "b613e38c2a366233dda5a47799e9e2d91f0c15db",
+   "arm": "codex",
+   "plan": 1,
+   "valid": 1,
+   "all": {
+    "tasks": 1,
+    "passed": 0,
+    "hit": 0.9723851904998956,
+    "per_success": null,
+    "requests": 57,
+    "input": 2977062,
+    "cached": 2894851,
+    "output": 26440,
+    "reasoning": 6308,
+    "weighted": 359153.55
+   },
+   "elapsed_sum": 1020.574
+  },
+  {
+   "phase": "p1",
+   "commit": "35985f3ae5437c3440ca33c2b47466e063532300",
+   "arm": "morphz",
+   "plan": 50,
+   "valid": 3,
+   "all": {
+    "tasks": 3,
+    "passed": 2,
+    "hit": 0.9085952781517568,
+    "per_success": 399034.0,
+    "requests": 92,
+    "input": 4231521,
+    "cached": 3844740,
+    "output": 43810,
+    "reasoning": 18131,
+    "weighted": 798068.0
+   },
+   "elapsed_sum": 2166.513
+  },
+  {
+   "phase": "p1",
+   "commit": "35985f3ae5437c3440ca33c2b47466e063532300",
+   "arm": "codex",
+   "plan": 50,
+   "valid": 3,
+   "all": {
+    "tasks": 3,
+    "passed": 2,
+    "hit": 0.9499095120908471,
+    "per_success": 192591.0,
+    "requests": 83,
+    "input": 2177639,
+    "cached": 2068560,
+    "output": 34535,
+    "reasoning": 10742,
+    "weighted": 385182.0
+   },
+   "elapsed_sum": 1686.197
   }
  ],
  "cloud": {
@@ -162,14 +677,24 @@
     "cpu": 16,
     "hourly": 4.313,
     "start": 1798309868,
-    "end": 1798310910.1773012,
+    "end": 1798314694,
+    "closed": true,
+    "seconds": 4826,
+    "tx_bytes": 466656262,
+    "cny": 5.7818161111111115
+   },
+   {
+    "cpu": 8,
+    "hourly": 2.616945,
+    "start": 1798314851,
+    "end": 1798315826.8883324,
     "closed": false,
-    "seconds": 1042.1773011684418,
-    "tx_bytes": 189776506,
-    "cny": 1.248586305538747
+    "seconds": 975.8883323669434,
+    "tx_bytes": 17527237,
+    "cny": 0.709401692207225
    }
   ],
-  "estimate": 4.265342347205413,
-  "tx_gib": 0.7603697208687663
+  "estimate": 9.507973844985003,
+  "tx_gib": 1.0345575995743275
  }
 }

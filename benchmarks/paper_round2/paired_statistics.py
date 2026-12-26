@@ -100,10 +100,12 @@ def stats(m,pairs,ecs):
     checks=evidence(m,ecs)
     assert not set(both).intersection(PILOTS)
     recent={n:v for n,v in both.items() if n!=53}
+    staged={n:v for n,v in recent.items() if n!=61}
+    fixed=compare({n:v[0]for n,v in staged.items()},{n:v[1]for n,v in staged.items()}) if len(staged)==49 else None
     q=compare({n:v[0]for n,v in recent.items()},{n:v[1]for n,v in recent.items()}) if len(recent)==50 else None
     jobs=list(lines(m/"analysis/state.jobs.jsonl"))
     o=dict(seed=SEED,replicates=RESAMPLES,cpu_complete_pairs=len(both),cpu_eligible=51,
-           cpu_estimate=q,verified=checks,
+           cpu_estimate=q,cpu_staged_estimate=fixed,verified=checks,
            state=matched_state(j for j in jobs if j.get("commit")==PARENT))
     save(m/"analysis/comparison.json",o)
     return o

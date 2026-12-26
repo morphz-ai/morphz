@@ -1,0 +1,14 @@
+[
+ {
+  "umask": "0o77",
+  "worker_directory": "0o700",
+  "file": "0o644",
+  "readable": false
+ },
+ {
+  "umask": "0o22",
+  "worker_directory": "0o755",
+  "file": "0o644",
+  "readable": true
+ }
+]

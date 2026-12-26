@@ -1,0 +1,38 @@
+{
+ "morphz": {
+  "arm": "morphz",
+  "result": "124fc57b54b3919f19fc90d23ed254aa7b621c9e3d44afdd3ddee76fe13f86e9",
+  "task": "6fc004d321be37e5ef113c5f6c26a002207e57d08865ef602b3bc8e70ac1dd6b",
+  "evidence": "741fb60ac9172e316e9bd6681c8831bfe1f5820cf71e421a30c0e220438e50ce",
+  "cpu": 8,
+  "elapsed": 96.03008651733398,
+  "raw_reward": 0.0,
+  "separate_reward": {
+   "reward": 1.0
+  },
+  "error": null,
+  "valid": true,
+  "source_result": "6a1561188cb1c96076b5b96a05dd0c92e8fb12551e3d45d3afdd92a054497ad4",
+  "source_failure": "1f1bea49baceefda771432781dc1664fd7276b6f9b1224b4113aa75352baa6c7",
+  "source_manifest": "32b1371eef4d33ec3b17df66f48f2b86538ca55769dcb78942f2da014ec6fab6",
+  "source_files": 50
+ },
+ "codex": {
+  "arm": "codex",
+  "result": "9d691c019c819bdad5645c533f6cbf9e5ed19d27b4026da74a09093152fbfde0",
+  "task": "6fc004d321be37e5ef113c5f6c26a002207e57d08865ef602b3bc8e70ac1dd6b",
+  "evidence": "e45970744ee889a603acd40e9f8edba57fbcbb38be999f3024dec9613a971ac3",
+  "cpu": 8,
+  "elapsed": 95.97824883460999,
+  "raw_reward": 0.0,
+  "separate_reward": {
+   "reward": 1.0
+  },
+  "error": null,
+  "valid": true,
+  "source_result": "2f7711f246e967a5e3c43fefd6c95ee6f86434fc08f1dff05a688b3a44413d69",
+  "source_failure": "1f1bea49baceefda771432781dc1664fd7276b6f9b1224b4113aa75352baa6c7",
+  "source_manifest": "591d01b190269c1af1766f614b27e8d333599305ed310ed1867643296917b49d",
+  "source_files": 14
+ }
+}

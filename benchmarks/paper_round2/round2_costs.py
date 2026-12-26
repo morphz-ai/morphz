@@ -50,12 +50,14 @@ def state_costs(jobs,training):
         if not jobs:
             continue
         scored=[x for x in jobs if x['valid']]
+        raw=[x for x in jobs if x.get('scored')]
         successes=sum(x['score'] for x in scored)
         ux=[x['ux'] for x in scored if x.get('ux') is not None]
         all_cost=aggregate([j['usage'] for j in jobs],successes)
         agent_cost=aggregate([j['roles'].get('agent',{}) for j in jobs],successes)
         fit=sum(learn(d,n) for d in DOMAINS)
         arms.append(dict(commit=rev,experience=n,planned=expected,scored=len(scored),all=all_cost,
+            raw_count=len(raw),raw_passed=sum(j['score'] for j in raw),
             ux=fmean(ux) if ux else None,ux_n=len(ux),agent=agent_cost,training=fit,
             amortized_agent_per_success=(fit+agent_cost['weighted'])/successes
                 if successes and agent_cost['weighted'] is not None else None))
@@ -69,11 +71,20 @@ def state_costs(jobs,training):
         if not pairs:
             continue
         estimate=compare({k:a0[k]['score'] for k in pairs},{k:b0[k]['score'] for k in pairs})
+        scored=[k for k in eligible if a0[k].get('scored') and b0[k].get('scored')]
+        sensitivity=None
+        if scored and scored!=pairs:
+            sensitivity=compare({k:a0[k]['score'] for k in scored},{k:b0[k]['score'] for k in scored})
         # Include failed tasks in cost, even if they cannot be paired for a score.
         def values(group):
             return [group[k]['roles'].get('agent',{}).get('weighted') for k in eligible]
+        def paired_cost(group):
+            return aggregate([group[k]['roles'].get('agent',{}) for k in eligible],
+                             sum(group[k]['score'] for k in eligible if group[k]['valid']))
         expense=sum(learn(d,n)-learn(d,b) for d in DOMAINS)
         tests.append(dict(commit=rev,experience=n,base=b,eligible=len(eligible),estimate=estimate,
+            scored_sensitivity=sensitivity,
+            agent=[paired_cost(g) for g in (a0,b0)],
             domains={d:sum(k[0]==d for k in pairs) for d in DOMAINS},
             break_even=break_even(expense,values(a0),values(b0))))
     return dict(arms=arms,contrasts=tests)

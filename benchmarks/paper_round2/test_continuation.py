@@ -1,3 +1,4 @@
+from contextlib import closing
 import json
 from pathlib import Path
 import sqlite3
@@ -45,7 +46,7 @@ class ContinuationTests(TestCase):
         self.assertFalse(result['windows'][-1]['closed'])
 
     def test_prefix_and_index(self):
-        with sqlite3.connect(':memory:') as db:
+        with closing(sqlite3.connect(':memory:')) as db:
             db.executescript('CREATE TABLE events(topic TEXT,payload TEXT); CREATE INDEX idx_events_topic ON events(topic);')
             db.executemany('INSERT INTO events VALUES (?,?)',[('runtime/model_usage','{}')]*34)
             plan=str(db.execute('EXPLAIN QUERY PLAN '+QUERY,(1,)).fetchall())
@@ -64,3 +65,42 @@ class ContinuationTests(TestCase):
         evt[0]=signature(row)
         self.assertEqual(check([evt],[row])['critical_projection'],1)
         self.assertEqual(check([evt],[row,row])['ambiguous'],1)
+
+    def test_unmetered_failure_is_not_free(self):
+        from .reconcile_live import total
+        ok=dict(model='gpt-6.3-astra',effort='high',id='a',http=200,started=4,elapsed=2,
+                input=100,cached=10,output=5,reasoning=3)
+        out=total([dict(http=408,started=1,elapsed=1),ok])
+        self.assertIsNone(out['weighted'])
+        self.assertEqual(out['requests'],2)
+        self.assertEqual(out['known_subtotal']['requests'],1)
+        self.assertEqual(out['known_subtotal']['weighted'],115.5)
+
+    def test_sealed_pairs_reproduce(self):
+        from .reconcile_live import read, lines, fingerprint
+        from .round2_costs import state_costs
+        root=Path(__file__).resolve().parents[2]/'docs/research/paper_evaluation/second_round_20261227'
+        f=root/'state-observations.jsonl'
+        evidence=read(root/'state-results.json')
+        self.assertEqual(evidence['sha256'][f.name],fingerprint(f))
+        jobs=[dict(j,scored=True,usage={}) for j in lines(f)]
+        self.assertEqual(len(jobs),600)
+        self.assertEqual(sum(j['score'] for j in jobs),484)
+        self.assertEqual(sum(j['valid'] for j in jobs),599)
+        self.assertEqual(sum(j['score'] for j in jobs if j['valid']),483)
+        res=state_costs(jobs,read(root/'training.json'))
+        self.assertEqual(res['contrasts'],evidence['contrasts'])
+
+    def test_regrade_is_separate_from_official(self):
+        from .reconcile_live import read, fingerprint
+        root=Path(__file__).resolve().parents[2]/'docs/research/paper_evaluation/second_round_20261227'
+        plan=read(root/'staging.lock.json')
+        self.assertEqual(len(plan['ranks']),49)
+        self.assertNotIn(61,plan['ranks'])
+        self.assertEqual(plan['sha256']['staging-receipt.json'],fingerprint(root/'staging-receipt.json'))
+        results=read(root/'staging-diagnostic.json')
+        for arm in ('morphz','codex'):
+            r=results[arm]
+            self.assertNotEqual(r['source_result'],r['result'])
+            self.assertEqual(r['raw_reward'],0)
+            self.assertEqual(r['separate_reward']['reward'],1)

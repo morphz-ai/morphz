@@ -78,6 +78,9 @@ def total(rows):
              non200=sum(r.get("http")!=200 for r in rows),
              disconnected=sum(bool(r.get("disconnect")) for r in rows),
              zero_hits=sum(r.get("cached")==0 for r in rows),hit=None,weighted=None)
+    if any(missing[k] for k in ("input","cached","output")):
+        known=[r for r in rows if all(r.get(k) is not None for k in ("input","cached","output"))]
+        z["known_subtotal"]=total(known)
     if z["input"] and z["cached"] is not None:
         assert all(0<=r["cached"]<=r["input"] for r in rows)
         z["uncached"]=z["input"]-z["cached"]
@@ -254,8 +257,12 @@ def state(m,wire,private):
         assert not tags
         t=j.get("trajectory") or {}
         good=bool(e["verified"])
+        scored=bool(j["matched_custom_score"] and j.get('integrity',{}).get('passed')
+                    and e.get('scored') and e["score"]==t.get('task_completion_pass') and e["score"] in (0,1))
+        assert not good or scored
         assert not good or (j["matched_custom_score"] and e["score"]==t["task_completion_pass"] and e["score"] in (0,1))
         entry=dict(label=name,domain=d,size=n,task=j["task_file_sha256"],valid=good,
+            scored=scored,unmetered_attempts=sum(r.get("input") is None for r in w),
             commit=revision[name][0] if revision else None,binary=trial["binary_sha256"],
             roles={k:total(v) for k,v in usage_by_role.items()},
             score=e["score"],ux=t.get("ux_score"),sha256=fingerprint(cells[0]),
@@ -274,6 +281,7 @@ def state(m,wire,private):
                 ux=round(sum(ux)/len(ux),5) if ux else None,ux_n=len(ux),attempted=len(records),
                 roles={k:total(roles[(d,n,k)]) for k in ("agent","judge","user_simulator","unknown") if roles[(d,n,k)]}))
     return dict(started=len(started),ended=len(ends),valid=sum(j["valid"] for j in jobs),
+                scored=sum(j["scored"] for j in jobs),raw_passed=sum(j["score"] for j in jobs if j["scored"]),
                 passed=sum(j["score"] for j in jobs if j["valid"]),plan=600,cells=cells,
                 roles={k:total(v) for k,v in roles.items() if isinstance(k,str)},
                 train={d:total(wire.get("me07-train1-"+d,[]))for d in DOMAINS})

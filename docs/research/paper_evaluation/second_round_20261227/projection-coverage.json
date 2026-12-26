@@ -1,21 +1,8 @@
 {
- "ME-07 35985f3ae n=100": {
-  "expected": 49,
-  "rows": 49,
-  "matched": 49,
-  "ambiguous": 0,
-  "unmatched": 0,
-  "missing_reason": 0,
-  "warnings": 7,
-  "critical_projection": 0,
-  "critical_retry": 0,
-  "digest_matches": 0,
-  "ordered_usage_matches": 49
- },
- "ME-07 b613e38c2 n=0": {
-  "expected": 1079,
-  "rows": 1079,
-  "matched": 1079,
+ "ME-07 35985f3ae n=10": {
+  "expected": 1105,
+  "rows": 1105,
+  "matched": 1105,
   "ambiguous": 0,
   "unmatched": 0,
   "missing_reason": 0,
@@ -23,7 +10,46 @@
   "critical_projection": 0,
   "critical_retry": 0,
   "digest_matches": 0,
-  "ordered_usage_matches": 1079
+  "ordered_usage_matches": 1105
+ },
+ "ME-07 35985f3ae n=100": {
+  "expected": 615,
+  "rows": 615,
+  "matched": 615,
+  "ambiguous": 0,
+  "unmatched": 0,
+  "missing_reason": 0,
+  "warnings": 299,
+  "critical_projection": 0,
+  "critical_retry": 0,
+  "digest_matches": 0,
+  "ordered_usage_matches": 615
+ },
+ "ME-07 35985f3ae n=30": {
+  "expected": 1164,
+  "rows": 1164,
+  "matched": 1164,
+  "ambiguous": 0,
+  "unmatched": 0,
+  "missing_reason": 0,
+  "warnings": 14,
+  "critical_projection": 0,
+  "critical_retry": 0,
+  "digest_matches": 0,
+  "ordered_usage_matches": 1164
+ },
+ "ME-07 b613e38c2 n=0": {
+  "expected": 1095,
+  "rows": 1095,
+  "matched": 1095,
+  "ambiguous": 0,
+  "unmatched": 0,
+  "missing_reason": 0,
+  "warnings": 0,
+  "critical_projection": 0,
+  "critical_retry": 0,
+  "digest_matches": 0,
+  "ordered_usage_matches": 1095
  },
  "ME-07 b613e38c2 n=100": {
   "expected": 548,
@@ -49,6 +75,32 @@
   "critical_projection": 0,
   "critical_retry": 0,
   "digest_matches": 107,
+  "ordered_usage_matches": 0
+ },
+ "ME-08 p1 35985f3ae": {
+  "expected": 92,
+  "rows": 92,
+  "matched": 92,
+  "ambiguous": 0,
+  "unmatched": 0,
+  "missing_reason": 0,
+  "warnings": 0,
+  "critical_projection": 0,
+  "critical_retry": 0,
+  "digest_matches": 92,
+  "ordered_usage_matches": 0
+ },
+ "ME-08 p1 b613e38c2": {
+  "expected": 88,
+  "rows": 88,
+  "matched": 88,
+  "ambiguous": 0,
+  "unmatched": 0,
+  "missing_reason": 0,
+  "warnings": 0,
+  "critical_projection": 0,
+  "critical_retry": 0,
+  "digest_matches": 88,
   "ordered_usage_matches": 0
  },
  "me06-autonomy-A": {
