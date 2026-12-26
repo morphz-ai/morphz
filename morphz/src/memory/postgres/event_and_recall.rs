@@ -131,6 +131,16 @@ impl EventStore for PostgresStore {
         )))
     }
 
+    async fn recall_replies(
+        &self,
+        read: &crate::memory::recall_replies::RecallReplyRead<'_>,
+    ) -> Result<
+        Vec<crate::memory::recall_replies::RecallReply>,
+        Box<dyn std::error::Error + Send + Sync>,
+    > {
+        crate::memory::recall_replies::postgres(&self.pool, read).await
+    }
+
     async fn mind_source_sequences(
         &self,
         context_id: &str,

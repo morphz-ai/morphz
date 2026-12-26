@@ -1148,6 +1148,9 @@ pub struct RecallSearchPage {
     /// their full immutable ID and must never be disguised as Observations.
     #[serde(default, skip)]
     pub event_references: BTreeMap<String, String>,
+    /// Optional historical reply ref and text keyed by the matched user Event.
+    #[serde(default, skip)]
+    pub turn_replies: BTreeMap<String, (String, String)>,
     pub next_cursor: Option<String>,
 }
 

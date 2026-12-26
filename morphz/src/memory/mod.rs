@@ -26,6 +26,7 @@ pub use directory::{RuntimeDirectoryKind, RuntimeDirectoryPage, RuntimeDirectory
 mod activation_approval_wait;
 mod lanes;
 mod objective_approval_wait;
+pub mod recall_replies;
 pub(crate) mod session_timeline;
 pub mod terminal;
 pub mod thread_cache;

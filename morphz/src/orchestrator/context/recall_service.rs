@@ -42,7 +42,133 @@ impl FrameRecallGraphSource {
     }
 }
 
+/// Searchable text also contains the transport envelope and segmented terms.
+/// Keep the order of chronological pages and their cursors unchanged. For
+/// equally ranked lexical matches prefer the phrase in the message itself.
+fn dialogue_hits<'a>(
+    hits: &mut [RecallSearchHit],
+    events: &'a [Event],
+    literal: &str,
+    chronological: bool,
+) -> Vec<&'a Event> {
+    let by_id = events
+        .iter()
+        .map(|e| (e.id.as_str(), e))
+        .collect::<HashMap<_, _>>();
+    let mut exact = HashSet::new();
+    let phrase = [literal.to_owned()];
+    let terms = literal
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    for hit in hits
+        .iter_mut()
+        .filter(|h| h.document_kind == RecallDocumentKind::Event)
+    {
+        let Some(event) = by_id.get(hit.document_id.as_str()) else {
+            continue;
+        };
+        if !matches!(event.topic.as_str(), "chat/user_message" | "chat/reply") {
+            continue;
+        }
+        let text = crate::session_io::event_message(event)
+            .map(|msg| msg.summary())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| event_text(event));
+        let found =
+            !literal.is_empty() && crate::memory::normalize_recall_text(&text).contains(literal);
+        if found {
+            exact.insert(event.id.as_str());
+        }
+        hit.preview =
+            crate::memory::recall_match_preview(&text, if found { &phrase } else { &terms }, &text);
+    }
+    if chronological || exact.is_empty() {
+        return Vec::new();
+    }
+    let matched = |hit: &RecallSearchHit| {
+        hit.document_kind == RecallDocumentKind::Event && exact.contains(hit.document_id.as_str())
+    };
+    hits.sort_by(|a, b| {
+        b.score
+            .total_cmp(&a.score)
+            .then_with(|| matched(b).cmp(&matched(a)))
+    });
+    hits.iter()
+        .filter(|hit| matched(hit))
+        .filter_map(|hit| by_id.get(hit.document_id.as_str()).copied())
+        .filter(|event| {
+            event.topic == "chat/user_message"
+                && event.payload.get("root_turn_id").and_then(|v| v.as_str())
+                    == Some(event.id.as_str())
+        })
+        .collect()
+}
+
 impl ContextEngine {
+    /// Only enrich a literal user-message hit in the invoking principal's own
+    /// Session. Never extend a time filter, an unscoped search or the View.
+    async fn historical_replies(
+        &self,
+        view: &ContextViewManifest,
+        context_id: &str,
+        candidates: &[&Event],
+        events: &[Event],
+    ) -> BTreeMap<String, (String, String)> {
+        use crate::memory::recall_replies::{RecallReplyRead, MAX_ROOTS};
+        let (Ok(session), Ok(Some(principal))) = (
+            crate::tool::CURRENT_SESSION_ID.try_with(Clone::clone),
+            crate::tool::CURRENT_PRINCIPAL_ID.try_with(Clone::clone),
+        ) else {
+            return BTreeMap::new();
+        };
+        let roots = candidates
+            .iter()
+            .filter(|e| {
+                event_session(e) == Some(session.as_str())
+                    && event_principal(e) == Some(principal.as_str())
+            })
+            .take(MAX_ROOTS)
+            .map(|e| e.id.clone())
+            .collect::<Vec<_>>();
+        if roots.is_empty() {
+            return BTreeMap::new();
+        }
+        let read = RecallReplyRead {
+            context: context_id,
+            session: &session,
+            principal: &principal,
+            roots: &roots,
+            through: view.event_sequence_upper_bound,
+            visibility: view.event_visibility_snapshot.as_deref(),
+        };
+        let replies = match self.store.recall_replies(&read).await {
+            Ok(replies) => replies,
+            Err(error) => {
+                tracing::warn!(%error, "Skipping unavailable historical Recall reply");
+                return BTreeMap::new();
+            }
+        };
+        replies
+            .into_iter()
+            .filter(|reply| {
+                reply.sequence <= read.through
+                    && roots.contains(&reply.root)
+                    && candidates.iter().any(|e| {
+                        e.id == reply.root && e.sequence.is_some_and(|s| s < reply.sequence)
+                    })
+                    && !view.resident_event_ids.contains(&reply.id)
+                    && !events.iter().any(|e| e.id == reply.id)
+            })
+            .map(|r| {
+                (
+                    r.root,
+                    (format!("{EVENT_REFERENCE_PREFIX}{}", r.sequence), r.text),
+                )
+            })
+            .collect()
+    }
+
     pub(crate) async fn prior_recall_end(
         &self,
         read: &crate::memory::PriorRecall<'_>,
@@ -1559,7 +1685,7 @@ impl ContextRecallService for ContextEngine {
             || request.end_time.is_some()
             || request.cursor.is_some()
             || normalized_query.is_empty();
-        let matches = if normalized_query.is_empty() {
+        let mut matches = if normalized_query.is_empty() {
             let events = self
                 .store
                 .query(QueryFilter {
@@ -1682,7 +1808,7 @@ impl ContextRecallService for ContextEngine {
                         visibility_fingerprint: visibility_fingerprint.clone(),
                         through_sequence,
                         through_mind_version,
-                        event_visibility_snapshot,
+                        event_visibility_snapshot: event_visibility_snapshot.clone(),
                         before_sequence,
                     })
                 })
@@ -1695,24 +1821,33 @@ impl ContextRecallService for ContextEngine {
             .filter(|hit| hit.document_kind == RecallDocumentKind::Event)
             .map(|hit| hit.document_id.clone())
             .collect::<Vec<_>>();
-        let event_references = if event_ids.is_empty() {
-            BTreeMap::new()
-        } else {
-            self.store
+        let mut event_references = BTreeMap::new();
+        let mut turn_replies = BTreeMap::new();
+        if !event_ids.is_empty() {
+            let events = self
+                .store
                 .query(QueryFilter {
                     context_id: Some(request.context_id.clone()),
-                    event_ids: event_ids.clone(),
                     top_k: Some(event_ids.len()),
+                    event_ids,
+                    through_sequence,
+                    event_visibility_snapshot: event_visibility_snapshot.clone(),
                     ..Default::default()
                 })
-                .await?
-                .into_iter()
-                .map(|event| {
-                    let reference = self.event_reference(&event);
-                    (event.id, reference)
-                })
-                .collect()
-        };
+                .await?;
+            for event in &events {
+                event_references.insert(event.id.clone(), self.event_reference(event));
+            }
+            if !normalized_query.is_empty() {
+                let (literal, _) = crate::memory::recall_phrase_request(&normalized_query);
+                let roots = dialogue_hits(&mut matches, &events, literal, chronological);
+                if let Some(view) = request.view_manifest.as_ref().filter(|_| !roots.is_empty()) {
+                    turn_replies = self
+                        .historical_replies(view, &request.context_id, &roots, &events)
+                        .await;
+                }
+            }
+        }
         Ok(RecallSearchPage {
             context_id: request.context_id,
             query,
@@ -1720,6 +1855,7 @@ impl ContextRecallService for ContextEngine {
             end_time: request.end_time,
             matches,
             event_references,
+            turn_replies,
             next_cursor,
         })
     }

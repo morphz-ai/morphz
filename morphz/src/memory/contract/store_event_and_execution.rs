@@ -4,6 +4,16 @@ use chrono::{DateTime, Utc};
 
 #[async_trait::async_trait]
 pub trait EventStore: Send + Sync {
+    async fn recall_replies(
+        &self,
+        _read: &crate::memory::recall_replies::RecallReplyRead<'_>,
+    ) -> Result<
+        Vec<crate::memory::recall_replies::RecallReply>,
+        Box<dyn std::error::Error + Send + Sync>,
+    > {
+        Ok(Vec::new())
+    }
+
     /// Resolve only plain, recallable Observation sources of the visible Mind.
     /// No bodies or control-plane IDs. A miss leaves the full ID intact.
     async fn mind_source_sequences(

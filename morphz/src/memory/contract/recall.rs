@@ -269,7 +269,11 @@ pub(crate) fn recall_match_preview(
     };
     let char_offset = normalized[..byte_offset].chars().count();
     let chars = searchable_text.chars().collect::<Vec<_>>();
-    let start = char_offset.saturating_sub(WIDTH / 3);
+    // A normalized prefix can expand (e.g. ligatures). The excerpt is
+    // sliced from the original, potentially much shorter, message.
+    let start = char_offset
+        .saturating_sub(WIDTH / 3)
+        .min(chars.len().saturating_sub(WIDTH));
     let end = (start + WIDTH).min(chars.len());
     let mut preview = chars[start..end].iter().collect::<String>();
     if start > 0 {

@@ -416,18 +416,25 @@ impl Tool for RecallTool {
                     })),
                     _ => None,
                 };
-                serde_json::json!({
+                let mut item = serde_json::json!({
                     "kind": kind,
                     "document_id": hit.document_id.clone(),
                     "event_id": event_reference,
-                    "frame_id": (kind == "frame").then_some(hit.document_id),
+                    "frame_id": (kind == "frame").then_some(&hit.document_id),
                     "revision": hit.revision,
                     "retired": hit.retired,
                     "score": hit.score,
                     "timestamp": hit.occurred_at.map(crate::local_time::format_utc_for_local),
                     "preview": hit.preview,
                     "suggested_recall": suggested_recall,
-                })
+                });
+                if kind == "event" {
+                    if let Some((reference, text)) = page.turn_replies.get(&hit.document_id) {
+                        item["historical_reply"] =
+                            serde_json::json!({"event_id":reference,"text":text});
+                    }
+                }
+                item
             })
             .collect::<Vec<_>>();
         Ok(serde_json::to_string_pretty(&serde_json::json!({
@@ -1545,6 +1552,109 @@ mod tests {
                 error.contains("{\""),
                 "error needs a legal invocation example: {args}: {error}"
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn recall_pairs_only_eligible_literal_hits_with_their_own_short_answer() {
+        use crate::tool::CURRENT_PRINCIPAL_ID;
+        let tmp = TempDir::new().unwrap();
+        let db = tmp.path().join("pairs.db");
+        let store = Arc::new(SqliteStore::new(db.to_str().unwrap()).await.unwrap());
+        store
+            .create_test_context(crate::memory::NewCognitiveContext {
+                id: "ctx".into(),
+                agent_id: "agent".into(),
+                title: "Dialogue".into(),
+            })
+            .await
+            .unwrap();
+        let input = serde_json::json!({
+            "context_id":"ctx","session_id":"a","principal_id":"p","root_turn_id":"q",
+            "format_hash":"x".repeat(900),
+            "text":format!("{} 采购单 ORBIT-042 原始材料 {}", "无关".repeat(800),"原文".repeat(800)),
+        });
+        let reply = serde_json::json!({
+            "context_id":"ctx","session_id":"a","principal_id":"p","root_turn_id":"q",
+            "text":"数量 87","delivery_kind":"turn_reply","model_output_visibility":"public",
+            "disposition":"deliver","thread_kind":"dialogue_turn",
+        });
+        for (id, actor, ty, topic, payload) in [
+            (
+                "q",
+                "User",
+                crate::event::TYPE_USER_MESSAGE,
+                "chat/user_message",
+                input,
+            ),
+            (
+                "ans",
+                "Agent-Morphz",
+                crate::event::TYPE_AGENT_CALL,
+                "chat/reply",
+                reply,
+            ),
+        ] {
+            store
+                .append(Event::new(
+                    id.into(),
+                    actor.into(),
+                    ty.into(),
+                    topic.into(),
+                    payload.as_object().unwrap().clone(),
+                ))
+                .await
+                .unwrap();
+        }
+        while store
+            .project_recall_outbox_batch("paired-recall", 16)
+            .await
+            .unwrap()
+            .claimed
+            != 0
+        {}
+        let engine = ContextEngine::new(
+            Arc::clone(&store) as Arc<dyn EventStore>,
+            OrchestratorConfig::default(),
+        )
+        .with_recall_projection_store(store as Arc<dyn RecallProjectionStore>);
+        let tool = RecallTool::new(Arc::new(engine));
+        for (session, principal, through, resident, paired) in [
+            ("a", "p", 2, vec![], true),
+            ("b", "p", 2, vec![], false),
+            ("a", "p2", 2, vec![], false),
+            ("a", "p", 1, vec![], false),
+            ("a", "p", 2, vec!["ans".to_string()], false),
+        ] {
+            let manifest = ContextViewManifest::context_wide("ctx", 0, through, resident, []);
+            let output = CURRENT_SESSION_ID
+                .scope(
+                    session.into(),
+                    CURRENT_PRINCIPAL_ID.scope(
+                        Some(principal.into()),
+                        CURRENT_CONTEXT_VIEW_MANIFEST.scope(
+                            Some(Arc::new(manifest)),
+                            CURRENT_CONTEXT_ID
+                                .scope("ctx".into(), tool.execute(r#"{"query":"orbit-042"}"#)),
+                        ),
+                    ),
+                )
+                .await
+                .unwrap();
+            let page: serde_json::Value = serde_json::from_str(&output).unwrap();
+            let hit = &page["matches"][0];
+            assert_eq!(hit["event_id"], "@e1");
+            assert!(hit["preview"]
+                .as_str()
+                .unwrap()
+                .contains("采购单 ORBIT-042 原始材料"));
+            assert_eq!(hit.get("historical_reply").is_some(), paired, "{output}");
+            if paired {
+                assert_eq!(
+                    hit["historical_reply"],
+                    serde_json::json!({"event_id":"@e2","text":"数量 87"})
+                );
+            }
         }
     }
 
