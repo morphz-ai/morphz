@@ -22,8 +22,122 @@ export type ConversationLane = 'dialogue' | 'execution_output'
 export type ConversationWindowLane = 'merged' | ConversationLane
 
 export interface ConversationPresentationEvent {
+  id?: string
   topic: string
   payload: Record<string, unknown>
+}
+
+export interface AssistantCallObservation {
+  ref?: string
+  text: string
+}
+
+export interface AssistantCallAnnotations {
+  title?: string
+  progress?: string
+  result?: string
+  callIntents: ReadonlyMap<string, string>
+  observations: ReadonlyArray<AssistantCallObservation>
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : null
+}
+
+/** Runtime records verified response annotations onto `chat/assistant_call`.
+ * Fail closed on protocol, scope, effectiveness, or duplicate call_id conflicts. */
+export function extractAssistantCallAnnotations(
+  payload: Record<string, unknown>,
+  calls: ReadonlyArray<{ id: string; name?: string }>,
+): AssistantCallAnnotations | null {
+  if (payload.response_annotations !== 'on') return null
+  const threadId = typeof payload.thread_id === 'string' ? payload.thread_id.trim() : ''
+  const generation = payload.thread_generation
+  if (
+    !threadId
+    || typeof generation !== 'number'
+    || !Number.isSafeInteger(generation)
+    || generation < 0
+  ) {
+    return null
+  }
+  const bundle = asRecord(payload.response_annotation_bundle)
+  const bundleScope = asRecord(bundle?.scope)
+  if (
+    !bundle
+    || bundle.protocol !== 'on'
+    || (typeof bundleScope?.execution_id === 'string' ? bundleScope.execution_id.trim() : '') !== threadId
+    || bundleScope?.generation !== generation
+  ) {
+    return null
+  }
+
+  const callCounts = new Map<string, number>()
+  for (const call of calls) {
+    const id = typeof call.id === 'string' ? call.id.trim() : ''
+    if (!id || call.name === 'no_reply') continue
+    callCounts.set(id, (callCounts.get(id) ?? 0) + 1)
+  }
+
+  let title: string | undefined
+  let progress: string | undefined
+  let result: string | undefined
+  const callIntents = new Map<string, string>()
+  const seenIntentCallIds = new Set<string>()
+  const conflictedIntentCallIds = new Set<string>()
+  const observations: AssistantCallObservation[] = []
+
+  const records = Array.isArray(bundle.records) ? bundle.records : []
+  for (const rawRecord of records) {
+    const record = asRecord(rawRecord)
+    if (!record || record.effective !== true || record.protocol !== 'on') continue
+    const recordScope = asRecord(record.scope)
+    if (
+      (typeof recordScope?.execution_id === 'string' ? recordScope.execution_id.trim() : '') !== threadId
+      || recordScope?.generation !== generation
+    ) {
+      continue
+    }
+    const value = typeof record.value === 'string' ? record.value.trim() : ''
+    if (!value) continue
+
+    if (record.kind === 'execution.title') {
+      title = value
+    } else if (record.kind === 'execution.progress') {
+      progress = value
+    } else if (record.kind === 'execution.result') {
+      result = value
+    } else if (record.kind === 'observation.result') {
+      const ref = typeof record.observation_ref === 'string' ? record.observation_ref.trim() : ''
+      observations.push(ref ? { ref, text: value } : { text: value })
+    } else if (record.kind === 'intent') {
+      const callId = typeof record.call_id === 'string' ? record.call_id.trim() : ''
+      if (!callId || callCounts.get(callId) !== 1) continue
+      if (seenIntentCallIds.has(callId)) {
+        callIntents.delete(callId)
+        conflictedIntentCallIds.add(callId)
+        continue
+      }
+      seenIntentCallIds.add(callId)
+      const length = [...value].length
+      if (length < 1 || length > 256 || conflictedIntentCallIds.has(callId)) continue
+      callIntents.set(callId, value)
+    }
+  }
+
+  if (!title && !progress && !result && callIntents.size === 0 && observations.length === 0) {
+    return null
+  }
+
+  return {
+    ...(title ? { title } : {}),
+    ...(progress ? { progress } : {}),
+    ...(result ? { result } : {}),
+    callIntents,
+    observations,
+  }
 }
 
 export interface DelegatedContextReference {
@@ -107,7 +221,17 @@ export function conversationEventKind(
 
 export function selectConversationEvents<T extends ConversationPresentationEvent>(events: ReadonlyArray<T>): T[] {
   const outcomesByAttempt = new Map<string, T[]>()
+  const renderedAnnotatedCallIds = new Set<string>()
   for (const event of events) {
+    if (
+      event.topic === 'chat/assistant_call'
+      && event.payload.terminal_outcome !== true
+      && typeof event.id === 'string'
+      && event.id.length > 0
+      && extractAssistantCallAnnotations(event.payload, assistantToolCalls(event.payload)) !== null
+    ) {
+      renderedAnnotatedCallIds.add(event.id)
+    }
     if (!['chat/reply', 'chat/outbound_message', 'chat/progress', 'chat/assistant_call'].includes(event.topic)
       || (event.topic === 'chat/assistant_call' && event.payload.terminal_outcome === true)
       || typeof event.payload.text !== 'string' || !event.payload.text.trim()) continue
@@ -120,6 +244,14 @@ export function selectConversationEvents<T extends ConversationPresentationEvent
     outcomesByAttempt.set(attemptId, outcomes)
   }
   return events.filter(event => {
+    if (
+      event.topic === 'session/io_output'
+      && isResponseAnnotationsPayload(event.payload)
+      && typeof event.payload.source_event_id === 'string'
+      && renderedAnnotatedCallIds.has(event.payload.source_event_id)
+    ) {
+      return false
+    }
     if (event.topic !== 'runtime/model_public_output') return true
     const attemptId = typeof event.payload.attempt_id === 'string' ? event.payload.attempt_id : ''
     return !(outcomesByAttempt.get(attemptId) ?? []).some(outcome =>

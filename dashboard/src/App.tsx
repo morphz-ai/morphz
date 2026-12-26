@@ -56,6 +56,7 @@ import {
   LockKeyhole,
   MessageSquare,
   MessageSquarePlus,
+  MessageSquareText,
   Maximize2,
   Minimize2,
   Monitor,
@@ -228,6 +229,8 @@ import {
   objectiveWaitRepresentsExecution,
   selectActiveContextPressure,
   selectConversationEvents,
+  extractAssistantCallAnnotations,
+  type AssistantCallAnnotations,
   type ConversationWindowLane,
 } from './app/presentation'
 import {
@@ -1792,7 +1795,7 @@ export const ExecutionToolCalls = memo(function ExecutionToolCalls({
             .map(targetId => targetLabels.get(targetId) ?? (targetId.startsWith('target-ssh-') ? 'SSH' : shortId(targetId, 22)))
             .join(' → ')
           return (
-            <li className={tone} key={call.id}>
+            <li className={`${tone}${call.intent ? ' has-intent' : ''}`} key={call.id}>
               <button
                 type="button"
                 aria-expanded={expanded}
@@ -1805,7 +1808,10 @@ export const ExecutionToolCalls = memo(function ExecutionToolCalls({
                       ? <Check size={12} />
                       : <X size={12} />}
                 </span>
-                <span className="execution-tool-copy">
+                <span className={`execution-tool-copy${call.intent ? ' has-intent' : ''}`}>
+                  {call.intent && (
+                    <span className="execution-tool-intent">{call.intent}</span>
+                  )}
                   <span className="execution-tool-heading">
                     <strong>{summary.title}</strong>
                     {targetLabel && (
@@ -9091,6 +9097,20 @@ export default function App() {
               <FileText size={15} />
               <span>{t('reasoningSummary.toggle')}</span>
             </button>
+            {responseAnnotationsMode !== null && (
+              <button
+                className={`theme-button response-annotations-toggle ${responseAnnotationsMode === 'on' ? 'is-active' : ''}`}
+                type="button"
+                aria-pressed={responseAnnotationsMode === 'on'}
+                aria-label={t('annotations.toggleLabel')}
+                title={t('annotations.toggleHint')}
+                disabled={changingResponseAnnotations}
+                onClick={() => void toggleResponseAnnotations()}
+              >
+                <MessageSquareText size={15} />
+                <span>{t('annotations.toggle')}</span>
+              </button>
+            )}
             <button
               className={`theme-button global-attention ${globalAttentionCount > 0 ? 'has-attention' : ''}`}
               type="button"
@@ -9498,19 +9518,23 @@ export default function App() {
                   const persistedReasoningSummary = visibleReasoningSummaries.get(event.id) ?? ''
                   if (kind === 'reasoning') {
                     const assistantText = typeof event.payload.text === 'string' ? event.payload.text.trim() : ''
-                    const eventToolCalls = assistantToolCalls(event.payload).map(call => (
-                      toolTimelineById.get(call.id) ?? {
+                    const rawCalls = assistantToolCalls(event.payload)
+                    const stepAnnotations: AssistantCallAnnotations | null = extractAssistantCallAnnotations(event.payload, rawCalls)
+                    const eventToolCalls = rawCalls.map(call => {
+                      const base = toolTimelineById.get(call.id) ?? {
                         ...call,
                         timestamp: event.timestamp,
                         status: 'running',
                       }
-                    ))
+                      const intent = stepAnnotations?.callIntents.get(call.id)
+                      return intent ? { ...base, intent } : base
+                    })
                     // In merged mode the Assistant Call is the durable home of
                     // Execution output as well as reasoning. Do not discard a
                     // call merely because the provider emitted no reasoning
                     // summary: tool-only calls are common and still need to be
                     // visible alongside the dialogue that caused them.
-                    if (!persistedReasoningSummary && !assistantText && eventToolCalls.length === 0) return null
+                    if (!persistedReasoningSummary && !assistantText && eventToolCalls.length === 0 && !stepAnnotations) return null
                     return (
                       <article
                         className={`message-row agent persisted-reasoning merged-execution-output ${tintStyleForLineage(lineage) ? 'objective-tinted' : ''}`}
@@ -9532,10 +9556,39 @@ export default function App() {
                             persistedLabel={t('reasoningSummary.persisted')}
                           />
                         )}
+                        {stepAnnotations && (stepAnnotations.observations.length > 0 || stepAnnotations.title || stepAnnotations.progress) && (
+                          <div className="execution-step-narrative">
+                            {stepAnnotations.observations.length > 0 && (
+                              <ul className="execution-step-observations">
+                                {stepAnnotations.observations.map((obs, idx) => (
+                                  <li key={`${obs.ref ?? idx}-${obs.text}`}>
+                                    {obs.ref && <code>{obs.ref}</code>}
+                                    <span>{obs.text}</span>
+                                  </li>
+                                ))}
+                              </ul>
+                            )}
+                            {stepAnnotations.title && (
+                              <p className="execution-step-title">
+                                <i aria-hidden="true" />
+                                <strong>{stepAnnotations.title}</strong>
+                              </p>
+                            )}
+                            {stepAnnotations.progress && (
+                              <p className="execution-step-progress">{stepAnnotations.progress}</p>
+                            )}
+                          </div>
+                        )}
                         {assistantText && (
                           <div className="message-body"><MarkdownBody text={assistantText} /></div>
                         )}
                         <ExecutionToolCalls calls={eventToolCalls} targetLabels={executionTargetLabels} locale={i18n.language} t={t} />
+                        {stepAnnotations?.result && (
+                          <p className="execution-step-result">
+                            <Check size={12} aria-hidden="true" />
+                            <span>{stepAnnotations.result}</span>
+                          </p>
+                        )}
                         {renderMessageQuoteComments(event.id)}
                         <div className="message-meta execution-output-meta">
                           <time className="message-time" title={new Date(event.timestamp).toLocaleString(i18n.language)}>
@@ -9798,13 +9851,17 @@ export default function App() {
                         }
                         if (kind === 'reasoning') {
                           const assistantText = typeof event.payload.text === 'string' ? event.payload.text.trim() : ''
-                          const eventToolCalls = assistantToolCalls(event.payload).map(call => (
-                            toolTimelineById.get(call.id) ?? {
+                          const rawCalls = assistantToolCalls(event.payload)
+                          const stepAnnotations: AssistantCallAnnotations | null = extractAssistantCallAnnotations(event.payload, rawCalls)
+                          const eventToolCalls = rawCalls.map(call => {
+                            const base = toolTimelineById.get(call.id) ?? {
                               ...call,
                               timestamp: event.timestamp,
                               status: 'running',
                             }
-                          ))
+                            const intent = stepAnnotations?.callIntents.get(call.id)
+                            return intent ? { ...base, intent } : base
+                          })
                           return (
                             <article
                               className={`message-row agent persisted-reasoning execution-output ${tintStyleForLineage(lineage) ? 'objective-tinted' : ''}`}
@@ -9824,17 +9881,46 @@ export default function App() {
                                 liveLabel={t('reasoningSummary.live')}
                                 persistedLabel={t('reasoningSummary.persisted')}
                               />
+                              {stepAnnotations && (stepAnnotations.observations.length > 0 || stepAnnotations.title || stepAnnotations.progress) && (
+                                <div className="execution-step-narrative">
+                                  {stepAnnotations.observations.length > 0 && (
+                                    <ul className="execution-step-observations">
+                                      {stepAnnotations.observations.map((obs, idx) => (
+                                        <li key={`${obs.ref ?? idx}-${obs.text}`}>
+                                          {obs.ref && <code>{obs.ref}</code>}
+                                          <span>{obs.text}</span>
+                                        </li>
+                                      ))}
+                                    </ul>
+                                  )}
+                                  {stepAnnotations.title && (
+                                    <p className="execution-step-title">
+                                      <i aria-hidden="true" />
+                                      <strong>{stepAnnotations.title}</strong>
+                                    </p>
+                                  )}
+                                  {stepAnnotations.progress && (
+                                    <p className="execution-step-progress">{stepAnnotations.progress}</p>
+                                  )}
+                                </div>
+                              )}
                               {assistantText && (
                                 <div className="message-body"><MarkdownBody text={assistantText} /></div>
                               )}
                               <ExecutionToolCalls calls={eventToolCalls} targetLabels={executionTargetLabels} locale={i18n.language} t={t} />
+                              {stepAnnotations?.result && (
+                                <p className="execution-step-result">
+                                  <Check size={12} aria-hidden="true" />
+                                  <span>{stepAnnotations.result}</span>
+                                </p>
+                              )}
                               {renderMessageQuoteComments(event.id)}
                               <div className="message-meta execution-output-meta">
                                 <time className="message-time" title={new Date(event.timestamp).toLocaleString(i18n.language)}>
                                   {formatTime(event.timestamp, i18n.language)}
                                 </time>
                               </div>
-                              {!persistedReasoningSummary && !assistantText && eventToolCalls.length === 0 && (
+                              {!persistedReasoningSummary && !assistantText && eventToolCalls.length === 0 && !stepAnnotations && (
                                 <div className="message-body">{t('conversation.noText')}</div>
                               )}
                             </article>
@@ -10976,20 +11062,6 @@ export default function App() {
                   {reasoningEffortOptions.includes('max') && <option value="max">{t('reasoning.max')}</option>}
                 </select>
               </label>
-              {responseAnnotationsMode !== null && (
-                <button
-                  className={`composer-policy-control composer-annotations-control ${responseAnnotationsMode === 'on' ? 'is-active' : ''}`}
-                  type="button"
-                  aria-pressed={responseAnnotationsMode === 'on'}
-                  aria-label={t('annotations.toggleLabel')}
-                  title={t('annotations.toggleHint')}
-                  disabled={changingResponseAnnotations}
-                  onClick={() => void toggleResponseAnnotations()}
-                >
-                  <FileText size={11} />
-                  <span>{t(responseAnnotationsMode === 'on' ? 'annotations.onShort' : 'annotations.offShort')}</span>
-                </button>
-              )}
               <div className="context-budget-selector" ref={contextTokenBudgetRef}>
                 <button
                   className={`composer-policy-control context-budget-button ${contextTokenBudgetOpen ? 'is-active' : ''}`}

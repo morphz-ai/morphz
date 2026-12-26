@@ -11,6 +11,8 @@ export interface ToolTimelineItem extends PresentedToolCall {
   timestamp: string
   status: string
   result?: string
+  /** Verified plain-language intent attached to this exact call. */
+  intent?: string
   /** Durable physical task launched by an asynchronous tool invocation. */
   backgroundTaskId?: string
 }

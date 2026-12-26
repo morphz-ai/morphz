@@ -86,6 +86,14 @@ function truncatedLabel(count: number, t?: TFunction): string {
     : `其余 ${count} 项已省略，展开原始 JSON 查看完整内容`
 }
 
+function extractSingleCompactProse(entries: IoEntry[], depth = 0): string | null {
+  if (depth > 4 || entries.length !== 1) return null
+  const [{ value }] = entries
+  if (value.kind === 'string') return value.value.trim() ? value.value : null
+  if (value.kind === 'object') return extractSingleCompactProse(value.entries, depth + 1)
+  return null
+}
+
 function IoScalar({ value }: { value: Extract<IoValue, { kind: 'null' | 'boolean' | 'number' | 'string' }> }) {
   switch (value.kind) {
     case 'null':
@@ -311,6 +319,17 @@ export function SessionIoMessage({
   }
 
   if (body.kind === 'object') {
+    const singleProse = compact && !body.title && body.metadata.length === 0
+      ? extractSingleCompactProse(body.fields)
+      : null
+    if (singleProse !== null) {
+      return (
+        <section className={`${rootClass} is-single-prose`} aria-label={presented.format}>
+          <p className="session-io-single-prose">{singleProse}</p>
+          <IoDetailsFooter summary={presented.format} rawText={presented.rawText} t={t} />
+        </section>
+      )
+    }
     const footerSummary = body.metadata.length > 0
       ? `${t ? t('sessionIo.metadataCount', { count: body.metadata.length }) : `${body.metadata.length} 项元数据`} · ${rawJsonLabel}`
       : rawJsonLabel

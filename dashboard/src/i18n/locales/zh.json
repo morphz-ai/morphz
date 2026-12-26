@@ -1821,14 +1821,9 @@
     "connection": "实时连接状态"
   },
   "annotations": {
-    "badge": "执行说明",
-    "resultLabel": "结果",
-    "stepLabel": "步骤 {{index}}",
-    "rawJson": "原始 JSON",
-    "toggleLabel": "切换执行步骤说明",
-    "toggleHint": "开启后新执行会附带步骤意图与进展说明；仅影响新请求，不重启服务",
-    "onShort": "说明: 开",
-    "offShort": "说明: 关"
+    "toggle": "执行注解",
+    "toggleLabel": "切换执行注解",
+    "toggleHint": "开启后新执行会在时间线上附带进展与步骤意图说明；仅影响新请求，不重启服务"
   },
   "sessionIo": {
     "rawJson": "原始 JSON",

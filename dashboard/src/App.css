@@ -1298,6 +1298,24 @@ kbd { font-family: var(--mono); font-size: 11px; font-weight: 500; }
 .execution-tool-calls li > button em { color: var(--faint); font: 600 8px/1 var(--mono); font-style: normal; white-space: nowrap; }
 .execution-tool-expand { color: var(--faint); transition: transform .15s ease; }
 .execution-tool-calls li > button[aria-expanded="true"] .execution-tool-expand { transform: rotate(180deg); }
+.execution-tool-calls li.has-intent > button { align-items: start; padding-top: 10px; padding-bottom: 10px; }
+.execution-tool-calls li.has-intent .execution-tool-state { margin-top: 1px; }
+.execution-tool-calls li.has-intent :is(.execution-tool-time, em, .execution-tool-expand) { margin-top: 3px; }
+.execution-tool-intent { color: var(--text); font-size: 12px; font-weight: 560; line-height: 1.48; white-space: normal; overflow-wrap: anywhere; }
+.execution-tool-copy.has-intent { gap: 4px; }
+.execution-tool-copy.has-intent .execution-tool-heading strong { padding: 2px 6px; border-radius: var(--radius-xs); background: var(--surface-strong); color: var(--muted); font: 600 9px/1.2 var(--mono); }
+.execution-step-narrative { display: flex; width: min(900px, 100%); min-width: 0; flex-direction: column; gap: 6px; margin: 2px 0 4px; }
+.execution-step-observations { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 2px 0 2px 10px; border-left: 2px solid color-mix(in srgb, var(--line-strong) 82%, transparent); list-style: none; }
+.execution-step-observations li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; color: var(--muted); font-size: 11px; line-height: 1.5; }
+.execution-step-observations code { flex: 0 0 auto; padding: 1px 5px; border: 1px solid var(--line); border-radius: var(--radius-xs); background: var(--surface-soft); color: var(--faint); font-family: var(--mono); font-size: 9px; white-space: nowrap; }
+.execution-step-title { display: flex; align-items: center; gap: 7px; margin: 0; color: var(--text-soft); font-size: 12.5px; line-height: 1.4; }
+.execution-step-title i { width: 6px; height: 6px; flex: 0 0 auto; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.execution-step-title strong { font-weight: 650; }
+.execution-step-progress { margin: 0; color: var(--text-soft); font-size: 12px; line-height: 1.58; white-space: pre-wrap; overflow-wrap: anywhere; }
+.execution-step-result { display: inline-flex; width: fit-content; max-width: min(900px, 100%); align-items: flex-start; gap: 7px; margin: 4px 0 0; padding: 6px 10px; border: 1px solid color-mix(in srgb, var(--green) 26%, var(--line)); border-radius: var(--radius-sm); background: var(--green-soft); color: var(--text-soft); font-size: 11.5px; line-height: 1.5; }
+.execution-step-result svg { flex: 0 0 auto; margin-top: 3px; color: var(--green); }
+.session-io-single-prose { margin: 0; color: var(--text-soft); font-size: 12px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+.session-io-message.is-single-prose { gap: 4px; }
 .execution-tool-detail { display: grid; gap: 9px; margin: 4px 8px 2px 33px; padding: 10px; border-radius: 12px; background: color-mix(in srgb, var(--surface-strong) 78%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--line) 72%, transparent); }
 .execution-tool-detail section { min-width: 0; }
 .execution-tool-detail strong { display: block; margin-bottom: 5px; color: var(--faint); font: 650 8px/1 var(--mono); text-transform: uppercase; }
@@ -1661,7 +1679,6 @@ button.history-hint:disabled { cursor: wait; opacity: .7; }
 .message-row.user .session-io-context { background: color-mix(in srgb, var(--surface) 70%, var(--surface-soft)); }
 .message-row.user .session-io-details > summary { color: var(--faint); opacity: 0.85; }
 .message-row.user .session-io-details > summary:hover { opacity: 1; }
-.composer-annotations-control.is-active { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); background: var(--accent-soft); color: var(--accent-strong); }
 .stream-typing { display: inline-flex; gap: 4px; padding: 0 1px; }
 .stream-typing b { width: 4px; height: 4px; border-radius: 50%; background: var(--accent); animation: waiting-dot 1.15s ease-in-out infinite; }
 .stream-typing b:nth-child(2) { animation-delay: .14s; }
@@ -4369,6 +4386,7 @@ button.message-attachment-chip:hover, button.message-attachment-chip:focus-visib
   .runtime-side .coordination-context-button,
   .runtime-side .coordination-health-button,
   .runtime-side .reasoning-summary-toggle,
+  .runtime-side .response-annotations-toggle,
   .runtime-side .global-attention {
     width: 32px;
     height: 32px;
@@ -4387,6 +4405,7 @@ button.message-attachment-chip:hover, button.message-attachment-chip:focus-visib
   .runtime-side .coordination-context-button span,
   .runtime-side .coordination-health-button span,
   .runtime-side .reasoning-summary-toggle span,
+  .runtime-side .response-annotations-toggle span,
   .runtime-side .global-attention span,
   .runtime-side .model-control > span,
   .runtime-side .reasoning-control > span { display: none; }

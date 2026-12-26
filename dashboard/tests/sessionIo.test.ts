@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { formatIoData, inspectIoMessage, isResponseAnnotationsPayload, presentIoMessage } from '../src/app/sessionIo.ts'
-import { conversationEventKind, conversationEventLane } from '../src/app/presentation.ts'
+import { conversationEventKind, conversationEventLane, extractAssistantCallAnnotations, selectConversationEvents } from '../src/app/presentation.ts'
 
 test('the generic inspector preserves numeric lexemes and does not execute content', () => {
   assert.equal(formatIoData({type:'number', value:'9007199254740993123456789'}), '9007199254740993123456789')
@@ -259,4 +259,128 @@ test('generic presenter handles utf8, primitive root json, and corrupt/unsupport
   })
   assert.equal(unsupported?.body.kind, 'diagnostic')
   assert.equal(presentIoMessage({ text: 'legacy' }), null)
+})
+
+test('extractAssistantCallAnnotations verifies scope, uniqueness, and effective flags fail-closed', () => {
+  const calls = [
+    { id: 'call-1', name: 'read' },
+    { id: 'call-2', name: 'search' },
+    { id: 'call-dup', name: 'recall' },
+  ]
+  const payload = {
+    response_annotations: 'on',
+    thread_id: 'thread-1',
+    thread_generation: 2,
+    response_annotation_bundle: {
+      protocol: 'on',
+      scope: { execution_id: 'thread-1', generation: 2 },
+      records: [
+        { kind: 'execution.title', effective: true, protocol: 'on', scope: { execution_id: 'thread-1', generation: 2 }, value: '核实原始出处' },
+        { kind: 'execution.progress', effective: true, protocol: 'on', scope: { execution_id: 'thread-1', generation: 2 }, value: '先确认仓库直接链接的原文。' },
+        { kind: 'execution.result', effective: true, protocol: 'on', scope: { execution_id: 'thread-1', generation: 2 }, value: '已完成初步核对。' },
+        { kind: 'observation.result', effective: true, protocol: 'on', scope: { execution_id: 'thread-1', generation: 2 }, observation_ref: '@e100', value: '旧版链接已失效。' },
+        { kind: 'intent', call_id: 'call-1', effective: true, protocol: 'on', scope: { execution_id: 'thread-1', generation: 2 }, value: '读取仓库 README。' },
+        { kind: 'intent', call_id: 'call-2', effective: false, protocol: 'on', scope: { execution_id: 'thread-1', generation: 2 }, value: '不应生效。' },
+        { kind: 'intent', call_id: 'call-2', effective: true, protocol: 'on', scope: { execution_id: 'thread-1', generation: 1 }, value: '错误代次。' },
+        { kind: 'intent', call_id: 'call-dup', effective: true, protocol: 'on', scope: { execution_id: 'thread-1', generation: 2 }, value: '第一条。' },
+        { kind: 'intent', call_id: 'call-dup', effective: true, protocol: 'on', scope: { execution_id: 'thread-1', generation: 2 }, value: '冲突第二条。' },
+      ],
+    },
+  }
+  const parsed = extractAssistantCallAnnotations(payload, calls)
+  assert.ok(parsed)
+  assert.equal(parsed.title, '核实原始出处')
+  assert.equal(parsed.progress, '先确认仓库直接链接的原文。')
+  assert.equal(parsed.result, '已完成初步核对。')
+  assert.deepEqual(parsed.observations, [{ ref: '@e100', text: '旧版链接已失效。' }])
+  assert.equal(parsed.callIntents.get('call-1'), '读取仓库 README。')
+  assert.equal(parsed.callIntents.has('call-2'), false)
+  assert.equal(parsed.callIntents.has('call-dup'), false)
+
+  assert.equal(
+    extractAssistantCallAnnotations({ ...payload, thread_generation: 3 }, calls),
+    null,
+  )
+  assert.equal(
+    extractAssistantCallAnnotations({ ...payload, response_annotations: 'off' }, calls),
+    null,
+  )
+})
+
+test('selectConversationEvents folds mirrored response annotations while preserving standalone outputs', () => {
+  const annotationMessage = {
+    io_message: {
+      format: { id: 'morphz.response.annotations', version: '1' },
+      content: {
+        encoding: 'json',
+        value: {
+          type: 'object',
+          value: {
+            execution: { type: 'object', value: { progress: { type: 'string', value: '进度' } } },
+          },
+        },
+      },
+    },
+  }
+  const annotatedCall = {
+    id: 'call_evt_1',
+    topic: 'chat/assistant_call',
+    payload: {
+      thread_id: 'thread-1',
+      thread_generation: 1,
+      response_annotations: 'on',
+      tool_calls: [{ id: 'tc-1', function: { name: 'read', arguments: '{}' } }],
+      response_annotation_bundle: {
+        protocol: 'on',
+        scope: { execution_id: 'thread-1', generation: 1 },
+        records: [
+          { kind: 'intent', call_id: 'tc-1', effective: true, protocol: 'on', scope: { execution_id: 'thread-1', generation: 1 }, value: '核对文件。' },
+        ],
+      },
+    },
+  }
+  const terminalCall = {
+    id: 'call_evt_terminal',
+    topic: 'chat/assistant_call',
+    payload: {
+      ...annotatedCall.payload,
+      terminal_outcome: true,
+    },
+  }
+  const mirroredOutput = {
+    id: 'io_mirrored',
+    topic: 'session/io_output',
+    payload: { ...annotationMessage, source_event_id: 'call_evt_1' },
+  }
+  const terminalOutput = {
+    id: 'io_terminal',
+    topic: 'session/io_output',
+    payload: { ...annotationMessage, source_event_id: 'call_evt_terminal' },
+  }
+  const standaloneOutput = {
+    id: 'io_standalone',
+    topic: 'session/io_output',
+    payload: annotationMessage,
+  }
+  const thirdPartyOutput = {
+    id: 'io_third_party',
+    topic: 'session/io_output',
+    payload: {
+      source_event_id: 'call_evt_1',
+      io_message: { format: { id: 'third.party', version: '1' }, content: { encoding: 'utf8', value: 'ok' } },
+    },
+  }
+
+  const selected = selectConversationEvents([
+    annotatedCall,
+    terminalCall,
+    mirroredOutput,
+    terminalOutput,
+    standaloneOutput,
+    thirdPartyOutput,
+  ])
+  assert.deepEqual(
+    selected.map(event => event.id),
+    ['call_evt_1', 'call_evt_terminal', 'io_terminal', 'io_standalone', 'io_third_party'],
+  )
 })

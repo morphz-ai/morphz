@@ -1816,14 +1816,9 @@
     "connection": "WebSocket connection status"
   },
   "annotations": {
-    "badge": "Execution notes",
-    "resultLabel": "Result",
-    "stepLabel": "Step {{index}}",
-    "rawJson": "Raw JSON",
-    "toggleLabel": "Toggle action explanations",
-    "toggleHint": "Attach plain-language step intents and progress notes to new executions; applies to new requests without restarting",
-    "onShort": "Notes: on",
-    "offShort": "Notes: off"
+    "toggle": "Response notes",
+    "toggleLabel": "Toggle response annotations",
+    "toggleHint": "Attach step progress and tool-call intents to new executions; applies to new requests without restarting"
   },
   "sessionIo": {
     "rawJson": "Raw JSON",

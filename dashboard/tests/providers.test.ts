@@ -258,7 +258,7 @@ test('providers page configures system default reasoning effort without a defaul
   assert.doesNotMatch(providersSource, /value="default"/)
 })
 
-test('dashboard exposes response annotation toggle and renders generic Session IO messages', () => {
+test('dashboard exposes response annotation toggle in header and renders generic Session IO messages', () => {
   const sessionIoComponent = readFileSync(
     new URL('../src/components/SessionIoMessage.tsx', import.meta.url),
     'utf8',
@@ -267,7 +267,11 @@ test('dashboard exposes response annotation toggle and renders generic Session I
   assert.match(providersSource, /expected_mode: responseAnnotationsMode/)
   assert.match(appSource, /\/api\/admin\/response-annotations/)
   assert.match(appSource, /expected_mode: responseAnnotationsMode/)
-  assert.match(appSource, /composer-annotations-control/)
+  assert.match(
+    appSource,
+    /className="runtime-side"[\s\S]*?reasoning-summary-toggle[\s\S]*?response-annotations-toggle/s,
+  )
+  assert.doesNotMatch(appSource, /composer-annotations-control/)
   assert.match(sessionIoComponent, /presentIoMessage/)
   assert.match(sessionIoComponent, /session-io-message/)
   assert.doesNotMatch(sessionIoComponent, /morphz\.response\.annotations/)
