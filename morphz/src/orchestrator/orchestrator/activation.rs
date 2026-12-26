@@ -2221,7 +2221,10 @@ impl Orchestrator {
         {
             return Err(DeltaReason::ContractChanged);
         }
-        if !ordinary(prior_pressure) || !ordinary(req.pressure_level) {
+        // Only the request-local split evaluation can switch to maintenance.
+        // Never replay a maintenance projection as a baseline.
+        let maintenance = req.split_state && req.pressure_level == "critical";
+        if !ordinary(prior_pressure) || !(ordinary(req.pressure_level) || maintenance) {
             return Err(DeltaReason::CriticalProjection);
         }
         if prompt_cache_seed_requires_rebase(seed, req.retired_observation_ids) {
@@ -2285,6 +2288,9 @@ impl Orchestrator {
         }
         // On a transition require a verified replacement in the actual tail.
         // The subsequent Full vs Delta measurement gate still applies.
+        if maintenance && !forms.has_maintenance_directive() {
+            return Err(DeltaReason::CriticalProjection);
+        }
         if pressure_changed && !forms.reports_pressure(req.pressure_level) {
             return Err(DeltaReason::PressureChanged);
         }

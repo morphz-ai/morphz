@@ -1,6 +1,30 @@
-//! A constrained maintenance view may share the *wire layout* of ordinary
-//! work. It must never adopt, extend or replace an ordinary stored seed.
+//! A full, authorized maintenance request can read an ordinary seed once.
+//! Neither that request nor a paged fallback writes a seed or lineage step.
 use super::*;
+
+/// Normal work must stop at the critical line. The maintenance operation
+/// itself can use its input reserve. The physical input cap already accounts
+/// for any declared output allowance. Also respect the user's smaller cap.
+/// Leave the existing forecast margin for estimated (not exact) counts.
+pub(super) fn admitted_measurement(
+    view: &ContextView,
+    baseline: Option<&PromptTokenCount>,
+    candidate: Option<PromptTokenCount>,
+) -> Option<PromptTokenCount> {
+    let measured = comparable_delta_measurement(baseline, candidate?)?;
+    let budget = &view.token_budget_policy;
+    let limit = view
+        .pressure
+        .hard_limit
+        .min(budget.effective_hard_token_limit)
+        .min(budget.physical_prompt_token_limit);
+    let margin = if measured.accuracy == PromptTokenAccuracy::Exact {
+        0
+    } else {
+        view.pressure.maintenance_reserve.div_ceil(4)
+    };
+    (measured.tokens > 0 && measured.tokens < limit.saturating_sub(margin)).then_some(measured)
+}
 
 pub(super) struct MaintenanceRequest {
     pub view: ContextView,

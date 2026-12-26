@@ -1414,6 +1414,19 @@ pub(super) struct DeltaEvaluation {
 }
 
 impl DeltaEvaluation {
+    pub(super) fn has_maintenance_directive(&self) -> bool {
+        let Some(directive) = self
+            .forms
+            .iter()
+            .find(|form| form_name(form) == Some("evaluation-environment"))
+            .and_then(|env| named_form(env, "runtime-directive"))
+        else {
+            return false;
+        };
+        matches!(directive.get_path(&["kind"]), Some(SExpr::Atom(kind)) if kind == "critical-maintenance")
+            && matches!(directive.get_path(&["description"]), Some(SExpr::Atom(text)) if text == CRITICAL_MAINTENANCE_PROMPT)
+    }
+
     pub(super) fn reports_pressure(&self, current: &str) -> bool {
         self.forms
             .iter()

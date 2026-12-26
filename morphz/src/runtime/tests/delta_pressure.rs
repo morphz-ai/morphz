@@ -14,6 +14,22 @@ enum Scenario {
     Compact,
     Underestimate,
     Late,
+    Emergency,
+    EmergencyAfterSeed,
+    EmergencyTooLarge,
+    EmergencyRebind,
+}
+
+impl Scenario {
+    fn emergency(self) -> bool {
+        matches!(
+            self,
+            Self::Emergency
+                | Self::EmergencyAfterSeed
+                | Self::EmergencyTooLarge
+                | Self::EmergencyRebind
+        )
+    }
 }
 
 /// Exercise the scheduler, assembled messages, committed retirement and
@@ -22,6 +38,7 @@ struct PressureClient {
     calls: AtomicU64,
     scenario: Scenario,
     requests: std::sync::Mutex<Vec<String>>,
+    batches: std::sync::Mutex<Vec<(Vec<Message>, Vec<ToolDefinition>)>>,
 }
 
 #[async_trait::async_trait]
@@ -30,7 +47,8 @@ impl Client for PressureClient {
         Some("pressure-test".into())
     }
     fn prefers_structured_delta_cache_transport(&self, _: Option<&str>) -> bool {
-        true
+        // Start a new warning seed directly on the first tool wake.
+        self.scenario != Scenario::EmergencyAfterSeed || self.calls.load(Ordering::SeqCst) >= 2
     }
     fn separates_delta_state(&self, _: &str) -> bool {
         true
@@ -46,6 +64,21 @@ impl Client for PressureClient {
         let continued = text.contains("(context-delta ");
         let compact = messages[1].name.as_deref() == Some(crate::llm::MODEL_APPEND_DELTA_NAME);
         let tokens = match (call, self.scenario, continued) {
+            (2, Scenario::EmergencyAfterSeed, _) => 226_000,
+            (3, s, false) if s.emergency() && text.contains("(kind critical-maintenance)") => {
+                220_278
+            }
+            (3, s, false) if s.emergency() => 230_994,
+            (3, Scenario::EmergencyTooLarge, true) => 262_144,
+            (3, Scenario::EmergencyRebind, true)
+                if text
+                    .rsplit_once("(annotation_observation_refs ")
+                    .and_then(|(_, refs)| refs.split_once(')'))
+                    .is_some_and(|(refs, _)| refs.split_whitespace().count() >= 2) =>
+            {
+                262_144
+            }
+            (3, s, true) if s.emergency() => 231_500,
             // A media shape change invalidates the previous calibration.
             // The following request can use the new shape's actual usage.
             (0, Scenario::Underestimate, _) => 201_583,
@@ -92,13 +125,16 @@ impl Client for PressureClient {
     async fn create_completion_measured_stream(
         &self,
         messages: Vec<Message>,
-        _: Vec<ToolDefinition>,
+        tools: Vec<ToolDefinition>,
         measured: Option<PromptTokenCount>,
         stream: ModelStreamSender,
     ) -> Result<Response, RuntimeError> {
         let n = self.calls.fetch_add(1, Ordering::SeqCst);
         let text = model_visible_message_text(&messages[1]);
         self.requests.lock().unwrap().push(text.clone());
+        if self.scenario.emergency() {
+            self.batches.lock().unwrap().push((messages, tools));
+        }
         let input_tokens = match (self.scenario, n) {
             (Scenario::Underestimate, 0) => 215_098,
             (Scenario::Underestimate, 1) => 216_362,
@@ -113,11 +149,28 @@ impl Client for PressureClient {
                 },
             })
             .unwrap();
-        if n == 2
-            && matches!(
-                self.scenario,
-                Scenario::NearLimit | Scenario::Underestimate | Scenario::Late
-            )
+        if self.scenario.emergency() && matches!(n, 1 | 2) {
+            let two = self.scenario == Scenario::EmergencyAfterSeed && n == 1;
+            return Ok(Response {
+                content: String::new(),
+                tool_calls: (0..=usize::from(two)).map(|i| ToolCallRepr {
+                    id: format!("inspect-{n}-{i}"),
+                    r#type: "function".into(),
+                    func_name: "list_files".into(),
+                    arguments: json!({
+                        "path": ".", "glob": if i == 0 { "Cargo.toml" } else { "src/lib.rs" }, "max_results": 5,
+                        "_morphz": {"intent": format!("inspect-file-{n}-{i}")}
+                    })
+                    .to_string(),
+                }).collect(),
+            });
+        }
+        if (n == 3 && self.scenario.emergency())
+            || n == 2
+                && matches!(
+                    self.scenario,
+                    Scenario::NearLimit | Scenario::Underestimate | Scenario::Late
+                )
         {
             let source = text
                 .split("(observation (ref ")
@@ -144,12 +197,17 @@ impl Client for PressureClient {
 async fn run_pressure_case(scenario: Scenario) -> (Vec<String>, Vec<serde_json::Value>) {
     let database = TempSqliteDb::new().unwrap();
     let mut config = AppConfig::default();
+    if scenario.emergency() {
+        config.permissions.mode = PermissionMode::Custom;
+        config.permissions.reviewer = ReviewerKind::Deny;
+    }
     config.orchestrator.session_posture.enabled = false;
     config.usage_pricing.shadow = true;
     let client = Arc::new(PressureClient {
         calls: AtomicU64::new(0),
         scenario,
         requests: Default::default(),
+        batches: Default::default(),
     });
     let runtime = MorphzRuntime::builder(config, client.clone())
         .database_path(database.path().to_string_lossy())
@@ -174,14 +232,35 @@ async fn run_pressure_case(scenario: Scenario) -> (Vec<String>, Vec<serde_json::
         .unwrap();
     runtime.bind_default_principal(session.id()).await.unwrap();
     let mut replies = runtime.subscribe("chat/reply", 8);
-    for (i, text) in ["old-observation", "advance", "continue"]
+    let old = if scenario == Scenario::EmergencyAfterSeed {
+        format!("old-observation {}", "old-evidence ".repeat(3000))
+    } else {
+        "old-observation".to_owned()
+    };
+    for (i, text) in [old.as_str(), "advance", "continue"]
         .into_iter()
         .enumerate()
     {
-        session
-            .send(text, "User-Test", Some(format!("request-{i}")))
-            .await
-            .unwrap();
+        if scenario.emergency() {
+            session
+                .send_as_principal_with_options(
+                    text,
+                    "User-Test",
+                    runtime.identity().principal_id.clone(),
+                    Some(format!("request-{i}")),
+                    SessionMessageOptions {
+                        response_annotations: Some(crate::response_annotations::Protocol::On),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+        } else {
+            session
+                .send(text, "User-Test", Some(format!("request-{i}")))
+                .await
+                .unwrap();
+        }
         tokio::time::timeout(std::time::Duration::from_secs(12), replies.recv())
             .await
             .unwrap()
@@ -200,7 +279,82 @@ async fn run_pressure_case(scenario: Scenario) -> (Vec<String>, Vec<serde_json::
         .map(|e| e.payload["context_shadow"]["view"].clone())
         .collect();
     let requests = client.requests.lock().unwrap().clone();
+    if matches!(scenario, Scenario::Emergency | Scenario::EmergencyAfterSeed) {
+        let batches = std::mem::take(&mut *client.batches.lock().unwrap());
+        let wire = crate::provider::ProtocolClient::test_responses_sequence(batches);
+        let previous = wire[2]["input"].as_array().unwrap();
+        let urgent = wire[3]["input"].as_array().unwrap();
+        assert_eq!(wire[2]["tools"], wire[3]["tools"]);
+        assert!(wire[2]["prompt_cache_key"].is_string());
+        assert_eq!(wire[2]["prompt_cache_key"], wire[3]["prompt_cache_key"]);
+        // This receipt is scoped to the previous request. It is deliberately
+        // excluded from the reusable prefix, never from the tool evidence.
+        let closed = if scenario == Scenario::EmergencyAfterSeed {
+            assert!(
+                previous.len() >= 6,
+                "expected a segmented seed, both initial tools and receipt"
+            );
+            assert!(previous
+                .last()
+                .unwrap()
+                .to_string()
+                .contains("(current-response-annotations "));
+            &previous[..previous.len() - 1]
+        } else {
+            assert!(previous.len() >= 3);
+            &previous[..]
+        };
+        assert!(
+            urgent.starts_with(closed),
+            "changed a closed input item: {views:?}"
+        );
+        let suffix = serde_json::to_string(&urgent[closed.len()..]).unwrap();
+        assert!(suffix.contains("inspect-file-2"));
+        assert!(suffix.contains("(kind critical-maintenance)"));
+        assert!(suffix.contains("(level critical)"));
+    }
     (requests, views)
+}
+
+#[tokio::test]
+async fn emergency_appends_the_tool_and_directive_then_rebases_only_after_retirement() {
+    let (requests, views) = run_pressure_case(Scenario::Emergency).await;
+    assert_eq!(views[3]["maintenance_assignment"], "critical");
+    assert_eq!(views[3]["delta"], true, "{views:?}");
+    assert_eq!(views[3]["delta_reason"], "reuse");
+    assert_eq!(views[3]["new_seed"], false);
+    assert_eq!(views[3]["encoded"], 231_500);
+    assert!(requests[3].contains("old-observation"));
+    assert_eq!(views[4]["new_seed"], true);
+    assert_eq!(views[4]["delta_reason"], "retired");
+    assert!(!requests[4].contains("old-observation"));
+    assert!(!requests[4].contains("(kind critical-maintenance)"));
+}
+
+#[tokio::test]
+async fn emergency_keeps_a_fresh_warning_seed_and_its_initial_tools() {
+    let (requests, views) = run_pressure_case(Scenario::EmergencyAfterSeed).await;
+    assert_eq!(views[2]["new_seed"], true, "{views:?}");
+    assert!(requests[2].contains("(level warning)"));
+    assert_eq!(views[3]["maintenance_assignment"], "critical");
+    assert_eq!(views[3]["delta_reason"], "reuse", "{views:?}");
+    assert_eq!(views[3]["new_seed"], false);
+    assert_eq!(views[4]["new_seed"], true);
+    assert!(!requests[4].contains("old-evidence"));
+}
+
+#[tokio::test]
+async fn emergency_pages_without_adopting_an_oversized_delta() {
+    for scenario in [Scenario::EmergencyTooLarge, Scenario::EmergencyRebind] {
+        let (requests, views) = run_pressure_case(scenario).await;
+        assert_eq!(views[3]["maintenance_assignment"], "critical");
+        assert_eq!(views[3]["delta"], false, "{views:?}");
+        assert_eq!(views[3]["delta_reason"], "critical_projection");
+        assert_eq!(views[3]["new_seed"], false);
+        assert_eq!(views[3]["encoded"], 220_278);
+        assert!(requests[3].contains("(level critical)"));
+        assert!(!requests[4].contains("old-observation"));
+    }
 }
 
 #[tokio::test]

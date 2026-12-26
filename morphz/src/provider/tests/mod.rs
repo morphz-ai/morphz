@@ -17,6 +17,45 @@ mod media_inputs;
 mod protocol_and_streaming;
 mod wire_and_catalog;
 
+impl ProtocolClient {
+    /// Run Runtime-captured requests through the stateful production codec,
+    /// without a transport or credentials.
+    pub(crate) fn test_responses_sequence(
+        batches: Vec<(Vec<Message>, Vec<ToolDefinition>)>,
+    ) -> Vec<Value> {
+        let model = "pressure-test";
+        let mut provider = ProviderConfig {
+            protocol: ModelProtocol::OpenaiResponses,
+            base_url: "https://proxy.invalid/v1".into(),
+            ..Default::default()
+        };
+        provider.models.insert(
+            model.into(),
+            ProviderModelConfig {
+                prompt_cache_strategy: PromptCacheStrategy::Delta,
+                ..Default::default()
+            },
+        );
+        let client = Self::new_with_adapter(
+            &provider,
+            "openai-codex",
+            model.into(),
+            None,
+            &LlmConfig::default(),
+        )
+        .unwrap();
+        batches
+            .into_iter()
+            .map(|(messages, tools)| {
+                let prepared = client
+                    .prepare_prompt_cache_messages(model, messages, &tools, None, true)
+                    .unwrap();
+                client.request_for_model(model, &prepared, &tools)
+            })
+            .collect()
+    }
+}
+
 pub(super) fn sse(body: &'static str) -> AxumResponse {
     AxumResponse::builder()
         .header("content-type", "text/event-stream")
