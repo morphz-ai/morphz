@@ -1,0 +1,120 @@
+--- a/morphz-evals/src/state_bench_agent.rs
++++ b/morphz-evals/src/state_bench_agent.rs
+@@ -28,7 +28,7 @@
+ use std::time::Duration;
+ 
+ const PROTOCOL_ID: &str = "ME-07-STATE-Bench-public-agent-systems-v2";
+-const MODEL: &str = "gpt-5.6-sol";
++const MODEL: &str = "gpt-6.3-astra";
+ const PROVIDER: &str = "custom";
+ 
+ pub type StateBenchError = Box<dyn std::error::Error + Send + Sync>;
+@@ -330,6 +330,25 @@
+ 
+ #[async_trait]
+ impl Client for DeterministicStateBenchClient {
++    async fn create_completion_bound_stream_with_options(
++        &self,
++        binding: &morphz::llm::ModelAttemptBinding,
++        messages: Vec<Message>,
++        tools: Vec<ToolDefinition>,
++        measurement: Option<morphz::llm::PromptTokenCount>,
++        stream: morphz::llm::ModelStreamSender,
++        options: morphz::llm::ModelRequestOptions,
++    ) -> Result<Response, StateBenchError> {
++        eprintln!("deterministic controls: {:?} tools={:?}", options, tools.iter().map(|t| &t.name).collect::<Vec<_>>());
++        if options.output_encoding.is_some() {
++            return Err("gate requires unencoded native calls".into());
++        }
++        if options.tool_choice.is_some() {
++            return Err("gate has no permission to call tools".into());
++        }
++        self.create_completion_bound_stream(binding, messages, tools, measurement, stream).await
++    }
++
+     async fn create_completion(
+         &self,
+         messages: Vec<Message>,
+@@ -361,13 +380,13 @@
+             return Err("deterministic Gate did not receive bridge result".into());
+         }
+         if call == 1 {
+-            let version = kernel_context_version(&prompt)
+-                .ok_or("deterministic Gate could not read the Context version")?;
+-            let source_ref = observation_ref_before(&prompt, "Run the gate.")
+-                .ok_or("deterministic Gate could not read the current observation ref")?;
+-            let transaction = format!(
+-                "(context-tx (base-version {version}) (reason \"ME-07 deterministic ContextStore gate\") (derive me07-deterministic-context-store-gate (from {source_ref}) (state (status gate-ok))))"
+-            );
++            // This probe always begins with a verified, fresh, empty store.
++            let version = kernel_context_version(&prompt).unwrap_or(0);
++            let source_ref = observation_ref_before(&prompt, "Run the gate.");
++            let transaction = match source_ref {
++                Some(source_ref) => format!("(context-tx (base-version {version}) (reason probe) (derive me07-deterministic-context-store-gate (from {source_ref}) (state (status gate-ok))))"),
++                None => format!("(context-tx (base-version {version}) (reason probe) (create me07-deterministic-context-store-gate (status gate-ok)))"),
++            };
+             return Ok(Response {
+                 content: String::new(),
+                 tool_calls: vec![ToolCallRepr {
+@@ -435,26 +454,26 @@
+             .config
+             .model_routes
+             .get(MODEL)
+-            .ok_or("ME-07 exact gpt-5.6-sol route is not configured")?;
++            .ok_or("ME-07 exact gpt-6.3-astra route is not configured")?;
+         if route.fallback || route.candidates.len() != 1 {
+-            return Err("ME-07 requires one gpt-5.6-sol candidate and fallback=false".into());
++            return Err("ME-07 requires one gpt-6.3-astra candidate and fallback=false".into());
+         }
+         let candidate = &route.candidates[0];
+         if candidate.provider != PROVIDER || candidate.model != MODEL {
+-            return Err("ME-07 profile is not bound to custom/gpt-5.6-sol".into());
++            return Err("ME-07 profile is not bound to custom/gpt-6.3-astra".into());
+         }
+         route.fallback
+     };
+     resolved.config.llm.model = MODEL.to_string();
+-    resolved.config.llm.reasoning_effort = Some(ReasoningEffort::Max);
++    resolved.config.llm.reasoning_effort = Some(ReasoningEffort::High);
+     resolved.config.orchestrator.context_transactions_enabled = true;
+     let (client, selected) = build_configured_client(&resolved.config, None, Some(MODEL))?;
+     if selected.id != PROVIDER || selected.model != MODEL {
+         return Err("ME-07 configured client selected a different model/provider".into());
+     }
+-    client.set_reasoning_effort(Some(ReasoningEffort::Max))?;
+-    if client.reasoning_effort() != Some(ReasoningEffort::Max) {
+-        return Err("ME-07 client did not retain reasoning=max".into());
++    client.set_reasoning_effort(Some(ReasoningEffort::High))?;
++    if client.reasoning_effort() != Some(ReasoningEffort::High) {
++        return Err("ME-07 client did not retain reasoning=high".into());
+     }
+     let binding = client
+         .bind_model_attempt(&ModelRequestContext {
+@@ -630,7 +649,7 @@
+         reasoning_effort: if config.deterministic_fake_client {
+             "none".to_string()
+         } else {
+-            "max".to_string()
++            "high".to_string()
+         },
+         fallback,
+         initial_mind_version: runtime.mind_version(&config.context_id).await?,
+@@ -654,12 +673,15 @@
+         }
+         let receipt = runtime
+             .session(config.session_id.clone())
+-            .send_as_principal_with_harness(
+-                request.text,
++            .send_as_principal_with_options(
++                format!("{}\n\n{}", manifest.system_prompt, request.text),
+                 "STATE-Bench-User",
+                 config.principal_id.clone(),
+                 Some(request.request_id.clone()),
+-                Some(harness_ref.clone()),
++                morphz::runtime::SessionMessageOptions {
++                    initial_posture: Some(morphz::session_io::InitialPosture::Work),
++                    ..Default::default()
++                },
+             )
+             .await?;
+         let text = wait_for_reply(

@@ -1,0 +1,350 @@
+{
+ "customer_support": {
+  "episodes": 100,
+  "checks": {
+   "all_acknowledged": true,
+   "context_was_learned": true,
+   "no_domain_bridge_calls": true,
+   "reload_binding_exact": true,
+   "reload_commit_count_matches": true,
+   "reload_mind_version_matches": true,
+   "reload_process_succeeded": true,
+   "sqlite_backup_state_matches": true,
+   "trained_all_selected_episodes": true
+  },
+  "receipt": "e5c4660ef26b2e1b3bef34658299db08ece41558944c6cc0ebe00c6ad78bfcad",
+  "prefixes": {
+   "0": {
+    "snapshot": "506688d8d31ccd0102224248fc394d0e2e8002f9bb62043b42db63b1b318ddb8",
+    "revision": 0,
+    "root_hash": "a35823479c7bf9933369a44d501f9cef44ac157f62798d693f4b3bec365f27e8",
+    "cumulative_training_usage": {
+     "requests": 0,
+     "weighted": 0
+    }
+   },
+   "10": {
+    "snapshot": "b743c06b9de7b7026d187c549470ddcaa86bc8a83f6e0f024123d3f4ab4042f4",
+    "revision": 10,
+    "root_hash": "e41234c780e8caef61d5b5001b038737ad0187aefccc1819e38cafa973b7b830",
+    "cumulative_training_usage": {
+     "input": 270636,
+     "cached": 226434,
+     "output": 5433,
+     "reasoning": 0,
+     "write": null,
+     "requests": 10,
+     "missing": {
+      "input": 0,
+      "cached": 0,
+      "output": 0,
+      "reasoning": 0,
+      "write": 10
+     },
+     "unknown_model": 0,
+     "missing_id": 0,
+     "non200": 0,
+     "disconnected": 0,
+     "zero_hits": 1,
+     "hit": 0.8366736132665278,
+     "weighted": 82688.7,
+     "uncached": 44202,
+     "elapsed": 193.631,
+     "sum_request_s": 192.606
+    }
+   },
+   "30": {
+    "snapshot": "086482aefe6e75984af10cfb225723da867a4c2988f864488c2b93659d85f7b4",
+    "revision": 30,
+    "root_hash": "a953a61ff7156dad1fa2263b52607dcc2157627621cc94d201213f9aa3ab7f20",
+    "cumulative_training_usage": {
+     "input": 1969295,
+     "cached": 1624175,
+     "output": 15058,
+     "reasoning": 20,
+     "write": null,
+     "requests": 30,
+     "missing": {
+      "input": 0,
+      "cached": 0,
+      "output": 0,
+      "reasoning": 0,
+      "write": 30
+     },
+     "unknown_model": 0,
+     "missing_id": 0,
+     "non200": 0,
+     "disconnected": 0,
+     "zero_hits": 1,
+     "hit": 0.824749466179521,
+     "weighted": 501618.75,
+     "uncached": 345120,
+     "elapsed": 566.999,
+     "sum_request_s": 562.608
+    }
+   },
+   "100": {
+    "snapshot": "f1f3ba2ee28541085e7a5d2e9aaeb84e4ee09607405baf1648fd539e4d6cce46",
+    "revision": 100,
+    "root_hash": "a778636269c508c839ffe9c196f5028bdeae3df9ae0347e6a381defb78db2a04",
+    "cumulative_training_usage": {
+     "input": 15600371,
+     "cached": 5831509,
+     "output": 51524,
+     "reasoning": 43,
+     "write": null,
+     "requests": 100,
+     "missing": {
+      "input": 0,
+      "cached": 0,
+      "output": 0,
+      "reasoning": 0,
+      "write": 100
+     },
+     "unknown_model": 0,
+     "missing_id": 0,
+     "non200": 0,
+     "disconnected": 0,
+     "zero_hits": 5,
+     "hit": 0.37380578961872124,
+     "weighted": 10318057.45,
+     "uncached": 9768862,
+     "elapsed": 2115.446,
+     "sum_request_s": 2076.038
+    }
+   }
+  }
+ },
+ "shopping_assistant": {
+  "episodes": 100,
+  "checks": {
+   "all_acknowledged": true,
+   "context_was_learned": true,
+   "no_domain_bridge_calls": true,
+   "reload_binding_exact": true,
+   "reload_commit_count_matches": true,
+   "reload_mind_version_matches": true,
+   "reload_process_succeeded": true,
+   "sqlite_backup_state_matches": true,
+   "trained_all_selected_episodes": true
+  },
+  "receipt": "b80a4f94a4adb6b23bcc3268fb01f0d5d0b7ee89aa01a7ad858732e2d0b62481",
+  "prefixes": {
+   "0": {
+    "snapshot": "57f90e9323e48e0e9319eb442ca1e50cd78bccac7994bdf645eece2220384854",
+    "revision": 0,
+    "root_hash": "9b6de848e9053164f1b6cfaa16d0a713c885207d47276d6cc30c34c840922f19",
+    "cumulative_training_usage": {
+     "requests": 0,
+     "weighted": 0
+    }
+   },
+   "10": {
+    "snapshot": "5f6a05d80bfc01fa3db80072e1644cb3aea47e3d1b5c5d276cffb8b3093aa3b4",
+    "revision": 10,
+    "root_hash": "f2c81ab348abb5fa57e2b81ebb11819850e677a9e7b1e5d1a3293b6ebcf3c35b",
+    "cumulative_training_usage": {
+     "input": 216532,
+     "cached": 181181,
+     "output": 4062,
+     "reasoning": 16,
+     "write": null,
+     "requests": 10,
+     "missing": {
+      "input": 0,
+      "cached": 0,
+      "output": 0,
+      "reasoning": 0,
+      "write": 10
+     },
+     "unknown_model": 0,
+     "missing_id": 0,
+     "non200": 0,
+     "disconnected": 0,
+     "zero_hits": 1,
+     "hit": 0.8367400661334121,
+     "weighted": 64720.05,
+     "uncached": 35351,
+     "elapsed": 156.976,
+     "sum_request_s": 155.912
+    }
+   },
+   "30": {
+    "snapshot": "391c701f9706b1d6b9654ecb917e9288eb995cc5721381ce9caaaf6f2b8a7e07",
+    "revision": 30,
+    "root_hash": "2ec66cd66e09fb60dbb8283eb4d0ce33244e4d72a0631d88bcf4f8907cb5f30a",
+    "cumulative_training_usage": {
+     "input": 1453088,
+     "cached": 1364876,
+     "output": 10615,
+     "reasoning": 16,
+     "write": null,
+     "requests": 30,
+     "missing": {
+      "input": 0,
+      "cached": 0,
+      "output": 0,
+      "reasoning": 0,
+      "write": 30
+     },
+     "unknown_model": 0,
+     "missing_id": 0,
+     "non200": 0,
+     "disconnected": 0,
+     "zero_hits": 1,
+     "hit": 0.9392934220088529,
+     "weighted": 209530.8,
+     "uncached": 88212,
+     "elapsed": 407.051,
+     "sum_request_s": 403.303
+    }
+   },
+   "100": {
+    "snapshot": "93bab3630eeae38c304fd4e9682f94a732e38bead245c03f55b5a42f1e3460f5",
+    "revision": 100,
+    "root_hash": "c6b17e46ff7fcb2956d42919bb87d42045950a511e231b74073d082798d5c09d",
+    "cumulative_training_usage": {
+     "input": 12891188,
+     "cached": 10411807,
+     "output": 34843,
+     "reasoning": 94,
+     "write": null,
+     "requests": 100,
+     "missing": {
+      "input": 0,
+      "cached": 0,
+      "output": 0,
+      "reasoning": 0,
+      "write": 100
+     },
+     "unknown_model": 0,
+     "missing_id": 0,
+     "non200": 0,
+     "disconnected": 0,
+     "zero_hits": 3,
+     "hit": 0.8076685407116861,
+     "weighted": 3174186.35,
+     "uncached": 2479381,
+     "elapsed": 1424.602,
+     "sum_request_s": 1397.497
+    }
+   }
+  }
+ },
+ "travel": {
+  "episodes": 100,
+  "checks": {
+   "all_acknowledged": true,
+   "context_was_learned": true,
+   "no_domain_bridge_calls": true,
+   "reload_binding_exact": true,
+   "reload_commit_count_matches": true,
+   "reload_mind_version_matches": true,
+   "reload_process_succeeded": true,
+   "sqlite_backup_state_matches": true,
+   "trained_all_selected_episodes": true
+  },
+  "receipt": "5180dd44a60f8efdb0080fc0900446738ea8b507d9f96dff14abb5e1bf35b5a9",
+  "prefixes": {
+   "0": {
+    "snapshot": "f6f187ae5b4ef090228d99bbcb7e252880fd1ad1b3d465d1205e4d67cb1cdfbd",
+    "revision": 0,
+    "root_hash": "1e2fda5028bfcffd99dcad5299f1f0f8ae6d4598d24c806d0add5ad41ddd066d",
+    "cumulative_training_usage": {
+     "requests": 0,
+     "weighted": 0
+    }
+   },
+   "10": {
+    "snapshot": "2e65f56554ff88694e28c0a1cb072b305eeaa2983dfafdf346966cc6ece51a4f",
+    "revision": 10,
+    "root_hash": "03cfb2e6b507f10cf6397a0a6d966d29521ad94d1623b0deeac91c5f4f97d100",
+    "cumulative_training_usage": {
+     "input": 341219,
+     "cached": 283437,
+     "output": 6310,
+     "reasoning": 0,
+     "write": null,
+     "requests": 10,
+     "missing": {
+      "input": 0,
+      "cached": 0,
+      "output": 0,
+      "reasoning": 0,
+      "write": 10
+     },
+     "unknown_model": 0,
+     "missing_id": 0,
+     "non200": 0,
+     "disconnected": 0,
+     "zero_hits": 0,
+     "hit": 0.8306600746148368,
+     "weighted": 103503.85,
+     "uncached": 57782,
+     "elapsed": 214.368,
+     "sum_request_s": 213.321
+    }
+   },
+   "30": {
+    "snapshot": "5b8d8a948073ce67a5362cc2bf07784afdd342428faaa2b068967427b9b2fa69",
+    "revision": 30,
+    "root_hash": "9bfad4d625bfd7dd228b5ab96e12e9c66cf9b58e5bf3d8a99e4f1fc028203702",
+    "cumulative_training_usage": {
+     "input": 2622873,
+     "cached": 2457827,
+     "output": 18384,
+     "reasoning": 13,
+     "write": null,
+     "requests": 30,
+     "missing": {
+      "input": 0,
+      "cached": 0,
+      "output": 0,
+      "reasoning": 0,
+      "write": 30
+     },
+     "unknown_model": 0,
+     "missing_id": 0,
+     "non200": 0,
+     "disconnected": 0,
+     "zero_hits": 0,
+     "hit": 0.9370743455744902,
+     "weighted": 379857.35,
+     "uncached": 165046,
+     "elapsed": 660.83,
+     "sum_request_s": 656.366
+    }
+   },
+   "100": {
+    "snapshot": "568765d963577676176e71fc45c2f4626907236d7e086a2187ec4eeeb3197c37",
+    "revision": 100,
+    "root_hash": "86faf87c57da64924fa96a2c8109774ccc1f9028eae80b57cb83175948c920c6",
+    "cumulative_training_usage": {
+     "input": 15701571,
+     "cached": 14665576,
+     "output": 59283,
+     "reasoning": 106,
+     "write": null,
+     "requests": 100,
+     "missing": {
+      "input": 0,
+      "cached": 0,
+      "output": 0,
+      "reasoning": 0,
+      "write": 100
+     },
+     "unknown_model": 0,
+     "missing_id": 0,
+     "non200": 0,
+     "disconnected": 0,
+     "zero_hits": 1,
+     "hit": 0.934019659561454,
+     "weighted": 2065688.8,
+     "uncached": 1035995,
+     "elapsed": 2021.771,
+     "sum_request_s": 1996.997
+    }
+   }
+  }
+ }
+}

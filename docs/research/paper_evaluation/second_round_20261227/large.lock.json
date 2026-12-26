@@ -1,0 +1,16 @@
+{
+ "concurrency": 1,
+ "difference": "Dedicated 16 vCPU 32 GiB node. Same resource declarations, timeouts, runners and scoring. Run the pair as a separate block before the 8 vCPU queue.",
+ "instruction": "7c466c3b181bdda2751d8af68af5d030802bce94d3e9ece62d755af4aa9ec27e",
+ "order": [
+  "Morphz",
+  "Codex"
+ ],
+ "original": "e943afbfa71263b4f5cebce41fa55417a4789416b45ce44485bd68a6128de8e5",
+ "package": "sha256:db85fc249c46b88b08f55f111f5796732aaf8ef03aca33c604bc6284a126f84f",
+ "phase": "p1",
+ "rank": 53,
+ "repeats": 1,
+ "script": "0ac8a54ec65d7deefaadbba950d5d11ca3e58777c62be75eb4b8087c18925588",
+ "task": "live-database-cutover"
+}

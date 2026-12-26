@@ -1,0 +1,24 @@
+set -eu
+umask 077
+R=$(dirname "$0")
+M=$1
+label=$2
+limit=$3
+shift 3
+test ! -e "$R/$label"
+test "${MORPHZ_EVAL_BASE_URL:?loopback endpoint required}" = http://127.0.0.1:8317/v1
+test -n "${MORPHZ_EVAL_KEY:?provide the local proxy key to the meter only}"
+python3 -B benchmarks/paper_round2/round2_meter.py "$R/$label" "$M/$label-wire.jsonl" --budget "$limit" > "$M/$label-meter.log" 2>&1 &
+pid=$!
+unset MORPHZ_EVAL_KEY MORPHZ_EVAL_BASE_URL
+trap 'kill "$pid" 2>/dev/null || true' EXIT
+for i in {1..30}; do if test -s "$R/$label/url"; then break; fi; sleep 1; done
+test -s "$R/$label/url"
+if test "$1" = state; then
+    shift
+    export ME07_ORDER="$R/metadata/state.training-order.json" OPENAI_API_KEY="$(cat "$R/$label/token")" OPENAI_BASE_URL="$(cat "$R/$label/url")" HOME="$R/home" TMPDIR="$R" PYTHONPATH="$R/src:$R/upstream" PYTHONDONTWRITEBYTECODE=1
+    cd "$R/src"
+    "$R/upstream/.venv/bin/python" -B "$@" > "$M/$label.log" 2>&1
+else
+    bash "$R/tools-run" "$label" "$@" --bin "$M/morphz" --out "$M/$label.json" > "$M/$label.log" 2>&1
+fi

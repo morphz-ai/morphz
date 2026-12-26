@@ -1,0 +1,3 @@
+# Keep future private run receipts separate from public summaries.
+*
+!.gitignore

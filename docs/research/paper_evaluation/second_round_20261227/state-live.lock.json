@@ -1,0 +1,35 @@
+{
+  "commit": "b613e38c2a366233dda5a47799e9e2d91f0c15db",
+  "started": 1798306372.268955,
+  "sha256": {
+    "state-agent-3": "1474ed311dba4b1414c5651859ff1b147b1c8d33c4ca8c14f863738596a50158",
+    "state-3.patch": "6d121c71643ec41f7da09b075f7ec7b3cbaf6f1699d7daa52b5973d6cde26c2d",
+    "py-state-v2.patch": "9e660c6df7cacea04d26119ab1df8b4583d172727513d160290be74f16211971",
+    "round2_meter.py": "92c2a4690384108af77a683841921b53fa3e9a088e23ccf29179a80e96419d28",
+    "state_cell.py": "dee051b966c55230c3a4ca5ec202df2b20d525833c0dd03b3e9089651913cdc8",
+    "state.training-order.json": "2630caa39e2b4fa348744377c78281629b40794749fd9a902e8d0fed0f4d41ba",
+    "gpt54.json": "e4a97cab2b2ed31ec180f671f4b5e5760c00cf30cc56d4cf717481e7a0d29a0c",
+    "statebench.tar.gz": "f834a6b172fe8ac0980cbab6ca644f0d67a0932bc65524a4d500dbb681a15d14"
+  },
+  "model": "gpt-6.3-astra",
+  "effort": "high",
+  "training_prefixes": [
+    0,
+    10,
+    30,
+    100
+  ],
+  "orders_seed": 20261226,
+  "training_simultaneous": 2,
+  "domains": [
+    "travel",
+    "customer_support",
+    "shopping_assistant"
+  ],
+  "protocol": "custom all roles same model, one run per held-out case per prefix",
+  "official_ranking": false,
+  "rate_card": null,
+  "quota_remaining": null,
+  "pilot_separate": true,
+  "method": "native Work, authoritative domain prompt, external outbound directory limited to context_tx and the declared domain actions, clean clone per held-out task"
+}

@@ -1,0 +1,6 @@
+set -eu
+root=$(dirname "$0")
+meter="$root/$1"; shift
+export MORPHZ_EVAL_KEY="$(cat "$meter/token")" MORPHZ_EVAL_BASE_URL="$(cat "$meter/url")" HOME="$root/home" TMPDIR="$root" PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$root/src/morphz-evals/tools"
+cd "$PYTHONPATH"
+exec python3 -B "$@"

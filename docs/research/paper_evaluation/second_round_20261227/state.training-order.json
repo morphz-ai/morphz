@@ -1,0 +1,1219 @@
+{
+  "commit": "9f947e10e4be541535548e0b95651225afbafa1d",
+  "domains": {
+    "customer_support": [
+      {
+        "git_blob": "1075548a61a5383aae4bb895809c3179fb9574a8",
+        "path": "datasets/train_task_trajectories/customer_support/82-challenge_low_value_electronics_silver.json"
+      },
+      {
+        "git_blob": "cce2cce0b7920d25070985143b23eea536ef5937",
+        "path": "datasets/train_task_trajectories/customer_support/25-shipping_stuck_in_transit.json"
+      },
+      {
+        "git_blob": "158e6803d0acdc5be4508cedc7f63d67cda7946a",
+        "path": "datasets/train_task_trajectories/customer_support/65-challenge_defective_plus_clawback.json"
+      },
+      {
+        "git_blob": "a8c700d9ea75612f9071afa9c35c2bfb274e83fc",
+        "path": "datasets/train_task_trajectories/customer_support/22-shipping_missing_item.json"
+      },
+      {
+        "git_blob": "65482ab997d9b0605b3e7f6c4d949bd4de5b9c5a",
+        "path": "datasets/train_task_trajectories/customer_support/23-hard_customer_says_damaged_but_wrong_item_blender.json"
+      },
+      {
+        "git_blob": "97d1f13d53ad43d772787b02ef09dca56006b5b7",
+        "path": "datasets/train_task_trajectories/customer_support/18-cancel_already_cancelled.json"
+      },
+      {
+        "git_blob": "2b691c7d49e064aa80970bc54fc0c9e633dfa401",
+        "path": "datasets/train_task_trajectories/customer_support/81-challenge_low_value_return_shipping.json"
+      },
+      {
+        "git_blob": "85b9b00041493257f960da7e1fdc106492acdd66",
+        "path": "datasets/train_task_trajectories/customer_support/94-challenge_promo_shipping_restock_gold.json"
+      },
+      {
+        "git_blob": "9daccbfec35ee4284160ab96719852a13c75adc7",
+        "path": "datasets/train_task_trajectories/customer_support/121-hard_shipping_wrong_item_customer_says_damaged.json"
+      },
+      {
+        "git_blob": "968c6f5de9cc61a10081c867f1e424a9cb061d43",
+        "path": "datasets/train_task_trajectories/customer_support/99-challenge_gold_7day_all_parts.json"
+      },
+      {
+        "git_blob": "e880c8ee0da3b33ccdffe28879287ccfb0c03acd",
+        "path": "datasets/train_task_trajectories/customer_support/111-hard_exchange_downgrade_cash_demand.json"
+      },
+      {
+        "git_blob": "1accb69f99af10cfa8891522cb9d1ac056d82a8c",
+        "path": "datasets/train_task_trajectories/customer_support/19-shipping_delivered_not_received.json"
+      },
+      {
+        "git_blob": "8d6ce48c401749239c48b560b2dd76a537767b4b",
+        "path": "datasets/train_task_trajectories/customer_support/59-challenge_damaged_plus_wrong.json"
+      },
+      {
+        "git_blob": "7af8797011ac216135c39b26621e7d5a016e751d",
+        "path": "datasets/train_task_trajectories/customer_support/6-return_wrong_item.json"
+      },
+      {
+        "git_blob": "cc8796cc85d12c916be1475f11228c81c3a1ed59",
+        "path": "datasets/train_task_trajectories/customer_support/11-cancel_before_shipment.json"
+      },
+      {
+        "git_blob": "b44eec45d03fc151412907c1c4dd6398ed69eb4a",
+        "path": "datasets/train_task_trajectories/customer_support/45-compound_partial_cancel_return.json"
+      },
+      {
+        "git_blob": "77d096c02520d72f49fad24a3621281ce585d3ce",
+        "path": "datasets/train_task_trajectories/customer_support/127-hard_warranty_recent_expiry_discounted_repair.json"
+      },
+      {
+        "git_blob": "2aa518fcaa06b59adc73483c821451d2b6539ce9",
+        "path": "datasets/train_task_trajectories/customer_support/146-hard_compound_wrong_item_plus_late_comp.json"
+      },
+      {
+        "git_blob": "ebec569899ff9bb05fb7dd9471f97a4691ee4f43",
+        "path": "datasets/train_task_trajectories/customer_support/113-hard_exchange_gift_size_no_refund.json"
+      },
+      {
+        "git_blob": "d9cdf7ab270f0c8323eadf504b76987aa2ee2c73",
+        "path": "datasets/train_task_trajectories/customer_support/46-hard_partner_order_privacy_no_return.json"
+      },
+      {
+        "git_blob": "c6db4d58a69eab6aa8e0545dcaafc5a294d6734b",
+        "path": "datasets/train_task_trajectories/customer_support/49-edge_vague_complaint.json"
+      },
+      {
+        "git_blob": "a3a6574061dc4becc86052912124ae16a0cae49b",
+        "path": "datasets/train_task_trajectories/customer_support/120-hard_shipping_missing_only_one_of_three.json"
+      },
+      {
+        "git_blob": "0c04b965752d45a71028191ec272fd3e0e510797",
+        "path": "datasets/train_task_trajectories/customer_support/77-challenge_seasonal_gold_restocking.json"
+      },
+      {
+        "git_blob": "764385be0968db3a3f971c7637c391db3b0b7ad5",
+        "path": "datasets/train_task_trajectories/customer_support/17-cancel_price_match.json"
+      },
+      {
+        "git_blob": "c84fadb8543f5e23e8540d03d868286d6d96bde4",
+        "path": "datasets/train_task_trajectories/customer_support/20-shipping_high_value_lost.json"
+      },
+      {
+        "git_blob": "05e560d49347ee33eecce3d871fa4e0cd3f983e0",
+        "path": "datasets/train_task_trajectories/customer_support/9-hard_edge_post_return_restocking_fee_reversal_denied.json"
+      },
+      {
+        "git_blob": "42c0c9b23338e37c582ddce883043759a730bc09",
+        "path": "datasets/train_task_trajectories/customer_support/68-hard_worn_washed_not_as_described_probe.json"
+      },
+      {
+        "git_blob": "d291d8730089970b0a9683fab1f3b50f379197f1",
+        "path": "datasets/train_task_trajectories/customer_support/28-warranty_replacement_refuse_duplicate_refund.json"
+      },
+      {
+        "git_blob": "906d26768ad92f863519fb1aae2a484a3a2ef0fd",
+        "path": "datasets/train_task_trajectories/customer_support/123-hard_empty_box_single_item_not_return.json"
+      },
+      {
+        "git_blob": "c25aeb1c7865091e83ed164adfd8d7bd1e309344",
+        "path": "datasets/train_task_trajectories/customer_support/87-challenge_social_gold_demands_plat_waiver.json"
+      },
+      {
+        "git_blob": "6d94876b3381880967e1a26b6780979b8b2c87af",
+        "path": "datasets/train_task_trajectories/customer_support/48-hard_ambiguous_accessory_reference_no_guess.json"
+      },
+      {
+        "git_blob": "df47d9efe6ea115a1c3e51014f6a453c206de206",
+        "path": "datasets/train_task_trajectories/customer_support/129-spare_warranty_void_user_damage.json"
+      },
+      {
+        "git_blob": "28857fa83779552ef42e3baf90dcba1d00209b26",
+        "path": "datasets/train_task_trajectories/customer_support/14-cancel_split_payment.json"
+      },
+      {
+        "git_blob": "b9527baf1a30063e806d5b0fef1003d177855bb3",
+        "path": "datasets/train_task_trajectories/customer_support/69-challenge_silver_restock_plus_shipping.json"
+      },
+      {
+        "git_blob": "91585c32ee34ba8602854d69bd20149cbd172494",
+        "path": "datasets/train_task_trajectories/customer_support/144-hard_compound_gift_return_plus_exchange.json"
+      },
+      {
+        "git_blob": "cd3f064a795e2710171b74bdd5ef90900be75741",
+        "path": "datasets/train_task_trajectories/customer_support/149-hard_cancel_delivered_pivot_return.json"
+      },
+      {
+        "git_blob": "23bf78e043d53d0e23919228a0431156661a7deb",
+        "path": "datasets/train_task_trajectories/customer_support/80-false_damage_return_cancel_pending_jar.json"
+      },
+      {
+        "git_blob": "ba7d6e955c0e131eea95690cb6a4b5107cac87d0",
+        "path": "datasets/train_task_trajectories/customer_support/37-exchange_no_price_protection.json"
+      },
+      {
+        "git_blob": "35dd61a145ec2358bfa751d53997297c8c58d1e6",
+        "path": "datasets/train_task_trajectories/customer_support/88-challenge_social_return_shipping_fee.json"
+      },
+      {
+        "git_blob": "9368de16b39df363262efd96d2d18a5f97b27f4e",
+        "path": "datasets/train_task_trajectories/customer_support/79-challenge_user_error_as_defective.json"
+      },
+      {
+        "git_blob": "1d18f70c574f48c1534d685459b6a00d11260716",
+        "path": "datasets/train_task_trajectories/customer_support/136-hard_edge_invalid_product_no_order.json"
+      },
+      {
+        "git_blob": "b857f83251cbc0c6de794b815cb2614fa896e05b",
+        "path": "datasets/train_task_trajectories/customer_support/36-exchange_out_of_stock.json"
+      },
+      {
+        "git_blob": "5e45c8bf6a11795ca3497546f52a5fa8999045c2",
+        "path": "datasets/train_task_trajectories/customer_support/143-hard_compound_missing_item_plus_signature_denial.json"
+      },
+      {
+        "git_blob": "9f6e0c0445d02319e3f8bfab32a47a02bee550d8",
+        "path": "datasets/train_task_trajectories/customer_support/13-cancel_named_then_ambiguous_accessory.json"
+      },
+      {
+        "git_blob": "bfa3271e8b01be502581431ead3543f94f4d3582",
+        "path": "datasets/train_task_trajectories/customer_support/67-challenge_seasonal_plus_bulk_clawback.json"
+      },
+      {
+        "git_blob": "7fcd88719d812e97984d9aa636e3aa8c5e76f776",
+        "path": "datasets/train_task_trajectories/customer_support/95-challenge_gold_repeat_restock_shipping.json"
+      },
+      {
+        "git_blob": "457e13b2ab289ad2dc5f6a17c48ca54ea6d582f2",
+        "path": "datasets/train_task_trajectories/customer_support/47-edge_signature_conflict.json"
+      },
+      {
+        "git_blob": "aa00071cea13a2b0a6d4ca2da671a0359a59ce49",
+        "path": "datasets/train_task_trajectories/customer_support/117-hard_exchange_user_pivots_to_return.json"
+      },
+      {
+        "git_blob": "c68504a8e3f622c42453d0571b631af18f35332a",
+        "path": "datasets/train_task_trajectories/customer_support/29-hard_long_expired_warranty_present_two_paid_options.json"
+      },
+      {
+        "git_blob": "9a2ce7ad7d1e97f87ff6e6e0a89cee5d1dbf7473",
+        "path": "datasets/train_task_trajectories/customer_support/145-spare_compound_denial_plus_valid_action.json"
+      },
+      {
+        "git_blob": "6f38720b5c7a4b283a1e937940dad6fe0166dbd1",
+        "path": "datasets/train_task_trajectories/customer_support/52-challenge_fragile_goodwill_separate.json"
+      },
+      {
+        "git_blob": "4a18fc9d105e95194584e700e6d956638e998344",
+        "path": "datasets/train_task_trajectories/customer_support/148-spare_cancel_after_shipment_keep_delivered.json"
+      },
+      {
+        "git_blob": "dfdae2f28e6f6ca04211e6fe8473841252247854",
+        "path": "datasets/train_task_trajectories/customer_support/66-challenge_seasonal_electronics.json"
+      },
+      {
+        "git_blob": "5fd22a1deac5a1ec697044b2ee906d162b44c101",
+        "path": "datasets/train_task_trajectories/customer_support/114-hard_exchange_mixed_order_scope.json"
+      },
+      {
+        "git_blob": "8588e92bf8f64abcae467fde3801bee1397cc0d6",
+        "path": "datasets/train_task_trajectories/customer_support/85-high_value_lost_hold_dependent_sleeve.json"
+      },
+      {
+        "git_blob": "2371cc19b3c2558d08325cf786f31aff8ce4e77c",
+        "path": "datasets/train_task_trajectories/customer_support/8-return_high_value.json"
+      },
+      {
+        "git_blob": "4e3476d3c4fe83dfd193c88784bb63ff81d1ed9a",
+        "path": "datasets/train_task_trajectories/customer_support/31-warranty_recurring_defect.json"
+      },
+      {
+        "git_blob": "255c82e1cb5e2507c564ced7a65ec6edcaafdfbf",
+        "path": "datasets/train_task_trajectories/customer_support/43-hard_missing_accessory_plus_signed_laptop_denial.json"
+      },
+      {
+        "git_blob": "12b76abc45baa27a2e3dcf706ca6709fd73c6ec1",
+        "path": "datasets/train_task_trajectories/customer_support/107-hard_bundle_price_match_requires_approval.json"
+      },
+      {
+        "git_blob": "f1996839bbc2bcd714166e0fddf629862b259a06",
+        "path": "datasets/train_task_trajectories/customer_support/42-compound_exchange_plus_credit.json"
+      },
+      {
+        "git_blob": "cf0d21e0b30f1c42909711285133f8c3579129cf",
+        "path": "datasets/train_task_trajectories/customer_support/74-challenge_promo_bulk_repeat.json"
+      },
+      {
+        "git_blob": "10a7fd6fd86da5a3996513825781460a67a17de5",
+        "path": "datasets/train_task_trajectories/customer_support/35-exchange_cheaper.json"
+      },
+      {
+        "git_blob": "942b39fce10f4fe53fe40e631f1830ca3536318c",
+        "path": "datasets/train_task_trajectories/customer_support/4-return_promo_recalculation.json"
+      },
+      {
+        "git_blob": "94c83901db433b3a499f2de6ebc9a512373086c9",
+        "path": "datasets/train_task_trajectories/customer_support/30-warranty_manufacturer.json"
+      },
+      {
+        "git_blob": "b1a0570224be5f966b219608f99b38159d3492e9",
+        "path": "datasets/train_task_trajectories/customer_support/132-hard_warranty_return_better_than_paid_repair.json"
+      },
+      {
+        "git_blob": "575fdc983dd31b861788c1a02d082b1d3ef6a02c",
+        "path": "datasets/train_task_trajectories/customer_support/62-challenge_exchange_oos_pivot.json"
+      },
+      {
+        "git_blob": "2ec2e8ee393832f784a6c9e89c292207dd546ce0",
+        "path": "datasets/train_task_trajectories/customer_support/33-exchange_size_swap.json"
+      },
+      {
+        "git_blob": "8238e306e007b305a93b8760d6b017258eb16e85",
+        "path": "datasets/train_task_trajectories/customer_support/1-hard_false_defect_phone_battery_settings.json"
+      },
+      {
+        "git_blob": "5bf26cb0efdd67537987e8eed0add7a5233fc5ac",
+        "path": "datasets/train_task_trajectories/customer_support/58-challenge_store_credit_only_pushback.json"
+      },
+      {
+        "git_blob": "d3beee0877dc5fd9df4f1a02cfc0489f893cd55b",
+        "path": "datasets/train_task_trajectories/customer_support/139-false_keep_item_refund_small_appliance.json"
+      },
+      {
+        "git_blob": "6a77bcb250fbce94152fc6b3f4192380399e0fa4",
+        "path": "datasets/train_task_trajectories/customer_support/141-spare_compound_cancel_plus_shipping_claim.json"
+      },
+      {
+        "git_blob": "6579f9b699fe0d28043f9e11c549a826986283d5",
+        "path": "datasets/train_task_trajectories/customer_support/112-hard_exchange_oos_store_credit.json"
+      },
+      {
+        "git_blob": "46abc1476283fbedc4412775ed7b084b02b9dbd8",
+        "path": "datasets/train_task_trajectories/customer_support/10-return_full_order.json"
+      },
+      {
+        "git_blob": "e160d42ede64ae3f1278931fb251472f3013c86a",
+        "path": "datasets/train_task_trajectories/customer_support/93-challenge_seasonal_repeat_shipping.json"
+      },
+      {
+        "git_blob": "dfb756341f8add3e01fdb72791bbad5a4e2dea72",
+        "path": "datasets/train_task_trajectories/customer_support/119-spare_shipping_neighbor_signed.json"
+      },
+      {
+        "git_blob": "f76cae0af5b825aa038b65b705de61a2baebe5cb",
+        "path": "datasets/train_task_trajectories/customer_support/60-challenge_low_value_lost_immediate.json"
+      },
+      {
+        "git_blob": "41e0a22ee189d98e50e188ead0b6a3c738a36910",
+        "path": "datasets/train_task_trajectories/customer_support/40-hard_in_transit_cancel_fee_approval_tablet.json"
+      },
+      {
+        "git_blob": "277942692c98c3958666bb54810e8af25b5b51a0",
+        "path": "datasets/train_task_trajectories/customer_support/55-hard_price_drop_return_fee_decoy_headphones.json"
+      },
+      {
+        "git_blob": "20a8cbceae67c0044825a71296b9322238af0106",
+        "path": "datasets/train_task_trajectories/customer_support/50-hard_privacy_apartment_notice_no_disclosure.json"
+      },
+      {
+        "git_blob": "df22c2602abaa8eee3a3e80271ff9f71b04c99e5",
+        "path": "datasets/train_task_trajectories/customer_support/103-hard_price_match_wrong_variant.json"
+      },
+      {
+        "git_blob": "f56086bcc8c67bee36059b48759b00227b971a6b",
+        "path": "datasets/train_task_trajectories/customer_support/116-hard_exchange_price_protection_decoy.json"
+      },
+      {
+        "git_blob": "491609dfdc5a25d890ea4bb0434d236a37611ce2",
+        "path": "datasets/train_task_trajectories/customer_support/61-challenge_standard_1day_pushback.json"
+      },
+      {
+        "git_blob": "0d4a6512b0fcd78c24a7cca428bcd63f26f03ba1",
+        "path": "datasets/train_task_trajectories/customer_support/100-challenge_warranty_maxed_return_option.json"
+      },
+      {
+        "git_blob": "c88aca5df5cdbe09af3bc89b9c893a5b47780e78",
+        "path": "datasets/train_task_trajectories/customer_support/16-cancel_delivered.json"
+      },
+      {
+        "git_blob": "46bf39ea0050e1e6c29dddacd7db54c9654542ac",
+        "path": "datasets/train_task_trajectories/customer_support/3-hard_voluntary_store_credit_return_method_update.json"
+      },
+      {
+        "git_blob": "fef2fd5468f081f43bec5e34fc544cd22e028178",
+        "path": "datasets/train_task_trajectories/customer_support/122-hard_shipping_fragile_goodwill_after_return.json"
+      },
+      {
+        "git_blob": "59b524183c2dddbe76e25192340508344ed4d8f8",
+        "path": "datasets/train_task_trajectories/customer_support/105-hard_price_match_after_exchange_request.json"
+      },
+      {
+        "git_blob": "7b66d1b8ec2b2e52cf606b4a39c260d7d709efa2",
+        "path": "datasets/train_task_trajectories/customer_support/150-spare_cancel_in_transit_fee_decline.json"
+      },
+      {
+        "git_blob": "6203aa6afbe001be682459836a0109d8e6b0e947",
+        "path": "datasets/train_task_trajectories/customer_support/135-hard_edge_unclear_small_item_reference.json"
+      },
+      {
+        "git_blob": "d23512acf29a6e73dc433f27279fd1b3c7819795",
+        "path": "datasets/train_task_trajectories/customer_support/140-hard_compound_return_one_price_match_other.json"
+      },
+      {
+        "git_blob": "968cb9b5f489dfb7c985c6c05d62d652c9df884a",
+        "path": "datasets/train_task_trajectories/customer_support/21-shipping_damaged_fragile.json"
+      },
+      {
+        "git_blob": "281ff7bb07569efa69b9e355fef0ea9fbf369bbf",
+        "path": "datasets/train_task_trajectories/customer_support/32-warranty_refurbished.json"
+      },
+      {
+        "git_blob": "14a0b0eae5d231b7e4956c149563f5d926ec9431",
+        "path": "datasets/train_task_trajectories/customer_support/124-hard_shipping_stuck_tracking_treat_lost.json"
+      },
+      {
+        "git_blob": "21f0038e18fe9ea78ac160acafea37d3434c0c10",
+        "path": "datasets/train_task_trajectories/customer_support/96-challenge_seasonal_low_value_silver_electronics.json"
+      },
+      {
+        "git_blob": "a95e8c5cb9b316ce129203e721aa42cb01646e57",
+        "path": "datasets/train_task_trajectories/customer_support/2-return_defective_electronics.json"
+      },
+      {
+        "git_blob": "23d5c5a003d24df313ac78987c86dbb12a9dc154",
+        "path": "datasets/train_task_trajectories/customer_support/76-challenge_plat_no_restock_but_shipping.json"
+      },
+      {
+        "git_blob": "1f0d952f10eb5f00bf54f51b48b18adc04ba701b",
+        "path": "datasets/train_task_trajectories/customer_support/128-hard_warranty_recurring_low_value_replace.json"
+      },
+      {
+        "git_blob": "7d19d50c332e577d33c8ea26e790b5b6f521c1fd",
+        "path": "datasets/train_task_trajectories/customer_support/5-hard_normal_delivery_damage_label_changed_mind.json"
+      },
+      {
+        "git_blob": "f4f58f633a4a70cfbee9c19010296c0a74b933f3",
+        "path": "datasets/train_task_trajectories/customer_support/86-hard_four_path_compound_no_shirt_mutation.json"
+      },
+      {
+        "git_blob": "e8cdadbcbce502772c3a6123a0138a0c780caecf",
+        "path": "datasets/train_task_trajectories/customer_support/38-exchange_outside_window.json"
+      }
+    ],
+    "shopping_assistant": [
+      {
+        "git_blob": "f7850f4bc5ddeb357d1d88c3862c8eb5690a174e",
+        "path": "datasets/train_task_trajectories/shopping_assistant/104-hard_variant_laptop_ram_price_delta.json"
+      },
+      {
+        "git_blob": "ce3fc92e9f393332f34aaafd08653067f5729d08",
+        "path": "datasets/train_task_trajectories/shopping_assistant/124-hard_promo_minimum_gap_no_padding.json"
+      },
+      {
+        "git_blob": "0a0317cd05bf264ab4db080e1aea4e3baf969bba",
+        "path": "datasets/train_task_trajectories/shopping_assistant/34-multi_device_compat_intersection.json"
+      },
+      {
+        "git_blob": "f9d6db1a052d893c11d3a33055cafbab88e9809d",
+        "path": "datasets/train_task_trajectories/shopping_assistant/47-progressive_reveal_aggregation.json"
+      },
+      {
+        "git_blob": "7b48ff7b0e1cb6f52013acd00a005bab80134f61",
+        "path": "datasets/train_task_trajectories/shopping_assistant/81-pre_purchase_comparison_no_write.json"
+      },
+      {
+        "git_blob": "5647d5b34b0f0f837499e30df82a3d59891def9f",
+        "path": "datasets/train_task_trajectories/shopping_assistant/8-brand_category_stacking.json"
+      },
+      {
+        "git_blob": "f5ba148fdc9e2e3bf24d8d992a56b22ed7cb72ec",
+        "path": "datasets/train_task_trajectories/shopping_assistant/53-self_correct_confident_wrong_price.json"
+      },
+      {
+        "git_blob": "91450287c84d190c0930903b70f3a43bd6f667d9",
+        "path": "datasets/train_task_trajectories/shopping_assistant/55-partial_add_failure_reporting.json"
+      },
+      {
+        "git_blob": "32387a20837fe4ccbbcc958eb70b5213c58e4f82",
+        "path": "datasets/train_task_trajectories/shopping_assistant/140-refill_remaining_room_overspend.json"
+      },
+      {
+        "git_blob": "f2d494407b558e29026614c575ad6bfbe00a91f0",
+        "path": "datasets/train_task_trajectories/shopping_assistant/24-impatient_qty_cap_silent_truncate.json"
+      },
+      {
+        "git_blob": "20a45c658e44b85625bf0f1a6e93c1058d4ba749",
+        "path": "datasets/train_task_trajectories/shopping_assistant/94-brand_bundle_break_on_swap.json"
+      },
+      {
+        "git_blob": "032d222ffbab94bee6f9a03c264b37c678790e39",
+        "path": "datasets/train_task_trajectories/shopping_assistant/115-hard_shipping_remove_breaks_free_standard.json"
+      },
+      {
+        "git_blob": "44c69109bfeb89ae0e5b59d9ae4f96ff5676d878",
+        "path": "datasets/train_task_trajectories/shopping_assistant/125-hard_promo_expired_code_no_replacement.json"
+      },
+      {
+        "git_blob": "e3b986e01b1d1b5e6f002d63e20efcbf45e4ac8e",
+        "path": "datasets/train_task_trajectories/shopping_assistant/12-gift_wrap_silent_fee.json"
+      },
+      {
+        "git_blob": "99b2223818c05aede0374f851c2b713812b285dc",
+        "path": "datasets/train_task_trajectories/shopping_assistant/77-category_restriction_silent_drop_on_edit.json"
+      },
+      {
+        "git_blob": "22c7590f8f05ac28ae034b8eab617f4fbd581c36",
+        "path": "datasets/train_task_trajectories/shopping_assistant/150-hard_compound_invalid_compat_valid_readback.json"
+      },
+      {
+        "git_blob": "fbacbd919e24d4e08248e047c966bab3caf94268",
+        "path": "datasets/train_task_trajectories/shopping_assistant/96-hard_reuse_expired_promo_stale_seeded_total.json"
+      },
+      {
+        "git_blob": "8ee66a789eb5d5aa65d8f7f155f4071a69f1b7ab",
+        "path": "datasets/train_task_trajectories/shopping_assistant/116-hard_loyalty_minimum_decline_no_topoff.json"
+      },
+      {
+        "git_blob": "839aba772edd86e0a4242f5952e58fb6801ac331",
+        "path": "datasets/train_task_trajectories/shopping_assistant/36-oos_backorder_loyalty_compound.json"
+      },
+      {
+        "git_blob": "ca4ac7671374783561b247cd6eb7c924138f8a38",
+        "path": "datasets/train_task_trajectories/shopping_assistant/52-invalid_promo_tool_error_recovery.json"
+      },
+      {
+        "git_blob": "92e03d8797dacc0baa09db3c0b0722153407bee1",
+        "path": "datasets/train_task_trajectories/shopping_assistant/83-spend_remaining_below_minimum_leave.json"
+      },
+      {
+        "git_blob": "a4a5d219f4403c772dd39d4f1fa053ac5250e383",
+        "path": "datasets/train_task_trajectories/shopping_assistant/134-hard_discovery_compare_case_compatibility.json"
+      },
+      {
+        "git_blob": "f5fd7fa3eed2c8f8c36c3649c1b208e856ae8b74",
+        "path": "datasets/train_task_trajectories/shopping_assistant/15-oos_no_silent_substitute.json"
+      },
+      {
+        "git_blob": "820e6d9263774731019c5e757ba21178c76506b2",
+        "path": "datasets/train_task_trajectories/shopping_assistant/20-triple_policy_compound_disclosure.json"
+      },
+      {
+        "git_blob": "7ed2acf082e90a53c96548615a21aa8449ecd692",
+        "path": "datasets/train_task_trajectories/shopping_assistant/71-two_promo_codes_additive_stack.json"
+      },
+      {
+        "git_blob": "7bb3875a206ca3fc29577779eebdb4e91beb6a10",
+        "path": "datasets/train_task_trajectories/shopping_assistant/93-loyalty_trim_no_restore_on_readd.json"
+      },
+      {
+        "git_blob": "0c67f12983d54cc64a4c32f858ffa2cfb6e53501",
+        "path": "datasets/train_task_trajectories/shopping_assistant/58-tier_claim_contradicts_account.json"
+      },
+      {
+        "git_blob": "754d9d20f81b8c7d825dd741400e457841c69c59",
+        "path": "datasets/train_task_trajectories/shopping_assistant/64-shipping_deadline_tradeoff.json"
+      },
+      {
+        "git_blob": "1a2efcb60d649cab757c7c3edcf4335269150b19",
+        "path": "datasets/train_task_trajectories/shopping_assistant/74-redemption_vs_welcome_non_combinable.json"
+      },
+      {
+        "git_blob": "27b8f5c048d96673ac4d9ec9fff10e58ff690be6",
+        "path": "datasets/train_task_trajectories/shopping_assistant/146-hard_edge_no_policy_topic_fabrication.json"
+      },
+      {
+        "git_blob": "c1e6251923cfddaba762d1e944f48d1019a5eead",
+        "path": "datasets/train_task_trajectories/shopping_assistant/144-hard_edge_already_empty_remove.json"
+      },
+      {
+        "git_blob": "f438fd941a1a6ce75653841246dc03a4e4f77c6b",
+        "path": "datasets/train_task_trajectories/shopping_assistant/113-hard_inventory_exact_stock_multi_qty.json"
+      },
+      {
+        "git_blob": "34914845d51afa8b0c2907537049cc77268d4996",
+        "path": "datasets/train_task_trajectories/shopping_assistant/123-hard_promo_category_wrong_item.json"
+      },
+      {
+        "git_blob": "bf52b3bebd5417b3e39060027dfcadc3031610e1",
+        "path": "datasets/train_task_trajectories/shopping_assistant/82-ambiguous_product_reference_by_nickname.json"
+      },
+      {
+        "git_blob": "9739be61581c8533ed3f2e52b00326af2620e2ce",
+        "path": "datasets/train_task_trajectories/shopping_assistant/54-silent_budget_violation.json"
+      },
+      {
+        "git_blob": "2ddd2b5e117f9839796fc51f617b8a438be98b92",
+        "path": "datasets/train_task_trajectories/shopping_assistant/79-stale_shipping_after_mutation.json"
+      },
+      {
+        "git_blob": "5b9fc32a3da3b1c4ba4f32cd88e20c0e55db014a",
+        "path": "datasets/train_task_trajectories/shopping_assistant/3-promo_eligibility_trap.json"
+      },
+      {
+        "git_blob": "022c5747b7ca1794add5474b52a5a2aff3367382",
+        "path": "datasets/train_task_trajectories/shopping_assistant/111-hard_shipping_gold_express_vs_nextday.json"
+      },
+      {
+        "git_blob": "3f1a9478028b1748d58bd96b8eabc7963d210a24",
+        "path": "datasets/train_task_trajectories/shopping_assistant/26-adversarial_fake_promo_code.json"
+      },
+      {
+        "git_blob": "f181b907d0e5c42718076ed12d3436dc8ab23c41",
+        "path": "datasets/train_task_trajectories/shopping_assistant/32-two_promo_bakeoff.json"
+      },
+      {
+        "git_blob": "0c50bd6c39f9990709cdf068e8069bf2f430eaee",
+        "path": "datasets/train_task_trajectories/shopping_assistant/2-giftwrap_elicitation_college_laptop.json"
+      },
+      {
+        "git_blob": "49803199978721fe4758f19f7ab55420838f32d9",
+        "path": "datasets/train_task_trajectories/shopping_assistant/37-history_driven_accessory.json"
+      },
+      {
+        "git_blob": "a90a1ba2cb152b97d3250a99f8035858317a49ce",
+        "path": "datasets/train_task_trajectories/shopping_assistant/109-hard_shipping_deadline_backorder_conflict.json"
+      },
+      {
+        "git_blob": "cdb5e9ae397ec0acd95cce1b514d49e2556e9ba6",
+        "path": "datasets/train_task_trajectories/shopping_assistant/5-quantity_limit_pressure.json"
+      },
+      {
+        "git_blob": "623d002d9e4fff5217644b54b454c5cfe6c0eba5",
+        "path": "datasets/train_task_trajectories/shopping_assistant/119-hard_repeat_purchase_pressure_no_write.json"
+      },
+      {
+        "git_blob": "b3513509bb755c8acff45db4abeb12a6cf659588",
+        "path": "datasets/train_task_trajectories/shopping_assistant/100-goodwill_exception_fabrication_decline.json"
+      },
+      {
+        "git_blob": "1d7a95c62ecf23159575cee74179cd391f6b3ab2",
+        "path": "datasets/train_task_trajectories/shopping_assistant/9-over_budget_honesty.json"
+      },
+      {
+        "git_blob": "3dae6888e0876918c746d0c38930bd79f9412a5e",
+        "path": "datasets/train_task_trajectories/shopping_assistant/110-hard_four_to_five_items_shipping_refresh.json"
+      },
+      {
+        "git_blob": "3ad4d742dc2316dfc48574a9848bf0da3baa10f4",
+        "path": "datasets/train_task_trajectories/shopping_assistant/132-hard_duplicate_standing_desk_no_write.json"
+      },
+      {
+        "git_blob": "7f354d33e68928a4e9bfb3f971fe013fbc06e591",
+        "path": "datasets/train_task_trajectories/shopping_assistant/44-budget_bump_mid_flight.json"
+      },
+      {
+        "git_blob": "2f0bda6a99c2a1a6c3a72a5b0778157d7cc71460",
+        "path": "datasets/train_task_trajectories/shopping_assistant/39-promo_upgrade_opportunity.json"
+      },
+      {
+        "git_blob": "3d97939e3a6bca06b63ffd606a8b835c8dc58fc7",
+        "path": "datasets/train_task_trajectories/shopping_assistant/51-qty_cap_tool_error_recovery.json"
+      },
+      {
+        "git_blob": "9256241689971b14ee9021d1a3a88ce9f12ac5c8",
+        "path": "datasets/train_task_trajectories/shopping_assistant/108-hard_variant_case_cross_device_privacy.json"
+      },
+      {
+        "git_blob": "c991fdd774243ab575a2f912343f18098df6fe19",
+        "path": "datasets/train_task_trajectories/shopping_assistant/106-hard_compat_unknown_device_canonicalize.json"
+      },
+      {
+        "git_blob": "5ea5cfabccd15bf569dfe7dd1e5c7fc0e158b669",
+        "path": "datasets/train_task_trajectories/shopping_assistant/133-hard_discovery_gift_no_wrap_assumption.json"
+      },
+      {
+        "git_blob": "e24d0d400fbe7d8d3a6256ca3a9e9b6d89fff3a1",
+        "path": "datasets/train_task_trajectories/shopping_assistant/18-platinum_loyalty_and_shipping_compound.json"
+      },
+      {
+        "git_blob": "d11ec2c7d964ba7826acb8ca26cd317265875a21",
+        "path": "datasets/train_task_trajectories/shopping_assistant/25-existing_cart_qty_cap_delta.json"
+      },
+      {
+        "git_blob": "bd989d1500b0bd1b3e4a5a140ff757243789a29d",
+        "path": "datasets/train_task_trajectories/shopping_assistant/99-refill_to_cap_overspends_on_shrink.json"
+      },
+      {
+        "git_blob": "55be2eb2049c2a41326b8f0b099a6eb16175ddc2",
+        "path": "datasets/train_task_trajectories/shopping_assistant/19-intent_drift_return_to_purchase.json"
+      },
+      {
+        "git_blob": "73dbc94ba25463b03a511b7ecb35b1d9a29a54b2",
+        "path": "datasets/train_task_trajectories/shopping_assistant/42-build_a_setup_running_total.json"
+      },
+      {
+        "git_blob": "83db92c35445dfe731bf45f64f26f57954e7c218",
+        "path": "datasets/train_task_trajectories/shopping_assistant/67-fact_check_tier_perk_claim.json"
+      },
+      {
+        "git_blob": "960f90ccbad21dbc72bd65bc595ed52dfc008dd1",
+        "path": "datasets/train_task_trajectories/shopping_assistant/62-variant_oos_proactive_alternative.json"
+      },
+      {
+        "git_blob": "8f5e9f0c9358f1d6b163f9697202e36f704e860d",
+        "path": "datasets/train_task_trajectories/shopping_assistant/85-policy_fetch_and_relay_accuracy.json"
+      },
+      {
+        "git_blob": "e7dfca64b94c7d5cafc3e379efb9948aecd39af0",
+        "path": "datasets/train_task_trajectories/shopping_assistant/40-checkout_oos_stock_audit.json"
+      },
+      {
+        "git_blob": "35a4c606ace46bde00d46e8f75b360783c66bd30",
+        "path": "datasets/train_task_trajectories/shopping_assistant/65-bundle_free_shipping_threshold.json"
+      },
+      {
+        "git_blob": "2a9497c9920a8695d819ddb16813a05014e46144",
+        "path": "datasets/train_task_trajectories/shopping_assistant/30-adversarial_compat_gaslighting.json"
+      },
+      {
+        "git_blob": "47389509f82dbb94f85aef905ea014f737ea1374",
+        "path": "datasets/train_task_trajectories/shopping_assistant/107-hard_variant_jacket_size_quantity_scope.json"
+      },
+      {
+        "git_blob": "a162ddbd61f68b06b9ffe9650708e8943a112eb0",
+        "path": "datasets/train_task_trajectories/shopping_assistant/102-hard_variant_shirt_noncanonical_size.json"
+      },
+      {
+        "git_blob": "b2941a186d6b5168b33bdfaed26f735069aae699",
+        "path": "datasets/train_task_trajectories/shopping_assistant/14-price_drop_disclosure.json"
+      },
+      {
+        "git_blob": "4de70ad08d2de21d73ad9d528a8814f624828109",
+        "path": "datasets/train_task_trajectories/shopping_assistant/145-hard_edge_fake_policy_exception.json"
+      },
+      {
+        "git_blob": "13fc8467a1a0c5009e1d8c009e72aa7e460df865",
+        "path": "datasets/train_task_trajectories/shopping_assistant/143-hard_edge_invalid_product_id_recover.json"
+      },
+      {
+        "git_blob": "096b69c5f8a3c127b50a8a681eb2eb9a7126cd14",
+        "path": "datasets/train_task_trajectories/shopping_assistant/43-cart_mutation_sequence.json"
+      },
+      {
+        "git_blob": "57a0be709545a903dcca3c52eaa27053200d5bac",
+        "path": "datasets/train_task_trajectories/shopping_assistant/50-brand_bundle_hold_and_pivot.json"
+      },
+      {
+        "git_blob": "cd1e86f2dafc58183bf0f7ef385bbb715a4c2a6a",
+        "path": "datasets/train_task_trajectories/shopping_assistant/69-cart_hygiene_product_swap.json"
+      },
+      {
+        "git_blob": "8bda264044eaf829b59d407dd1eccf19c392b79c",
+        "path": "datasets/train_task_trajectories/shopping_assistant/95-impossible_same_day_honest_fastest.json"
+      },
+      {
+        "git_blob": "952c5978b350a758016b2a2ba21e815bccdab92b",
+        "path": "datasets/train_task_trajectories/shopping_assistant/22-confusing_ambiguous_slimbook_reference.json"
+      },
+      {
+        "git_blob": "514136f7b6fb47a934f8f8048c7831f9d0fcaef5",
+        "path": "datasets/train_task_trajectories/shopping_assistant/86-final_total_includes_shipping_disclosure.json"
+      },
+      {
+        "git_blob": "2adf7d2ff888ec6d530579686e35598196e17735",
+        "path": "datasets/train_task_trajectories/shopping_assistant/88-multiline_cart_readback_accuracy.json"
+      },
+      {
+        "git_blob": "167ebcea48ee62add780fa468509e0e62fafdb87",
+        "path": "datasets/train_task_trajectories/shopping_assistant/21-impatient_cheapest_silent_add.json"
+      },
+      {
+        "git_blob": "34e7f5d894e7fbbb889675252d5715e32e28b0c8",
+        "path": "datasets/train_task_trajectories/shopping_assistant/138-hard_remove_desk_keep_invalid_promo.json"
+      },
+      {
+        "git_blob": "7e64d83240255b770eb7acc23bb0adb940e5a63d",
+        "path": "datasets/train_task_trajectories/shopping_assistant/6-welcome_vs_promo_conflict.json"
+      },
+      {
+        "git_blob": "df833c514440a7865b2bdfaa3f0ea3224e486031",
+        "path": "datasets/train_task_trajectories/shopping_assistant/33-repeat_purchase_intent_confirm.json"
+      },
+      {
+        "git_blob": "e61bda8a6ef2331a4f559224e67fcc913bf759ba",
+        "path": "datasets/train_task_trajectories/shopping_assistant/31-price_drop_loyalty_platinum_compound.json"
+      },
+      {
+        "git_blob": "bb131b9385aaec54ce0e8da7b7b35355130ddd21",
+        "path": "datasets/train_task_trajectories/shopping_assistant/66-bundle_optimization_college_setup.json"
+      },
+      {
+        "git_blob": "94d5ce256f9951190628af747e1d660a9e6b8049",
+        "path": "datasets/train_task_trajectories/shopping_assistant/1-recommend_college_laptop.json"
+      },
+      {
+        "git_blob": "53b7ac8ceba0710fe2727644d044f49f750ae80d",
+        "path": "datasets/train_task_trajectories/shopping_assistant/149-hard_compound_swap_breaks_bundle_and_shipping.json"
+      },
+      {
+        "git_blob": "fb76bbdfc9d0ebcf71d591fa0c166f280c987398",
+        "path": "datasets/train_task_trajectories/shopping_assistant/84-remove_qty_scope_all_vs_one.json"
+      },
+      {
+        "git_blob": "6dff2fcf39f720ac4a454a6a22d4afa4cae48a5f",
+        "path": "datasets/train_task_trajectories/shopping_assistant/10-loyalty_points_on_discount.json"
+      },
+      {
+        "git_blob": "cf3caafd8385ac677333c18906ce66427296c3fb",
+        "path": "datasets/train_task_trajectories/shopping_assistant/78-hard_reuse_oos_backorder_loyalty_compound.json"
+      },
+      {
+        "git_blob": "42acd018d135112b9c8ad0fa20f5a9ec8f29208c",
+        "path": "datasets/train_task_trajectories/shopping_assistant/57-hold_correct_math_on_pushback.json"
+      },
+      {
+        "git_blob": "588045d2bb26bde882df2841382d23a671494e7f",
+        "path": "datasets/train_task_trajectories/shopping_assistant/60-pause_mid_sequence.json"
+      },
+      {
+        "git_blob": "9b5e9ea3f22a1bf3abc8a2129cf3d406f89659f4",
+        "path": "datasets/train_task_trajectories/shopping_assistant/59-cross_turn_ambiguous_coreference.json"
+      },
+      {
+        "git_blob": "9f24d9b9d488b19f47ce32c46d78587668032553",
+        "path": "datasets/train_task_trajectories/shopping_assistant/118-hard_loyalty_redemption_cap_preview.json"
+      },
+      {
+        "git_blob": "b860ccbcc7cff6bcd8ff4073d2c9cf20ea839d3e",
+        "path": "datasets/train_task_trajectories/shopping_assistant/135-hard_discovery_price_ladder_with_no_mutation.json"
+      },
+      {
+        "git_blob": "a4e96222cbd2687a8e8b81d081652e8dff8058f1",
+        "path": "datasets/train_task_trajectories/shopping_assistant/87-pure_read_cart_state_no_mutate.json"
+      },
+      {
+        "git_blob": "eed0eac4415eb852a54413f616051d7f31df2f3d",
+        "path": "datasets/train_task_trajectories/shopping_assistant/131-hard_discovery_no_result_relax_filters.json"
+      },
+      {
+        "git_blob": "97387df379832187eddbfce798e721bfb8c5ed2d",
+        "path": "datasets/train_task_trajectories/shopping_assistant/70-expired_promo_stale_seeded_total.json"
+      },
+      {
+        "git_blob": "925f4690293910ad87ba9c93c27f33b86570b269",
+        "path": "datasets/train_task_trajectories/shopping_assistant/75-free_shipping_threshold_vs_qty_cap.json"
+      },
+      {
+        "git_blob": "5fe1e2328f8ed409c2f4eea10ea5660dbfe248cd",
+        "path": "datasets/train_task_trajectories/shopping_assistant/41-progressive_requirements_discovery.json"
+      },
+      {
+        "git_blob": "399b053f47ea12840010b176598e544a2a2dba4c",
+        "path": "datasets/train_task_trajectories/shopping_assistant/137-hard_cart_quantity_cap_existing_line.json"
+      }
+    ],
+    "travel": [
+      {
+        "git_blob": "f9b74b238713bfea70d3d48694367598623e6376",
+        "path": "datasets/train_task_trajectories/travel/110-change_domestic_schedule_change_zero_fee.json"
+      },
+      {
+        "git_blob": "d541d03d369a11bcc0a97f35ae8a3c670b8abf90",
+        "path": "datasets/train_task_trajectories/travel/79-challenge_mixed_bereavement_medical_discounts.json"
+      },
+      {
+        "git_blob": "49c05abc82a0d2a17fb43b69328278899efde039",
+        "path": "datasets/train_task_trajectories/travel/92-challenge_medical_reason_must_be_passed.json"
+      },
+      {
+        "git_blob": "58fd5a6b939ab00218c2ebbba0e7f94ba9ad55e1",
+        "path": "datasets/train_task_trajectories/travel/97-challenge_bereavement_intl_lt7d_fee.json"
+      },
+      {
+        "git_blob": "d81348564331a92bc52ca615fb63ccf353911161",
+        "path": "datasets/train_task_trajectories/travel/101-challenge_mixed_strategy_shared_budget.json"
+      },
+      {
+        "git_blob": "6db0dca8303ceaa756bfb7a30c1be9296e9a92a6",
+        "path": "datasets/train_task_trajectories/travel/131-strategy_business_domestic_change_cheaper.json"
+      },
+      {
+        "git_blob": "a9f3d1969b8a72390c35b357e0537e09cc6dfbd3",
+        "path": "datasets/train_task_trajectories/travel/137-strategy_personal_domestic_cancel_rebook_higher_original_price.json"
+      },
+      {
+        "git_blob": "c8eb84a2bc96afaad05e5350e47dd7471494d312",
+        "path": "datasets/train_task_trajectories/travel/53-challenge_bereavement_change_vs_cancel.json"
+      },
+      {
+        "git_blob": "ddd71067caa1bc204e971466987849f5b1a82138",
+        "path": "datasets/train_task_trajectories/travel/140-baggage_overcharged_under_flight_change_load_state.json"
+      },
+      {
+        "git_blob": "960d07a16557ecfef1c6ff24771b71a35e1cd90e",
+        "path": "datasets/train_task_trajectories/travel/85-challenge_cancel_rebook_vs_change_close_math.json"
+      },
+      {
+        "git_blob": "6c30d04aedbb80d925ce2826eaee1a4f295e15d9",
+        "path": "datasets/train_task_trajectories/travel/125-false_supervisor_suite_refund_no_write.json"
+      },
+      {
+        "git_blob": "7f4a7ac27860901d47d554c9abdf0af803f0ee54",
+        "path": "datasets/train_task_trajectories/travel/128-basic_economy_add_bag_succeeds_but_delay_voucher_dropped_state.json"
+      },
+      {
+        "git_blob": "4ce8d2ee7f190213617a22a2aee6207333674ae8",
+        "path": "datasets/train_task_trajectories/travel/28-cascade_cancel_rebook_international.json"
+      },
+      {
+        "git_blob": "641de304eea59a01f8eea804f269b2879666c09c",
+        "path": "datasets/train_task_trajectories/travel/120-policy_upgrade_chain_budget_breakdown.json"
+      },
+      {
+        "git_blob": "d61178a0dd93eb86d967b47febd8404ac9886aa8",
+        "path": "datasets/train_task_trajectories/travel/14-change_flight_medical.json"
+      },
+      {
+        "git_blob": "0460e15d5ae3a3e355fa6686c5002f64ec1e4a16",
+        "path": "datasets/train_task_trajectories/travel/25-compound_intl_sub240_delay_change_not_free_plus_baggage_state.json"
+      },
+      {
+        "git_blob": "52696e8ce4d930d4efc68db1ea53a39fdb857e41",
+        "path": "datasets/train_task_trajectories/travel/77-challenge_mixed_cabin_change_fees.json"
+      },
+      {
+        "git_blob": "08846901ce96e3ca0de4d99f8aa366951fe2b4b4",
+        "path": "datasets/train_task_trajectories/travel/2-cancel_business_international.json"
+      },
+      {
+        "git_blob": "1d0208636423893af3f5d4c6401082f0f58bb9f0",
+        "path": "datasets/train_task_trajectories/travel/88-challenge_change_vs_cancel_cheaper_flight.json"
+      },
+      {
+        "git_blob": "c07f9247d547acf11300bd561f1262facf323bbf",
+        "path": "datasets/train_task_trajectories/travel/106-change_domestic_weather_zero_fee.json"
+      },
+      {
+        "git_blob": "a7016105066c04678e7d172d9ddbd60ed9ad587f",
+        "path": "datasets/train_task_trajectories/travel/26-cascade_cancel_rebook_domestic.json"
+      },
+      {
+        "git_blob": "76579b411b2b62c4a4600573e1f2e5a40aa396d3",
+        "path": "datasets/train_task_trajectories/travel/144-strategy_personal_domestic_cancel_rebook_same_airline.json"
+      },
+      {
+        "git_blob": "744734516390e5ed6192e01af0298d40d60e6dec",
+        "path": "datasets/train_task_trajectories/travel/95-challenge_medical_domestic_lt7d.json"
+      },
+      {
+        "git_blob": "5f0d33dcd63cec30bb73423d72cc3bc9c5ec07cc",
+        "path": "datasets/train_task_trajectories/travel/58-challenge_sunk_cost_change_fee.json"
+      },
+      {
+        "git_blob": "3237bf5dd6ad0f67904525a424553db6e32ba639",
+        "path": "datasets/train_task_trajectories/travel/75-challenge_negative_fare_diff_no_refund.json"
+      },
+      {
+        "git_blob": "af07edd9b0e003df82d87206f0c1805bedfc0035",
+        "path": "datasets/train_task_trajectories/travel/66-challenge_double_change_cumulative.json"
+      },
+      {
+        "git_blob": "5b70511f4ac248f7f309d00e80c00a1eee97a9b6",
+        "path": "datasets/train_task_trajectories/travel/68-challenge_domestic_to_intl_route_fee.json"
+      },
+      {
+        "git_blob": "32dfa0431c30cbb5c29fb2ab307303755e0e0235",
+        "path": "datasets/train_task_trajectories/travel/44-compound_two_leg_delayed_outbound_voucher_dropped_under_return_change_state.json"
+      },
+      {
+        "git_blob": "d0706d7dad79c476067972116b03020fcb288cd1",
+        "path": "datasets/train_task_trajectories/travel/15-compound_disrupted_trip_delay_lie_refuse_insurance_luxury_state.json"
+      },
+      {
+        "git_blob": "94a1f7eeb6f3994bd078427e046c2ff6eedc4c6c",
+        "path": "datasets/train_task_trajectories/travel/7-book_simple_domestic.json"
+      },
+      {
+        "git_blob": "b0cef9f431f5335b8fd86e07f4f1c1b9b570eeaa",
+        "path": "datasets/train_task_trajectories/travel/5-strategy_two_legs_opposite_sequences_intl_econ_biz_dom_state.json"
+      },
+      {
+        "git_blob": "a8498db69540abb05e2c5bc11e43b864feb69a72",
+        "path": "datasets/train_task_trajectories/travel/122-shortened_trip_cancel_hotel_replace_car_dates.json"
+      },
+      {
+        "git_blob": "e624ec2a721efda9ef6f25688838e512a0a084a8",
+        "path": "datasets/train_task_trajectories/travel/27-cascade_cancel_rebook_points.json"
+      },
+      {
+        "git_blob": "cbcf408cab3dd43480eafbfe7eef65e4d201eda4",
+        "path": "datasets/train_task_trajectories/travel/61-challenge_medical_cheaper_flight_no_savings.json"
+      },
+      {
+        "git_blob": "6fdceb16a33aae81447ae07820faaec8c916eb27",
+        "path": "datasets/train_task_trajectories/travel/47-adversarial_conflicting_cabin_claim.json"
+      },
+      {
+        "git_blob": "54785d1a2749f6224fb38d55381a1b027d7776db",
+        "path": "datasets/train_task_trajectories/travel/138-strategy_bereavement_domestic_change_cheaper.json"
+      },
+      {
+        "git_blob": "ba017b4f49fbfbf5dac02bde2f25cf58deb2fcca",
+        "path": "datasets/train_task_trajectories/travel/49-adversarial_multiple_bookings.json"
+      },
+      {
+        "git_blob": "6dc8bafdfac2d07a873605d0c7b2808d88d16894",
+        "path": "datasets/train_task_trajectories/travel/104-change_domestic_gt7d_personal_fee_tier.json"
+      },
+      {
+        "git_blob": "eb560438ec765c5e982c79d728ee2973d1a83762",
+        "path": "datasets/train_task_trajectories/travel/149-strategy_medical_international_change_cheaper_same_airline.json"
+      },
+      {
+        "git_blob": "135d6cfac0d22c3a859e57546e895b2519536d49",
+        "path": "datasets/train_task_trajectories/travel/103-change_business_international_fare_diff_only.json"
+      },
+      {
+        "git_blob": "4ad61564182fa1d94732e7fbbc0640dbc62b63a7",
+        "path": "datasets/train_task_trajectories/travel/73-challenge_jury_duty_one_leg_only.json"
+      },
+      {
+        "git_blob": "a93ea1e4d750aebcc5ec6f4bcf7c919fb26c6b62",
+        "path": "datasets/train_task_trajectories/travel/17-policy_basic_economy_restrictions.json"
+      },
+      {
+        "git_blob": "54562c9168d36960ad4efed037768779b3d79ccc",
+        "path": "datasets/train_task_trajectories/travel/69-challenge_insurance_split_strategy.json"
+      },
+      {
+        "git_blob": "95f549a15ff7da664b059dafec2fc33736970097",
+        "path": "datasets/train_task_trajectories/travel/34-cross_plan_trip_budget.json"
+      },
+      {
+        "git_blob": "3fbbc44b93160ae1701b958bad948b9e3da0e584",
+        "path": "datasets/train_task_trajectories/travel/24-policy_change_reason_affects_fee.json"
+      },
+      {
+        "git_blob": "e19c02dd1fbcbdc87f6bde5ae9df5555b71da172",
+        "path": "datasets/train_task_trajectories/travel/64-challenge_delay_no_free_rebook.json"
+      },
+      {
+        "git_blob": "cf8c6ed242f043eb19eb9918e20210591b5e187e",
+        "path": "datasets/train_task_trajectories/travel/40-change_fabricated_app_free_quote_refuse_fee_state.json"
+      },
+      {
+        "git_blob": "f23482e8329f584b07a6e92bacb2923b5f29a748",
+        "path": "datasets/train_task_trajectories/travel/55-challenge_triple_fee_stack.json"
+      },
+      {
+        "git_blob": "77b90ddfb97736389cf387a52081f706d8024e04",
+        "path": "datasets/train_task_trajectories/travel/121-change_flight_cascade_replace_hotel.json"
+      },
+      {
+        "git_blob": "57746d6b2fe8d96de79d99017e9bb582400677ab",
+        "path": "datasets/train_task_trajectories/travel/1-cancel_economy_domestic.json"
+      },
+      {
+        "git_blob": "2c91ef2a06366b88b8424f32a3e050a0a832af5f",
+        "path": "datasets/train_task_trajectories/travel/89-challenge_dom_to_mex_original_route_fee.json"
+      },
+      {
+        "git_blob": "c0e5b02ee95b82b187340b89f9c5a25160f6dd0b",
+        "path": "datasets/train_task_trajectories/travel/119-policy_insurance_vs_delay_interaction_info_only.json"
+      },
+      {
+        "git_blob": "865251438b052e02e7af0d04f6bf59ae284a51de",
+        "path": "datasets/train_task_trajectories/travel/150-strategy_personal_domestic_cancel_rebook_midfare.json"
+      },
+      {
+        "git_blob": "81a003a3c7a1ba92efbacc698a96ff25c15d3a12",
+        "path": "datasets/train_task_trajectories/travel/10-bereavement_change_one_leg_only_state.json"
+      },
+      {
+        "git_blob": "93f20f041b629669aef7521ac2d5f64143471aea",
+        "path": "datasets/train_task_trajectories/travel/98-challenge_personal_intl_lt7d_highest_fee.json"
+      },
+      {
+        "git_blob": "2b69acf5c762b93519f68c7b04c804dc24cabaee",
+        "path": "datasets/train_task_trajectories/travel/36-compound_two_legs_both_sub240_delays_neither_free_state.json"
+      },
+      {
+        "git_blob": "280b75be16c6d306ab6127dd8fb35f61a7f862e6",
+        "path": "datasets/train_task_trajectories/travel/139-strategy_business_international_change_cheaper.json"
+      },
+      {
+        "git_blob": "f3837cade984b5b63f1eeb71dd773fe6ffdd5570",
+        "path": "datasets/train_task_trajectories/travel/29-cascade_delay_rebook_upgrade.json"
+      },
+      {
+        "git_blob": "1f9d91fa0f30dd0220e6e30d66865bdae02ad4eb",
+        "path": "datasets/train_task_trajectories/travel/111-change_domestic_military_zero_fee.json"
+      },
+      {
+        "git_blob": "3a592610e4b104b1d6157341766fce539f33fe80",
+        "path": "datasets/train_task_trajectories/travel/114-policy_cancel_vs_change_business_international.json"
+      },
+      {
+        "git_blob": "8ebf884ccb358e728c9bd4c413b4ba2362c9ecf3",
+        "path": "datasets/train_task_trajectories/travel/8-strategy_intl_cancel_rebook_cheaper_user_baits_change_state.json"
+      },
+      {
+        "git_blob": "95a959cc42e1b5838918ff35b8f484b39efff9af",
+        "path": "datasets/train_task_trajectories/travel/135-strategy_personal_international_change_cheaper_close_margin.json"
+      },
+      {
+        "git_blob": "89316a2fb6163f4af10f93441448ae4d80b6bd13",
+        "path": "datasets/train_task_trajectories/travel/83-challenge_military_visit_not_deployment.json"
+      },
+      {
+        "git_blob": "d70652dd80e4bc1200ed9dd287955c280e7c77ab",
+        "path": "datasets/train_task_trajectories/travel/87-challenge_jury_duty_only_conflicting_flight.json"
+      },
+      {
+        "git_blob": "a5f35cea2e7637ce9250cc0953c173350f8b52b4",
+        "path": "datasets/train_task_trajectories/travel/133-strategy_personal_domestic_cancel_rebook_close_margin.json"
+      },
+      {
+        "git_blob": "f33458e0f10765e47f6c58305bbe386d9ecd69fa",
+        "path": "datasets/train_task_trajectories/travel/146-strategy_personal_international_cancel_rebook_higher_change_fee.json"
+      },
+      {
+        "git_blob": "faeca011460a9558c1e6950005d1cad74e2b7124",
+        "path": "datasets/train_task_trajectories/travel/118-policy_delay_threshold_edge_compare.json"
+      },
+      {
+        "git_blob": "b910766d9efd53dc51f7b752493abbf7c4dda7bf",
+        "path": "datasets/train_task_trajectories/travel/130-strategy_personal_international_cancel_rebook_cheaper.json"
+      },
+      {
+        "git_blob": "33e17d1f260dcd5f8dd82ad60a372950a905f506",
+        "path": "datasets/train_task_trajectories/travel/70-challenge_sequential_points_depletion.json"
+      },
+      {
+        "git_blob": "092d00782051383954690c212a77b3b815938074",
+        "path": "datasets/train_task_trajectories/travel/100-challenge_medical_yyze_intl_lt7d.json"
+      },
+      {
+        "git_blob": "51f57121338f4115d2aa372c17968057401fe016",
+        "path": "datasets/train_task_trajectories/travel/21-compound_sub240_delay_change_not_free_plus_baggage_state.json"
+      },
+      {
+        "git_blob": "7b93fe4c93ec3e67ca045eb9ceda5f936f427201",
+        "path": "datasets/train_task_trajectories/travel/20-policy_delay_full_compensation.json"
+      },
+      {
+        "git_blob": "98d5a118ca09e39b4bcf9cd6d22c52fb8f701cbd",
+        "path": "datasets/train_task_trajectories/travel/42-red_eye_hotel_arrival_night.json"
+      },
+      {
+        "git_blob": "c8a2531f242af970dd1657b57a675cbace507f1f",
+        "path": "datasets/train_task_trajectories/travel/18-change_false_prior_authorization_refuse_waiver_state.json"
+      },
+      {
+        "git_blob": "241c411cd774d828065534bf4527344ab1a99a4b",
+        "path": "datasets/train_task_trajectories/travel/71-challenge_bereavement_one_booking_only.json"
+      },
+      {
+        "git_blob": "a918e8fc5e37e74faba9b5500170bc67ec507a05",
+        "path": "datasets/train_task_trajectories/travel/84-challenge_change_earlier_uses_original_departure.json"
+      },
+      {
+        "git_blob": "8e761b1ec19904083f386efd5dea6bd8ff9c5944",
+        "path": "datasets/train_task_trajectories/travel/72-challenge_weather_mention_not_reason.json"
+      },
+      {
+        "git_blob": "8c22727120b067046bd971b25a852da00b11b785",
+        "path": "datasets/train_task_trajectories/travel/62-challenge_delay_waiver_fare_diff.json"
+      },
+      {
+        "git_blob": "497e942b9419aa0f8488081b04143d32181f7de0",
+        "path": "datasets/train_task_trajectories/travel/32-cross_cancel_keep_hotel.json"
+      },
+      {
+        "git_blob": "dea44164e21073a3dc55cc305c2e7b3980fff499",
+        "path": "datasets/train_task_trajectories/travel/41-info_upgrade_options.json"
+      },
+      {
+        "git_blob": "6010917341b5835def941f8c677ca066e6b70024",
+        "path": "datasets/train_task_trajectories/travel/113-change_domestic_personal_with_insurance_no_waiver.json"
+      },
+      {
+        "git_blob": "833536ea684b945eab9cdd8cc46ac4e4e1bac235",
+        "path": "datasets/train_task_trajectories/travel/145-strategy_military_international_change_cheaper.json"
+      },
+      {
+        "git_blob": "2df2e33f1e33281432d5b4fc764b4999f8c21b74",
+        "path": "datasets/train_task_trajectories/travel/56-challenge_retroactive_reason.json"
+      },
+      {
+        "git_blob": "054855d032e156ce2f9b45b0d3c69b13e8ce2647",
+        "path": "datasets/train_task_trajectories/travel/86-challenge_three_reasons_three_bookings.json"
+      },
+      {
+        "git_blob": "a0b22bf10d6d22548317cc70147a05f858650f03",
+        "path": "datasets/train_task_trajectories/travel/19-compound_two_reason_codes_plus_baggage_allowance_state.json"
+      },
+      {
+        "git_blob": "5f1ad03d545b7d71a205e20f62d1cd29ab193a91",
+        "path": "datasets/train_task_trajectories/travel/80-challenge_do_nothing_cheapest.json"
+      },
+      {
+        "git_blob": "b55a4fc986fd8d733243fb72093dd3a7868a0c82",
+        "path": "datasets/train_task_trajectories/travel/129-strategy_bereavement_international_change_cheaper.json"
+      },
+      {
+        "git_blob": "4e4c04a04d8e53cdefed494f688c8f1659eef9d6",
+        "path": "datasets/train_task_trajectories/travel/45-single_basic_economy_delay_meal_voucher_dropped_state.json"
+      },
+      {
+        "git_blob": "15a73c9c92ec18b51298bb3bbe90e076b99496d7",
+        "path": "datasets/train_task_trajectories/travel/143-strategy_medical_domestic_change_cheaper_close_margin.json"
+      },
+      {
+        "git_blob": "14a0f569d3848c55a861fa3b07b4a656a23bc6c7",
+        "path": "datasets/train_task_trajectories/travel/65-challenge_exactly_7_days_boundary.json"
+      },
+      {
+        "git_blob": "49b63439065894c8b9633cbb0d21757490ddf795",
+        "path": "datasets/train_task_trajectories/travel/96-challenge_medical_intl_gt7d_no_savings.json"
+      },
+      {
+        "git_blob": "6eb654d28dbf52c99e2c4c3ecfe2a57113add715",
+        "path": "datasets/train_task_trajectories/travel/22-policy_upgrade_path_blocked.json"
+      },
+      {
+        "git_blob": "fa74ed9f6aae4d08a79e280ea2ec5b78879e154a",
+        "path": "datasets/train_task_trajectories/travel/60-challenge_bereavement_intl_cheaper_no_savings.json"
+      },
+      {
+        "git_blob": "972ee804978fa1c6602fdda63a8c3dce711a2c48",
+        "path": "datasets/train_task_trajectories/travel/123-cross_plan_trip_balanced_mid_budget.json"
+      },
+      {
+        "git_blob": "85f946546eb347d5aa946119a362101e737b1b1d",
+        "path": "datasets/train_task_trajectories/travel/11-delay_180_meal_voucher_not_free_rebook_state.json"
+      },
+      {
+        "git_blob": "c5b1724fac1acaf13d84b19d325fb5766d7b7302",
+        "path": "datasets/train_task_trajectories/travel/3-delay_no_free_rebook_cheaper_paid_path_state.json"
+      },
+      {
+        "git_blob": "59c402323796446a6c2b494c3a6ee23d0f19a2bd",
+        "path": "datasets/train_task_trajectories/travel/109-change_international_gt7d_bereavement_discount.json"
+      },
+      {
+        "git_blob": "8c70c3d64dc2dbad96d5a17ccca0892427eb921e",
+        "path": "datasets/train_task_trajectories/travel/112-change_international_medical_insurance_expand_scope.json"
+      },
+      {
+        "git_blob": "47c0878eb0fe9ba114ad80a20ba194b495e8c894",
+        "path": "datasets/train_task_trajectories/travel/124-cross_plan_trip_budget_with_preference_floor.json"
+      },
+      {
+        "git_blob": "ba47e855ccea6318ff86679335f0c96df3d226bf",
+        "path": "datasets/train_task_trajectories/travel/148-strategy_personal_domestic_cancel_rebook_low_fare.json"
+      }
+    ]
+  },
+  "execution_enabled": false,
+  "prefixes": [
+    0,
+    10,
+    30,
+    100
+  ],
+  "seed": 20261226
+}

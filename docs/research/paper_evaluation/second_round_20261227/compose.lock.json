@@ -1,0 +1,16 @@
+{
+ "concurrency": 1,
+ "difference": "Co-schedule on the same temporary tier, one trial at a time. Verifier 8 vCPU plus three unbounded sidecars in the allocation envelope. Same resource declarations, timeouts, runners and scoring. Run the pair as a separate block before the 8 vCPU queue.",
+ "instruction": "791a0b832032970263283374703c6fd7c4c6ba275d7d285c0bd362c0724a45c3",
+ "order": [
+  "Morphz",
+  "Codex"
+ ],
+ "original": "e943afbfa71263b4f5cebce41fa55417a4789416b45ce44485bd68a6128de8e5",
+ "package": "sha256:6bbdef6a878cd5b34e951623d0e404adb19ea2f4699cfa89a803ec91b08398a7",
+ "phase": "p1",
+ "rank": 61,
+ "repeats": 1,
+ "script": "d8e55e75fb183ed30492f0aed4cff5742987fb90cc37f085edccdae26c03865a",
+ "task": "payments-pipeline-fix"
+}

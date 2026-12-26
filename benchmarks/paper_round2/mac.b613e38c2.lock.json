@@ -1,0 +1,15 @@
+{
+  "status": "local_release_gate",
+  "execution_enabled": false,
+  "parent_preparation_sha256": "b4482c7e8a1b852cf02998e7f94d4597342ae6e44a0b82179a7e01557c31f3e5",
+  "runtime": {
+    "commit": "b613e38c2a366233dda5a47799e9e2d91f0c15db",
+    "tree": "82e221a713ab5e15bd62666996432a5e4861d45e",
+    "cargo_lock_sha256": "e71cc5ead7013b9cf6060cda752c06c142cbae20fbce9d67d8d1a9f057e8f892",
+    "rust": "1.97.1",
+    "features": "default",
+    "maintenance_policy": "as_committed",
+    "extra_maintenance_prompts": false,
+    "background_consolidator": false
+  }
+}

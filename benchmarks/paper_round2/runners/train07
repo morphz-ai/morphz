@@ -1,0 +1,5 @@
+set -eu
+umask 077
+R=$(dirname "$0"); M=$1; n=$2; domain=$3; tag=$4; shift 4
+mkdir -p "$M/$tag"
+bash "$R/batch" "$M" "me07-$tag-$domain" 620 state -m benchmarks.state_bench.v2.morphz_train_snapshots --binary "$M/state-agent-$n" --input-root "$R/upstream/datasets/train_task_trajectories" --domain "$domain" --snapshot-dir "$M/$tag/snap" --artifact-dir "$M/$tag/$domain" --reply-timeout-seconds 600 "$@"

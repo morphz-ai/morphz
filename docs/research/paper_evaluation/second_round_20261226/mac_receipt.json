@@ -1,0 +1,45 @@
+{
+  "commit": "7c79238be3d3bd5675d449345518d78a66ddd9ef",
+  "tree": "69348bf603ede8f5894b8566d79591f149a5a3bf",
+  "platform": "macOS-26.5.1-arm64-arm-64bit-Mach-O",
+  "arch": "arm64",
+  "release": true,
+  "paper_result": false,
+  "gates": {
+    "fake-adapter-gate": {
+      "all_contracts_passed": true,
+      "raw_artifact_replay_passed": true,
+      "fixture_count": 3,
+      "real_model_called": false,
+      "verified_files": 22,
+      "closed_checksums_sha256": "f3ae631e7b8c1fdfca84c2970791b02161112714aec45e9f8063cd0a33dafd95"
+    },
+    "no-model-gate": {
+      "phase_a_passed": true,
+      "fixture_hashes_unique": true,
+      "fixture_count": 3,
+      "real_model_called": false,
+      "verified_files": 19,
+      "closed_checksums_sha256": "59303771ee6fddf5d9f57bfd354301b67ff2e24ad29044da5ed4e928d43133b6"
+    }
+  },
+  "cargo_lock_sha256": "e71cc5ead7013b9cf6060cda752c06c142cbae20fbce9d67d8d1a9f057e8f892",
+  "rustc": "rustc 1.97.1 (8bab26f4f 2026-07-14)",
+  "build": [
+    "cargo",
+    "build",
+    "--frozen",
+    "--release",
+    "--jobs",
+    "5",
+    "-p",
+    "morphz-evals",
+    "--bin",
+    "me06_long_horizon_eval"
+  ],
+  "eval_binary_sha256": "68d4fbd1f7cabe970fe62d6fc7191a71103fa2faf9d3e3c4de704d075d638014",
+  "first_no_model_archive": "failed_after_summary_missing_checksums",
+  "contracts_replayed": 6,
+  "events_per_fixture": 120,
+  "checkpoints_per_fixture": 12
+}

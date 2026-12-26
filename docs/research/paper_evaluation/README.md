@@ -1,6 +1,8 @@
 # Morphz 论文实验中心
 
-> 状态：论文证据已闭合（ME-01～ME-08 已在各自证据边界内进入中英文稿；ME-07 三系统
+**第二轮复测**　[逐题进度与成本](second_round_20261227/STATUS.md) · [方法与证据](second_round_20261227/README.md) · [历史核查](second_round_20261226/README.md)
+
+> 首轮状态　论文证据已闭合（ME-01～ME-08 已在各自证据边界内进入中英文稿；ME-07 三系统
 > 正式批次与 Mind Frame 迁移审计已完成；ME-08 当前论文证据是两组各自完整 89 题的相同条件
 > 配对，stable-schema Prefix Cache 89×2 A/B 发布 Gate 另已闭合并作为候选基线补充；ME-09 r6
 > 无 Harness 共享 Context 补充实验已完整闭合，但不追改当前论文）

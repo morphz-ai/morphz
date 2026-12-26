@@ -1,0 +1,6 @@
+set -eu
+umask 077
+R=$(dirname "$0"); M=$1; domain=$2; i=$3; snap=$4; label=$5; phase=$6
+out="$M/state-cells/$label"
+export NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost MORPHZ_ME07_TASK_ROOT="$out/scratch"
+bash "$R/batch" "$M" "me07-$label" 110 state "$R/state_cell.py" "$out" "$M/state-agent-3" "$snap" "$domain" "$i" "$phase"

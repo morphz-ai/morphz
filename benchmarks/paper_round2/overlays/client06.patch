@@ -1,0 +1,32 @@
+--- a/morphz-evals/src/me05_model_target.rs
++++ b/morphz-evals/src/me05_model_target.rs
+@@ -128,6 +128,29 @@
+         .build()
+         .await?;
+     let preflight_id = format!("{namespace}-{}", target.requested_alias);
++    use morphz::memory::{NewAgent, NewCognitiveContext, NewSession, SessionMountKind};
++    runtime.start().await?;
++    let agent_id = format!("{namespace}-provider-agent");
++    runtime.ensure_agent(NewAgent {
++        id: agent_id.clone(),
++        title: "ME-06 control".into(),
++        root_context_id: preflight_id.clone(),
++    }).await?;
++    if runtime.get_context(&preflight_id).await?.is_none() {
++        runtime.ensure_context(NewCognitiveContext {
++            id: preflight_id.clone(),
++            agent_id: agent_id.clone(),
++            title: "Preflight".into(),
++        }).await?;
++    }
++    runtime.ensure_session(NewSession {
++        id: preflight_id.clone(),
++        agent_id,
++        context_id: preflight_id.clone(),
++        parent_session_id: None,
++        title: "Control".into(),
++        mount_kind: SessionMountKind::ExistingContext,
++    }).await?;
+     let binding = client
+         .bind_model_attempt(&ModelRequestContext {
+             context_id: preflight_id.clone(),

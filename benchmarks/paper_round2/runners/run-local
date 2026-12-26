@@ -1,0 +1,20 @@
+R=$(dirname "$0")
+M=$1
+exec >> "$M/local.status" 2>&1
+task() {
+  if test -e "$R/STOP" || test -e "$M/$1-wire.jsonl"; then return; fi
+  echo "$(date -u) start $1"
+  bash "$R/batch" "$M" "$@"
+  echo "$(date -u) exit=$? $1"
+  if grep -Eq '"http": (401|403|429)|"error_code": "usage_limit_reached"' "$M/$1-wire.jsonl"; then echo limited; sleep 600; fi
+}
+model=gpt-6.3-astra
+if test "$2" = project; then
+  task me06-resource 110 work_cost.py --model "$model" --registered --view discovery --mode work --long
+  task me06-recall 80 work_cost_recall.py --model "$model" --live
+  task me06-image-maintenance 60 work_cost_image_maintenance.py --model "$model" --live
+  task me06-autonomy-A 65 work_cost_autonomy.py --model "$model" --arm A --live
+  for pattern in MIM IMI join; do task me06-urgent-$pattern 65 work_cost_urgent.py --model "$model" --arm A --live --pattern "$pattern"; done
+else
+  for scenario in single shared threads delegate; do task me09-$scenario 128 work_cost_branches.py --live --scenario "$scenario"; done
+fi

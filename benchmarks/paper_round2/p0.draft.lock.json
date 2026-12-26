@@ -1,0 +1,66 @@
+{
+  "id": "morphz-paper-r2-p0-20261226",
+  "status": "offline_draft",
+  "execution_enabled": false,
+  "reference": {
+    "inspection_commit": "0c7d2457a7b78edb2040e1540ff6496481ad3493",
+    "archive_245_files_sha256": "7b7776b7b454bc5d9f5c098637226a80ebeac45dbae58e8f6f6c29dd7262676c",
+    "harbor_lock_sha256": "a01884e344e7000c2a8f22596b31bcab9c7be51c2cc3bbe9055d6da4c8c212e1",
+    "state_candidate_revision_2_sha256": "ca9900e69b7d777991c321bfe175d1d9cda66ae0fc0ef92ef617ad7cd9c47fe6",
+    "state_formal_manifest_sha256": "7ef10549e40c0e0fcc51b76211ce426a92943eea97eb03e600bf294f289c0f2e",
+    "known_historical_blobs": {
+      "benchmarks/state_bench/protocol_lock.json": "7ec9300b49a91cf46b47302b1b7707fd8446cdd9",
+      "docs/research/paper_evaluation/artifacts/me07_state_bench_artifact_gate_20260826/RESULT.md": "04851d5fe58f94f9b1a61f095ca94b633ea5f605",
+      "docs/research/paper_evaluation/artifacts/me08_terminal_bench_all_89_20260826/RESULT.md": "04851d5fe58f94f9b1a61f095ca94b633ea5f605",
+      "docs/research/paper_evaluation/artifacts/me09_shared_context_full_r4_working_set_one_20260828/RESULT.md": "46b1f97d27aecc99c7187a2a9225ca7fef659c84"
+    }
+  },
+  "terminal_bench": {
+    "source": "second_round_handoff_20261226.md",
+    "release": "v4.1.0",
+    "official_release_verified": false,
+    "expected_cpu_tasks": 63,
+    "expected_additional_h100_tasks": 3,
+    "cpu_registry_id": null,
+    "cpu_registry_digest": null,
+    "full_registry_id": null,
+    "full_registry_digest": null,
+    "source_commit": null,
+    "task_environment_verifier_manifest_sha256": null
+  },
+  "pairing_proposal": {
+    "arms": ["morphz_native", "codex_cli"],
+    "harness_mode": "none",
+    "repetitions": 1,
+    "trial_retries": 0,
+    "alternate_first_arm": true,
+    "order_seed": 20261226,
+    "timeout_multiplier": 1,
+    "primary": "first_official_reward",
+    "bootstrap_seed": 20261226,
+    "bootstrap_samples": 10000
+  },
+  "node_proposal": {
+    "platform": "linux/amd64",
+    "vcpu": 8,
+    "memory_gb": 32,
+    "ssd_gb": 200,
+    "total_concurrency_steps": [2, 3],
+    "host_reserve": null,
+    "measured_capacity": null
+  },
+  "unverified": {
+    "harbor_version": null,
+    "runtime_commit_and_binary": null,
+    "watcher_binary": null,
+    "codex_cli_version_and_binary": null,
+    "model_route_and_reasoning": null,
+    "context_limits_tools_permissions": null,
+    "state_bench_agent_learning_protocol": null,
+    "letta_and_mem0_reference_versions": null,
+    "price_schedule_and_billing_source": null,
+    "remaining_quota": null,
+    "isolated_node": null,
+    "pilot_receipts": null
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "stable": "0.180.0",
+  "git": "https://github.com/openai/codex/releases/tag/rust-v0.180.0",
+  "published_at": "2026-12-23T01:47:07Z",
+  "npm_published_at": "2026-12-23T01:52:57.450Z",
+  "observed_utc": "2026-12-26T17:44:26.013497+00:00",
+  "integrity": {
+    "codex": "sha512-zzTQhaseqFwVMeOSQmZEsNfdB/WfNwntpu2AQ9LBpolgdCPJswsdPSbjqT4e4jzrUjM/bcNyCtzoVEfk3UUNXA==",
+    "codex-linux-x64": "sha512-J4NDVus5omTCK+onN+a8KFUcXmP2ddc3FB/FPikrGQfIU5eJyMZ/5gu5bvp49+9pbbvx2YwO6VDMqmT+arcyQg=="
+  },
+  "actual": "codex-cli 0.180.0"
+}

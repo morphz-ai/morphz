@@ -1,0 +1,387 @@
+--- a/benchmarks/state_bench/v2/morphz_train_snapshots.py
++++ b/benchmarks/state_bench/v2/morphz_train_snapshots.py
+@@ -32,7 +32,7 @@
+ )
+ 
+ DOMAINS = {"travel", "customer_support", "shopping_assistant"}
+-MODEL = "gpt-5.6-sol"
++MODEL = "gpt-6.3-astra"
+ PROFILE = "me07-state-bench"
+ 
+ 
+@@ -96,7 +96,7 @@
+             [
+                 "[llm]",
+                 f'model = "{MODEL}"',
+-                'reasoning_effort = "max"',
++                'reasoning_effort = "high"',
+                 "",
+                 f'[models."{MODEL}"]',
+                 'service = "custom"',
+@@ -236,7 +236,7 @@
+         "physical_model": ready.get("physical_model") == MODEL,
+         "provider": ready.get("provider_instance_id") == "custom",
+         "provider_protocol": ready.get("provider_protocol") == "openai-responses",
+-        "reasoning_max": ready.get("reasoning_effort") == "max",
++        "reasoning_high": ready.get("reasoning_effort") == "high",
+         "fallback_disabled": ready.get("fallback") is False,
+         "real_model": ready.get("deterministic_fake_not_reportable") is False,
+         "learning_tools_only": ready.get("tool_names") == ["context_tx"],
+@@ -245,32 +245,20 @@
+ 
+ def _sqlite_state(database: Path, context_id: str) -> dict[str, Any]:
+     with sqlite3.connect(database) as connection:
+-        projection = connection.execute(
+-            "SELECT revision, state_json, state_hash FROM mind_projections "
+-            "WHERE context_id = ?",
+-            (context_id,),
+-        ).fetchone()
+         head = connection.execute(
+-            "SELECT revision, projection_hash, head_event_id FROM context_heads "
+-            "WHERE context_id = ?",
+-            (context_id,),
+-        ).fetchone()
++            'SELECT revision, state_hash, head_event_id FROM contextdb_runtime_heads WHERE context_id=?',
++            (context_id,)).fetchone()
++        root = connection.execute(
++            'SELECT c.revision, c.root_hash, n.subtree_hash FROM contextdb_contexts c JOIN contextdb_nodes n '
++            'ON c.context_id=n.context_id AND c.root_node_id=n.node_id WHERE c.context_id=?',
++            (context_id,)).fetchone()
+         commits = connection.execute(
+-            "SELECT COUNT(*) FROM events WHERE topic = 'chat/context_tx_committed'"
+-        ).fetchone()[0]
+-    if projection is None or head is None:
+-        raise RuntimeError("Morphz snapshot is missing persisted Mind state")
+-    state_json = projection[1]
+-    return {
+-        "projection_revision": int(projection[0]),
+-        "projection_state_sha256": hashlib.sha256(state_json.encode()).hexdigest(),
+-        "projection_state_bytes": len(state_json.encode()),
+-        "projection_hash": projection[2],
+-        "head_revision": int(head[0]),
+-        "head_projection_hash": head[1],
+-        "head_event_present": bool(head[2]),
+-        "context_tx_commits": int(commits),
+-    }
++            "SELECT count(*) FROM events WHERE topic='chat/context_tx_committed' AND context_id=?",
++            (context_id,)).fetchone()[0]
++        if not head or not root or not head[1] or not root[1] or root[1]!=root[2]:
++            raise RuntimeError("missing or inconsistent ContextDB projection")
++        return dict(head_revision=head[0], head_hash=head[1], head_event_id=head[2],
++                    context_tx_commits=commits, root_revision=root[0], root_hash=root[1])
+ 
+ 
+ def _backup_database(source: Path, target: Path) -> None:
+@@ -313,6 +301,18 @@
+             "ME-07 Morphz training input must end in datasets/train_task_trajectories"
+         )
+     files = sorted((input_root / args.domain).glob("*.json"))
++    order_path = Path(os.environ["ME07_ORDER"])
++    if _sha256(order_path) != "2630caa39e2b4fa348744377c78281629b40794749fd9a902e8d0fed0f4d41ba":
++        raise RuntimeError("order differs from P0")
++    manifest = json.loads(order_path.read_bytes())["domains"][args.domain]
++    ordered = [input_root.parent.parent / row["path"] for row in manifest]
++    if sorted(ordered) != files:
++        raise RuntimeError("trajectory set mismatch")
++    for path, row in zip(ordered, manifest):
++        data = path.read_bytes()
++        if hashlib.sha1(b"blob %d\x00" % len(data) + data).hexdigest() != row["git_blob"]:
++            raise RuntimeError(path.name)
++    files = ordered
+     if len(files) != 100:
+         raise RuntimeError(
+             f"expected 100 {args.domain} train trajectories, got {len(files)}"
+@@ -390,6 +390,16 @@
+                 "reasoning_tokens": 0,
+                 "total_tokens": 0,
+             }
++            def freeze(count):
++                target = snapshot_dir / str(count) / database.name
++                target.parent.mkdir(exist_ok=True)
++                if target.exists():
++                    raise FileExistsError(target)
++                _backup_database(database, target)
++                with sqlite3.connect(target) as check:
++                    assert check.execute("PRAGMA quick_check").fetchone() == ("ok",)
++                print("freeze", count, _sha256(target), flush=True)
++            freeze(0)
+             for index, path in enumerate(files, start=1):
+                 episode, serialized = load_canonical_episode(path, args.domain)
+                 request_id = f"train-{args.domain}-{index:04d}"
+@@ -440,6 +450,11 @@
+                         "usage": delta_usage,
+                     }
+                 )
++                with (artifact_dir/"progress.jsonl").open("a") as ledger:
++                    ledger.write(json.dumps(episodes[-1])+"\n")
++                if index in (10, 30, 100):
++                    freeze(index)
++                print(index, transaction_committed, usage, flush=True)
+                 previous_commits = commits
+                 previous_version = version
+                 previous_usage = usage
+@@ -513,7 +528,7 @@
+         "domain": args.domain,
+         "binding": {
+             "model": MODEL,
+-            "reasoning_effort": "max",
++            "reasoning_effort": "high",
+             "provider": "cliproxyapi",
+             "api": "responses",
+             "fallback": False,
+--- a/benchmarks/state_bench/v2/me07_responses.py
++++ b/benchmarks/state_bench/v2/me07_responses.py
+@@ -12,14 +12,14 @@
+ 
+ 
+ class ME07ResponsesClient:
+-    """Bind exactly to GPT-5.6 Sol/max/no-fallback through CLIProxyAPI."""
++    """Bind exactly to GPT-6.3 Astra/high/no-fallback through CLIProxyAPI."""
+ 
+     _TRANSIENT_HTTP_STATUSES = frozenset({408, 429, 500, 502, 503, 504})
+ 
+     def __init__(
+         self,
+         *,
+-        model: str = "gpt-5.6-sol",
++        model: str = "gpt-6.3-astra",
+         base_url: str | None = None,
+         api_key: str | None = None,
+         timeout_seconds: float = 1800,
+@@ -100,7 +100,7 @@
+         payload: dict[str, Any] = {
+             "model": self.model,
+             "input": input_items,
+-            "reasoning": {"effort": "max"},
++            "reasoning": {"effort": "high"},
+             "max_output_tokens": max_output_tokens,
+             "store": True,
+         }
+@@ -178,7 +178,7 @@
+                 "model": value.get("model"),
+                 "status": value.get("status"),
+                 "usage": usage,
+-                "reasoning_effort": "max",
++                "reasoning_effort": "high",
+                 "fallback": False,
+                 "transport_attempts": 1 + len(transient_failures),
+                 "transient_transport_failures": transient_failures,
+--- a/benchmarks/state_bench/v2/updated_evaluator.py
++++ b/benchmarks/state_bench/v2/updated_evaluator.py
+@@ -20,7 +20,7 @@
+ 
+ 
+ class ME07UpdatedEvaluatorClient(BaseLLMClient):
+-    """Expose the STATE-Bench simulator/judge interface over exact Sol/max.
++    """Expose the STATE-Bench simulator/judge interface over exact Astra/high.
+ 
+     Upstream prompts, task definitions, deterministic state scoring, and JSON
+     parsers remain unchanged.  Only the physical evaluation model and provider
+@@ -41,7 +41,7 @@
+ 
+     @property
+     def model_name(self) -> str:
+-        return "gpt-5.6-sol"
++        return "gpt-6.3-astra"
+ 
+     def _record(
+         self,
+@@ -61,7 +61,7 @@
+             "instructions_sha256": _digest(instructions or ""),
+             "max_output_tokens": max_tokens,
+             "requested_reasoning_effort": requested_reasoning_effort,
+-            "applied_reasoning_effort": "max",
++            "applied_reasoning_effort": "high",
+             **provider_receipt,
+             **(metadata or {}),
+         }
+@@ -74,7 +74,7 @@
+         max_tokens: int = 8192,
+         temperature: float | None = None,
+     ) -> str:
+-        del temperature  # Sol/max does not admit a competing sampling setting.
++        del temperature  # Astra/high does not admit a competing sampling setting.
+         system_parts = [
+             message["content"]
+             for message in messages
+--- a/benchmarks/state_bench/v2/run_public_systems_formal.py
++++ b/benchmarks/state_bench/v2/run_public_systems_formal.py
+@@ -44,7 +44,7 @@
+     "letta": LettaPublicRuntimeAgent,
+     "mem0": Mem0PublicReferenceAgent,
+ }
+-QUEUE_SEED = 20_260_826
++QUEUE_SEED = 20_261_226
+ EXPECTED_STATE_BENCH_COMMIT = "5644b1838d96bc4483da29642d058ecaa6f80f7f"
+ EXPECTED_MORPHZ_BINARY_SHA256_BY_PLATFORM = {
+     ("Darwin", "arm64"): (
+@@ -222,13 +222,13 @@
+         client=judge_client,
+         prompts_dir=domain.prompts_dir,
+         system_prompt=domain.judge_system_prompt,
+-        reasoning_effort="max",
++        reasoning_effort="high",
+     )
+     ux_judge = UXQualityJudge(
+         client=judge_client,
+         prompts_dir=domain.prompts_dir,
+         system_prompt=domain.judge_system_prompt,
+-        reasoning_effort="max",
++        reasoning_effort="high",
+     )
+     started = time.monotonic()
+     try:
+@@ -245,12 +245,12 @@
+                 domain=domain,
+                 max_attempts=1,
+                 protocol=protocol,
+-                agent_model={"model_name": "gpt-5.6-sol", "reasoning_level": "max"},
++                agent_model={"model_name": "gpt-6.3-astra", "reasoning_level": "high"},
+                 agent_class=ARMS[arm],
+                 retrieve_learnings_top_k=3,
+                 task_requirements_judge=task_judge,
+                 ux_judge=ux_judge,
+-                agent_reasoning_effort="max",
++                agent_reasoning_effort="high",
+             )
+         unhandled_error = None
+     except Exception as error:  # noqa: BLE001 - preserve every terminal harness failure
+@@ -285,10 +285,10 @@
+         and trajectory.get("ux_score") is not None,
+         "updated_evaluator_receipts_present": bool(simulator_client.receipts)
+         and bool(judge_client.receipts),
+-        "all_evaluator_calls_exact_sol_max": bool(evaluator_receipts)
++        "all_evaluator_calls_exact_astra_high": bool(evaluator_receipts)
+         and all(
+-            receipt.get("model") == "gpt-5.6-sol"
+-            and receipt.get("applied_reasoning_effort") == "max"
++            receipt.get("model") == "gpt-6.3-astra"
++            and receipt.get("applied_reasoning_effort") == "high"
+             and receipt.get("fallback") is False
+             for receipt in evaluator_receipts
+         ),
+@@ -316,7 +316,7 @@
+             "passed": integrity_passed,
+             "successful_scoring_required": True,
+         },
+-        "official_score_eligible": successful_scoring and integrity_passed,
++        "official_score_eligible": False, "matched_custom_score": successful_scoring and integrity_passed,
+         "unhandled_error_type": unhandled_error,
+         "elapsed_seconds": round(time.monotonic() - started, 3),
+     }
+@@ -649,9 +649,9 @@
+                 "commit": state_bench_commit,
+             },
+             "model": {
+-                "route": "gpt-5.6-sol",
+-                "physical_model": "gpt-5.6-sol",
+-                "reasoning_effort": "max",
++                "route": "gpt-6.3-astra",
++                "physical_model": "gpt-6.3-astra",
++                "reasoning_effort": "high",
+                 "provider": "cliproxyapi",
+                 "api": "responses",
+                 "fallback": False,
+--- a/benchmarks/state_bench/v2/public_agent_systems.py
++++ b/benchmarks/state_bench/v2/public_agent_systems.py
+@@ -25,7 +25,7 @@
+ from pathlib import Path
+ from typing import Any
+ 
+-from letta_client import Letta
++
+ from state_bench.agents.base import AgentRuntimeContext, BaseAgent
+ from state_bench.client import BaseLLMClient
+ 
+@@ -141,9 +141,9 @@
+ 
+ 
+ def _validate_reasoning_effort(value: str | None) -> None:
+-    if value not in {None, "max"}:
++    if value not in {None, "high"}:
+         raise ValueError(
+-            f"ME-07 public systems require reasoning=max, received {value!r}"
++            f"ME-07 public systems require reasoning=high, received {value!r}"
+         )
+ 
+ 
+@@ -187,7 +187,7 @@
+ 
+     @property
+     def model_name(self) -> str:
+-        return "runtime-owned-gpt-5.6-sol"
++        return "runtime-owned-gpt-6.3-astra"
+ 
+ 
+ class _ToolBridge:
+@@ -451,15 +451,15 @@
+             "protocol_id": PROTOCOL_ID,
+             "requested_model": "deterministic-me07-gate"
+             if deterministic_gate
+-            else "gpt-5.6-sol",
++            else "gpt-6.3-astra",
+             "physical_model": "deterministic-me07-gate"
+             if deterministic_gate
+-            else "gpt-5.6-sol",
++            else "gpt-6.3-astra",
+             "provider_instance_id": "deterministic" if deterministic_gate else "custom",
+             "provider_protocol": "in-process"
+             if deterministic_gate
+             else "openai-responses",
+-            "reasoning_effort": "none" if deterministic_gate else "max",
++            "reasoning_effort": "none" if deterministic_gate else "high",
+             "fallback": False,
+             "deterministic_fake_not_reportable": deterministic_gate,
+         }
+@@ -635,6 +635,7 @@
+         self._native_tool_calls: list[str] = []
+         self._domain_tool_calls: list[dict[str, Any]] = []
+         self._closed = False
++        from letta_client import Letta
+         self._client = Letta(
+             base_url=os.environ.get("ME07_LETTA_BASE_URL", "http://127.0.0.1:8283")
+         )
+@@ -663,9 +664,9 @@
+         llm = state.llm_config
+         embedding = state.embedding_config
+         expected = {
+-            "model": "gpt-5.6-sol",
++            "model": "gpt-6.3-astra",
+             "model_endpoint_type": "openai",
+-            "reasoning_effort": "max",
++            "reasoning_effort": "high",
+             "context_window": 256_000,
+             "embedding_model": "nomic-embed-text:latest",
+             "embedding_endpoint_type": "ollama",
+--- a/benchmarks/state_bench/v2/mem0_reference.py
++++ b/benchmarks/state_bench/v2/mem0_reference.py
+@@ -8,7 +8,7 @@
+ 
+ os.environ.setdefault("MEM0_TELEMETRY", "False")
+ 
+-from mem0 import Memory
++
+ 
+ from benchmarks.state_bench.v2.me07_responses import ME07ResponsesClient
+ 
+@@ -78,10 +78,10 @@
+         "llm": {
+             "provider": "openai",
+             "config": {
+-                "model": "gpt-5.6-sol",
++                "model": "gpt-6.3-astra",
+                 "openai_base_url": responses_client.base_url,
+                 "api_key": responses_client.api_key,
+-                "reasoning_effort": "max",
++                "reasoning_effort": "high",
+                 "max_tokens": 8192,
+                 "is_reasoning_model": True,
+             },
+@@ -101,6 +101,7 @@
+             "Never invent a lesson absent from the supplied completed trajectory."
+         ),
+     }
++    from mem0 import Memory
+     memory = Memory.from_config(config)
+     memory.llm = Mem0ResponsesLLM(responses_client)
+     return memory

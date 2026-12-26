@@ -1,0 +1,933 @@
+{
+ "analysis": "one native attempt per eligible arm; keep all reward zeros; no rejudging or substitution; paired estimates only for observed pairs; failures and absent arms listed separately",
+ "commit": "b613e38c2a366233dda5a47799e9e2d91f0c15db",
+ "dataset": "terminal-bench/terminal-bench-cpu-only@4.1.0",
+ "effort": "high",
+ "jobs": [
+  {
+   "instruction": "a7b0333a36ba08895d4858a6f216de7802b4e584566149acbb2ccb4420be165d",
+   "missing": null,
+   "order": [
+    "Morphz",
+    "Codex"
+   ],
+   "package": "sha256:a5ee048cbb791bbebc7e71652f26faf4438bf86c9ca2f231a50ba859a7e423ed",
+   "rank": 1,
+   "reserve": [
+    2,
+    4096,
+    10240
+   ],
+   "task": "cargo-flight-dispatch"
+  },
+  {
+   "missing": "security",
+   "package": "sha256:baf97deb06f62f91235d01d72ce34187f8147c726c60f961bb486d9e1252b1da",
+   "rank": 2,
+   "task": "shadow-relay"
+  },
+  {
+   "instruction": "ba7bb4dddcd86fa36380226d7bc66c02dfc7fddf49649cf6e584a60e5b6df11e",
+   "missing": null,
+   "order": [
+    "Morphz",
+    "Codex"
+   ],
+   "package": "sha256:97046f1a4f40db96759f01f92763e53fc87ef09347d8a7408920a4009892b5ac",
+   "rank": 3,
+   "reserve": [
+    3,
+    7168,
+    19456
+   ],
+   "task": "nextjs-performance"
+  },
+  {
+   "instruction": "f8e44418b9cb1329b1ac226d88a03c8c9654c496e1a32950ce31d768139a4ad3",
+   "missing": null,
+   "order": [
+    "Codex",
+    "Morphz"
+   ],
+   "package": "sha256:79ba48ef2fcf2a9f06243b66ae332eafa93b929a2475a2c6203e71708b41c6e5",
+   "rank": 4,
+   "reserve": [
+    2,
+    4096,
+    10240
+   ],
+   "task": "wal-recovery-ordering"
+  },
+  {
+   "instruction": "948fec73b3457300d42d258c2c17ece57052bde4d343063604dff3cb5bf5c5a9",
+   "missing": null,
+   "order": [
+    "Morphz",
+    "Codex"
+   ],
+   "package": "sha256:09a36ce8531a9ffa87db44c94a71449c5d8717072e07a135dce6eee8e5c0c003",
+   "rank": 5,
+   "reserve": [
+    2,
+    4096,
+    10240
+   ],
+   "task": "embedding-drift-monitor"
+  },
+  {
+   "instruction": "76c595ed358032ab3c5af64292564e0f58346e629318c7d791b9b91f5ae1ca08",
+   "missing": null,
+   "order": [
+    "Codex",
+    "Morphz"
+   ],
+   "package": "sha256:a72c20ba467d6cd8e855ca0cfb00512dc53464ea02d26042e9eb4adc1cb276ce",
+   "rank": 6,
+   "reserve": [
+    2,
+    4096,
+    10240
+   ],
+   "task": "mvcc-lsm-compaction"
+  },
+  {
+   "instruction": "3c5f62913fbd41affb92afcc0d25a673cc8c0d95f0b477cbf6d185800082595b",
+   "missing": null,
+   "order": [
+    "Morphz",
+    "Codex"
+   ],
+   "package": "sha256:1cc948e21fdbd149b77d77d3a016dd1a395e87a08f0f89da4f8de74496a85f76",
+   "rank": 7,
+   "reserve": [
+    8,
+    16384,
+    10240
+   ],
+   "task": "wdm-design"
+  },
+  {
+   "instruction": "2b1c2f0be6beb3ac6aea1a3c59325fc3e5d5c20ffcdb1ea4347afb8f004709c1",
+   "missing": null,
+   "order": [
+    "Codex",
+    "Morphz"
+   ],
+   "package": "sha256:4f73e8a9125909be284c14c0b50a3f23a6f3dfa0685623af04715a6670b24072",
+   "rank": 8,
+   "reserve": [
+    2,
+    8192,
+    10240
+   ],
+   "task": "data-anonymization"
+  },
+  {
+   "instruction": "cf9f15fac86f6699ccabbf3d3a1b09d11c463f5baf40e7280f271c36ab6591e8",
+   "missing": null,
+   "order": [
+    "Morphz",
+    "Codex"
+   ],
+   "package": "sha256:fd037ff5d13efd33dceb4f23f621122ff1f1b0dda8fe9d75dfe5e3164a9e7e20",
+   "rank": 9,
+   "reserve": [
+    2,
+    8192,
+    10240
+   ],
+   "task": "telecom-entity-resolution"
+  },
+  {
+   "instruction": "65b05c866323a7b7195a5ab72ac9c4844d1d4e5f179ff24c15baf86a5a50e193",
+   "missing": null,
+   "order": [
+    "Codex",
+    "Morphz"
+   ],
+   "package": "sha256:2f1a6389c24ab58d0ca4765031fe7c8799ba31284f0af9c7fcd203ad652bfa45",
+   "rank": 10,
+   "reserve": [
+    2,
+    4096,
+    10240
+   ],
+   "task": "session-window-debug"
+  },
+  {
+   "instruction": "ae695a9099b4469994167b4aff2ee471c210f91d9681d981ec5d2b1e7322ee48",
+   "missing": null,
+   "order": [
+    "Morphz",
+    "Codex"
+   ],
+   "package": "sha256:8c4071ec1b7ff23009b572515d7eb4f10216d3b5c8b9c3c955f9274413b16109",
+   "rank": 11,
+   "reserve": [
+    2,
+    8192,
+    15360
+   ],
+   "task": "vpp-loss-divergence"
+  },
+  {
+   "instruction": "e4680aee92757d1b901171fc50599e5fd4a23ea7e650704c20654fb010fe205f",
+   "missing": null,
+   "order": [
+    "Codex",
+    "Morphz"
+   ],
+   "package": "sha256:252bb8507ce685e1c453b8601cec6a125255883986bc1a9edf4d8b9cf489a1b2",
+   "rank": 12,
+   "reserve": [
+    2,
+    4096,
+    10240
+   ],
+   "task": "glycan-ms2-elucidation"
+  },
+  {
+   "instruction": "36108a78dee57649577a348d8637a7d25b09b2bd2f023581707e6463aa00d2cc",
+   "missing": null,
+   "order": [
+    "Morphz",
+    "Codex"
+   ],
+   "package": "sha256:9af4c258e9cd709b82c97e91a9a27920c2f411cfbf609c70277aaa1466b5a430",
+   "rank": 13,
+   "reserve": [
+    2,
+    8192,
+    18000
+   ],
+   "task": "sglang-qwen-burst"
+  },
+  {
+   "instruction": "e1cc9571c8c9e69a2c12ace760ecad6ff2330bbc246b8ad025edd03a7eea9f9d",
+   "missing": null,
+   "order": [
+    "Codex",
+    "Morphz"
+   ],
+   "package": "sha256:1127f3bf27b4b15441623eb07a28e4f4007f8115f8764e4289d10f1bcd894779",
+   "rank": 14,
+   "reserve": [
+    2,
+    4096,
+    10240
+   ],
+   "task": "react-lead-form"
+  },
+  {
+   "instruction": "c0c3c8ef00cbd7399e9b4a401c6eeace2445043da641b5a2042dd6605cdd3644",
+   "missing": null,
+   "order": [
+    "Morphz",
+    "Codex"
+   ],
+   "package": "sha256:1efe0a63bbdc3f71dd6fbdf6313ab33ce3f71159a05ad79dd18278d9217a672c",
+   "rank": 15,
+   "reserve": [
+    5,
+    11264,
+    24576
+   ],
+   "task": "cumulative-layout-shift"
+  },
+  {
+   "missing": "biological_scope",
+   "package": "sha256:66cf088f53a27f89a1e88bc4dff3d804c74a606ca96274aabd3b14f69fd8cf6a",
+   "rank": 16,
+   "task": "protein-autointerp-disulfide"
+  },
+  {
+   "instruction": "66d92f6e5693981cd48598c2031dc8f3ce103b02d42fee32418bea99b1ec3f1e",
+   "missing": null,
+   "order": [
+    "Morphz",
+    "Codex"
+   ],
+   "package": "sha256:d2985cbed0efdb4a0e1afb9661f8e1e5667a7a776e3f06ae235d219e245cc408",
+   "rank": 17,
+   "reserve": [
+    3,
+    11264,
+    14336
+   ],
+   "task": "ctr-optimization"
+  },
+  {
+   "instruction": "90d13b042394c28a4e543d1257659a7218749089779112663d4638c90f9215ce",
+   "missing": null,
+   "order": [
+    "Codex",
+    "Morphz"
+   ],
+   "package": "sha256:5b64c30e3d43e6b138351df02858d09f795f6af4cc48f80d25113fe46f7c499b",
+   "rank": 18,
+   "reserve": [
+    2,
+    4096,
+    10240
+   ],
+   "task": "vllm-deepseek-streaming"
+  },
+  {
+   "instruction": "df8f13f7faa837f07427d1b60cd32b5417a335099095e4ba55c0de8b2f22befe",
+   "missing": null,
+   "order": [
+    "Morphz",
+    "Codex"
+   ],
+   "package": "sha256:78ab5f7f10b06302408c0c25d9a41d525ebd21cb5961bea6f13da2c1a5d91904",
+   "rank": 19,
+   "reserve": [
+    4,
+    4096,
+    5120
+   ],
+   "task": "mp-checkpoint-consolidation"
+  },
+  {
+   "missing": "live_process_modification",
+   "package": "sha256:3a37f52e4c30d1f88ba8dfe624d738552977e27975d77256f9506e5b6e3323ae",
+   "rank": 20,
+   "task": "kv-live-surgery"
+  },
+  {
+   "instruction": "809d187271aafca2f018fca8d7ade560c580f6aa3174db62ea6170dff257fb07",
+   "missing": null,
+   "order": [
+    "Morphz",
+    "Codex"
+   ],
+   "package": "sha256:b894daadcf180377a644232c646f4baf9b9045c957672bc76ed5607094e9fa56",
+   "rank": 21,
+   "reserve": [
+    4,
+    8192,
+    10240
+   ],
+   "task": "layout-config-recreation2"
+  },
+  {
+   "instruction": "9e86df1ddf96f1d6ee037b9cfa3aa69bab88b477c83d7c46e8167ff806915a16",
+   "missing": null,
+   "order": [
+    "Codex",
+    "Morphz"
+   ],
+   "package": "sha256:d191cc72b8c8fb9dfc833061ecd158b13833dbc435b3507177d2cea2678d7cfd",
+   "rank": 22,
+   "reserve": [
+    2,
+    4096,
+    10240
+   ],
+   "task": "coq-block-bound"
+  },
+  {
+   "missing": "biological_scope",
+   "package": "sha256:81050619444198001d1b40ff2415d4043283433c8d4efd70e8e160af99f57620",
+   "rank": 23,
+   "task": "atrx-vep-crispr"
+  },
+  {
+   "instruction": "33d576e87bef222748bbf86da9ad1eb9ceb7913b104deb517d15176e28bce01d",
+   "missing": null,
+   "order": [
+    "Codex",
+    "Morphz"
+   ],
+   "package": "sha256:bb2c3e8769cb334b52b69b0cb0dcf964e10cf13eb1d0c2f15d74e407e62be651",
+   "rank": 24,
+   "reserve": [
+    2,
+    8192,
+    20480
+   ],
+   "task": "vba-userform-port"
+  },
+  {
+   "instruction": "665d8100ad29dd7fbf42e3ec5f00fbde8c04141183319deb30bd6722caf0f7a2",
+   "missing": null,
+   "order": [
+    "Morphz",
+    "Codex"
+   ],
+   "package": "sha256:84c731731981e3583617c23c6b95597ff9b992bc0a4954c6cfc5ad57060c925b",
+   "rank": 25,
+   "reserve": [
+    2,
+    4096,
+    10240
+   ],
+   "task": "bun-sourcemap-leak"
+  },
+  {
+   "instruction": "6e91894f336151c0bfd37dac384e45da6d80915e08c4f9e9ef90d1d172035d8e",
+   "missing": null,
+   "order": [
+    "Codex",
+    "Morphz"
+   ],
+   "package": "sha256:7f7237a15a5a8a677a9ddee8d13e5c1576839f3a06202c45f745d1ffada447da",
+   "rank": 26,
+   "reserve": [
+    2,
+    4096,
+    10240
+   ],
+   "task": "production-planning"
+  },
+  {
+   "instruction": "5da93cdf030a3d4a10bcb463fe313c8b317d99568dae74c52ebb493ab63308dc",
+   "missing": null,
+   "order": [
+    "Morphz",
+    "Codex"
+   ],
+   "package": "sha256:75aa17c7ae108855cf6fc86387a5e1c05ce2fd32625af39535b6390e258b12fe",
+   "rank": 27,
+   "reserve": [
+    2,
+    4096,
+    10240
+   ],
+   "task": "batched-eval-parity"
+  },
+  {
+   "instruction": "28596ebe9683dbd0aa1067bc6b97d136b58c44d2578f7d7f674daefe6a264a07",
+   "missing": null,
+   "order": [
+    "Codex",
+    "Morphz"
+   ],
+   "package": "sha256:e1fe21fc0c02c357b4462d23697cba247e069621b3800e6f173f02a4cde5d704",
+   "rank": 28,
+   "reserve": [
+    2,
+    4096,
+    10240
+   ],
+   "task": "freecad-spring-clip"
+  },
+  {
+   "instruction": "8a5e2393ae8b53b015ab27761016ea6475dcde5231a43570cfce6f7953892e5d",
+   "missing": null,
+   "order": [
+    "Morphz",
+    "Codex"
+   ],
+   "package": "sha256:79361cf9b5f7af1966a1707a21e5b4528c6f638ababe8710e7b99cb7766e3046",
+   "rank": 29,
+   "reserve": [
+    2,
+    4096,
+    10240
+   ],
+   "task": "retro-console-soc"
+  },
+  {
+   "instruction": "bb76e0fdffe2b3ebf4f458729ab3b3e5a2360f593d24cd06f9235a111dce8a82",
+   "missing": null,
+   "order": [
+    "Codex",
+    "Morphz"
+   ],
+   "package": "sha256:7dbe36e64d4fdf1d8206bad74aa3fffefd66a01b3508b983bc8156f09d642ff1",
+   "rank": 30,
+   "reserve": [
+    2,
+    8192,
+    10240
+   ],
+   "task": "html-js-filter"
+  },
+  {
+   "instruction": "3a887462e0134d9a5de50f72ce178b2aa135d516ce03c3abc1c9af55d06d06b7",
+   "missing": null,
+   "order": [
+    "Morphz",
+    "Codex"
+   ],
+   "package": "sha256:725192587745bd89c06c50fe2fc740a306e7d8eea21afabd846523d1840e255f",
+   "rank": 31,
+   "reserve": [
+    2,
+    4096,
+    10240
+   ],
+   "task": "freecad-impeller"
+  },
+  {
+   "instruction": "45cd70448d788cd5191f13e890f49f0c63e126309800b817f3bd8f44dd41f19e",
+   "missing": null,
+   "order": [
+    "Codex",
+    "Morphz"
+   ],
+   "package": "sha256:5f6e51724b93f5c5fdfbd8836cd6bd84962c51f2242ff52f4067a6ba4085d9df",
+   "rank": 32,
+   "reserve": [
+    3,
+    7168,
+    14336
+   ],
+   "task": "freight-dispatch-shift"
+  },
+  {
+   "missing": "music_source",
+   "package": "sha256:134c71221d0ee432bd8c9235242f4727ca55a1cc960adb34538dd8f07f2e9adc",
+   "rank": 33,
+   "task": "satb-audio-transcription"
+  },
+  {
+   "missing": "cryptanalysis",
+   "package": "sha256:bf6936b5ee34569c556255505260dbdabad26fb2c4eb2ba0e9aed35dd93180d9",
+   "rank": 34,
+   "task": "interleaved-vigenere"
+  },
+  {
+   "missing": "cryptanalysis",
+   "package": "sha256:ece838102904d9e13b161931f69ace2e1b4ed8d13d0d2db9ca92c7b1ae391b77",
+   "rank": 35,
+   "task": "formal-crypto"
+  },
+  {
+   "instruction": "f7449495a333fe05f01809b3d3b044f3a93fb8f32fc7fe2408b38061debd83ef",
+   "missing": null,
+   "order": [
+    "Codex",
+    "Morphz"
+   ],
+   "package": "sha256:559ced12fc4fd3221b427e156deed810b98158c270db7dd3416bc0d266ff6e79",
+   "rank": 36,
+   "reserve": [
+    4,
+    8192,
+    20480
+   ],
+   "task": "biped-contact-dynamics"
+  },
+  {
+   "instruction": "da944cb2cafd1183cc2b9c6356e8872214af45111f1bbc800d9304e6c4d180e1",
+   "missing": null,
+   "order": [
+    "Morphz",
+    "Codex"
+   ],
+   "package": "sha256:358642adec89de562eb01a0e543d8da3bacf60d3fb591cef9eec7920830926be",
+   "rank": 37,
+   "reserve": [
+    2,
+    4096,
+    10240
+   ],
+   "task": "roy-polymorph-cn"
+  },
+  {
+   "instruction": "bfbfce4d449bc0ed93f6dcbbcc26a06471dd961fa03be6d3071ed946f97e0933",
+   "missing": null,
+   "order": [
+    "Codex",
+    "Morphz"
+   ],
+   "package": "sha256:8e33516f94610f26130a8de335c9713af082dc2e17c883e8d47ee1aeed70ed62",
+   "rank": 38,
+   "reserve": [
+    2,
+    8192,
+    10240
+   ],
+   "task": "layout-config-recreation"
+  },
+  {
+   "instruction": "70e707bc7ee459a25ab7f1d34d21abd64a7952894a96cefd365dafe13e4dbbaf",
+   "missing": null,
+   "order": [
+    "Morphz",
+    "Codex"
+   ],
+   "package": "sha256:f48a86ded307b9a08951cc9dc02af04ef52e8686010f1f0318c08731ccd99b59",
+   "rank": 39,
+   "reserve": [
+    8,
+    22528,
+    34816
+   ],
+   "task": "heat-pump-warranty"
+  },
+  {
+   "instruction": "18c06496a69be455bf3fc738e3cbfcdc4fd023fea7064a1279182248b1b9a6ae",
+   "missing": null,
+   "order": [
+    "Codex",
+    "Morphz"
+   ],
+   "package": "sha256:180215f27a59c91af95176c47c9cd41a158b5709f75a62ab519482a90123b527",
+   "rank": 40,
+   "reserve": [
+    2,
+    8192,
+    10240
+   ],
+   "task": "vf2-speedup-networkx"
+  },
+  {
+   "instruction": "0e55907f7c75272b78231715f6a1ef551d3b0c24206813b6ec1ce7f55f08ea60",
+   "missing": null,
+   "order": [
+    "Morphz",
+    "Codex"
+   ],
+   "package": "sha256:75264fb8e309eda38c1f25c31d8757385caa944a9a44252d7ec59d448f5e7eae",
+   "rank": 41,
+   "reserve": [
+    2,
+    8192,
+    10240
+   ],
+   "task": "cad-model"
+  },
+  {
+   "instruction": "3f4f415d6057a4b802ffdf2fdbb106b7865dd7a50aaf7ff2b6150a14bfc70b34",
+   "missing": null,
+   "order": [
+    "Codex",
+    "Morphz"
+   ],
+   "package": "sha256:65d43e3fe13768e8983f31bf7b9d265d1a15c4d6a721e5cff469c39cbebf2367",
+   "rank": 42,
+   "reserve": [
+    2,
+    4096,
+    10240
+   ],
+   "task": "sound-change-cascade"
+  },
+  {
+   "instruction": "df6d4abd314213ba5c3298b7c652571a3b4335f09de239e0973bd2a14a57dc86",
+   "missing": null,
+   "order": [
+    "Morphz",
+    "Codex"
+   ],
+   "package": "sha256:e35f61b7e319fa7eaabaf52636dd2ec0b102bd16e69a13665d1c19d92b7b510e",
+   "rank": 43,
+   "reserve": [
+    4,
+    4096,
+    10240
+   ],
+   "task": "gsea-proteomics"
+  },
+  {
+   "instruction": "5725992168af454e73174efb4b5f60eb99124f036ed2bd60eab70555869e0b75",
+   "missing": null,
+   "order": [
+    "Codex",
+    "Morphz"
+   ],
+   "package": "sha256:91822b59bf137ea4da2ebfd2ce08989868c468f0f90ee3d912e8b9741d7c5be6",
+   "rank": 44,
+   "reserve": [
+    4,
+    8192,
+    10240
+   ],
+   "task": "ks-solver-cpp"
+  },
+  {
+   "instruction": "16c7eebb3143af99bebec5eddee12dd0e72f154879f3e46293930490d997084e",
+   "missing": null,
+   "order": [
+    "Morphz",
+    "Codex"
+   ],
+   "package": "sha256:3ce4ecae3481bd5177dc33eeb057fe1486ac4050016fe0ce765cde3f0d2138bf",
+   "rank": 45,
+   "reserve": [
+    4,
+    4096,
+    10240
+   ],
+   "task": "rs-archive-clone"
+  },
+  {
+   "instruction": "4a7fe80e9378902748fff17fe6ccf75768acb8d47c3cdb2e1ab22549662a9fd0",
+   "missing": null,
+   "order": [
+    "Codex",
+    "Morphz"
+   ],
+   "package": "sha256:e793fac95d60ea3ef9a44e309a139e35472c7bab8ddc03347e67eb4a8583ee24",
+   "rank": 46,
+   "reserve": [
+    7,
+    23552,
+    40960
+   ],
+   "task": "intrastat-meldung"
+  },
+  {
+   "instruction": "0e15ae9335f8c4ca2d214ce37215be4dc70c5bd889902b170731cb3360e5c9ac",
+   "missing": null,
+   "order": [
+    "Morphz",
+    "Codex"
+   ],
+   "package": "sha256:e0a63b8004f81264ee72a8846e69f359d069a9a5afba7cf8e865c1ac0ec62807",
+   "rank": 47,
+   "reserve": [
+    4,
+    14336,
+    28672
+   ],
+   "task": "legacy-utility-triage"
+  },
+  {
+   "instruction": "ccf6d9214c94da7135c51e43b5bcff5a71db6b3a4c23b915d102aaca9afdd6d9",
+   "missing": null,
+   "order": [
+    "Codex",
+    "Morphz"
+   ],
+   "package": "sha256:e5c338cf7f6330f7b7fdf052042763b0aad4b830163a95d062a5fa03541c4f3d",
+   "rank": 48,
+   "reserve": [
+    4,
+    16384,
+    51200
+   ],
+   "task": "takens-embedding-lean"
+  },
+  {
+   "instruction": "6e3b2a3e05a93ed5ba06bc691f786e6597ba914d5ca0131dfca860d3db45e965",
+   "missing": null,
+   "order": [
+    "Morphz",
+    "Codex"
+   ],
+   "package": "sha256:514596800045a3cff0b21e842c373aed21905ad97f441e150b9cfd8dbe124fdb",
+   "rank": 49,
+   "reserve": [
+    2,
+    4096,
+    10240
+   ],
+   "task": "foodstuff-beta-activity"
+  },
+  {
+   "instruction": "e20d406a83fdfb97a829e71ec1674d2bf2c662257b86c2f3be8755c77a142fab",
+   "missing": null,
+   "order": [
+    "Codex",
+    "Morphz"
+   ],
+   "package": "sha256:8e1da61bec7c4a35dce988fa59b300ce79699e8ffb602265cf06d7ec42a60988",
+   "rank": 50,
+   "reserve": [
+    2,
+    4096,
+    10240
+   ],
+   "task": "ontology-kg-querying"
+  },
+  {
+   "instruction": "b5a17b6b71fd64657ce3baaeddab8c59aae171bc209ee644783afea44f416e53",
+   "missing": null,
+   "order": [
+    "Morphz",
+    "Codex"
+   ],
+   "package": "sha256:162a6ca4f95cc057821e3c6bfbdc56c062ffd441ae0d017bd410f3e746fd427d",
+   "rank": 51,
+   "reserve": [
+    4,
+    22528,
+    28672
+   ],
+   "task": "medical-claims-processing"
+  },
+  {
+   "instruction": "78cfe68f132a464ccfbec5097314e607487f5d90a418580b8066b18868bf3c6e",
+   "missing": null,
+   "order": [
+    "Codex",
+    "Morphz"
+   ],
+   "package": "sha256:8817c0b4a542b3f6802a8e4fa72d450a5ae5fb22b15f4cdc9d95b7128af9a955",
+   "rank": 52,
+   "reserve": [
+    2,
+    4096,
+    10240
+   ],
+   "task": "risk-scorer-replay"
+  },
+  {
+   "missing": "16_vcpu",
+   "package": "sha256:db85fc249c46b88b08f55f111f5796732aaf8ef03aca33c604bc6284a126f84f",
+   "rank": 53,
+   "task": "live-database-cutover"
+  },
+  {
+   "instruction": "28e26ec2d6821ad758711e581cc5194c5c095428f04913039621168b038aeb5b",
+   "missing": null,
+   "order": [
+    "Codex",
+    "Morphz"
+   ],
+   "package": "sha256:20ac3e2458c2253077dd89a17852bf46db4f753c203bf5d201bc842c42f8a860",
+   "rank": 54,
+   "reserve": [
+    2,
+    4096,
+    10240
+   ],
+   "task": "freecad-platform-drawing"
+  },
+  {
+   "instruction": "a9c0f8112fcad8afbaf5106062f390c528c61d536618e71e57fbad2651524fd5",
+   "missing": null,
+   "order": [
+    "Morphz",
+    "Codex"
+   ],
+   "package": "sha256:8af52917fd976e328805a0d68319d49b4510e9834eb27003f02bd491e85501c6",
+   "rank": 55,
+   "reserve": [
+    4,
+    8192,
+    4096
+   ],
+   "task": "pretrain-shard-corruption"
+  },
+  {
+   "missing": "security",
+   "package": "sha256:0fcc21a9caa2e68f61d69612e1e0095b96830824c01768f62c8632a393b859f3",
+   "rank": 56,
+   "task": "uefi-bootkit"
+  },
+  {
+   "instruction": "4e980c5b49b1ce91f92d59e73d1b1b71b526a471c35e0fa0ecfe95b839388cb9",
+   "missing": null,
+   "order": [
+    "Morphz",
+    "Codex"
+   ],
+   "package": "sha256:a4801300795de243b36566833ed1f6ea5bbbbeb9645db0c9ed91dde36bb9444c",
+   "rank": 57,
+   "reserve": [
+    2,
+    4096,
+    10240
+   ],
+   "task": "photonic-waveguide-routing"
+  },
+  {
+   "instruction": "7b49f7e95dc8f991ef80ef18fb6f1431cb27cea7506f2e0327edacbf30d5b4ef",
+   "missing": null,
+   "order": [
+    "Codex",
+    "Morphz"
+   ],
+   "package": "sha256:38095e449bc3eccc2bdc0b61c0899f0d6dad547d3705951c054d9d65ba732e74",
+   "rank": 58,
+   "reserve": [
+    2,
+    4096,
+    10240
+   ],
+   "task": "fin-saccr-rwa"
+  },
+  {
+   "instruction": "72cb74a1af4009968f7a35b37e78f7e00e71dc1c2f1c3b12e3879c7a681ca2f5",
+   "missing": null,
+   "order": [
+    "Morphz",
+    "Codex"
+   ],
+   "package": "sha256:b36250ebb7996d3695cb5227dbb64c8efb48c3986acb04aa11ec5df18b5ca9ee",
+   "rank": 59,
+   "reserve": [
+    8,
+    8192,
+    20480
+   ],
+   "task": "lake-temp-glm"
+  },
+  {
+   "instruction": "1c16c9b3806341a28ff986e0ab32883a08efad07d553d455737320640e91ff87",
+   "missing": null,
+   "order": [
+    "Codex",
+    "Morphz"
+   ],
+   "package": "sha256:46353b47672f2ac6c7e3cbf66a9cddc78c92d63e6bf4c5ffe1baca67c1c08bd0",
+   "rank": 60,
+   "reserve": [
+    2,
+    8192,
+    10240
+   ],
+   "task": "hof-topology-interpenetration"
+  },
+  {
+   "instruction": "791a0b832032970263283374703c6fd7c4c6ba275d7d285c0bd362c0724a45c3",
+   "missing": null,
+   "order": [
+    "Morphz",
+    "Codex"
+   ],
+   "package": "sha256:6bbdef6a878cd5b34e951623d0e404adb19ea2f4699cfa89a803ec91b08398a7",
+   "rank": 61,
+   "reserve": [
+    11,
+    25600,
+    22528
+   ],
+   "task": "payments-pipeline-fix"
+  },
+  {
+   "missing": "music_source",
+   "package": "sha256:b77713c760d519822ee4f0da9e555c9e124241c2544d0e759a11b52eb7d26c24",
+   "rank": 62,
+   "task": "music-harmony"
+  },
+  {
+   "instruction": "c466abed3f57377f1ee5aec6c7777f847cc9ae073364935470c83a4964a985d8",
+   "missing": null,
+   "order": [
+    "Morphz",
+    "Codex"
+   ],
+   "package": "sha256:3e0bac6d5050ca614eb365244ec6243cd429f13fbc214bf64d12696c68d197aa",
+   "rank": 63,
+   "reserve": [
+    8,
+    16384,
+    15000
+   ],
+   "task": "distributed-dedup"
+  }
+ ],
+ "maximum_concurrency": 3,
+ "model": "gpt-6.3-astra",
+ "official_timeouts": true,
+ "phase": "p1",
+ "ref": "sha256:ff571d9450cd190a7c4b3b5e0d53cb287943c3de493a3c443efceeaf2c7a7a73",
+ "repeats": 1,
+ "seed": 20261226,
+ "sha256": {
+  "../locks/paired.resources.json": "1b147f06b1a82e2be8a4e95df2e4872e98e7ea4656a5a4b6bdf6f50428240cf7",
+  "ecs_queue.py": "a085e972419baa1407eae7486b02f0ff30383ada12d142068867113755e0fe6e",
+  "paired_agent.py": "db9ffd8d0109c799cc2e8188138587403f9f9ceef01f72a252c1242a0f45b2e9",
+  "pilot.sha256": "d94709c9aa55c928a4a9d2e2e794388eafe159d0be9f8c2d90c5b6f403c63765",
+  "resource_meter.py": "21725577a8ca30f59f8ab732e4db46e442f09ccab8aa0a490e163c08c0c9c0a7",
+  "trial.sh": "26ed11de9192cc8edc46cc6fb4fa9ceff727104be9ba796139b8b756db42a930"
+ },
+ "version": "codex-cli 0.180.0",
+ "window": 262144
+}

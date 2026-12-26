@@ -1,0 +1,11 @@
+--- a/morphz-evals/src/me06_real_eval.rs
++++ b/morphz-evals/src/me06_real_eval.rs
+@@ -28,7 +28,7 @@
+ 
+ const PROFILE: &str = "roadshow-demo-001";
+ const PROVIDER: &str = "custom";
+-const MODEL: &str = "gpt-5.6-sol";
++const MODEL: &str = "gpt-6.3-astra";
+ const MAX_OUTPUT_TOKENS: u32 = 4_096;
+ const MODEL_TIMEOUT: Duration = Duration::from_secs(900);
+ const STAGE_TIMEOUT: Duration = Duration::from_secs(900);

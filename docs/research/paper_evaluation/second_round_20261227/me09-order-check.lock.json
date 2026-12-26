@@ -1,0 +1,18 @@
+{
+ "time": 1798308955.975281,
+ "scope": "ME-09 supplementary order check after the primary result, identical fixtures, no pooling or replacement",
+ "model": "gpt-6.3-astra",
+ "effort": "high",
+ "parallelism": 2,
+ "original": [
+  "isolated",
+  "shared"
+ ],
+ "supplementary": [
+  "shared",
+  "isolated"
+ ],
+ "repetitions": 1,
+ "binary": "ae482b2d8b5a9348e75a1fd7ea760c13a0b8a3eaf986b0ce2a4556c43a7ea128",
+ "fixture": "76688b382c80f3ec001650fb5bd339e61ad45fb53c3a4b2be91f99583c175512"
+}

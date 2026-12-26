@@ -1,0 +1,13 @@
+--- a/morphz-evals/tools/work_cost.py
++++ b/morphz-evals/tools/work_cost.py
+@@ -726,6 +726,10 @@
+         view = (p.get("context_shadow") or {}).get("view", {})
+         row = {
+             "id": aid,
++            "session_id": p.get("session_id"),
++            "thread_id": p.get("thread_id"),
++            "maintenance_space": view.get("maintenance_space"),
++            "write_reported": u.get("cache_write_input_tokens"),
+             "input": u["input_tokens"],
+             "output": u["output_tokens"],
+             "cached": u["cached_input_tokens"],
