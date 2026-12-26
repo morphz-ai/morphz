@@ -4,9 +4,16 @@ import argparse
 import json
 from pathlib import Path
 
-from work_cost import RATES, aggregate, require
+from work_cost import require
 from work_cost_autonomy_report import groups, turn_labels
-from work_cost_feedback_report import ORIGINAL, metrics, validate_controls
+from work_cost_feedback_report import (
+    ORIGINAL,
+    metrics,
+    observed_cost,
+    paired,
+    validate_controls,
+    verify_cutoff,
+)
 from work_cost_feedback_report import validate as validate_prior
 from work_cost_layout import ARMS, fact
 
@@ -58,83 +65,12 @@ def layout_signal(arm, previous, row):
 
 
 def verify_limit(study):
-    """Only a fully metered audit cutoff can be retained as a failed attempt.
-    Its usage is provider-side only. Never synthesize missing transaction rows.
-    """
-    failure = study["failed"]
-    wire = failure["wire"]
-    require(
-        study["scenario"] == "audit"
-        and failure["error_type"] == "ValueError"
-        and failure["observed_requests"] == len(wire) == 10
-        and failure["unverified_requests"] == 0,
-        "unverified stop",
-    )
-    ref = study["turns"][0]["rows"][0]
-    for w in wire:
-        require(
-            w["stream_complete"]
-            and w["http"] == 200
-            and w["model"] == study["model"]
-            and w["posture"] == "work"
-            and w["protected"]
-            and w["sent_system"] == ref["sent_system"]
-            and w["sent_schema"] == ref["sent_schema"],
-            "invalid stopped request",
-        )
-        base, sent = w["original"], w["study_wire"]
-        require(
-            w["before_feedback"] == base["request"]
-            and sent["properties"] == base["properties"]
-            and base["stride"] == sent["stride"] == 1
-            and len(base["prefixes"]) == base["items"] == w["items"]
-            and sent["prefixes"][: base["items"]] == base["prefixes"]
-            and len(sent["prefixes"]) == sent["items"]
-            and sent["items"] == base["items"] + int(study["arm"] == "G")
-            and (sent["request"] != base["request"]) == (study["arm"] == "G"),
-            "prefix drift at stop",
-        )
-        note = layout_signal(study["arm"], [], dict(w, unchanged_items=base["items"]))
-        require(w["feedback"] == note, "invalid stopped layout")
-    charged = aggregate(
-        [dict(w, id=w["received"]["request"]) for w in wire], study["rates"]
-    )["all"]
-    require(
-        charged
-        and charged["requests"] == len(wire)
-        and all(
-            charged[k] == failure["known_usage"][k]
-            for k in ("input", "cached", "output", "write")
-        ),
-        "incorrect stopped usage",
-    )
+    require(study["scenario"] == "audit", "unverified stop")
+    verify_cutoff(study, layout_signal)
 
 
 def budget(studies):
-    """Include completed streams from a capped turn in the actual bill only."""
-    rates = RATES[studies[0]["model"]]
-    require(len({(s["model"], s["arm"]) for s in studies}) == 1, "mixed bills")
-    rows = []
-    for s in studies:
-        rows.extend(dict(r, id=r["receipt"]) for t in s["turns"] for r in t["rows"])
-        if not s["complete"]:
-            verify_limit(s)
-            rows.extend(
-                dict(r, id=r["received"]["request"]) for r in s["failed"]["wire"]
-            )
-    return aggregate(rows, rates)["all"]
-
-
-def paired(studies):
-    """Keep the common completed turn prefix for each matched pair, even if
-    one answer is incorrect. Excluded charges stay in the observed bill."""
-    limits = {}
-    for s in studies:
-        k = s["model"], s["scenario"]
-        limits[k] = min(limits.get(k, len(s["turns"])), len(s["turns"]))
-    return [
-        {**s, "turns": s["turns"][: limits[s["model"], s["scenario"]]]} for s in studies
-    ]
+    return observed_cost(studies, verify_limit)
 
 
 def validate(studies):
@@ -148,15 +84,6 @@ def validate(studies):
         layout_signal,
         check_stop=verify_limit,
     )
-    receipts = {
-        r["receipt"] for d in [*prior, *studies] for t in d["turns"] for r in t["rows"]
-    }
-    for d in studies:
-        if not d["complete"]:
-            for w in d["failed"]["wire"]:
-                key = w["received"]["request"]
-                require(key not in receipts, "duplicate capped usage")
-                receipts.add(key)
     versions = {d["tiktoken"] for d in studies}
     require(len(versions) == 1 and all(versions), "tokenizer changed")
 

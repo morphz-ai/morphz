@@ -4,7 +4,7 @@ import argparse
 import json
 from pathlib import Path
 
-from work_cost import require
+from work_cost import RATES, aggregate, require
 from work_cost_autonomy_report import (
     groups,
     score,
@@ -84,7 +84,17 @@ def validate_controls(studies, arms, name, prior, signal, *, check_stop=None):
     validate_matrix(studies, {a: "D" for a in arms}, check_stop=check_stop)
     originals = {(d["model"], d["scenario"]): d for d in prior if d["arm"] == "D"}
     old = {r["receipt"] for d in prior for t in d["turns"] for r in t["rows"]}
+    old.update(
+        w["received"]["request"]
+        for d in prior
+        for w in d.get("failed", {}).get("wire", [])
+    )
+    used = old | {r["receipt"] for d in studies for t in d["turns"] for r in t["rows"]}
     for d in studies:
+        for w in d.get("failed", {}).get("wire", []):
+            key = w["received"]["request"]
+            require(key not in used, "duplicate capped usage")
+            used.add(key)
         require(d.get("study") == name, "wrong study")
         original = originals[d["model"], d["scenario"]]
         for k in ("fixture", "binary", "version", "effort", "rates", "window"):
@@ -99,6 +109,87 @@ def validate_controls(studies, arms, name, prior, signal, *, check_stop=None):
                     "not original D",
                 )
         check_signals(d, signal)
+
+
+def verify_cutoff(study, signal):
+    """Only a fully metered cutoff can be retained as a failed attempt.
+    Its usage is provider-side only. Never synthesize missing transaction rows.
+    """
+    failure = study["failed"]
+    wire = failure["wire"]
+    require(
+        failure["error_type"] == "ValueError"
+        and failure["observed_requests"] == len(wire) == 10
+        and failure["unverified_requests"] == 0,
+        "unverified stop",
+    )
+    ref = study["turns"][0]["rows"][0]
+    previous = [r for t in study["turns"] for r in t["rows"]]
+    for w in wire:
+        require(
+            w["stream_complete"]
+            and w["http"] == 200
+            and w["model"] == study["model"]
+            and w["posture"] == "work"
+            and w["protected"]
+            and w["sent_system"] == ref["sent_system"]
+            and w["sent_schema"] == ref["sent_schema"],
+            "invalid stopped request",
+        )
+        base, sent = w["original"], w["study_wire"]
+        note = signal(study["arm"], previous, dict(w, unchanged_items=base["items"]))
+        require(w["feedback"] == note, "invalid stopped signal")
+        require(
+            w["before_feedback"] == base["request"]
+            and sent["properties"] == base["properties"]
+            and base["stride"] == sent["stride"] == 1
+            and len(base["prefixes"]) == base["items"] == w["items"]
+            and sent["prefixes"][: base["items"]] == base["prefixes"]
+            and len(sent["prefixes"]) == sent["items"]
+            and sent["items"] == base["items"] + int(bool(note))
+            and (sent["request"] != base["request"]) == bool(note),
+            "prefix drift at stop",
+        )
+        previous.append(w)
+    charged = aggregate(
+        [dict(w, id=w["received"]["request"]) for w in wire], study["rates"]
+    )["all"]
+    require(
+        charged
+        and charged["requests"] == len(wire)
+        and all(
+            charged[k] == failure["known_usage"][k]
+            for k in ("input", "cached", "output", "write")
+        ),
+        "incorrect stopped usage",
+    )
+
+
+def observed_cost(studies, check_stop):
+    """Include completed streams from a capped turn in the actual bill only."""
+    rates = RATES[studies[0]["model"]]
+    require(len({(s["model"], s["arm"]) for s in studies}) == 1, "mixed bills")
+    rows = []
+    for s in studies:
+        rows.extend(dict(r, id=r["receipt"]) for t in s["turns"] for r in t["rows"])
+        if not s["complete"]:
+            check_stop(s)
+            rows.extend(
+                dict(r, id=r["received"]["request"]) for r in s["failed"]["wire"]
+            )
+    return aggregate(rows, rates)["all"]
+
+
+def paired(studies):
+    """Keep the common completed turn prefix for all arms of a task, even if
+    one answer is incorrect. Excluded charges stay in the observed bill."""
+    limits = {}
+    for s in studies:
+        k = s["model"], s["scenario"]
+        limits[k] = min(limits.get(k, len(s["turns"])), len(s["turns"]))
+    return [
+        {**s, "turns": s["turns"][: limits[s["model"], s["scenario"]]]} for s in studies
+    ]
 
 
 def metrics(studies):
