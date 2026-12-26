@@ -291,6 +291,18 @@ class Meter(http.server.BaseHTTPRequestHandler):
         if s.script is not None:
             s.script(self, q, meta)
             return
+        # The isolated contract study checks BOTH the unmodified Runtime
+        # receipt above and the separate provider-bound experiment below.
+        if treatment := getattr(s, "study_input", None):
+            candidate = {**q, "input": treatment(q["input"])}
+            body = json.dumps(
+                candidate, ensure_ascii=False, separators=(",", ":")
+            ).encode()
+            meta["study_wire"] = received(json.loads(body))
+            require(
+                meta["received"]["properties"] == meta["study_wire"]["properties"],
+                "unexpected non-input change",
+            )
         url = s.endpoint
         conn = (
             http.client.HTTPSConnection

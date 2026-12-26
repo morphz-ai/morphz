@@ -23,6 +23,7 @@ from work_cost import (
 from work_cost_branches import MODEL, clean, verify_receipts
 from work_cost_capacity import catalog
 from work_cost_long import long_tasks
+from work_cost_retirements import annotate
 from work_cost_topology import Fixture
 from work_cost_wire import respond
 from work_cost_worker import Worker
@@ -179,6 +180,8 @@ def run(binary, path, live, arm, count, batches):
                     not state["writes"] and wire, "unexpected effect or absent request"
                 )
                 chunk = verify_receipts(events, wire) if live else wire
+                if live:
+                    annotate(f.conn, events, chunk)
                 ops = [
                     Counter(c["operation"] for c in p["changes"])
                     for k, p in events

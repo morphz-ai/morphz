@@ -8,6 +8,7 @@ import argparse
 import json
 import sqlite3
 from collections import Counter, defaultdict, deque
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -191,7 +192,7 @@ def evaluate(history):
     # Both shadow rules are evaluated against the same prospective outcome.
     # Only use the duration of a *previously closed* interval when scoring.
     flags = {"unattributed", "review_mind"}
-    prior_stall, after_next = Counter(), Counter()
+    prior_stall, after_next, boundary = Counter(), Counter(), Counter()
     for identity, lane in history.items():
         group = groups[identity[-1]]
         last = pending = episode = None
@@ -223,7 +224,7 @@ def evaluate(history):
                 growth.clear()
             last = row
             if pending:
-                cseq, cv, _ = pending
+                (cseq, cv, _), opening_work = pending
                 pending = None
                 if seq > cseq and version == cv:
                     signal = watch.observe(cv, space, **parts)
@@ -240,7 +241,7 @@ def evaluate(history):
                     prior_was_empty = (
                         previous_closed is not None and previous_closed[1] == 0
                     )
-                    episode = [signal, 0, forecast, prior_was_empty]
+                    episode = [signal, 0, forecast, prior_was_empty, opening_work]
                     if signal == "review_mind":
                         counts["review_only"] += 1
                 else:
@@ -251,7 +252,18 @@ def evaluate(history):
             if assigned in ("owner", "critical"):
                 counts[assigned] += 1
                 if episode:
-                    reason, steps, forecast, stalled = episode
+                    reason, steps, forecast, stalled, opening_work = episode
+                    # A zero-step interval can still include useful work on
+                    # either maintenance request. Count intervals, not calls.
+                    if not steps:
+                        if opening_work and business:
+                            boundary["both"] += 1
+                        elif opening_work:
+                            boundary["opening"] += 1
+                        elif business:
+                            boundary["closing"] += 1
+                        else:
+                            boundary["neither"] += 1
                     events[reason].append((steps, forecast))
                     if commit:
                         previous_closed = (reason, steps)
@@ -269,7 +281,7 @@ def evaluate(history):
                     episode = None
                 if commit:
                     counts["capacity_commits"] += 1
-                    pending = commit
+                    pending = (commit, business)
                     if commit[2] is not None:
                         immediate.append(commit[2])
             elif episode and business:
@@ -317,6 +329,7 @@ def evaluate(history):
     return {
         "counts": dict(counts),
         "closed": by_signal,
+        "zero_step_boundary_work": dict(boundary),
         "repeated_pressure_proxy": dict(confusion),
         "also_require_previous_stall": dict(prior_stall),
         "flag_after_next_capacity_commit": dict(after_next),
@@ -341,7 +354,7 @@ if __name__ == "__main__":
     lo, hi = [datetime.strptime(t, "%Y-%m-%dT%H:%M:%S") for t in (a.from_utc, a.to_utc)]
     if lo >= hi:
         raise ValueError("empty time range")
-    with sqlite3.connect(a.db.resolve().as_uri() + "?mode=ro", uri=True) as db:
+    with closing(sqlite3.connect(a.db.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         db.execute("PRAGMA query_only=ON")
         db.execute("BEGIN")
         anchor = db.execute(

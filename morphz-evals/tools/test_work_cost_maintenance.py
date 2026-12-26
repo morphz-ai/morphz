@@ -3,6 +3,7 @@
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
@@ -170,7 +171,7 @@ class Boundaries(unittest.TestCase):
             with self.assertRaises(sqlite3.IntegrityError):
                 Claim(path, "one", "v3")
             self.assertFalse(new.step("prepared", "sending", root="later"))
-            with sqlite3.connect(":memory:") as db:
+            with closing(sqlite3.connect(":memory:")) as db:
                 db.execute(
                     "CREATE TABLE events(session_id,root_turn_id,context_id,topic,payload)"
                 )

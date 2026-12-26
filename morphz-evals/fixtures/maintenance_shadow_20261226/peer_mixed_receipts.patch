@@ -1,0 +1,86 @@
+--- a/morphz/src/orchestrator/orchestrator/delta_mind.rs
++++ b/morphz/src/orchestrator/orchestrator/delta_mind.rs
+@@ -319,11 +319,7 @@
+         fn value<'a>(e: &'a Event, key: &str) -> Option<&'a str> {
+             e.payload.get(key)?.as_str().filter(|s| !s.is_empty())
+         }
+-        let mut verified = self.verify_receipts(
+-            proof,
+-            req.context_observations,
+-            Some(req.retired_observation_ids),
+-        )?;
++        let mut verified = self.verify_receipts(proof, req.context_observations, Some(req))?;
+         let mut by_id = HashMap::new();
+         for e in proof {
+             if by_id.insert(e.id.as_str(), e).is_some() {
+@@ -430,7 +426,7 @@
+         &self,
+         events: &[Event],
+         observations: &[ContextObservation],
+-        retired: Option<&BTreeSet<String>>,
++        shared: Option<&SessionDeltaCacheRequest<'_>>,
+     ) -> Option<VerifiedMind> {
+         let mut result = VerifiedMind::default();
+         if self.versions.is_empty() && self.retirement_span.is_none() {
+@@ -448,7 +444,8 @@
+             )
+         };
+         let empty = Rows::default();
+-        let seen = self.retirement_span.map(|_| {
++        let retired = shared.map(|req| req.retired_observation_ids);
++        let seen = shared.map(|_| {
+             observations
+                 .iter()
+                 .map(|o| o.id.as_str())
+@@ -480,8 +477,28 @@
+             {
+                 return None;
+             }
++            // Study only: the ordinary local tool transcript cannot attest
++            // to a retirement. Only a peer in the same principal's canonical
++            // proof may combine a fresh frame with a hidden retirement.
++            // verify_shared still checks the complete, unmodified transaction.
++            // Activation rejects overlaps with the original Seed and Deltas.
++            let mut removed = HashSet::new();
++            let inactive_peer_target = |target: &str| {
++                shared.is_some_and(|req| {
++                    req.split_state
++                        && event
++                            .payload
++                            .get("session_id")
++                            .and_then(|v| v.as_str())
++                            .is_some_and(|s| !s.is_empty() && s != req.session_id)
++                        && !target.is_empty()
++                        && req.retired_observation_ids.contains(target)
++                        && seen.as_ref().is_some_and(|v| !v.contains(target))
++                        && removed.insert(target.to_owned())
++                })
++            };
+             let rows = match self.versions.get(&version) {
+-                Some(rows) if rows.matches(&receipt, &ids) => rows,
++                Some(rows) if rows.matches(&receipt, &ids, inactive_peer_target) => rows,
+                 // Only observation retirement may be projected as a version
+                 // advance with no added rows. The caller independently checks
+                 // the Seed, prior deltas, paired outputs and visible sources.
+@@ -543,7 +560,12 @@
+ }
+
+ impl Rows {
+-    fn matches(&self, commit: &ContextCommit, ids: &HashMap<&str, &str>) -> bool {
++    fn matches(
++        &self,
++        commit: &ContextCommit,
++        ids: &HashMap<&str, &str>,
++        mut inactive_peer_target: impl FnMut(&str) -> bool,
++    ) -> bool {
+         fn resolve<'a>(id: &'a str, ids: &HashMap<&str, &'a str>) -> &'a str {
+             ids.get(id).copied().unwrap_or(id)
+         }
+@@ -587,6 +609,7 @@
+                         _ => false,
+                     }
+                 }),
++                "retire" if !self.frames.is_empty() => inactive_peer_target(&change.target),
+                 "protect" => protections.remove(change.target.as_str()),
+                 "checkpoint" => checkpoints.next().is_some_and(|row| {
+                     field(row, "id") == Some(change.target.as_str())

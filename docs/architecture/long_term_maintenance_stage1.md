@@ -1,6 +1,6 @@
 # 长期认知维护第一阶段实验
 
-2026-12-26 · [设计和边界](long_term_cognitive_maintenance.md) · [脱敏计量及逐笔复算数据](long_term_maintenance_stage1.json)
+2026-12-26 · [设计和边界](long_term_cognitive_maintenance.md) · [脱敏计量及逐笔复算数据](long_term_maintenance_stage1.json) · [第二阶段复验和后续决定](long_term_maintenance_stage2.md)
 
 **决定沿用现行普通维护。** 第二轮实验的可用 Runtime 基线为 `7c79238be3d3bd5675d449345518d78a66ddd9ef`。这个提交只增加本地计量，不改变模型输入、触发线或调度。B、C、D 留在隔离实验里。没有为日常会话创建定时任务、增加 Runtime 数据表或允许后台自行付费。原有紧急处理和用户纠错照常执行。
 

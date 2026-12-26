@@ -129,14 +129,14 @@ def files(work):
             (work / f"check-{n}-{j}.txt").write_text(q, encoding="utf-8")
 
 
-def verify_receipts(events, wire):
+def verify_receipts(events, wire, *, model=MODEL):
     usages = [p for topic, p in events if topic == "runtime/model_usage"]
     by_digest = {r["received"]["request"]: r for r in wire}
     require(
         len(by_digest) == len(wire) == len(usages), "incomplete or repeated attempts"
     )
     return measure(
-        events, [by_digest[p["cache_wire"]["request"]] for p in usages], MODEL
+        events, [by_digest[p["cache_wire"]["request"]] for p in usages], model
     )
 
 
