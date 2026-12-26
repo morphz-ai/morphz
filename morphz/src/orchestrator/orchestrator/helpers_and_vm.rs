@@ -1209,13 +1209,73 @@ pub(in crate::orchestrator::orchestrator) fn unstarted_cancelled_tool_output(
         &job.request,
         job.claimed_by.as_deref(),
     );
-    Event::new(
+    let mut event = Event::new(
         format!("output_cancelled_{}", job.id),
         "System-Executor".to_string(),
         TYPE_TOOL_OUTPUT.to_string(),
         "chat/tool_output".to_string(),
         payload,
-    )
+    );
+    if let Some(ts) = job.cancel_requested_at {
+        event.timestamp = ts;
+    }
+    event
+}
+
+pub(in crate::orchestrator::orchestrator) fn requeued_cancelled_tool_output(
+    job: &ExecutionJobRecord,
+    thread: Option<&crate::memory::ThreadRecord>,
+    reason: &str,
+) -> Event {
+    let mut payload = serde_json::Map::from_iter([
+        ("context_id".to_string(), json!(job.context_id)),
+        ("session_id".to_string(), json!(job.session_id)),
+        ("attempt_id".to_string(), json!(job.activation_id)),
+        ("tool_call_id".to_string(), json!(job.tool_call_id)),
+        ("caused_by".to_string(), json!(job.tool_call_id)),
+        ("tool_name".to_string(), json!(job.tool_name)),
+        ("target_id".to_string(), json!(job.target_id)),
+        ("tool_status".to_string(), json!("cancelled")),
+        ("wake_policy".to_string(), json!("none")),
+        ("output_empty".to_string(), json!(false)),
+        ("thread_id".to_string(), json!(job.thread_id)),
+        ("activation_id".to_string(), json!(job.activation_id)),
+        (
+            "text".to_string(),
+            json!(format!(
+                "Physical Action was cancelled while queued after a prior attempt had crossed the side-effect boundary; no replay was started and the prior attempt's external outcome may not have been observed: {reason}"
+            )),
+        ),
+    ]);
+    if let Some(started_at) = job.side_effect_started_at {
+        payload.insert(
+            "prior_side_effect_started_at".to_string(),
+            json!(started_at.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true)),
+        );
+    }
+    if let Some(principal_id) = &job.initiating_principal_id {
+        payload.insert("principal_id".to_string(), json!(principal_id));
+    }
+    if let Some(thread) = thread {
+        crate::memory::stamp_thread_event_visibility(&mut payload, thread);
+    }
+    stamp_execution_route_facts(
+        &mut payload,
+        &job.target_id,
+        &job.request,
+        job.claimed_by.as_deref(),
+    );
+    let mut event = Event::new(
+        format!("output_cancelled_{}", job.id),
+        "System-Executor".to_string(),
+        TYPE_TOOL_OUTPUT.to_string(),
+        "chat/tool_output".to_string(),
+        payload,
+    );
+    if let Some(ts) = job.cancel_requested_at {
+        event.timestamp = ts;
+    }
+    event
 }
 
 /// Copies the immutable physical route selected at Job creation into the

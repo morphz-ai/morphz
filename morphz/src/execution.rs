@@ -334,6 +334,14 @@ pub(crate) fn execution_job_process_group_id(job: &ExecutionJobRecord) -> Option
 pub enum RestartAction {
     /// No persistence change is required.
     Preserve,
+    /// A queued Job has already received a durable cancellation request and
+    /// therefore can never be claimed by any worker. Close it atomically as
+    /// `cancelled` without fabricating an unstarted claim if a prior attempt
+    /// had crossed the side-effect boundary.
+    CancelUnclaimed {
+        reason: String,
+        prior_side_effect_started: bool,
+    },
     /// A fenced running -> queued transition is safe because the exact Action
     /// is idempotent and no side-effect boundary was persisted.
     Requeue { reason: String },
@@ -351,6 +359,12 @@ pub struct RestartPlan {
 
 pub fn restart_plan(job: &ExecutionJobRecord) -> RestartPlan {
     let action = match job.status {
+        ExecutionJobStatus::Queued if job.cancel_requested_at.is_some() => {
+            RestartAction::CancelUnclaimed {
+                reason: cancel_unclaimed_reason(job),
+                prior_side_effect_started: job.side_effect_started_at.is_some(),
+            }
+        }
         ExecutionJobStatus::Queued | ExecutionJobStatus::WaitingApproval => RestartAction::Preserve,
         ExecutionJobStatus::Running
             if job.cancel_requested_at.is_none()
@@ -425,6 +439,7 @@ fn recovery_plan(
     if cause == ReconcileCause::AbandonedRuntimeOwner {
         plan.action = match plan.action {
             RestartAction::Preserve => RestartAction::Preserve,
+            action @ RestartAction::CancelUnclaimed { .. } => action,
             RestartAction::Requeue { .. } => RestartAction::Requeue {
                 reason: "Runtime worker is absent or its lease expired; the original Job is safe to requeue under its persisted retry policy".to_string(),
             },
@@ -443,6 +458,7 @@ fn recovery_plan(
     }
     plan.action = match plan.action {
         RestartAction::Preserve => RestartAction::Preserve,
+        action @ RestartAction::CancelUnclaimed { .. } => action,
         RestartAction::Requeue { .. } => RestartAction::Requeue {
             reason: "Edge background owner lease expired before an irreversible side effect was recorded; fenced parent replay may reclaim the deterministic child Job".to_string(),
         },
@@ -456,6 +472,17 @@ fn recovery_plan(
         },
     };
     plan
+}
+
+fn cancel_unclaimed_reason(job: &ExecutionJobRecord) -> String {
+    job.cancel_reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|reason| !reason.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| {
+            "cancellation was requested while the Job was queued and unowned".to_string()
+        })
 }
 
 fn restart_lost_reason(job: &ExecutionJobRecord) -> String {
@@ -762,7 +789,7 @@ where
         action_groups: Option<&dyn ActionGroupStore>,
         now: chrono::DateTime<chrono::Utc>,
     ) -> ExecutionResult<RestartReconcileReport> {
-        let jobs = self
+        let mut jobs = self
             .store
             .list_execution_jobs(ExecutionJobFilter {
                 status: Some(ExecutionJobStatus::Running),
@@ -776,7 +803,24 @@ where
                         || (coordination == WorkerCoordinationMode::SharedHostLeases
                             && runtime_claimant_is_definitely_dead(job.claimed_by.as_deref())))
             })
-            .collect();
+            .collect::<Vec<_>>();
+        let cancel_grace_before = now - chrono::Duration::seconds(5);
+        let cancelled_queued = self
+            .store
+            .list_execution_jobs(ExecutionJobFilter {
+                status: Some(ExecutionJobStatus::Queued),
+                include_terminal: false,
+                newest_first: false,
+                limit: Some(64),
+                ..Default::default()
+            })
+            .await?
+            .into_iter()
+            .filter(|job| {
+                job.cancel_requested_at
+                    .is_some_and(|requested_at| requested_at <= cancel_grace_before)
+            });
+        jobs.extend(cancelled_queued);
         self.reconcile_jobs(
             jobs,
             coordination,
@@ -907,6 +951,59 @@ where
             let plan = recovery_plan(&job, coordination, now, cause);
             match &plan.action {
                 RestartAction::Preserve => report.preserved_job_ids.push(job.id),
+                RestartAction::CancelUnclaimed {
+                    reason,
+                    prior_side_effect_started,
+                } => {
+                    let (event, result_refs) = if job.tool_name == "exec/background" {
+                        let refs = job
+                            .request
+                            .get("artifact_path")
+                            .and_then(serde_json::Value::as_str)
+                            .map(ToOwned::to_owned)
+                            .into_iter()
+                            .collect::<Vec<_>>();
+                        (restart_cancelled_background_event(&job, reason), refs)
+                    } else {
+                        (
+                            restart_cancelled_unclaimed_event(
+                                &job,
+                                reason,
+                                *prior_side_effect_started,
+                                action_group_id.as_deref(),
+                            ),
+                            Vec::new(),
+                        )
+                    };
+                    let receipt = self
+                        .finish_with_event(
+                            &job.id,
+                            job.revision,
+                            None,
+                            JobOutcome::Cancelled {
+                                result_event_id: Some(event.id.clone()),
+                                result_refs,
+                                reason: Some(reason.clone()),
+                                exit_code: None,
+                            },
+                            &event,
+                            false,
+                        )
+                        .await?;
+                    match &receipt {
+                        JobReceipt::Applied { .. } => {
+                            report.recovered_receipts.push(receipt);
+                        }
+                        JobReceipt::Existing { job, .. } => {
+                            report.preserved_job_ids.push(job.id.clone());
+                        }
+                        JobReceipt::Conflict { current, .. }
+                        | JobReceipt::Rejected { current, .. } => {
+                            report.preserved_job_ids.push(current.id.clone());
+                        }
+                        JobReceipt::NotFound { .. } => {}
+                    }
+                }
                 RestartAction::Requeue { .. } => {
                     let receipt = self.requeue(&job.id, job.revision).await?;
                     match &receipt {
@@ -1337,6 +1434,72 @@ fn restart_lost_event(
     )
 }
 
+fn restart_cancelled_unclaimed_event(
+    job: &ExecutionJobRecord,
+    reason: &str,
+    prior_side_effect_started: bool,
+    action_group_id: Option<&str>,
+) -> Event {
+    let text = if prior_side_effect_started {
+        format!(
+            "Physical Action was cancelled while queued after a prior attempt had crossed the side-effect boundary; no replay was started and the prior attempt's external outcome may not have been observed: {reason}"
+        )
+    } else {
+        format!(
+            "Physical Action was cancelled before side effects began and was not executed: {reason}"
+        )
+    };
+    let mut payload = serde_json::Map::from_iter([
+        ("context_id".to_string(), serde_json::json!(job.context_id)),
+        ("session_id".to_string(), serde_json::json!(job.session_id)),
+        (
+            "attempt_id".to_string(),
+            serde_json::json!(job.activation_id),
+        ),
+        (
+            "activation_id".to_string(),
+            serde_json::json!(job.activation_id),
+        ),
+        ("thread_id".to_string(), serde_json::json!(job.thread_id)),
+        (
+            "tool_call_id".to_string(),
+            serde_json::json!(job.tool_call_id),
+        ),
+        ("caused_by".to_string(), serde_json::json!(job.tool_call_id)),
+        ("tool_name".to_string(), serde_json::json!(job.tool_name)),
+        ("target_id".to_string(), serde_json::json!(job.target_id)),
+        ("tool_status".to_string(), serde_json::json!("cancelled")),
+        ("wake_policy".to_string(), serde_json::json!("none")),
+        ("output_empty".to_string(), serde_json::json!(false)),
+        ("text".to_string(), serde_json::json!(text)),
+    ]);
+    if prior_side_effect_started {
+        if let Some(started_at) = job.side_effect_started_at {
+            payload.insert(
+                "prior_side_effect_started_at".to_string(),
+                serde_json::json!(started_at.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true)),
+            );
+        }
+    } else {
+        payload.insert("executed".to_string(), serde_json::json!(false));
+    }
+    if let Some(principal_id) = &job.initiating_principal_id {
+        payload.insert("principal_id".to_string(), serde_json::json!(principal_id));
+    }
+    if let Some(group_id) = action_group_id {
+        payload.insert("action_group_id".to_string(), serde_json::json!(group_id));
+    }
+    let mut event = Event::new(
+        format!("output_cancelled_{}", job.id),
+        "Runtime-ExecutionReconciler".to_string(),
+        TYPE_TOOL_OUTPUT.to_string(),
+        "chat/tool_output".to_string(),
+        payload,
+    );
+    event.timestamp = job.cancel_requested_at.unwrap_or(job.updated_at);
+    event
+}
+
 fn restart_cancelled_background_event(job: &ExecutionJobRecord, reason: &str) -> Event {
     let mut payload = serde_json::Map::from_iter([
         ("context_id".to_string(), serde_json::json!(job.context_id)),
@@ -1370,13 +1533,17 @@ fn restart_cancelled_background_event(job: &ExecutionJobRecord, reason: &str) ->
     if let Some(artifact_path) = job.request.get("artifact_path") {
         payload.insert("artifact_path".to_string(), artifact_path.clone());
     }
-    Event::new(
+    let mut event = Event::new(
         format!("background_output_{}", job.id),
         "Runtime-ExecutionReconciler".to_string(),
         TYPE_TOOL_OUTPUT.to_string(),
         "chat/tool_output".to_string(),
         payload,
-    )
+    );
+    if let Some(ts) = job.cancel_requested_at {
+        event.timestamp = ts;
+    }
+    event
 }
 
 #[cfg(test)]
@@ -1458,6 +1625,74 @@ mod tests {
             assert_eq!(
                 restart_plan(&sample_job(status, ExecutionRetrySafety::AtMostOnce)).action,
                 RestartAction::Preserve
+            );
+        }
+    }
+
+    #[test]
+    fn cancel_requested_queued_job_closes_unclaimed_across_all_coordination_modes() {
+        let now = Utc::now();
+        for side_effect_started in [false, true] {
+            let mut job = sample_job(
+                ExecutionJobStatus::Queued,
+                ExecutionRetrySafety::Idempotent,
+            );
+            job.cancel_requested_at = Some(now);
+            job.cancel_reason = Some("activation failed".to_string());
+            if side_effect_started {
+                job.side_effect_started_at = Some(now - chrono::Duration::seconds(10));
+            }
+            for mode in [
+                WorkerCoordinationMode::ExclusiveProcess,
+                WorkerCoordinationMode::SharedHostLeases,
+                WorkerCoordinationMode::SharedLeases,
+            ] {
+                assert_eq!(
+                    startup_recovery_plan(&job, mode, now).action,
+                    RestartAction::CancelUnclaimed {
+                        reason: "activation failed".to_string(),
+                        prior_side_effect_started: side_effect_started,
+                    }
+                );
+            }
+            let event = restart_cancelled_unclaimed_event(
+                &job,
+                "activation failed",
+                side_effect_started,
+                None,
+            );
+            assert_eq!(event.id, format!("output_cancelled_{}", job.id));
+            assert_eq!(event.payload["tool_status"], "cancelled");
+            assert_eq!(event.payload["wake_policy"], "none");
+            if side_effect_started {
+                assert!(
+                    !event.payload.contains_key("executed"),
+                    "prior side-effect job must never claim executed=false"
+                );
+                assert!(event.payload.contains_key("prior_side_effect_started_at"));
+            } else {
+                assert_eq!(event.payload["executed"], false);
+                assert!(!event.payload.contains_key("prior_side_effect_started_at"));
+            }
+        }
+    }
+
+    #[test]
+    fn cancel_requested_waiting_approval_stays_preserved_in_pure_restart_plan() {
+        let now = Utc::now();
+        for side_effect_started in [false, true] {
+            let mut job = sample_job(
+                ExecutionJobStatus::WaitingApproval,
+                ExecutionRetrySafety::Idempotent,
+            );
+            job.cancel_requested_at = Some(now);
+            if side_effect_started {
+                job.side_effect_started_at = Some(now);
+            }
+            assert_eq!(
+                restart_plan(&job).action,
+                RestartAction::Preserve,
+                "WaitingApproval requires approval-store coordination and Edge escalation safety"
             );
         }
     }

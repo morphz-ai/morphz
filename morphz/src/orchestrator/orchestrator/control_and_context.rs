@@ -1214,11 +1214,10 @@ impl Orchestrator {
                     }
 
                     requested = requested.saturating_add(1);
-                    if matches!(
-                        current.status,
-                        ExecutionJobStatus::Queued | ExecutionJobStatus::WaitingApproval
-                    ) && current.side_effect_started_at.is_none()
-                    {
+                    let unowned_cancellable = current.status == ExecutionJobStatus::Queued
+                        || (current.status == ExecutionJobStatus::WaitingApproval
+                            && current.side_effect_started_at.is_none());
+                    if unowned_cancellable {
                         self.cancel_pending_approval_for_job(&current, reason)
                             .await?;
                         let thread = match self.context_engine.session_store() {
@@ -1229,8 +1228,11 @@ impl Orchestrator {
                                 .flatten(),
                             None => None,
                         };
-                        let output =
-                            unstarted_cancelled_tool_output(&current, thread.as_ref(), reason);
+                        let output = if current.side_effect_started_at.is_none() {
+                            unstarted_cancelled_tool_output(&current, thread.as_ref(), reason)
+                        } else {
+                            requeued_cancelled_tool_output(&current, thread.as_ref(), reason)
+                        };
                         match manager
                             .finish_with_event(
                                 &current.id,
@@ -1293,6 +1295,94 @@ impl Orchestrator {
             tokio::task::yield_now().await;
         }
         Ok(requested)
+    }
+
+    pub(crate) async fn reconcile_cancelled_waiting_approval_jobs(&self) -> Result<usize, DynError> {
+        let Some(manager) = self.execution_jobs.as_ref() else {
+            return Ok(0);
+        };
+        let jobs = manager
+            .store()
+            .list_execution_jobs(ExecutionJobFilter {
+                status: Some(ExecutionJobStatus::WaitingApproval),
+                include_terminal: false,
+                newest_first: false,
+                limit: Some(64),
+                ..Default::default()
+            })
+            .await?;
+        let mut recovered = 0usize;
+        for mut current in jobs {
+            if current.cancel_requested_at.is_none() || current.side_effect_started_at.is_some() {
+                continue;
+            }
+            let reason = current
+                .cancel_reason
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .unwrap_or("cancellation was requested before approval completed")
+                .to_string();
+            // Cancel linked approvals first so closing the Job can never leave
+            // an orphan pending approval row.
+            self.cancel_pending_approval_for_job(&current, &reason)
+                .await?;
+            for _ in 0..8 {
+                let Some(latest) = manager.store().get_execution_job(&current.id).await? else {
+                    break;
+                };
+                if latest.status != ExecutionJobStatus::WaitingApproval
+                    || latest.cancel_requested_at.is_none()
+                    || latest.side_effect_started_at.is_some()
+                {
+                    break;
+                }
+                current = latest;
+                let thread = match self.context_engine.session_store() {
+                    Some(session_store) => session_store
+                        .get_thread(&current.thread_id)
+                        .await
+                        .ok()
+                        .flatten(),
+                    None => None,
+                };
+                let output = unstarted_cancelled_tool_output(&current, thread.as_ref(), &reason);
+                match manager
+                    .finish_with_event(
+                        &current.id,
+                        current.revision,
+                        None,
+                        JobOutcome::Cancelled {
+                            result_event_id: Some(output.id.clone()),
+                            result_refs: Vec::new(),
+                            reason: Some(reason.clone()),
+                            exit_code: None,
+                        },
+                        &output,
+                        false,
+                    )
+                    .await?
+                {
+                    JobReceipt::Applied { .. } | JobReceipt::Existing { .. } => {
+                        recovered = recovered.saturating_add(1);
+                        break;
+                    }
+                    JobReceipt::Conflict {
+                        current: changed, ..
+                    } if changed.status == ExecutionJobStatus::WaitingApproval
+                        && changed.cancel_requested_at.is_some()
+                        && changed.side_effect_started_at.is_none() =>
+                    {
+                        current = changed;
+                        continue;
+                    }
+                    JobReceipt::Conflict { .. }
+                    | JobReceipt::Rejected { .. }
+                    | JobReceipt::NotFound { .. } => break,
+                }
+            }
+        }
+        Ok(recovered)
     }
 
     pub(in crate::orchestrator::orchestrator) async fn cancel_pending_approval_for_job(

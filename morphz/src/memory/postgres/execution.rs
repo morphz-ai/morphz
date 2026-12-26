@@ -1422,6 +1422,62 @@ impl ExecutionJobStore for PostgresStore {
                 && current.error == error
                 && current.exit_code == terminal.exit_code;
             if exact_replay {
+                if matches!(
+                    current.status,
+                    ExecutionJobStatus::Cancelled | ExecutionJobStatus::Lost
+                ) && current.revision != expected_revision
+                {
+                    if let Some(existing) = sqlx::query(
+                        "SELECT timestamp, actor, type, topic, context_id, session_id, payload FROM events WHERE id = $1",
+                    )
+                    .bind(&event.id)
+                    .fetch_optional(&mut *tx)
+                    .await?
+                    {
+                        let existing_type: String = existing.get("type");
+                        let existing_topic: String = existing.get("topic");
+                        let existing_context_id: Option<String> = existing.get("context_id");
+                        let existing_session_id: Option<String> = existing.get("session_id");
+                        let existing_payload_val: serde_json::Value = existing.get("payload");
+                        let payload_str = |key: &str| {
+                            existing_payload_val.get(key).and_then(serde_json::Value::as_str)
+                        };
+                        let causal_match = existing_type == crate::event::TYPE_TOOL_OUTPUT
+                            && existing_topic == event.topic
+                            && existing_context_id.as_deref() == Some(current.context_id.as_str())
+                            && existing_session_id.as_deref() == Some(current.session_id.as_str())
+                            && payload_str("activation_id") == Some(current.activation_id.as_str())
+                            && payload_str("thread_id") == Some(current.thread_id.as_str())
+                            && payload_str("tool_call_id") == Some(current.tool_call_id.as_str())
+                            && payload_str("tool_name") == Some(current.tool_name.as_str());
+                        if causal_match {
+                            let incoming_ts =
+                                event.timestamp.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
+                            let incoming_payload = serde_json::to_value(&event.payload)?;
+                            let existing_ts: String = existing.get("timestamp");
+                            let existing_actor: String = existing.get("actor");
+                            let incoming_context = event
+                                .payload
+                                .get("context_id")
+                                .and_then(serde_json::Value::as_str);
+                            let incoming_session = event
+                                .payload
+                                .get("session_id")
+                                .and_then(serde_json::Value::as_str);
+                            let exact_bytes = existing_ts == incoming_ts
+                                && existing_actor == event.actor
+                                && existing_context_id.as_deref() == incoming_context
+                                && existing_session_id.as_deref() == incoming_session
+                                && existing_payload_val == incoming_payload;
+                            tx.commit().await?;
+                            return Ok(if exact_bytes {
+                                ExecutionJobMutation::Existing(current)
+                            } else {
+                                ExecutionJobMutation::Conflict { current }
+                            });
+                        }
+                    }
+                }
                 append_event_in_tx(&mut tx, event).await?;
                 if wake_thread {
                     append_execution_job_signal_in_tx(&mut tx, event, &current.thread_id).await?;

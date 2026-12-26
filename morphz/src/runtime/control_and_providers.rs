@@ -843,6 +843,18 @@ impl MorphzRuntime {
                 "Expired message attachment stages were removed"
             );
         }
+        let recovered_cancelled_waiting_approvals = self
+            .inner
+            .orchestrator
+            .reconcile_cancelled_waiting_approval_jobs()
+            .await?;
+        if recovered_cancelled_waiting_approvals > 0 {
+            tracing::info!(
+                recovered = recovered_cancelled_waiting_approvals,
+                event_code = "runtime.execution_jobs.cancelled_waiting_approvals_reconciled",
+                "Cancelled unstarted waiting-approval Execution Jobs were closed"
+            );
+        }
         let execution_recovery = self
             .inner
             .execution_jobs

@@ -1,6 +1,106 @@
 use super::*;
 use crate::memory::ExecutionJobMutation;
 
+pub(in crate::orchestrator::orchestrator) struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// Keeps the durable ExecutionJob lease fresh for long-running physical tools
+/// (for example offline mobile compute or waiting Edge commands) without
+/// adding any database write for short calls whose execution finishes before
+/// the first interval elapses.
+fn spawn_execution_job_lease_heartbeat(
+    manager: Arc<ExecutionJobManager<dyn ExecutionJobStore>>,
+    job_id: String,
+    claim_token: String,
+    lease_ttl_secs: u64,
+) -> AbortOnDrop {
+    let interval = std::time::Duration::from_secs((lease_ttl_secs / 3).clamp(5, 30));
+    spawn_execution_job_lease_heartbeat_with_interval(
+        manager,
+        job_id,
+        claim_token,
+        lease_ttl_secs,
+        interval,
+    )
+}
+
+pub(in crate::orchestrator::orchestrator) fn spawn_execution_job_lease_heartbeat_with_interval(
+    manager: Arc<ExecutionJobManager<dyn ExecutionJobStore>>,
+    job_id: String,
+    claim_token: String,
+    lease_ttl_secs: u64,
+    interval: std::time::Duration,
+) -> AbortOnDrop {
+    let lease_ttl = chrono::Duration::seconds(i64::try_from(lease_ttl_secs).unwrap_or(120));
+    AbortOnDrop(tokio::spawn(async move {
+        let mut ticker = tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
+        loop {
+            ticker.tick().await;
+            let current = match manager.store().get_execution_job(&job_id).await {
+                Ok(Some(job)) => job,
+                Ok(None) => break,
+                Err(error) => {
+                    tracing::debug!(
+                        event_code = "orchestrator.execution_job.lease_heartbeat_read_failed",
+                        job_id = %job_id,
+                        %error,
+                        "Failed to read Execution Job before lease heartbeat; retrying on next tick"
+                    );
+                    continue;
+                }
+            };
+            match current.status {
+                ExecutionJobStatus::Running => {
+                    if current.claim_token.as_deref() != Some(claim_token.as_str()) {
+                        break;
+                    }
+                    let receipt = manager
+                        .heartbeat(
+                            &current.id,
+                            current.revision,
+                            JobHeartbeat {
+                                claim_token: &claim_token,
+                                lease_expires_at: Utc::now() + lease_ttl,
+                                side_effect_started_at: None,
+                                progress_ref: None,
+                            },
+                        )
+                        .await;
+                    match receipt {
+                        Ok(JobReceipt::Applied { .. } | JobReceipt::Existing { .. })
+                        | Ok(JobReceipt::Conflict { .. }) => {}
+                        Ok(JobReceipt::Rejected { current, .. })
+                            if current.status == ExecutionJobStatus::WaitingApproval => {}
+                        Ok(JobReceipt::Rejected { .. } | JobReceipt::NotFound { .. }) => break,
+                        Err(error) => {
+                            tracing::debug!(
+                                event_code = "orchestrator.execution_job.lease_heartbeat_failed",
+                                job_id = %job_id,
+                                %error,
+                                "Execution Job lease heartbeat failed; retrying on next tick"
+                            );
+                        }
+                    }
+                }
+                ExecutionJobStatus::WaitingApproval => {
+                    // Edge approval escalation temporarily parks the job; keep
+                    // polling so heartbeats resume if our claim is restored.
+                }
+                ExecutionJobStatus::Queued
+                | ExecutionJobStatus::Succeeded
+                | ExecutionJobStatus::Failed
+                | ExecutionJobStatus::Cancelled
+                | ExecutionJobStatus::Lost => break,
+            }
+        }
+    }))
+}
+
 impl Orchestrator {
     async fn resolve_unbound_session_physical_target(
         &self,
@@ -3471,7 +3571,23 @@ impl Orchestrator {
                                                             let result = if claimed_execution_job.is_some()
                                                                 || call.func_name == "eval"
                                                             {
-                                                                Ok(execution.await)
+                                                                let _lease_heartbeat = match (
+                                                                    execution_jobs.as_ref(),
+                                                                    claimed_execution_job.as_ref(),
+                                                                ) {
+                                                                    (Some(manager), Some(job)) => {
+                                                                        Some(spawn_execution_job_lease_heartbeat(
+                                                                            Arc::clone(manager),
+                                                                            job.id.clone(),
+                                                                            job.claim_token.clone(),
+                                                                            timeout_secs.saturating_add(60).max(30),
+                                                                        ))
+                                                                    }
+                                                                    _ => None,
+                                                                };
+                                                                let out = execution.await;
+                                                                drop(_lease_heartbeat);
+                                                                Ok(out)
                                                             } else {
                                                                 tokio::time::timeout(
                                                                     tokio::time::Duration::from_secs(timeout_secs),
