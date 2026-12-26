@@ -12,6 +12,7 @@ import {
   executionAttentionSchema,
   delegationLinkSchema,
   executionTargetSummarySchema,
+  sealedForkSummarySchema,
 } from "./execution.js";
 import {
   continuationSchema,
@@ -139,6 +140,7 @@ export const activitySchema = z.object({
       annotationProtocol: z.enum(["on"]).optional(),
       executionModel: executionModelSchema.nullable().optional(),
       executionTarget: executionTargetSummarySchema.nullable().optional(),
+      sealedSummary: sealedForkSummarySchema.optional(),
       annotationsTruncated: z.boolean().optional(),
       phase: z.string(),
       waitKinds: z.array(z.string()).optional(),

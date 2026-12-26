@@ -111,7 +111,10 @@ import {
   sealedDelegationExecutionThread,
   sealedDelegationStatus,
   sealedDelegationThreadId,
+  sealedForkDetailWireSchema,
+  toCoreSealedForkSummary,
   type DelegationRecord,
+  type SealedForkDetailWire,
 } from "./delegation-read.js";
 import { messageSourceSummary } from "../../core/src/message-source.js";
 import { objectiveControlSchema } from "../../core/src/objective-control.js";
@@ -6903,12 +6906,39 @@ export class RuntimeBridge {
             scope.threadId !== sealedDelegationThreadId(latest.record.id)
           )
             throw new DomainError("forbidden", "子任务的读取范围不匹配。");
+          let sealedDetail: SealedForkDetailWire | undefined;
+          try {
+            const raw = await this.request(
+              `/api/admin/delegations/${encodeURIComponent(latest.record.id)}/sealed?include_result=true`,
+              "GET",
+              undefined,
+              access,
+              undefined,
+              "json",
+              true,
+            );
+            sealedDetail = sealedForkDetailWireSchema.parse(raw);
+          } catch (error) {
+            if (!(error instanceof DomainError && error.code === "not_found")) {
+              throw error;
+            }
+          }
+          const confirmed = await verify();
+          if (
+            !isSealedCognitiveDelegation(confirmed.record) ||
+            scope.threadId !== sealedDelegationThreadId(confirmed.record.id)
+          )
+            throw new DomainError("forbidden", "子任务的读取范围不匹配。");
           return {
             jobs: [],
             approvals: [],
             limit: 100,
             threads: [
-              sealedDelegationExecutionThread(latest.record, latest.event),
+              sealedDelegationExecutionThread(
+                confirmed.record,
+                confirmed.event,
+                sealedDetail,
+              ),
             ],
           };
         },
@@ -14068,6 +14098,9 @@ export class RuntimeBridge {
               record,
               event,
             );
+            const sealedSummary = record.sealed_summary
+              ? toCoreSealedForkSummary(record.sealed_summary)
+              : undefined;
             sources.set(proof.inputId, proof.source);
             activity.threads.push({
               id: sealedDelegationThreadId(record.id),
@@ -14081,6 +14114,7 @@ export class RuntimeBridge {
               initiatingPrincipalId: record.initiating_principal_id,
               title: record.task,
               ...(executionModel ? { executionModel } : {}),
+              ...(sealedSummary ? { sealedSummary } : {}),
               phase,
               lifecycle,
               controlState: "active",

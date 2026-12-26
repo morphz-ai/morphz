@@ -1112,6 +1112,29 @@ pub(in crate::runtime::tests) async fn run_case(
         .fork_audit_as_principal(who, &answer_id, ForkAuditCollection::Rounds, None, 3)
         .await?;
     assert_eq!(audit.items.len(), 2);
+    let ds_record = rt.get_delegation(&answer_id).await?.unwrap();
+    let ds_summary = rt.sealed_fork_summary(&ds_record).await?.unwrap();
+    assert_eq!(ds_summary.model.as_deref(), Some("deepseek-test-physical"));
+    assert_eq!(ds_summary.requested_model.as_deref(), Some("deepseek"));
+    assert_eq!(ds_summary.completed_rounds, 2);
+    assert_eq!(ds_summary.active_round, None);
+    assert!(ds_summary.historical);
+    let ds_detail = rt.inspect_sealed_fork(&ds_record, true).await?;
+    assert!(ds_detail.available);
+    assert!(ds_detail.historical);
+    assert_eq!(ds_detail.rounds.len(), 2);
+    assert_eq!(ds_detail.completed_rounds, 2);
+    assert!(ds_detail.result_preview.as_ref().is_some());
+    assert!(!ds_detail.result_truncated);
+    assert_eq!(ds_detail.result_preview, Some(ANSWER.repeat(48)));
+    assert!(
+        ds_detail.result_preview.as_ref().unwrap().len()
+            <= crate::orchestrator::context::cognitive_version::SEALED_RESULT_PREVIEW_MAX_BYTES
+    );
+    assert_eq!(
+        ds_detail.result_chars,
+        Some(ANSWER.repeat(48).chars().count())
+    );
     {
         let wires = packets.lock().unwrap();
         let child = &wires[before..];
@@ -1187,6 +1210,11 @@ pub(in crate::runtime::tests) async fn run_case(
         .historical_fork_result_as_principal(who, failed, None, 1)
         .await?;
     assert_eq!(private.items[0]["reason"], "round_limit");
+    let failed_record = rt.get_delegation(failed).await?.unwrap();
+    let failed_detail = rt.inspect_sealed_fork(&failed_record, true).await?;
+    assert!(failed_detail.available);
+    assert_eq!(failed_detail.failure_reason.as_deref(), Some("round_limit"));
+    assert_eq!(failed_detail.result_preview, None);
     assert!(rt
         .get_delegation(failed)
         .await?

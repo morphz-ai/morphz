@@ -268,6 +268,49 @@ impl MorphzRuntime {
         self.inner.store.read_delegation_page(query).await
     }
 
+    pub async fn sealed_fork_summary(
+        &self,
+        delegation: &DelegationRecord,
+    ) -> Result<Option<crate::orchestrator::context::cognitive_version::SealedForkSummary>, RuntimeError>
+    {
+        if delegation.context_scope != "cognitive_sealed" {
+            return Ok(None);
+        }
+        let Some(versions) = self.inner.versions.as_deref() else {
+            return Ok(None);
+        };
+        match versions.sealed_fork_summary(delegation).await {
+            Ok(summary) => Ok(summary),
+            Err(error) => {
+                tracing::warn!(
+                    event_code = "runtime.sealed_fork.summary_unavailable",
+                    delegation_id = %delegation.id,
+                    error = %error,
+                    "Sealed fork summary unavailable"
+                );
+                Ok(None)
+            }
+        }
+    }
+
+    pub async fn inspect_sealed_fork(
+        &self,
+        delegation: &DelegationRecord,
+        include_result: bool,
+    ) -> Result<crate::orchestrator::context::cognitive_version::SealedForkDetail, RuntimeError>
+    {
+        let Some(versions) = self.inner.versions.as_deref() else {
+            return Ok(
+                crate::orchestrator::context::cognitive_version::SealedForkDetail::unavailable(
+                    delegation,
+                ),
+            );
+        };
+        versions
+            .sealed_fork_detail(delegation, include_result)
+            .await
+    }
+
     pub async fn update_delegation_status(
         &self,
         id: &str,

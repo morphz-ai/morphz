@@ -666,7 +666,11 @@ export function buildUnifiedProcessRows(
         id: `del:${del.id}`,
         tier: isLive ? 1 : 2,
         kind: "delegation",
-        title: del.title || t("monitor.delegationDefaultTitle", { id: del.id.slice(0, 12) }),
+        title:
+          del.title?.trim() === "@original"
+            ? t("execution.sealed.historicalTitle")
+            : del.title ||
+              t("monitor.delegationDefaultTitle", { id: del.id.slice(0, 12) }),
         subtitle: del.childContextId ?? del.id,
         phase: del.status,
         phaseLabel: pres.label,

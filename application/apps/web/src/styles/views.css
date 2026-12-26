@@ -12520,6 +12520,71 @@ summary:focus-visible {
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
+.execution-sealed-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 2px 0 8px;
+}
+.execution-sealed-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+  color: var(--studio-muted);
+}
+.execution-sealed-meta > small {
+  font-size: 11px;
+  opacity: 0.85;
+}
+.execution-sealed-rounds {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.execution-sealed-round {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: baseline;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  border-bottom: 1px solid var(--studio-border);
+  font-size: 12px;
+  color: var(--studio-muted);
+}
+.execution-sealed-round:last-child {
+  border-bottom: 0;
+}
+.execution-sealed-round-name {
+  font-weight: 500;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.execution-sealed-round-status {
+  color: var(--studio-muted);
+}
+.execution-sealed-round[data-status="running"] .execution-sealed-round-status {
+  color: var(--accent-strong);
+}
+.execution-sealed-round[data-status="failed"] .execution-sealed-round-status {
+  color: var(--danger);
+}
+.execution-sealed-round-metrics {
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+}
+.execution-sealed-result {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 4px;
+}
 .execution-details .execution-empty {
   padding: 8px 4px;
   margin: 8px 0;

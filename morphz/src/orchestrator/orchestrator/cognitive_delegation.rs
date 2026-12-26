@@ -436,9 +436,27 @@ impl Orchestrator {
         if private && !attached {
             // Never turn either the answer or an error into a parent signal,
             // a Recall document, a Session reply or a new Activation.
-            return v
+            if let Some(final_status) = v
                 .finish_historical(&o, &d, status == "success", &text)
-                .await;
+                .await?
+            {
+                let settled = Event::new(
+                    format!("fork_settled_{}", d.id),
+                    "System-CognitiveFork".into(),
+                    "runtime_ephemeral".into(),
+                    "runtime/delegation_settled".into(),
+                    [
+                        ("context_id".into(), json!(o.context)),
+                        ("session_id".into(), json!(o.session)),
+                        ("delegation_id".into(), json!(d.id)),
+                        ("status".into(), json!(final_status)),
+                    ]
+                    .into_iter()
+                    .collect(),
+                );
+                let _ = self.bus.publish_ephemeral(settled).await;
+            }
+            return Ok(());
         }
         let text = if private && status == "success" {
             crate::orchestrator::context::cognitive_version::historical::notice(&d.id).to_string()

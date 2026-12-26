@@ -29,6 +29,7 @@ import { inputExecutionRecordStatus } from "./message-execution-record.js";
 import type { ScriptOutput } from "../../../packages/core/src/script-delivery.js";
 import {
   executionActivityClock,
+  executionActivityDisplayTitle,
   executionActivityOverview,
   executionActivityOverviewSummary,
   executionActivityScope,
@@ -71,6 +72,8 @@ export function executionLivePhaseLabel({
   runningRecall,
   runningMorph,
   modelActivity,
+  sealedSummary,
+  isHistoricalReplay,
 }: {
   running: boolean;
   hasLiveTools: boolean;
@@ -78,12 +81,26 @@ export function executionLivePhaseLabel({
   runningRecall?: boolean;
   runningMorph?: boolean;
   modelActivity?: keyof typeof modelActivityLabels;
+  sealedSummary?: ActivityThread["sealedSummary"];
+  isHistoricalReplay?: boolean;
 }): string | null {
   if (!running || hasLiveTools) return null;
   if (runningRecall) return t("execution.sidebar.recalling");
   if (runningContextTx) return t("execution.sidebar.organizingContext");
   if (runningMorph) return modelActivityLabels.reasoning;
   if (modelActivity) return modelActivityLabels[modelActivity];
+  if (sealedSummary || isHistoricalReplay) {
+    if (sealedSummary && sealedSummary.maxRounds > 0) {
+      const round =
+        sealedSummary.activeRound ??
+        Math.min(sealedSummary.completedRounds + 1, sealedSummary.maxRounds);
+      return t("execution.sealed.roundActive", {
+        round,
+        max: sealedSummary.maxRounds,
+      });
+    }
+    return t("execution.sealed.starting");
+  }
   return t("execution.sidebar.waitingNextResponse");
 }
 
@@ -360,6 +377,8 @@ export function ExecutionSidebar({
     runningRecall: latestLiveCognitiveTool === "recall",
     runningMorph: latestLiveCognitiveTool === "morph",
     modelActivity: latestModelActivity?.modelActivity,
+    sealedSummary: thread?.sealedSummary,
+    isHistoricalReplay: thread?.title.trim() === "@original",
   });
   const childrenInDetail = thread
     ? executionActivityChildren(thread, activityThreads).filter(
@@ -541,6 +560,7 @@ export function ExecutionSidebar({
     ]
       .filter(Boolean)
       .join(" · ");
+    const displayTitle = executionActivityDisplayTitle(activityThread);
     return (
       <div key={activityThread.id} className="execution-activity-entry">
         <Button
@@ -550,7 +570,7 @@ export function ExecutionSidebar({
           data-thread-id={activityThread.id}
           data-root-id={activityThread.rootId}
           aria-label={[
-            activityThread.title || t("execution.sidebar.activityItemFallback"),
+            displayTitle,
             status.label,
             summary === status.label ? "" : summary,
             origin,
@@ -577,9 +597,7 @@ export function ExecutionSidebar({
             <ExecutionStatusIcon kind={status.kind} size={19} />
           </span>
           <span className="execution-activity-body">
-            <strong title={activityThread.title}>
-              {activityThread.title || t("execution.sidebar.activityItemFallback")}
-            </strong>
+            <strong title={displayTitle}>{displayTitle}</strong>
             {summary && (
               <span
                 className="execution-activity-summary"
@@ -772,8 +790,17 @@ export function ExecutionSidebar({
               className="execution-origin"
               data-status={threadStatus?.kind ?? "unknown"}
             >
-              <p className="execution-origin-title" title={thread?.title}>
-                {thread?.title ?? t("execution.sidebar.branchFallback")}
+              <p
+                className="execution-origin-title"
+                title={
+                  thread
+                    ? executionActivityDisplayTitle(thread)
+                    : undefined
+                }
+              >
+                {thread
+                  ? executionActivityDisplayTitle(thread)
+                  : t("execution.sidebar.branchFallback")}
               </p>
               {thread?.summary?.trim() && threadSummary && (
                 <p

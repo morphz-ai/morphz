@@ -5201,3 +5201,146 @@ async fn delegated_operator_dashboard_uses_owner_principal_with_operator_control
         Some(owner)
     );
 }
+
+#[tokio::test]
+async fn sealed_delegation_endpoint_enforces_operator_auth_and_sealed_scope() {
+    let database = TempSqliteDb::new().unwrap();
+    let (default_state, runtime) = test_state_at_with_workers(database.path(), false).await;
+    let state = Arc::new(AppState {
+        runtime: runtime.clone(),
+        sdk: MorphzSdk::new(runtime.clone()),
+        broadcast_tx: default_state.broadcast_tx.clone(),
+        auth_token: Some("dashboard-secret".to_string()),
+        gateway_token: None,
+        default_agent_id: default_state.default_agent_id.clone(),
+        default_context_id: default_state.default_context_id.clone(),
+        identity: default_state.identity.clone(),
+        core_config_path: default_state.core_config_path.clone(),
+        managed_config_path: default_state.managed_config_path.clone(),
+        auth_tickets: Arc::new(AuthTicketStore::default()),
+        shutting_down: Arc::new(AtomicBool::new(false)),
+    });
+    let agent_id = runtime.identity().agent_id.clone();
+    let parent_context_id = runtime.identity().context_id.clone();
+    runtime
+        .ensure_agent(crate::memory::NewAgent {
+            id: agent_id.clone(),
+            title: "sealed delegation test agent".into(),
+            root_context_id: parent_context_id.clone(),
+        })
+        .await
+        .unwrap();
+    runtime
+        .ensure_context(crate::memory::NewCognitiveContext {
+            id: parent_context_id.clone(),
+            agent_id: agent_id.clone(),
+            title: "parent plain context".into(),
+        })
+        .await
+        .unwrap();
+    runtime
+        .ensure_context(crate::memory::NewCognitiveContext {
+            id: "child-plain".into(),
+            agent_id: agent_id.clone(),
+            title: "child plain context".into(),
+        })
+        .await
+        .unwrap();
+    runtime
+        .ensure_session(NewSession {
+            id: "parent-plain".into(),
+            agent_id: agent_id.clone(),
+            context_id: parent_context_id.clone(),
+            parent_session_id: None,
+            title: "parent plain session".into(),
+            mount_kind: SessionMountKind::ExistingContext,
+        })
+        .await
+        .unwrap();
+    runtime
+        .ensure_session(NewSession {
+            id: "child-session-plain".into(),
+            agent_id: agent_id.clone(),
+            context_id: "child-plain".into(),
+            parent_session_id: None,
+            title: "child plain session".into(),
+            mount_kind: SessionMountKind::ExistingContext,
+        })
+        .await
+        .unwrap();
+    runtime
+        .create_delegation(crate::memory::NewDelegation {
+            id: "delegation_plain_test".into(),
+            agent_id: runtime.identity().agent_id.clone(),
+            parent_context_id: runtime.identity().context_id.clone(),
+            parent_session_id: "parent-plain".into(),
+            child_context_id: "child-plain".into(),
+            child_session_id: "child-session-plain".into(),
+            initiating_principal_id: Some(runtime.identity().principal_id.clone()),
+            task: "plain delegation".into(),
+            success_when: None,
+            context_scope: "blank".into(),
+        })
+        .await
+        .unwrap();
+
+    // Unauthorized request must fail with 401.
+    let unauth = handle_get_sealed_delegation(
+        State(Arc::clone(&state)),
+        Path("delegation_plain_test".into()),
+        HeaderMap::new(),
+        Query(SealedDelegationQuery::default()),
+    )
+    .await
+    .into_response();
+    assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+    // Missing delegation returns 404.
+    let missing = handle_get_sealed_delegation(
+        State(Arc::clone(&state)),
+        Path("delegation_missing_test".into()),
+        dashboard_headers(),
+        Query(SealedDelegationQuery::default()),
+    )
+    .await
+    .into_response();
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+
+    // Non-sealed delegation returns 404.
+    let non_sealed = handle_get_sealed_delegation(
+        State(Arc::clone(&state)),
+        Path("delegation_plain_test".into()),
+        dashboard_headers(),
+        Query(SealedDelegationQuery::default()),
+    )
+    .await
+    .into_response();
+    assert_eq!(non_sealed.status(), StatusCode::NOT_FOUND);
+
+    // Listing delegations succeeds and omits sealed_summary for non-sealed rows.
+    let list_resp = handle_list_delegations(
+        State(Arc::clone(&state)),
+        dashboard_headers(),
+        Query(DelegationHttpQuery {
+            context_id: None,
+            session_id: None,
+            include_terminal: true,
+            cursor: None,
+            limit: Some(10),
+        }),
+    )
+    .await
+    .into_response();
+    assert_eq!(list_resp.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(list_resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    let first = body["delegations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["id"] == "delegation_plain_test")
+        .expect("delegation listed");
+    assert!(first.get("sealed_summary").is_none());
+}

@@ -1,4 +1,40 @@
 use super::*;
+use crate::memory::DelegationRecord;
+use serde::{Deserialize, Serialize};
+
+#[derive(Serialize)]
+struct DelegationHttpRecord {
+    #[serde(flatten)]
+    record: DelegationRecord,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sealed_summary: Option<crate::orchestrator::context::cognitive_version::SealedForkSummary>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub(super) struct SealedDelegationQuery {
+    #[serde(default)]
+    include_result: bool,
+}
+
+async fn enrich_delegation(
+    state: &AppState,
+    record: DelegationRecord,
+) -> DelegationHttpRecord {
+    let sealed_summary = if record.context_scope == "cognitive_sealed" {
+        state
+            .runtime
+            .sealed_fork_summary(&record)
+            .await
+            .ok()
+            .flatten()
+    } else {
+        None
+    };
+    DelegationHttpRecord {
+        record,
+        sealed_summary,
+    }
+}
 
 pub(super) async fn handle_list_delegations(
     State(state): State<Arc<AppState>>,
@@ -19,7 +55,19 @@ pub(super) async fn handle_list_delegations(
         return error_response(StatusCode::BAD_REQUEST, error.to_string());
     }
     match state.runtime.delegation_page(&request).await {
-        Ok(page) => Json(json!(page)).into_response(),
+        Ok(page) => {
+            let mut delegations = Vec::with_capacity(page.delegations.len());
+            for record in page.delegations {
+                delegations.push(enrich_delegation(&state, record).await);
+            }
+            Json(json!({
+                "delegations": delegations,
+                "has_more": page.has_more,
+                "next_cursor": page.next_cursor,
+                "bodies_loaded": page.bodies_loaded,
+            }))
+            .into_response()
+        }
         Err(error) => error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
     }
 }
@@ -401,8 +449,38 @@ pub(super) async fn handle_get_delegation(
         return unauthorized_response();
     }
     match state.runtime.get_delegation(&delegation_id).await {
-        Ok(Some(delegation)) => Json(delegation).into_response(),
+        Ok(Some(delegation)) => Json(enrich_delegation(&state, delegation).await).into_response(),
         Ok(None) => error_response(StatusCode::NOT_FOUND, "Delegation does not exist"),
+        Err(error) => error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
+    }
+}
+
+pub(super) async fn handle_get_sealed_delegation(
+    State(state): State<Arc<AppState>>,
+    Path(delegation_id): Path<String>,
+    headers: HeaderMap,
+    Query(query): Query<SealedDelegationQuery>,
+) -> impl IntoResponse {
+    if !is_operator_authorized(&state, &headers) {
+        return unauthorized_response();
+    }
+    let delegation = match state.runtime.get_delegation(&delegation_id).await {
+        Ok(Some(delegation)) => delegation,
+        Ok(None) => return error_response(StatusCode::NOT_FOUND, "Delegation does not exist"),
+        Err(error) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
+    };
+    if delegation.context_scope != "cognitive_sealed" {
+        return error_response(
+            StatusCode::NOT_FOUND,
+            "Delegation is not a sealed cognitive fork",
+        );
+    }
+    match state
+        .runtime
+        .inspect_sealed_fork(&delegation, query.include_result)
+        .await
+    {
+        Ok(detail) => Json(detail).into_response(),
         Err(error) => error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
     }
 }

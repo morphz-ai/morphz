@@ -92,6 +92,93 @@ pub(super) async fn private(
     }
     Ok(Some(serde_json::from_str(&body)?))
 }
+
+pub(super) fn latest_private_ordinal_sql(workspace: &Workspace) -> String {
+    let hint = if D.sqlite() {
+        " INDEXED BY sqlite_autoindex_mz_fork_records_1"
+    } else {
+        ""
+    };
+    format!(
+        "SELECT f.ordinal FROM mz_fork_records f{hint} WHERE f.owner=$1 AND f.kind=$2 AND f.ordinal>=$3 AND f.ordinal<=$4 AND f.context_id=$5 AND f.session_id=$6 AND f.principal_id=$7 AND f.expires_at>$8 AND EXISTS(SELECT 1 {} AND s.id=f.session_id AND c.id=f.context_id AND b.principal_id=f.principal_id) ORDER BY f.ordinal DESC LIMIT 1",
+        scope(D, workspace)
+    )
+}
+
+pub(super) async fn latest_private_ordinal(
+    workspace: &Workspace,
+    c: &mut Conn,
+    o: &Owner,
+    owner_key: &str,
+    kind: &str,
+    min_ordinal: i64,
+    max_ordinal: i64,
+) -> ResultOf<Option<i64>> {
+    if min_ordinal > max_ordinal {
+        return Ok(None);
+    }
+    let sql = latest_private_ordinal_sql(workspace);
+    Ok(sqlx::query_scalar::<_, i64>(&sql)
+        .bind(owner_key)
+        .bind(kind)
+        .bind(min_ordinal)
+        .bind(max_ordinal)
+        .bind(&o.context)
+        .bind(&o.session)
+        .bind(&o.principal)
+        .bind(Utc::now().timestamp_millis())
+        .fetch_optional(c)
+        .await?)
+}
+
+pub(super) fn list_private_range_sql(workspace: &Workspace) -> String {
+    let hint = if D.sqlite() {
+        " INDEXED BY sqlite_autoindex_mz_fork_records_1"
+    } else {
+        ""
+    };
+    format!(
+        "SELECT f.ordinal,f.body,f.checksum FROM mz_fork_records f{hint} WHERE f.owner=$1 AND f.kind=$2 AND f.ordinal>=$3 AND f.ordinal<=$4 AND f.context_id=$5 AND f.session_id=$6 AND f.principal_id=$7 AND f.expires_at>$8 AND EXISTS(SELECT 1 {} AND s.id=f.session_id AND c.id=f.context_id AND b.principal_id=f.principal_id) ORDER BY f.ordinal ASC LIMIT $9",
+        scope(D, workspace)
+    )
+}
+
+pub(super) async fn list_private_range(
+    workspace: &Workspace,
+    c: &mut Conn,
+    o: &Owner,
+    owner_key: &str,
+    kind: &str,
+    min_ordinal: i64,
+    max_ordinal: i64,
+    limit: i64,
+) -> ResultOf<Vec<(i64, serde_json::Value)>> {
+    if min_ordinal > max_ordinal || limit <= 0 {
+        return Ok(Vec::new());
+    }
+    let sql = list_private_range_sql(workspace);
+    let rows = sqlx::query_as::<_, (i64, String, String)>(&sql)
+        .bind(owner_key)
+        .bind(kind)
+        .bind(min_ordinal)
+        .bind(max_ordinal)
+        .bind(&o.context)
+        .bind(&o.session)
+        .bind(&o.principal)
+        .bind(Utc::now().timestamp_millis())
+        .bind(limit.min(64))
+        .fetch_all(c)
+        .await?;
+    let mut out = Vec::with_capacity(rows.len());
+    for (ordinal, body, sum) in rows {
+        let id = format!("fork_{owner_key}_{kind}_{ordinal}");
+        if sum != rewind::digest(&("private/v1", o, &id, &body))? {
+            return Err("invalid private record".into());
+        }
+        out.push((ordinal, serde_json::from_str(&body)?));
+    }
+    Ok(out)
+}
 pub(super) async fn retain_snapshot(c: &mut Conn, o: &Owner, id: &str, until: i64) -> ResultOf<()> {
     if sqlx::query_scalar::<_, i64>(
         "SELECT expires_at FROM mz_fork_records WHERE owner=$1 AND kind='snapshot' AND ordinal=0",
@@ -222,9 +309,18 @@ pub(super) async fn check_store(db: &Pool) -> ResultOf<()> {
             && !plan.contains("SCAN r"),
         "{plan}"
     );
+    let pk_hint = if D.sqlite() {
+        " INDEXED BY sqlite_autoindex_mz_fork_records_1"
+    } else {
+        ""
+    };
+    let latest_plan_sql = format!("SELECT ordinal FROM mz_fork_records{pk_hint} WHERE owner='history' AND kind='audit' AND ordinal>=1 AND ordinal<=64 AND context_id='ctx' AND session_id='a' AND principal_id='p' AND expires_at>0 ORDER BY ordinal DESC LIMIT 1");
+    let range_plan_sql = format!("SELECT ordinal,body,checksum FROM mz_fork_records{pk_hint} WHERE owner='history' AND kind='audit' AND ordinal>=1 AND ordinal<=64 AND context_id='ctx' AND session_id='a' AND principal_id='p' AND expires_at>0 ORDER BY ordinal ASC LIMIT 64");
     for (stmt,key) in [
         ("SELECT expires_at,owner,kind,ordinal FROM mz_fork_records WHERE expires_at<=3999999999999 ORDER BY expires_at,owner,kind,ordinal LIMIT 16","mz_fork_expiry"),
-        ("SELECT body FROM mz_fork_records WHERE owner='history' AND kind='audit' AND ordinal=11999","mz_fork_records")
+        ("SELECT body FROM mz_fork_records WHERE owner='history' AND kind='audit' AND ordinal=11999","mz_fork_records"),
+        (latest_plan_sql.as_str(),"mz_fork_records"),
+        (range_plan_sql.as_str(),"mz_fork_records")
     ]{
         let explain=if D.sqlite(){"EXPLAIN QUERY PLAN"}else{"EXPLAIN"};
         let rows=sqlx::query(&format!("{explain} {stmt}")).fetch_all(&mut *tx).await?;

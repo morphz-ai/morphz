@@ -145,6 +145,16 @@ export function executionActivityThreadAvailable(
   return executionActivityContextAvailable(thread.contextId, runtime);
 }
 
+export function executionActivityDisplayTitle(
+  thread: Pick<ActivityThread, "title" | "sealedSummary">,
+): string {
+  const raw = thread.title.trim();
+  if (raw === "@original" || (!raw && thread.sealedSummary?.historical)) {
+    return t("execution.sealed.historicalTitle");
+  }
+  return thread.title || t("execution.sidebar.activityItemFallback");
+}
+
 /** Annotation prose describes the work; Runtime lifecycle remains authoritative.
  * Terminal summaries stay readable offline, but a cached open-work progress
  * must not look current after its execution snapshot becomes unavailable. */
@@ -155,6 +165,29 @@ export function executionActivitySummary(
   if (thread.lifecycle === "open" && !available) return "";
   const summary = thread.summary?.trim();
   if (summary) return summary;
+  const sealed = thread.sealedSummary;
+  if (sealed) {
+    if (thread.lifecycle === "open") {
+      if (sealed.activeRound && sealed.maxRounds > 0) {
+        return t("execution.sealed.roundProgressSummary", {
+          round: sealed.activeRound,
+          max: sealed.maxRounds,
+        });
+      }
+      if (sealed.completedRounds > 0 && sealed.maxRounds > 0) {
+        return t("execution.sealed.roundProgressSummary", {
+          round: Math.min(sealed.completedRounds + 1, sealed.maxRounds),
+          max: sealed.maxRounds,
+        });
+      }
+      return t("execution.sealed.starting");
+    }
+    if (sealed.completedRounds > 0) {
+      return t("execution.sealed.completedRoundsSummary", {
+        count: sealed.completedRounds,
+      });
+    }
+  }
   const status = executionActivityStatus(thread, available);
   return status.kind === "waiting" && thread.waitKinds?.length
     ? status.label

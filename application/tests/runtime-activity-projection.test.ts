@@ -4,9 +4,13 @@ import { randomUUID } from "node:crypto";
 import { createServer as createPortProbe } from "node:net";
 import { createServer } from "node:http";
 import type { RuntimeConfig } from "../packages/application/src/runtime.js";
-import { localAccess, initialWorkspace } from "../packages/core/src/model.js";
+import { localAccess, initialWorkspace, DomainError } from "../packages/core/src/model.js";
 import { platformRuntimeHostFixture } from "./platform-runtime-host-fixture.js";
-import { executionActivityScope } from "../apps/web/src/execution-activity.js";
+import {
+  executionActivityDisplayTitle,
+  executionActivityScope,
+  executionActivitySummary,
+} from "../apps/web/src/execution-activity.js";
 import { executionControlSchema } from "../packages/core/src/execution.js";
 import { executionRecordThread } from "../packages/application/src/execution-thread-tree.js";
 import { createAppServer } from "../apps/service/src/http.js";
@@ -1993,6 +1997,46 @@ test("cognitive_sealed 委派在无子 threads 时可见、可读详情且随终
     const parent = thread("TEST-parent-sealed");
     parent.phase = "waiting";
     const childSchedulerReads: string[] = [];
+    let sealedDetailReads = 0;
+    let sealedDetail404 = false;
+    const sealedDetailFixture = {
+      delegation_id: record.id,
+      status: "running",
+      available: true,
+      historical: false,
+      model: "gpt-6.3-astra",
+      requested_model: "gpt-6.3-astra",
+      reasoning_effort: "max",
+      max_rounds: 32,
+      completed_rounds: 2,
+      active_round: 3,
+      frames: 14,
+      observations: 9,
+      execution_profile: "sealed",
+      rounds: [
+        {
+          round: 1,
+          model: "gpt-6.3-astra",
+          status: "continued",
+          elapsed_ms: 1200,
+          usage: {
+            input_tokens: 100,
+            output_tokens: 40,
+            reasoning_tokens: 20,
+            total_tokens: 160,
+          },
+        },
+        {
+          round: 2,
+          model: "gpt-6.3-astra",
+          status: "completed",
+          elapsed_ms: 2400,
+        },
+      ],
+      result_preview: "盲审结论正文",
+      result_truncated: false,
+      result_chars: 6,
+    };
     internal.request = async (path, method = "GET") => {
       assert.equal(method, "GET");
       if (path.startsWith(`/api/admin/contexts/${record.child_context_id}/scheduler`)) {
@@ -2002,6 +2046,13 @@ test("cognitive_sealed 委派在无子 threads 时可见、可读详情且随终
       if (path.startsWith("/api/admin/delegations?"))
         return { delegations: [record], has_more: false };
       if (path === `/api/admin/delegations/${record.id}`) return record;
+      if (path === `/api/admin/delegations/${record.id}/sealed?include_result=true`) {
+        sealedDetailReads++;
+        if (sealedDetail404) {
+          throw new DomainError("not_found", "Delegation sealed route unavailable");
+        }
+        return sealedDetailFixture;
+      }
       if (path.startsWith(`/api/admin/contexts/${contextId}/events?`))
         return { context_id: contextId, events: [event], scan_exhaustive: true };
       if (path.endsWith(`/events/${event.id}`)) return { event };
@@ -2020,6 +2071,7 @@ test("cognitive_sealed 委派在无子 threads 时可见、可读详情且随终
       f.projectId,
     ]).runtime.activity!;
     assert.deepEqual(childSchedulerReads, []);
+    assert.equal(sealedDetailReads, 0, "refreshActivity must not fetch sealed detail");
     const projectedParent = activity.threads.find((t) => t.id === parent.thread.id)!;
     assert.ok(projectedParent.waitKinds?.includes("delegation"));
     const projectedChild = activity.threads.find((t) => t.id === record.id)!;
@@ -2039,6 +2091,8 @@ test("cognitive_sealed 委派在无子 threads 时可见、可读详情且随终
       () => {},
     );
     const detail = await viewer.snapshot();
+    assert.equal(sealedDetailReads, 1);
+    assert.deepEqual(childSchedulerReads, []);
     assert.deepEqual(detail.jobs, []);
     assert.deepEqual(detail.approvals, []);
     assert.equal(detail.threads?.[0]?.id, record.id);
@@ -2046,6 +2100,16 @@ test("cognitive_sealed 委派在无子 threads 时可见、可读详情且随终
     assert.equal(detail.threads?.[0]?.phase, "running");
     assert.equal(detail.threads?.[0]?.executionModel?.model, "gpt-6.3-astra");
     assert.equal(detail.threads?.[0]?.executionModel?.reasoning_effort, "max");
+    assert.equal(detail.threads?.[0]?.sealedFork?.completedRounds, 2);
+    assert.equal(detail.threads?.[0]?.sealedFork?.activeRound, 3);
+    assert.equal(detail.threads?.[0]?.sealedFork?.rounds.length, 2);
+    assert.equal(detail.threads?.[0]?.sealedFork?.resultPreview, "盲审结论正文");
+
+    sealedDetail404 = true;
+    const fallbackDetail = await viewer.snapshot();
+    assert.equal(fallbackDetail.threads?.[0]?.id, record.id);
+    assert.equal(fallbackDetail.threads?.[0]?.sealedFork, undefined);
+    sealedDetail404 = false;
 
     await assert.rejects(
       f.runtime.platformExecutionRead(
@@ -2194,6 +2258,129 @@ test("detached 委派（密封与普通）显示运行中子项但不把父线�
     );
     assert.equal(activity.threads.find((t) => t.id === sealed.id)?.phase, "running");
     assert.equal(activity.threads.find((t) => t.id === normalChild.thread.id)?.phase, "running");
+  } finally {
+    await f.close();
+  }
+});
+
+test("historical @original 密封委派缺 model_alias 时回退到 sealed_summary 并本地化标题与轮次进度", async () => {
+  const { f, internal, delivery, thread, bounds, contextId } = await fixture();
+  try {
+    const principal = "TEST-original-initiator";
+    const record = {
+      id: "delegation_sealed_original_fixture",
+      parent_context_id: contextId,
+      parent_session_id: delivery.sessionId,
+      child_context_id: "delegate-context-sealed_original_fixture",
+      child_session_id: "delegate-session-sealed_original_fixture",
+      initiating_principal_id: principal,
+      task: "@original",
+      context_scope: "cognitive_sealed",
+      status: "running",
+      result_event_id: null,
+      sealed_summary: {
+        model: "gpt-6.3-astra",
+        requested_model: "gpt-6.3-astra",
+        reasoning_effort: "max",
+        max_rounds: 32,
+        completed_rounds: 2,
+        active_round: 3,
+        frames: 12,
+        observations: 8,
+        historical: true,
+        execution_profile: "sealed",
+      },
+      created_at: now,
+      updated_at: now,
+    };
+    const event = {
+      id: "delegate_request_sealed_original_fixture",
+      actor: "Runtime",
+      type: "cognitive_fork",
+      topic: "chat/delegate",
+      timestamp: now,
+      sequence: 5,
+      payload: {
+        delegation_id: record.id,
+        parent_context_id: contextId,
+        context_id: contextId,
+        parent_session_id: delivery.sessionId,
+        session_id: delivery.sessionId,
+        child_context_id: record.child_context_id,
+        child_session_id: record.child_session_id,
+        principal_id: principal,
+        thread_id: "TEST-parent-original",
+        root_turn_id: delivery.rootId,
+        mode: "detached",
+        model_alias: null,
+        reasoning_effort: null,
+      },
+    };
+    const root = {
+      id: delivery.rootId,
+      actor: "Human",
+      type: "session_message",
+      topic: "chat/user_message",
+      timestamp: now,
+      sequence: 1,
+      payload: {
+        session_id: delivery.sessionId,
+        client_message_id: delivery.inputId,
+        root_turn_id: delivery.rootId,
+        session_io: {
+          request: {
+            ...delivery.request,
+            client_metadata: data(delivery.request.client_metadata),
+            message: {
+              ...delivery.request.message,
+              content: {
+                encoding: "json",
+                value: data(delivery.request.message.content.value),
+              },
+            },
+          },
+        },
+      },
+    };
+    const parent = thread("TEST-parent-original");
+    parent.phase = "idle";
+    const requests: string[] = [];
+    internal.request = async (path, method = "GET") => {
+      assert.equal(method, "GET");
+      requests.push(path);
+      if (path.startsWith("/api/admin/delegations?"))
+        return { delegations: [record], has_more: false };
+      if (path.startsWith(`/api/admin/contexts/${contextId}/events?`))
+        return { context_id: contextId, events: [event], scan_exhaustive: true };
+      if (path.endsWith(`/events/${delivery.rootId}`)) return { event: root };
+      if (path.startsWith(`/api/admin/contexts/${contextId}/scheduler?`))
+        return { detail_bounds: bounds, threads: [parent], objectives: [] };
+      throw new Error(`unexpected read ${path}`);
+    };
+
+    await internal.refreshActivity();
+    assert.ok(
+      !requests.some((p) => p.includes("/sealed")),
+      "refreshActivity must stay zero extra HTTP requests",
+    );
+    const activity = f.runtime.platformNavigationSnapshot(localAccess, [
+      f.projectId,
+    ]).runtime.activity!;
+    const projected = activity.threads.find((t) => t.id === record.id)!;
+    assert.ok(projected);
+    assert.equal(projected.executionModel?.model, "gpt-6.3-astra");
+    assert.equal(projected.executionModel?.reasoning_effort, "max");
+    assert.equal(projected.sealedSummary?.activeRound, 3);
+    assert.equal(projected.sealedSummary?.maxRounds, 32);
+    assert.equal(executionActivityDisplayTitle(projected), "历史快照重放");
+    assert.equal(
+      executionActivityDisplayTitle({
+        ...projected,
+        title: "自定义历史重放分析",
+      }),
+      "自定义历史重放分析",
+    );
+    assert.equal(executionActivitySummary(projected, true), "第 3 / 32 轮");
   } finally {
     await f.close();
   }

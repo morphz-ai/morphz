@@ -454,18 +454,18 @@ impl Versions {
         delegation: &crate::memory::DelegationRecord,
         success: bool,
         text: &str,
-    ) -> ResultOf<()> {
+    ) -> ResultOf<Option<&'static str>> {
         with_native!(self, k, db, {
             let mut tx = k::enter(db, o).await?;
             let id = &delegation.id;
-            let status = if success { "completed" } else { "failed" };
+            let mut final_status = if success { "completed" } else { "failed" };
             let changed=sqlx::query("UPDATE delegations SET status=$1,updated_at=$2
                 WHERE id=$3 AND parent_context_id=$4 AND parent_session_id=$5 AND initiating_principal_id=$6
                 AND status='running' AND context_scope='cognitive_sealed' AND task=$7")
-                .bind(status).bind(Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos,true))
+                .bind(final_status).bind(Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos,true))
                 .bind(id).bind(&o.context).bind(&o.session).bind(&o.principal).bind(&delegation.task).execute(&mut *tx).await?;
             if changed.rows_affected() == 0 {
-                return Ok(());
+                return Ok(None);
             }
             if success {
                 if let Err(e) =
@@ -474,6 +474,7 @@ impl Versions {
                     if !e.is::<sealed::DeliveryRevoked>() {
                         return Err(e);
                     }
+                    final_status = "failed";
                     sqlx::query("UPDATE delegations SET status='failed' WHERE id=$1")
                         .bind(id)
                         .execute(&mut *tx)
@@ -495,7 +496,7 @@ impl Versions {
                 }
             }
             tx.commit().await?;
-            Ok(())
+            Ok(Some(final_status))
         })
     }
 }

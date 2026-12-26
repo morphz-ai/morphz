@@ -243,3 +243,365 @@ impl Versions {
         })
     }
 }
+
+pub const SEALED_RESULT_PREVIEW_MAX_BYTES: usize = 24 * 1024;
+const SEALED_ROUND_SCAN_CAP: u32 = 64;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SealedForkSummary {
+    pub model: Option<String>,
+    pub requested_model: Option<String>,
+    pub reasoning_effort: Option<String>,
+    pub max_rounds: u32,
+    pub completed_rounds: u32,
+    pub active_round: Option<u32>,
+    pub frames: u32,
+    pub observations: u32,
+    pub historical: bool,
+    pub execution_profile: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SealedForkRoundUsage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub reasoning_tokens: u64,
+    pub total_tokens: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SealedForkRound {
+    pub round: u32,
+    pub model: Option<String>,
+    pub status: String,
+    pub elapsed_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<SealedForkRoundUsage>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SealedForkDetail {
+    pub delegation_id: String,
+    pub status: String,
+    pub available: bool,
+    pub historical: bool,
+    pub model: Option<String>,
+    pub requested_model: Option<String>,
+    pub reasoning_effort: Option<String>,
+    pub max_rounds: u32,
+    pub completed_rounds: u32,
+    pub active_round: Option<u32>,
+    pub frames: u32,
+    pub observations: u32,
+    pub execution_profile: Option<String>,
+    pub rounds: Vec<SealedForkRound>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_preview: Option<String>,
+    pub result_truncated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_chars: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_reason: Option<String>,
+}
+
+impl SealedForkDetail {
+    pub fn unavailable(delegation: &crate::memory::DelegationRecord) -> Self {
+        Self {
+            delegation_id: delegation.id.clone(),
+            status: delegation.status.as_str().to_string(),
+            available: false,
+            historical: delegation.task == historical::ORIGINAL,
+            model: None,
+            requested_model: None,
+            reasoning_effort: None,
+            max_rounds: 0,
+            completed_rounds: 0,
+            active_round: None,
+            frames: 0,
+            observations: 0,
+            execution_profile: None,
+            rounds: Vec::new(),
+            result_preview: None,
+            result_truncated: false,
+            result_chars: None,
+            failure_reason: None,
+        }
+    }
+}
+
+fn non_empty_str(v: &Value, key: &str) -> Option<String> {
+    v.get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+fn u32_field(v: &Value, key: &str) -> u32 {
+    v.get(key)
+        .and_then(Value::as_u64)
+        .and_then(|n| u32::try_from(n).ok())
+        .unwrap_or(0)
+}
+
+fn parse_round_audit(ordinal: i64, row: &Value) -> SealedForkRound {
+    let round = row
+        .get("round")
+        .and_then(Value::as_u64)
+        .and_then(|n| u32::try_from(n).ok())
+        .unwrap_or_else(|| (ordinal - i64::from(METADATA)).max(0) as u32);
+    let usage = row.get("usage").and_then(Value::as_object).map(|u| {
+        SealedForkRoundUsage {
+            input_tokens: u.get("input_tokens").and_then(Value::as_u64).unwrap_or(0),
+            output_tokens: u.get("output_tokens").and_then(Value::as_u64).unwrap_or(0),
+            reasoning_tokens: u
+                .get("reasoning_tokens")
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
+            total_tokens: u.get("total_tokens").and_then(Value::as_u64).unwrap_or(0),
+        }
+    });
+    SealedForkRound {
+        round,
+        model: non_empty_str(row, "model"),
+        status: non_empty_str(row, "status").unwrap_or_else(|| "completed".to_string()),
+        elapsed_ms: row.get("elapsed_ms").and_then(Value::as_u64).unwrap_or(0),
+        usage,
+    }
+}
+
+fn truncate_preview(raw: &str, max_bytes: usize) -> (String, bool, usize) {
+    let total_chars = raw.chars().count();
+    if raw.len() <= max_bytes {
+        return (raw.to_string(), false, total_chars);
+    }
+    let mut end = max_bytes;
+    while end > 0 && !raw.is_char_boundary(end) {
+        end -= 1;
+    }
+    (raw[..end].to_string(), true, total_chars)
+}
+
+#[test]
+fn cognitive_fork_preview_preserves_short_and_bounds_long_unicode_answers() {
+    let limit = SEALED_RESULT_PREVIEW_MAX_BYTES;
+    let short = "未截断";
+    assert_eq!(truncate_preview(short, limit), (short.to_owned(), false, 3));
+    let raw = format!("x{}", "界".repeat(limit / 3 + 1));
+    let (preview, truncated, total) = truncate_preview(&raw, limit);
+    assert!(truncated && raw.starts_with(&preview));
+    assert!(preview.len() <= limit && preview.len() + 3 > limit);
+    assert_eq!(total, raw.chars().count());
+}
+
+impl Versions {
+    pub(crate) async fn sealed_fork_summary(
+        &self,
+        delegation: &crate::memory::DelegationRecord,
+    ) -> ResultOf<Option<SealedForkSummary>> {
+        if delegation.context_scope != "cognitive_sealed" {
+            return Ok(None);
+        }
+        let Some(principal) = delegation.initiating_principal_id.as_deref() else {
+            return Ok(None);
+        };
+        if validated_id(&delegation.id).is_err() {
+            return Ok(None);
+        }
+        let o = Owner {
+            context: delegation.parent_context_id.clone(),
+            session: delegation.parent_session_id.clone(),
+            principal: principal.to_string(),
+        };
+        with_native!(self, k, db, {
+            let mut tx = k::begin_read(db).await?;
+            let Some(meta) = k::private(&self.workspace, &mut tx, &o, &metadata(&delegation.id))
+                .await?
+            else {
+                return Ok(None);
+            };
+            if meta.get("delegation_id").and_then(Value::as_str) != Some(delegation.id.as_str()) {
+                return Ok(None);
+            }
+            let max_rounds = u32_field(&meta, "max_rounds");
+            let cap = max_rounds.clamp(1, SEALED_ROUND_SCAN_CAP);
+            let completed_rounds = if max_rounds > 0 {
+                k::latest_private_ordinal(
+                    &self.workspace,
+                    &mut tx,
+                    &o,
+                    &delegation.id,
+                    "audit",
+                    i64::from(METADATA + 1),
+                    i64::from(METADATA + cap),
+                )
+                .await?
+                .map(|ord| (ord - i64::from(METADATA)).max(0) as u32)
+                .unwrap_or(0)
+            } else {
+                0
+            };
+            let active_round = if delegation.status == crate::memory::DelegationStatus::Running
+                && max_rounds > 0
+            {
+                k::latest_private_ordinal(
+                    &self.workspace,
+                    &mut tx,
+                    &o,
+                    &delegation.id,
+                    "request",
+                    1,
+                    i64::from(cap),
+                )
+                .await?
+                .and_then(|ord| u32::try_from(ord).ok())
+                .filter(|req| *req > completed_rounds)
+            } else {
+                None
+            };
+            tx.commit().await?;
+            Ok(Some(SealedForkSummary {
+                model: non_empty_str(&meta, "model"),
+                requested_model: non_empty_str(&meta, "requested_model"),
+                reasoning_effort: non_empty_str(&meta, "reasoning_effort"),
+                max_rounds,
+                completed_rounds,
+                active_round,
+                frames: u32_field(&meta, "frames"),
+                observations: u32_field(&meta, "observations"),
+                historical: meta.get("evaluation").is_some_and(Value::is_object)
+                    || delegation.task == historical::ORIGINAL,
+                execution_profile: non_empty_str(&meta, "execution"),
+            }))
+        })
+    }
+
+    pub(crate) async fn sealed_fork_detail(
+        &self,
+        delegation: &crate::memory::DelegationRecord,
+        include_result: bool,
+    ) -> ResultOf<SealedForkDetail> {
+        let Some(principal) = delegation.initiating_principal_id.as_deref() else {
+            return Ok(SealedForkDetail::unavailable(delegation));
+        };
+        if delegation.context_scope != "cognitive_sealed" || validated_id(&delegation.id).is_err() {
+            return Ok(SealedForkDetail::unavailable(delegation));
+        }
+        let o = Owner {
+            context: delegation.parent_context_id.clone(),
+            session: delegation.parent_session_id.clone(),
+            principal: principal.to_string(),
+        };
+        with_native!(self, k, db, {
+            let mut tx = k::begin_read(db).await?;
+            let Some(meta) = k::private(&self.workspace, &mut tx, &o, &metadata(&delegation.id))
+                .await?
+            else {
+                return Ok(SealedForkDetail::unavailable(delegation));
+            };
+            if meta.get("delegation_id").and_then(Value::as_str) != Some(delegation.id.as_str()) {
+                return Ok(SealedForkDetail::unavailable(delegation));
+            }
+            let max_rounds = u32_field(&meta, "max_rounds");
+            let cap = max_rounds.clamp(1, SEALED_ROUND_SCAN_CAP);
+            let rounds = if max_rounds > 0 {
+                k::list_private_range(
+                    &self.workspace,
+                    &mut tx,
+                    &o,
+                    &delegation.id,
+                    "audit",
+                    i64::from(METADATA + 1),
+                    i64::from(METADATA + cap),
+                    i64::from(SEALED_ROUND_SCAN_CAP),
+                )
+                .await?
+                .into_iter()
+                .map(|(ord, row)| parse_round_audit(ord, &row))
+                .collect::<Vec<_>>()
+            } else {
+                Vec::new()
+            };
+            let completed_rounds = rounds.len() as u32;
+            let active_round = if delegation.status == crate::memory::DelegationStatus::Running
+                && max_rounds > 0
+            {
+                k::latest_private_ordinal(
+                    &self.workspace,
+                    &mut tx,
+                    &o,
+                    &delegation.id,
+                    "request",
+                    1,
+                    i64::from(cap),
+                )
+                .await?
+                .and_then(|ord| u32::try_from(ord).ok())
+                .filter(|req| *req > completed_rounds)
+            } else {
+                None
+            };
+            let mut result_preview = None;
+            let mut result_truncated = false;
+            let mut result_chars = None;
+            if include_result && delegation.status == crate::memory::DelegationStatus::Completed {
+                if let Some(done) = k::private(
+                    &self.workspace,
+                    &mut tx,
+                    &o,
+                    &format!("fork_{}_result_0", delegation.id),
+                )
+                .await?
+                {
+                    if done.get("delegation_id").and_then(Value::as_str)
+                        == Some(delegation.id.as_str())
+                        && done.get("projection_digest") == meta.get("projection_digest")
+                        && done.get("version_digest") == meta.get("version")
+                    {
+                        if let Some(raw) = done.get("result").and_then(Value::as_str) {
+                            let (preview, truncated, chars) =
+                                truncate_preview(raw, SEALED_RESULT_PREVIEW_MAX_BYTES);
+                            result_preview = Some(preview);
+                            result_truncated = truncated;
+                            result_chars = Some(chars);
+                        }
+                    }
+                }
+            }
+            let failure_reason = if delegation.status == crate::memory::DelegationStatus::Failed {
+                k::private(
+                    &self.workspace,
+                    &mut tx,
+                    &o,
+                    &format!("fork_{}_result_1", delegation.id),
+                )
+                .await?
+                .and_then(|failure| non_empty_str(&failure, "reason"))
+            } else {
+                None
+            };
+            tx.commit().await?;
+            Ok(SealedForkDetail {
+                delegation_id: delegation.id.clone(),
+                status: delegation.status.as_str().to_string(),
+                available: true,
+                historical: meta.get("evaluation").is_some_and(Value::is_object)
+                    || delegation.task == historical::ORIGINAL,
+                model: non_empty_str(&meta, "model"),
+                requested_model: non_empty_str(&meta, "requested_model"),
+                reasoning_effort: non_empty_str(&meta, "reasoning_effort"),
+                max_rounds,
+                completed_rounds,
+                active_round,
+                frames: u32_field(&meta, "frames"),
+                observations: u32_field(&meta, "observations"),
+                execution_profile: non_empty_str(&meta, "execution"),
+                rounds,
+                result_preview,
+                result_truncated,
+                result_chars,
+                failure_reason,
+            })
+        })
+    }
+}

@@ -165,11 +165,63 @@ export function humanApprovalRows(limit: number) {
     .max(limit)
     .transform((rows) => rows.filter((row) => row !== null));
 }
+export const sealedForkSummarySchema = z.object({
+  model: z.string().nullable(),
+  requestedModel: z.string().nullable(),
+  reasoningEffort: z.string().nullable(),
+  maxRounds: z.number().int().nonnegative(),
+  completedRounds: z.number().int().nonnegative(),
+  activeRound: z.number().int().positive().nullable(),
+  frames: z.number().int().nonnegative(),
+  observations: z.number().int().nonnegative(),
+  historical: z.boolean(),
+  executionProfile: z.string().nullable(),
+});
+export type SealedForkSummary = z.infer<typeof sealedForkSummarySchema>;
+
+export const sealedForkRoundUsageSchema = z.object({
+  inputTokens: z.number().int().nonnegative(),
+  outputTokens: z.number().int().nonnegative(),
+  reasoningTokens: z.number().int().nonnegative(),
+  totalTokens: z.number().int().nonnegative(),
+});
+export type SealedForkRoundUsage = z.infer<typeof sealedForkRoundUsageSchema>;
+
+export const sealedForkRoundSchema = z.object({
+  round: z.number().int().positive(),
+  model: z.string().nullable(),
+  status: z.string(),
+  elapsedMs: z.number().int().nonnegative(),
+  usage: sealedForkRoundUsageSchema.optional(),
+});
+export type SealedForkRound = z.infer<typeof sealedForkRoundSchema>;
+
+export const sealedForkDetailSchema = z.object({
+  available: z.boolean(),
+  historical: z.boolean(),
+  model: z.string().nullable(),
+  requestedModel: z.string().nullable(),
+  reasoningEffort: z.string().nullable(),
+  maxRounds: z.number().int().nonnegative(),
+  completedRounds: z.number().int().nonnegative(),
+  activeRound: z.number().int().positive().nullable(),
+  frames: z.number().int().nonnegative(),
+  observations: z.number().int().nonnegative(),
+  executionProfile: z.string().nullable(),
+  rounds: z.array(sealedForkRoundSchema),
+  resultPreview: z.string().optional(),
+  resultTruncated: z.boolean(),
+  resultChars: z.number().int().nonnegative().optional(),
+  failureReason: z.string().optional(),
+});
+export type SealedForkDetail = z.infer<typeof sealedForkDetailSchema>;
+
 /** Authorized read projection of real Runtime Threads, not another activity
  * ledger. Roots and parent links retain each execution's original identity. */
 export const executionThreadSchema = z.object({
   executionModel: executionModelSchema.nullable().optional(),
   executionTarget: executionTargetSummarySchema.nullable().optional(),
+  sealedFork: sealedForkDetailSchema.optional(),
   id: z.string(),
   sessionId: z.string(),
   contextId: z.string(),

@@ -18,6 +18,7 @@ export function runtimeHintReadPlan(topic?: string) {
       "chat/thread_terminal",
       "runtime/delegation_result",
       "runtime/delegation_failed",
+      "runtime/delegation_settled",
     ].includes(topic!);
   const activity =
     history ||

@@ -1123,6 +1123,10 @@ impl Server {
                 get(handle_get_delegation),
             )
             .route(
+                "/api/admin/delegations/:delegation_id/sealed",
+                get(handle_get_sealed_delegation),
+            )
+            .route(
                 "/api/admin/delegations/:delegation_id/cancel",
                 post(handle_cancel_delegation),
             )

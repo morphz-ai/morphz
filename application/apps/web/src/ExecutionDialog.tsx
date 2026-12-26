@@ -37,6 +37,43 @@ import {
   FieldError,
 } from "./components/ui/index.js";
 import { t, useLocale } from "./i18n/index.js";
+function formatSealedElapsed(ms: number): string {
+  if (ms < 1000) return `${ms}ms`;
+  const totalSeconds = ms / 1000;
+  if (totalSeconds < 60) return `${totalSeconds.toFixed(1)}s`;
+  const mins = Math.floor(totalSeconds / 60);
+  const secs = Math.round(totalSeconds % 60);
+  return `${mins}m ${secs}s`;
+}
+
+function sealedRoundStatusLabel(status: string): string {
+  if (status === "running") return t("execution.sealed.roundRunning");
+  if (status === "continued") return t("execution.sealed.roundContinued");
+  if (status === "failed") return t("execution.sealed.roundFailed");
+  return t("execution.sealed.roundCompleted");
+}
+
+function sealedFailureReasonLabel(reason: string): string {
+  switch (reason) {
+    case "timeout":
+      return t("execution.sealed.reasonTimeout");
+    case "round_limit":
+      return t("execution.sealed.reasonRoundLimit");
+    case "input_too_large":
+      return t("execution.sealed.reasonInputTooLarge");
+    case "model_not_authorized":
+      return t("execution.sealed.reasonModelNotAuthorized");
+    case "model_route_changed":
+      return t("execution.sealed.reasonModelRouteChanged");
+    case "outcome_unknown":
+      return t("execution.sealed.reasonOutcomeUnknown");
+    case "authorization_revoked":
+      return t("execution.sealed.reasonAuthorizationRevoked");
+    default:
+      return t("execution.sealed.reasonGeneric", { reason });
+  }
+}
+
 export function ExecutionDialog({
   client,
   scope,
@@ -74,6 +111,11 @@ export function ExecutionDialog({
   const branchIds = [...new Set(jobs.map((job) => job.thread_id))];
   const groups = executionThreadGroups(snapshot);
   const grouped = !!snapshot?.threads && groups.length > 1;
+  const sealedThread =
+    snapshot?.threads?.length === 1 && snapshot.threads[0]?.sealedFork
+      ? snapshot.threads[0]
+      : undefined;
+  const sealedFork = sealedThread?.sealedFork;
   const foldEmbeddedJobs =
     embedded &&
     collapseJobsByDefault &&
@@ -318,6 +360,105 @@ export function ExecutionDialog({
       </Button>
     ) : null;
 
+  const sealedSection = sealedFork ? (
+    <section
+      className="execution-sealed-panel"
+      aria-label={t("execution.sealed.roundsHeading")}
+    >
+      {(sealedFork.frames > 0 ||
+        sealedFork.observations > 0 ||
+        sealedFork.historical) && (
+        <div className="execution-sealed-meta">
+          {(sealedFork.frames > 0 || sealedFork.observations > 0) && (
+            <span>
+              {t("execution.sealed.snapshotMeta", {
+                frames: sealedFork.frames,
+                observations: sealedFork.observations,
+              })}
+            </span>
+          )}
+          {sealedFork.historical && (
+            <small>{t("execution.sealed.privateNotice")}</small>
+          )}
+        </div>
+      )}
+      {!sealedFork.available && (
+        <p className="muted execution-empty">
+          {t("execution.sealed.unavailable")}
+        </p>
+      )}
+      {sealedFork.failureReason && (
+        <p className="delivery-error" role="alert">
+          {sealedFailureReasonLabel(sealedFork.failureReason)}
+        </p>
+      )}
+      {(sealedFork.rounds.length > 0 || sealedFork.activeRound != null) && (
+        <ul className="execution-sealed-rounds">
+          {sealedFork.rounds.map((round) => (
+            <li
+              key={round.round}
+              className="execution-sealed-round"
+              data-status={round.status}
+            >
+              <span className="execution-sealed-round-name">
+                {t("execution.sealed.roundLabel", { round: round.round })}
+              </span>
+              <span className="execution-sealed-round-status">
+                {sealedRoundStatusLabel(round.status)}
+              </span>
+              <span className="execution-sealed-round-metrics">
+                {round.elapsedMs > 0 ? formatSealedElapsed(round.elapsedMs) : ""}
+                {round.elapsedMs > 0 && round.usage?.totalTokens ? " · " : ""}
+                {round.usage?.totalTokens
+                  ? t("execution.sealed.tokens", {
+                      count: round.usage.totalTokens.toLocaleString(),
+                    })
+                  : ""}
+              </span>
+            </li>
+          ))}
+          {sealedFork.activeRound != null &&
+            !sealedFork.rounds.some(
+              (round) => round.round === sealedFork.activeRound,
+            ) && (
+              <li
+                key={`active-${sealedFork.activeRound}`}
+                className="execution-sealed-round"
+                data-status="running"
+              >
+                <span className="execution-sealed-round-name">
+                  {t("execution.sealed.roundLabel", {
+                    round: sealedFork.activeRound,
+                  })}
+                </span>
+                <span className="execution-sealed-round-status">
+                  {t("execution.sealed.roundRunning")}
+                </span>
+              </li>
+            )}
+        </ul>
+      )}
+      {sealedFork.resultPreview !== undefined && (
+        <div className="execution-sealed-result">
+          <ExecutionDataView
+            label={t("execution.sealed.resultHeading")}
+            text={sealedFork.resultPreview}
+            truncated={sealedFork.resultTruncated}
+            emptyText={t("execution.dialog.emptyResult")}
+          />
+          {sealedFork.resultTruncated && (
+            <small className="muted">
+              {t("execution.sealed.resultTruncated", {
+                chars:
+                  sealedFork.resultChars ?? sealedFork.resultPreview.length,
+              })}
+            </small>
+          )}
+        </div>
+      )}
+    </section>
+  ) : null;
+
   const content = (
     <>
       {!embedded && (
@@ -349,14 +490,17 @@ export function ExecutionDialog({
           error ||
           !!snapshot?.jobs.length ||
           !!snapshot?.approvals.length ||
+          !!sealedFork ||
           snapshot?.threadsTruncated) && (
           <div className="execution-dialog-toolbar">
             <span className={embedded ? "execution-steps-label" : "muted"}>
               {snapshot?.approvals.length
                 ? t("execution.dialog.singleApproval")
-                : embedded
-                  ? t("execution.dialog.steps")
-                  : ""}
+                : sealedFork && !snapshot?.jobs.length
+                  ? t("execution.sealed.roundsHeading")
+                  : embedded
+                    ? t("execution.dialog.steps")
+                    : ""}
             </span>
             <Tooltip label={t("execution.dialog.refresh")}>
               <Button
@@ -399,16 +543,21 @@ export function ExecutionDialog({
               </Button>
             </Tooltip>
           </summary>
-          <div className="execution-list">{groupsList}</div>
+          <div className="execution-list">
+            {sealedSection}
+            {groupsList}
+          </div>
           {loadMoreButton}
         </details>
       ) : (
         <>
           <div className="execution-list">
             {approvalsSection}
+            {sealedSection}
             {snapshot &&
               !snapshot.jobs.length &&
               !snapshot.approvals.length &&
+              !sealedFork &&
               !grouped && (
                 <p className="muted execution-empty">
                   {hideEmpty ? null : t("execution.dialog.empty")}

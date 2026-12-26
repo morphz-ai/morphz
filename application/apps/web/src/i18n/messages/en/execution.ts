@@ -692,4 +692,41 @@ export const executionEn: Readonly<Record<keyof typeof executionZh, string>> = {
     "execution.presentation.live.cancelled": "Cancelled",
     "execution.presentation.live.toolFallback": "Tool call",
     "execution.presentation.job.stopping": "Stopping",
+
+    // Sealed cognitive fork / historical replay
+    "execution.sealed.historicalTitle": "Historical snapshot replay",
+    "execution.sealed.roundActive": "Round {round} / {max} reasoning…",
+    "execution.sealed.starting": "Preparing sealed cognitive replay…",
+    "execution.sealed.roundProgressSummary": "Round {round} / {max}",
+    "execution.sealed.completedRoundsSummary": "{count} reasoning rounds",
+    "execution.sealed.snapshotMeta":
+      "Snapshot: {frames} frames · {observations} observations",
+    "execution.sealed.privateNotice":
+      "Private replay output — not written to the main conversation",
+    "execution.sealed.roundsHeading": "Reasoning rounds",
+    "execution.sealed.roundLabel": "Round {round}",
+    "execution.sealed.roundRunning": "Running",
+    "execution.sealed.roundContinued": "Continued",
+    "execution.sealed.roundCompleted": "Completed",
+    "execution.sealed.roundFailed": "Failed",
+    "execution.sealed.resultHeading": "Replay output",
+    "execution.sealed.resultTruncated":
+      "Result is long; showing the first 24 KiB ({chars} chars total).",
+    "execution.sealed.unavailable":
+      "Private records for this sealed run have expired or are unavailable.",
+    "execution.sealed.tokens": "{count} tokens",
+    "execution.sealed.reasonTimeout":
+      "Sealed reasoning timed out before completing.",
+    "execution.sealed.reasonRoundLimit": "Reached the maximum reasoning rounds.",
+    "execution.sealed.reasonInputTooLarge":
+      "Snapshot input exceeds the model context limit.",
+    "execution.sealed.reasonModelNotAuthorized":
+      "The selected model is not authorized for this replay.",
+    "execution.sealed.reasonModelRouteChanged":
+      "The model route changed during execution and the run was aborted.",
+    "execution.sealed.reasonOutcomeUnknown":
+      "The reasoning outcome could not be confirmed.",
+    "execution.sealed.reasonAuthorizationRevoked":
+      "Authorization was revoked; the result was not delivered.",
+    "execution.sealed.reasonGeneric": "Sealed reasoning failed ({reason}).",
   };
