@@ -76,14 +76,14 @@ let next = runtime.session(&line.session_id);
 
 回退本身不新增表、字段、索引、触发器或后台任务。只在回退时创建独立工作线。初始 AST、种子、版本 0 快照、活跃观察与索引占用正常业务存储，不计入版本清单的 256 MiB 限额，也不随清单回收。
 
-### 按历史求值定位分叉
+### 按历史输入或求值定位分叉
 
-消息受理时的版本不等于模型看到的版本。例如受理时 Mind 是 v0，排队期间变成 v1，回复后又变成 v2。回退从 v0 开始，历史分叉取 v1，当前快照取 v2。只有显式定位才读取历史，不从 v2 删除消息猜测 v1。
+例如一条消息受理前 Mind 是 v0，排队期间变成 v1，回复后又变成 v2。`before_input` 和 Rewind 使用 v0，`before_evaluation` 使用 v1，`capture` 使用 v2。前两种历史分叉都返回可复用的私有快照，不会改动主线；Rewind 则创建一条可继续交互的新线。
 
 在启用认知版本的 Work 会话中，以下是各次原生工具的参数：
 
-1. `context_snapshot`：`{"op":"evaluations","limit":10}`。按事件序号倒序分页，只给当前主体有权查看的调用标识、输入标识、激活标识、序号和时间。按 `next_cursor` 续读；目录中的调用不保证仍可恢复。
-2. `context_snapshot`：`{"op":"before_evaluation","call_event_id":"call_…"}`。返回普通快照字段及 `evaluation`，包括物理尝试 ID、原始输入和触发事件的 ID 与序号、输入摘要和投影差异。用现有 `list` 分页核对 Mind、Inbox、关系和来源。不要为不同模型重新捕获。
+1. 重新处理某条消息：用 `{"op":"inputs","limit":10}` 分页查可用的受理记录（不含正文），或直接用已知 ID：`{"op":"before_input","input_event_id":"msg_…"}`。单次一致读校验版本、来源和原始输入；原文在 Inbox 之外单独提交一次。即使消息没有产生任何模型请求、后来重试或经历了多轮工具调用也不依赖这些记录。
+2. 比较某次具体求值：用 `{"op":"evaluations","limit":10}` 查调用。两个目录都支持把 `next_cursor` 作为 `cursor` 续读，目录存在不保证所有来源仍可用。`context_snapshot`：`{"op":"before_evaluation","call_event_id":"call_…"}`。返回普通快照字段及 `evaluation`，包括物理尝试 ID、原始输入和触发事件的 ID 与序号、输入摘要和投影差异。用现有 `list` 分页核对 Mind、Inbox、关系和来源。不要为不同模型重新捕获。
 3. `delegate`：复用同一快照，只改模型别名。例如以下别名必须在该 Agent 的求值授权和可用的提供商账户范围内。服务已配置路由不等于授权。未授权、无法确认物理模型、候选会换模型或执行中路由改变均不改用默认模型。
 
 ```json
@@ -97,13 +97,13 @@ let next = runtime.session(&line.session_id);
 }
 ```
 
-4. `context_snapshot`：`{"op":"result","delegation_id":"delegation_sealed_…","limit":8}`。按需读取状态、请求别名、绑定的物理模型及完成后的原文；按 `next_cursor` 拼接 UTF-8 片段，`result_digest` 对应完整文本。结果只留在原有私有记录中，不自动触发主线或写入主线 Recall。主动调用工具读取结果会把这一页交给调用者；需要盲评时由宿主单独读取、隐藏模型信息。宿主接口分别是 `SessionHandle::evaluations_as_principal`、`capture_before_evaluation_as_principal` 和 `historical_fork_result_as_principal`。
+4. `context_snapshot`：`{"op":"result","delegation_id":"delegation_sealed_…","limit":8}`。按需读取状态、请求别名、绑定的物理模型及完成后的原文；按 `next_cursor` 拼接 UTF-8 片段，`result_digest` 对应完整文本。结果只留在原有私有记录中，不自动触发主线或写入主线 Recall。主动调用工具读取结果会把这一页交给调用者；需要盲评时由宿主单独读取、隐藏模型信息。宿主接口分别是 `SessionHandle::list_cognitive_versions_as_principal`、`capture_before_input_as_principal`、`evaluations_as_principal`、`capture_before_evaluation_as_principal` 和 `historical_fork_result_as_principal`。
 
-**证据边界。** 受原有活跃单主体、版本期限、来源权限和配额限制。先核对调用、Activation、物理请求、原输入版本及授权代次，再用该次 Context View 清单的 Mind 版本、可见事件成员和可见性上界回放，按事件顺序重建 Inbox。只接收可验证的单输入首轮；缺清单、缺历史、预览不全、外部材料、跨会话观察、重试或续接不能还原时明确报错。旧记录不回填。启用版本管理时，无注解的终结调用也在既有事件内记录同类 ID 清单，不追加正文、不增加普通路径 SQL 或数据库结构。
+**证据边界。** 保留版本有效期、主体授权、来源租约和容量限制。求值按实际物理请求匹配排队记录、路由和视图清单，再用当时的 Mind 版本、事件上界和数据库可见性重建。重试、合并信号和工具续接不再按类别拒绝。同一 Context 的其他会话只有确实被列入当时视图、能验证同一主体且租约仍有效时才能读。工具结果仅用当时的历史回执，不打开文件、不执行命令、不沿 Recall 继续翻页。现有排队事件按需记录预览长度、校验值与额外输入 ID，不写预览正文、不增加表或 SQL 写次数。无法验证的预览、缺失的版本、未固定的外部资料明确报错；不自动改用其他时刻。
 
 **个人版模型选择。** 未明确指定 `llm.allowed_evaluation_models` 时，个人 Desktop 允许 Agent 选择已启用的逻辑模型路由，减去用户显式排除项。仅发现、未启用的上游模型不自动授权。显式白名单（包括空列表）、账号限制和物理模型一致性校验仍生效。个人微信的纯文本输入按应用协议解包，不把通道标识或账号资料当作原始问题。缺少历史证据时，只能另取当前快照或选择有记录的新输入。
 
-**比较边界。** `sealed_text_v1` 是逻辑材料投影，不是历史协议报文重放。保留驻留帧、修订号、可见端点之间的关系与来源；观察使用分支局部 ID。原话作为独立的最后一条 user 消息，不允许覆写任务、补丁或验收提示。省略不可见引用、退役历史、个性化和调度信息，改用统一的密封系统提示和本地工具；具体差异见 `evaluation.differences`。后续轮次仅用分身自己的 Mind、Recall 和工具结果，不接入原线程的模型续接。
+**比较边界。** `before_input_text_v1`、`sealed_text_v1` 和 `continuation_text_v1` 是消息前、求值前和续接前的逻辑材料投影，不重放供应商内部状态。保留驻留帧、可见关系和来源，使用本地 ID。`@original` 保留原始提问；若有已核验的并发回复前缀，单独作为未完成材料提供。两组均选 `all`、无补丁是原样对照；也可以显式选择、排除和打补丁构造变体，查看父侧审计核对差异。求值分叉不可移除正在重放的原始输入；要从空 Inbox 开始可使用消息前分叉。禁用外部写入、主线 Recall、后续消息、供应商续接及验收提示。
 
 ### Cognitive Fork：从同一即时快照派生多个分身
 

@@ -1,4 +1,4 @@
-//! The model call, not the reception of the message, determines membership.
+//! Admission and evaluation are distinct boundaries. Never infer one from the other.
 //! Persist references only. Never use today's session_projections or a
 //! provider checkpoint as a substitute for missing historical evidence.
 use super::rewind::digest;
@@ -10,10 +10,18 @@ pub(crate) const ORIGINAL: &str = "@original";
 pub(crate) const SCOPE_ERROR: &str =
     "HISTORY_SCOPE_UNAVAILABLE: requires one verified owner of an active shared root or rewind session";
 
-/// Parent-only receipt. Not a reusable provider transcript.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Anchor<'a> {
+    Input(&'a str),
+    Evaluation(&'a str),
+}
+
+/// Parent-only receipt. An admission has no physical model call.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct EvaluationBoundary {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub call_event_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub model_attempt_id: String,
     pub input_event_id: String,
     pub input_sequence: u64,
@@ -22,6 +30,73 @@ pub struct EvaluationBoundary {
     pub input_digest: String,
     pub projection: String,
     pub differences: Vec<String>,
+}
+
+impl EvaluationBoundary {
+    pub(super) fn anchor(&self) -> Anchor<'_> {
+        if self.projection == "before_input_text_v1" {
+            Anchor::Input(&self.input_event_id)
+        } else {
+            Anchor::Evaluation(&self.call_event_id)
+        }
+    }
+}
+
+// A preview is deliberately absent from the Recall residency manifest.
+// Record a recipe, not a copy of the text. Routed results may be present
+// outside the Inbox, or also inside it after a provider fallback.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Evidence {
+    pub previews: BTreeMap<String, (usize, String)>,
+    pub routed: BTreeSet<String>,
+    pub signals: BTreeSet<String>,
+    pub tool_limit: usize,
+}
+
+pub(crate) fn evidence(
+    engine: &ContextEngine,
+    context: &ContextView,
+    routed: &HashSet<String>,
+    signals: &[crate::memory::ThreadSignalRecord],
+) -> Option<Value> {
+    if engine.versions.is_none() {
+        return None;
+    }
+    if context.observations.len() > MAX_LIVE || signals.len() > MAX_LIVE || routed.len() > MAX_LIVE
+    {
+        return Some(json!({"unavailable":"membership_budget"}));
+    }
+    let mut evidence = Evidence::default();
+    for item in &context.observations {
+        if item.representation == "preview" {
+            evidence.previews.insert(
+                item.id.clone(),
+                (
+                    item.visible_chars,
+                    format!("{:x}", Sha256::digest(item.preview.as_bytes())),
+                ),
+            );
+        }
+    }
+    if evidence.previews.is_empty() && routed.is_empty() && signals.len() == 1 {
+        return None;
+    }
+    evidence.routed.extend(routed.iter().cloned());
+    for item in &context.observations {
+        evidence.routed.remove(&item.id);
+    }
+    evidence
+        .signals
+        .extend(signals.iter().map(|s| s.event_id.clone()));
+    evidence.tool_limit = engine.config.observation_preview_chars;
+    let Ok(body) = serde_json::to_value(&evidence) else {
+        return Some(json!({"unavailable":"invalid_membership"}));
+    };
+    if serde_json::to_vec(&body).map_or(true, |b| b.len() > 24 * 1024) {
+        return Some(json!({"unavailable":"membership_budget"}));
+    }
+    Some(body)
 }
 
 pub(super) fn validate_call_id(id: &str) -> ResultOf<()> {
@@ -36,6 +111,7 @@ pub(super) fn input_text(event: &Event) -> ResultOf<String> {
         return Err("HISTORY_INPUT_UNAVAILABLE: expected user input".into());
     }
     // A rendered resource pointer is not permission to fetch its contents.
+    check_media(event)?;
     let original = rewind::material(event)?;
     let text = if let Some(message) = crate::session_io::event_message(event) {
         use crate::session_io::{Content, Data};
@@ -139,30 +215,115 @@ pub(super) fn visible_mind(
     Ok(())
 }
 
-pub(super) fn visible_text(e: &Event) -> ResultOf<String> {
-    if [
-        "concurrent_assistant_reply",
-        "interrupted_assistant_reply",
-        "model_attachments",
-    ]
-    .iter()
-    .any(|k| {
-        e.payload
-            .get(*k)
-            .is_some_and(|v| !v.is_null() && !v.as_array().is_some_and(Vec::is_empty))
-    }) {
-        return Err("HISTORY_INCOMPLETE_MATERIAL: partial reply or media".into());
+// Recreate *only* material the recorded request disclosed. Replace the
+// event in memory before building the private Recall index as well as the
+// first message; the original store remains immutable.
+pub(super) fn project_observation(e: &mut Event, evidence: Option<&Evidence>) -> ResultOf<()> {
+    let Some(proof) = evidence else { return Ok(()) };
+    let preview = proof.previews.get(&e.id);
+    let routed = proof.routed.contains(&e.id);
+    if preview.is_none() && !routed {
+        return Ok(());
     }
-    let _ = rewind::material(e)?;
-    if e.event_type == TYPE_TOOL_OUTPUT
-        && e.payload
-            .get("tool_name")
-            .and_then(Value::as_str)
-            .is_some_and(|t| matches!(t, "recall" | "exec"))
+    let text = visible_text(e)?;
+    if routed
+        && !matches!(
+            e.event_type.as_str(),
+            TYPE_TOOL_OUTPUT | crate::event::TYPE_AGENT_CALL
+        )
     {
-        return Err("HISTORY_INCOMPLETE_MATERIAL: compact tool representation".into());
+        return Err("HISTORY_ROUTED_EVENT_UNSUPPORTED".into());
     }
+    if routed && e.event_type != TYPE_TOOL_OUTPUT {
+        return Ok(());
+    }
+    if routed && replay_and_focus::is_full_recall_chunk(e, &event_text(e)) {
+        return Ok(());
+    }
+    if crate::session_io::event_message(e).is_some() {
+        return Err("HISTORY_INCOMPLETE_MATERIAL: typed preview".into());
+    }
+    let preview = if let Some((length, hash)) = preview {
+        let (part, clipped) = replay_and_focus::preview_text(&text, *length);
+        if !clipped || *length == 0 || format!("{:x}", Sha256::digest(part.as_bytes())) != *hash {
+            return Err("HISTORY_PREVIEW_MISMATCH".into());
+        }
+        part
+    } else {
+        replay_and_focus::preview_text(&text, proof.tool_limit).0
+    };
+    e.payload.insert("text".into(), Value::String(preview));
+    e.payload.remove("tool_calls");
+    Ok(())
+}
+
+fn public_prefix(e: &Event) -> ResultOf<Option<String>> {
+    let mut prefix = None;
+    for (field, identity) in [
+        ("concurrent_assistant_reply", "root_turn_id"),
+        ("interrupted_assistant_reply", "id"),
+    ] {
+        let Some(v) = e.payload.get(field).filter(|v| !v.is_null()) else {
+            continue;
+        };
+        if prefix.is_some()
+            || !crate::event::is_input_event(e)
+            || v[identity].as_str().is_none_or(str::is_empty)
+        {
+            return Err("HISTORY_INCOMPLETE_MATERIAL: ambiguous public prefix".into());
+        }
+        prefix = Some(
+            v["text"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or("HISTORY_INCOMPLETE_MATERIAL: missing public prefix")?
+                .to_owned(),
+        );
+    }
+    Ok(prefix)
+}
+
+fn check_media(e: &Event) -> ResultOf<()> {
+    if e.payload
+        .get("model_attachments")
+        .is_some_and(|v| !v.is_null() && !v.as_array().is_some_and(Vec::is_empty))
+    {
+        return Err("HISTORY_INCOMPLETE_MATERIAL: media".into());
+    }
+    Ok(())
+}
+
+pub(super) fn visible_text(e: &Event) -> ResultOf<String> {
+    check_media(e)?;
+    let _ = rewind::material(e)?;
     use crate::session_io::{self, projection};
+    // Only the receipt is historical evidence. Never follow a Recall cursor,
+    // reopen an exec log, or run the original tool in the parent workspace.
+    if e.event_type == TYPE_TOOL_OUTPUT
+        && e.payload.get("tool_name").and_then(Value::as_str) == Some("recall")
+    {
+        let text = event_text(e);
+        if replay_and_focus::is_full_recall_chunk(e, &text) {
+            let page: Value = serde_json::from_str(&text)?;
+            if !page["typed_page"].is_null() {
+                let data: session_io::Data = serde_json::from_value(page["typed_page"].clone())?;
+                return Ok(data.json());
+            }
+            if !page["typed_message"].is_null() {
+                let mut typed = e.clone();
+                typed
+                    .payload
+                    .insert("io_message".into(), page["typed_message"].clone());
+                if !page["format_binding"].is_null() {
+                    typed
+                        .payload
+                        .insert("io_format_binding".into(), page["format_binding"].clone());
+                }
+                typed.payload.remove("tool_name");
+                return visible_text(&typed);
+            }
+        }
+    }
     if let Some(msg) = session_io::event_message(e) {
         let budget = if let Some(v) = e.payload.get("session_io") {
             let input: session_io::AcceptedInput = serde_json::from_value(v.clone())?;
@@ -205,45 +366,60 @@ pub(super) fn visible_text(e: &Event) -> ResultOf<String> {
     }
     // event_text is what the Inbox used. material() would add hidden
     // tool arguments even when only assistant text was rendered.
-    Ok(event_text(e))
+    Ok(match public_prefix(e)? {
+        Some(text) => json!({"partial_assistant_reply":text, "input":event_text(e)}).to_string(),
+        None => event_text(e),
+    })
 }
 
-pub(super) fn original_for(
-    p: &snapshot::Basis,
-    s: &sealed::Start,
-) -> ResultOf<Option<(usize, String)>> {
+pub(super) struct Original {
+    pub index: Option<usize>,
+    pub text: String,
+    pub prefix: Option<String>,
+}
+
+impl Original {
+    pub(super) fn from_event(index: Option<usize>, e: &Event) -> ResultOf<Self> {
+        Ok(Self {
+            index,
+            text: input_text(e)?,
+            prefix: public_prefix(e)?,
+        })
+    }
+}
+
+pub(super) fn original_for(p: &snapshot::Basis, s: &sealed::Start) -> ResultOf<Option<Original>> {
     let Some(b) = p.frozen.info.evaluation.as_ref() else {
         if s.task == ORIGINAL {
-            return Err("@original requires before_evaluation".into());
+            return Err("@original requires before_input or before_evaluation".into());
         }
         return Ok(None);
     };
-    let i = &s.spec.initial_context;
-    let all = |sel: &CognitiveSelection| matches!(sel,CognitiveSelection::All{exclude} if exclude.is_empty());
     if s.task != ORIGINAL
         || s.spec.execution.profile != "sealed"
         || s.success_when.is_some()
         || s.routing.get("private_result") != Some(&Value::Bool(true))
-        || !all(&i.mind)
-        || !all(&i.inbox)
-        || !i.patch.is_empty()
     {
-        return Err(
-            "HISTORY_REQUIRES_SEALED: detached, task=@original, both all; no patch or success_when"
-                .into(),
-        );
+        return Err("HISTORY_REQUIRES_SEALED: detached, task=@original, no success_when".into());
+    }
+    if let Some(event) = p.pending_input.as_ref() {
+        return Ok(Some(Original::from_event(None, event)?));
     }
     let (n, event) = p
         .events
         .iter()
         .enumerate()
         .find(|(_, e)| e.id == b.input_event_id)
-        .ok_or("missing historical user input")?;
+        .ok_or("cannot exclude the replay input; use before_input to select prior observations")?;
     let text = input_text(event)?;
     if digest(&text)? != b.input_digest {
         return Err("historical input mismatch".into());
     }
-    Ok(Some((n, text)))
+    Ok(Some(Original {
+        index: Some(n),
+        text,
+        prefix: public_prefix(event)?,
+    }))
 }
 
 impl Versions {
@@ -420,6 +596,69 @@ impl Versions {
 }
 
 impl Versions {
+    pub(super) async fn input_points(
+        &self,
+        o: &Owner,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> ResultOf<SnapshotPage> {
+        if !(1..=50).contains(&limit) || cursor.is_some_and(|c| c.len() > MAX_ANCHOR_BYTES) {
+            return Err("invalid inputs page".into());
+        }
+        with_native!(self, k, db, {
+            let lease = k::authenticated(
+                &self.workspace,
+                &mut *db.acquire().await?,
+                o,
+                &self.generation,
+            )
+            .await?;
+            let tag = |stamp: &str, event: &str| digest(&("inputs/v1", o, &lease, stamp, event));
+            let before = if let Some(token) = cursor {
+                let (stamp, event, sig): (String, String, String) = serde_json::from_str(token)?;
+                if tag(&stamp, &event)? != sig {
+                    return Err("wrong inputs cursor".into());
+                }
+                Some((stamp, event))
+            } else {
+                None
+            };
+            let page = self
+                .list_points(
+                    &o.session,
+                    &o.principal,
+                    before.as_ref().map(|(t, id)| (t.as_str(), id.as_str())),
+                    limit,
+                )
+                .await?;
+            let next_cursor = match (page.next_before_created, page.next_before_event_id) {
+                (Some(at), Some(id)) => Some(serde_json::to_string(&(&at, &id, tag(&at, &id)?))?),
+                _ => None,
+            };
+            let items = page
+                .items
+                .into_iter()
+                .filter(|p| p.available)
+                .map(|p| {
+                    json!({"input_event_id":p.event_id,"timestamp":p.created_at,
+                       "mind_version":p.mind_revision,"observations":p.live_count})
+                })
+                .collect();
+            if k::authenticated(
+                &self.workspace,
+                &mut *db.acquire().await?,
+                o,
+                &self.generation,
+            )
+            .await?
+                != lease
+            {
+                return Err(SCOPE_ERROR.into());
+            }
+            Ok(SnapshotPage { items, next_cursor })
+        })
+    }
+
     pub(crate) async fn evaluations(
         &self,
         o: &Owner,

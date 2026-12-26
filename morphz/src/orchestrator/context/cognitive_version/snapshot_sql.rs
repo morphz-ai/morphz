@@ -239,10 +239,18 @@ pub(super) async fn resolve(
     let cut = &point.cut;
     let historical = f.info.evaluation.as_ref();
     if let Some(boundary) = historical {
+        let at = i64::try_from(boundary.input_sequence)?;
+        let valid_input = match boundary.anchor() {
+            historical::Anchor::Input(input) => {
+                boundary.call_event_id.is_empty() && boundary.model_attempt_id.is_empty()
+                    && boundary.trigger_event_id == input && boundary.trigger_sequence == boundary.input_sequence
+                    && at > 0 && cut.through == at - 1 && point.live.keys().all(|n| *n < at)
+            }
+            historical::Anchor::Evaluation(_) => point.live.get(&at) == Some(&boundary.input_event_id),
+        };
         if cut.client != rewind::digest(boundary)?
             || cut.through != i64::try_from(f.info.event_watermark)?
-            || point.live.get(&i64::try_from(boundary.input_sequence)?)
-                != Some(&boundary.input_event_id)
+            || !valid_input
         {
             return Err("invalid historical input anchor".into());
         }
@@ -273,6 +281,12 @@ pub(super) async fn resolve(
         if historical.is_some() {
             historical::visible_mind(&mut state, &point.live, None)?;
         }
+        // A recorded evaluation can also contain observations from another
+        // authorized Session of this same Context. Check every frozen lease
+        // even when a selection omits those events or the Mind cache hits.
+        if historical.is_some() && b.sources.iter().all(|(s, lease)| f.sources.get(s) == Some(lease)) {
+            b.sources.clone_from(&f.sources);
+        }
         if b.sources != f.sources {
             return Err("historical source authorization changed".into());
         }
@@ -281,23 +295,35 @@ pub(super) async fn resolve(
         m
     };
     let mut events = Vec::new();
+    let mut pending_input = None;
     if let Some(selection) = materialize {
+        if let Some(boundary) = historical {
+            if let historical::Anchor::Input(input) = boundary.anchor() {
+                let event = pending_event(workspace, &mut tx, cut, input, boundary.input_sequence, &mut b).await?;
+                if rewind::digest(&historical::input_text(&event)?)? != boundary.input_digest {
+                    return Err("historical input changed".into());
+                }
+                pending_input = Some(event);
+            }
+        }
         let included = selection.select(point.live.values().map(String::as_str))?;
         for (n, id) in &point.live {
             if !included.contains(id.as_str()) {
                 continue;
             }
-            let e = event(workspace, &mut tx, cut, id, &mut b)
+            let mut e = event(workspace, &mut tx, cut, id, &mut b)
                 .await?
                 .ok_or("missing frozen observation")?;
             if e.sequence != Some((*n).try_into()?)
-                || event_session(&e) != Some(&owner.session)
+                || (event_session(&e) != Some(&owner.session)
+                    && !(historical.is_some() && event_session(&e).is_some_and(|s| f.sources.contains_key(s))))
                 || !is_observation(&e)
                 || state.retired.contains(id)
             {
                 return Err("invalid frozen observation".into());
             }
             if let Some(boundary) = historical {
+                historical::project_observation(&mut e, point.evidence.as_ref())?;
                 if e.id == boundary.input_event_id
                     && rewind::digest(&historical::input_text(&e)?)? != boundary.input_digest
                 {
@@ -315,6 +341,7 @@ pub(super) async fn resolve(
         mind: state,
         inbox: point.live,
         events,
+        pending_input,
         frozen: f,
     })
 }

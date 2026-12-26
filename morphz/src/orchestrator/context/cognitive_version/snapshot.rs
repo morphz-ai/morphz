@@ -35,6 +35,8 @@ pub(super) struct Basis {
     pub mind: Arc<MindState>,
     pub inbox: BTreeMap<i64, String>,
     pub events: Vec<Event>,
+    // The message enters *after* the pre-admission cut, never its Recall index.
+    pub pending_input: Option<Event>,
     pub frozen: Frozen,
 }
 type Entry = (String, Arc<MindState>, Budget);
@@ -107,12 +109,19 @@ pub struct SnapshotPage {
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Action {
     Capture,
+    Inputs {
+        cursor: Option<String>,
+        limit: Option<usize>,
+    },
     Evaluations {
         cursor: Option<String>,
         limit: Option<usize>,
     },
     BeforeEvaluation {
         call_event_id: String,
+    },
+    BeforeInput {
+        input_event_id: String,
     },
     Result {
         delegation_id: String,
@@ -223,7 +232,19 @@ impl Versions {
         call: Option<&str>,
     ) -> ResultOf<CognitiveSnapshotRef> {
         historical::validate_call_id(event)?;
-        self.freeze(o, None, call, Some(event)).await
+        self.freeze(o, None, call, Some(historical::Anchor::Evaluation(event)))
+            .await
+    }
+
+    pub(crate) async fn capture_before_input(
+        &self,
+        o: &Owner,
+        event: &str,
+        call: Option<&str>,
+    ) -> ResultOf<CognitiveSnapshotRef> {
+        validated_id(event)?;
+        self.freeze(o, None, call, Some(historical::Anchor::Input(event)))
+            .await
     }
 
     async fn freeze(
@@ -231,7 +252,7 @@ impl Versions {
         o: &Owner,
         view: Option<&ContextViewManifest>,
         call: Option<&str>,
-        historical: Option<&str>,
+        historical: Option<historical::Anchor<'_>>,
     ) -> ResultOf<CognitiveSnapshotRef> {
         let id = format!(
             "snap_{}",
@@ -277,7 +298,7 @@ impl Versions {
             if k::fact(&self.workspace, &mut tx, o, &id).await?.is_some() {
                 let f =
                     k::snapshot(&self.workspace, &mut tx, o, &id, &self.generation, false).await?;
-                if historical != f.info.evaluation.as_ref().map(|e| e.call_event_id.as_str()) {
+                if historical != f.info.evaluation.as_ref().map(EvaluationBoundary::anchor) {
                     return Err("snapshot command conflict".into());
                 }
                 k::check_sources(&self.workspace, &mut tx, &f.sources, &self.generation).await?;
@@ -463,8 +484,8 @@ impl crate::tool::Tool for SnapshotTool {
     fn definition(&self) -> crate::llm::ToolDefinition {
         crate::llm::ToolDefinition {
             name: self.name().into(),
-            description: "Capture current view or evaluations → before_evaluation(call_event_id) for delegate.initial_context. Historical: sealed, detached, task=@original, both all, no patch. result(delegation_id) reads private answer. list needs snapshot_id.".into(),
-            parameters:json!({"type":"object","properties":{"op":{"enum":["capture","evaluations","before_evaluation","result","list","release","audit","capabilities"],"type":"string"},"call_event_id":{"type":"string"},"delegation_id":{"type":"string"},"snapshot_id":{"type":"string"},"collection":{"type":"string","enum":["mind","inbox","relations","sources","summary","patch","pruned_edges","rounds"]},"cursor":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":50}},"required":["op"],"additionalProperties":false})
+            description: "delegate.initial_context: capture now, inputs → before_input(input_event_id) to replay a message, or evaluations → before_evaluation(call_event_id). Historical: sealed detached task=@original; result(delegation_id) private. list(snapshot_id).".into(),
+            parameters:json!({"type":"object","properties":{"op":{"enum":["capture","inputs","evaluations","before_input","before_evaluation","result","list","release","audit","capabilities"],"type":"string"},"input_event_id":{"type":"string"},"call_event_id":{"type":"string"},"delegation_id":{"type":"string"},"snapshot_id":{"type":"string"},"collection":{"type":"string","enum":["mind","inbox","relations","sources","summary","patch","pruned_edges","rounds"]},"cursor":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":50}},"required":["op"],"additionalProperties":false})
         }
     }
     async fn execute(&self, args: &str) -> ResultOf<String> {
@@ -477,11 +498,24 @@ impl crate::tool::Tool for SnapshotTool {
                 .ok_or("snapshot requires principal")?,
         };
         let result = match serde_json::from_str(args)? {
+            Action::Inputs { cursor, limit } => json!(
+                self.0
+                    .input_points(&owner, cursor.as_deref(), limit.unwrap_or(10))
+                    .await?
+            ),
             Action::Evaluations { cursor, limit } => json!(
                 self.0
                     .evaluations(&owner, cursor.as_deref(), limit.unwrap_or(10))
                     .await?
             ),
+            Action::BeforeInput { input_event_id } => {
+                let key = CURRENT_FORK_CALL.try_with(Clone::clone)?;
+                json!(
+                    self.0
+                        .capture_before_input(&owner, &input_event_id, Some(&key))
+                        .await?
+                )
+            }
             Action::BeforeEvaluation { call_event_id } => {
                 let key = CURRENT_FORK_CALL.try_with(Clone::clone)?;
                 json!(
@@ -505,7 +539,7 @@ impl crate::tool::Tool for SnapshotTool {
                     .await?
             ),
             Action::Capabilities => {
-                json!({"profiles":["normal","sealed"],"historical":{"op":"before_evaluation","profile":"sealed","task":"@original","mode":"detached","mind":"all","inbox":"all","result":"private"},"independent":{"available":false,"workspace":["project_revision","workspace_id"]},"audit":["summary","mind","inbox","patch","pruned_edges","sources","rounds"]})
+                json!({"profiles":["normal","sealed"],"historical":{"op":"before_evaluation","before_input":"input_event_id","profile":"sealed","task":"@original","mode":"detached","mind":"all","inbox":"all","result":"private"},"independent":{"available":false,"workspace":["project_revision","workspace_id"]},"audit":["summary","mind","inbox","patch","pruned_edges","sources","rounds"]})
             }
             Action::Audit {
                 delegation_id,

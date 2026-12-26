@@ -32,6 +32,16 @@ impl SessionHandle {
             .evaluations(&self.snapshot_owner(principal).await?, cursor, limit)
             .await
     }
+    /// Freeze the version immediately before admission, keeping the input separate.
+    pub async fn capture_before_input_as_principal(
+        &self,
+        principal: &str,
+        input_event_id: &str,
+    ) -> Result<CognitiveSnapshotRef, RuntimeError> {
+        self.snapshot_versions()?
+            .capture_before_input(&self.snapshot_owner(principal).await?, input_event_id, None)
+            .await
+    }
     /// Freeze this exact historical physical call, never a nearby input or the live view.
     pub async fn capture_before_evaluation_as_principal(
         &self,

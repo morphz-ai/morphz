@@ -26,6 +26,21 @@ impl Dialect {
         }
     }
 }
+// Cache seeds and provider continuation are not Agent-visible history. Bound
+// both the source document and the materialized projection at the SQL boundary.
+pub(super) fn call_payload(d: Dialect, limit: usize) -> String {
+    let projected = if d.sqlite() {
+        "json_remove(e.payload,'$.prompt_cache_transport_seed','$.provider_continuation','$.raw_text','$.continuation_tool_calls')"
+    } else {
+        "(e.payload - 'prompt_cache_transport_seed' - 'provider_continuation' - 'raw_text' - 'continuation_tool_calls')::text"
+    };
+    format!(
+        "CASE WHEN {}<={MAX_HISTORY_BYTES} THEN CASE WHEN {}<={limit} THEN {projected} END END",
+        d.bytes("e.payload"),
+        d.bytes(projected)
+    )
+}
+
 // Read only provenance when replay depends on a tool observation's identity.
 // Preserve the *shape* predicates used by is_context_observation: nonempty
 // tool_calls and the context_tx error prefix. Other topics need their normal
@@ -36,7 +51,8 @@ pub(super) fn event_payload(d: Dialect, origin: bool) -> String {
         d.bytes("e.payload")
     );
     if !origin {
-        return full;
+        return format!("CASE WHEN e.topic='chat/assistant_call' AND e.type='agent_call' THEN {} ELSE {full} END",
+            call_payload(d, MAX_EVENT_BYTES));
     }
     let fields = if d.sqlite() {
         "json_object('context_id',e.payload->'context_id','session_id',e.payload->'session_id',

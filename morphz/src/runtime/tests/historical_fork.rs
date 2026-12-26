@@ -333,6 +333,124 @@ fn wechat_turn(request: &Value) -> (Value, &'static str) {
     }
 }
 
+// Reproduce physical retry identity and a continuation from immutable synthetic
+// receipts. Never edit an accepted message or ask a real provider to retry.
+async fn retry_boundary(
+    rt: &MorphzRuntime,
+    a: &SessionHandle,
+    mut call: crate::event::Event,
+) -> Result<(), RuntimeError> {
+    let who = &rt.identity().principal_id;
+    let attempt = call.payload["activation_id"].as_str().unwrap().to_string();
+    let original = call.payload["root_turn_id"].clone();
+    let ctx = &rt.identity().context_id;
+    let mut trigger = call.payload["trigger_event_id"].clone();
+    let mut seq = call.payload["trigger_sequence"].clone();
+    let mut manifest = call.payload["context_view_manifest"].clone();
+    // A long execution is not a missing request. Previous physical attempts
+    // share the same activation but must not consume the target's lookup.
+    for index in 0..70 {
+        let data = json!({"context_id":ctx,"session_id":"fork-parent","activation_id":attempt,
+            "root_turn_id":original,"state":"queued","attempt_id":format!("earlier_{index}")});
+        rt.inner
+            .store
+            .append(crate::event::Event::new(
+                format!("earlier_state_{index}"),
+                "Runtime-Orchestrator".into(),
+                "runtime_control".into(),
+                "runtime/model_attempt_state".into(),
+                data.as_object().unwrap().clone(),
+            ))
+            .await?;
+    }
+    for step in 0..3 {
+        let physical = format!("{attempt}_response_retry_claim_13_{step}");
+        if step == 1 {
+            let receipt = "history_synthetic_receipt";
+            let data = json!({"context_id":ctx, "session_id":"fork-parent","principal_id":who,
+                "tool_name":"context_tx","tool_status":"success","text":"NOT_AN_OBSERVATION",
+                "root_turn_id":original, "thread_id":call.payload["thread_id"]});
+            rt.inner
+                .store
+                .append(crate::event::Event::new(
+                    receipt.into(),
+                    "Runtime-Tool".into(),
+                    crate::event::TYPE_TOOL_OUTPUT.into(),
+                    "chat/tool_output".into(),
+                    data.as_object().unwrap().clone(),
+                ))
+                .await?;
+            trigger = json!(receipt);
+            seq = json!(rt
+                .inner
+                .context_engine
+                .find_event(ctx, receipt)
+                .await?
+                .unwrap()
+                .sequence
+                .unwrap());
+            manifest["event_sequence_upper_bound"] = seq.clone();
+            if let Some(visibility) = rt
+                .inner
+                .context_engine
+                .build_view("fork-parent")
+                .await?
+                .event_visibility_snapshot
+            {
+                manifest["event_visibility_snapshot"] = json!(visibility);
+            }
+        }
+        let count = manifest["resident_event_ids"].as_array().unwrap().len();
+        let payload = json!({"state":"queued","activation_id":attempt,"attempt_id":physical,
+            "session_id":"fork-parent","context_id":ctx,"principal_id":who,
+            "trigger_event_id":trigger, "trigger_sequence":seq,"root_turn_id":original,
+            "thread_id":call.payload["thread_id"],"context_snapshot_version":call.payload["context_snapshot_version"],
+            "request_shape":{"observation_count":count + usize::from(step == 2),"input_signal_count":1}});
+        rt.inner
+            .store
+            .append(crate::event::Event::new(
+                format!("state_{physical}"),
+                "Runtime-Orchestrator".into(),
+                "runtime_control".into(),
+                "runtime/model_attempt_state".into(),
+                payload.as_object().unwrap().clone(),
+            ))
+            .await?;
+        call.id = format!("call_{physical}");
+        call.sequence = None;
+        call.payload
+            .insert("model_attempt_id".into(), json!(physical));
+        call.payload
+            .insert("trigger_event_id".into(), trigger.clone());
+        call.payload.insert("trigger_sequence".into(), seq.clone());
+        call.payload
+            .insert("context_view_manifest".into(), manifest.clone());
+        call.payload.insert(
+            "prompt_cache_transport_seed".into(),
+            json!("HIDDEN_CACHE".repeat(100_000)),
+        );
+        rt.inner.store.append(call.clone()).await?;
+        let result = a
+            .capture_before_evaluation_as_principal(who, &call.id)
+            .await;
+        if step == 2 {
+            assert!(result
+                .unwrap_err()
+                .to_string()
+                .contains("HISTORY_VIEW_INCOMPLETE"));
+        } else {
+            let snap = result?;
+            let at = snap.evaluation.unwrap();
+            assert_eq!(at.model_attempt_id, physical);
+            assert_eq!(at.input_event_id, original);
+            assert_eq!(at.trigger_event_id, trigger);
+            assert_eq!(at.input_sequence < at.trigger_sequence, step == 1);
+            assert_eq!(snap.mind_version, 1);
+        }
+    }
+    Ok(())
+}
+
 async fn endpoint(
     State(packets): State<Packets>,
     body: axum::body::Bytes,
@@ -610,7 +728,9 @@ pub(in crate::runtime::tests) async fn run_case(
         crate::event::TYPE_USER_MESSAGE.into(),
         "chat/user_message".into(),
         json!({"session_id":"fork-parent","context_id":ctx,"principal_id":who,
-            "client_message_id":"question","text":QUESTION})
+            "client_message_id":"question","text":QUESTION,
+            "concurrent_assistant_reply":{"root_turn_id":early.event_id,
+                "output_id":"prefix-1","text":"VISIBLE_PREFIX"}})
         .as_object()
         .unwrap()
         .clone(),
@@ -631,11 +751,57 @@ pub(in crate::runtime::tests) async fn run_case(
     let crate::memory::MessageClaim::Accepted { event, .. } = claim else {
         panic!("not accepted")
     };
+    // The middle of a long tool result is never resident. A successful
+    // historical fork must neither reject the whole view nor disclose it.
+    for (id, tool, text) in [
+        (
+            "exec_preview",
+            "exec",
+            format!(
+                "HEAD_MARKER{}LATER_HIDDEN_MIDDLE{}TAIL_MARKER",
+                "a".repeat(18000),
+                "b".repeat(18000)
+            ),
+        ),
+        (
+            "recall_typed",
+            "recall",
+            json!({"context_delivery":"full-event-chunk",
+            "typed_message":crate::session_io::Message::chat("TYPED_MARKER".into()),
+            "text":"UNRENDERED_FIELD","format_binding":null})
+            .to_string(),
+        ),
+    ] {
+        let payload = json!({"session_id":"fork-parent","context_id":ctx,"principal_id":who,
+            "root_turn_id":message.id,"tool_name":tool,"tool_status":"success","text":text});
+        rt.inner
+            .store
+            .append(crate::event::Event::new(
+                id.into(),
+                "System-Executor".into(),
+                crate::event::TYPE_TOOL_OUTPUT.into(),
+                "chat/tool_output".into(),
+                payload.as_object().unwrap().clone(),
+            ))
+            .await?;
+    }
     rt.apply_context_transaction(ctx,"fork-parent",&format!(
         "(context-tx (base-version 0) (reason initial) (derive thesis (from {}) (fact EARLY_FRAME)) (create motif (fact clock)) (relate thesis supports motif))",early.event_id)).await?;
     rt.inner.bus.dispatch_persisted(event).await?;
     rt.wait_for_turn_reply("fork-parent", &message.id, timeout)
         .await?;
+    {
+        let parent = packets.lock().unwrap().last().unwrap().to_string();
+        for marker in [
+            "HEAD_MARKER",
+            "TAIL_MARKER",
+            "TYPED_MARKER",
+            "VISIBLE_PREFIX",
+        ] {
+            assert!(parent.contains(marker), "not in original request: {marker}");
+        }
+        assert!(!parent.contains("LATER_HIDDEN_MIDDLE"));
+    }
     rt.apply_context_transaction(ctx,"fork-parent",&format!(
         "(context-tx (base-version 1) (reason correction) (revise thesis (fact LATER_FRAME)) (retire {}) (unrelate thesis supports motif))",early.event_id)).await?;
     let late = a
@@ -696,6 +862,9 @@ pub(in crate::runtime::tests) async fn run_case(
         .find_event(ctx, call)
         .await?
         .unwrap();
+    if !responses {
+        Box::pin(retry_boundary(&rt, &a, legacy.clone())).await?;
+    }
     legacy.payload.remove("context_view_manifest");
     legacy.id = "call_legacy_no_manifest".into();
     legacy.sequence = None;
@@ -838,7 +1007,12 @@ pub(in crate::runtime::tests) async fn run_case(
             assert_eq!(messages.last().unwrap()["role"], "user");
             let raw = wire.to_string();
             assert!(raw.contains("EARLY_MATERIAL") && raw.contains("supports"));
+            assert!(raw.contains("HEAD_MARKER") && raw.contains("TAIL_MARKER"));
+            assert!(raw.contains("TYPED_MARKER"));
+            assert_eq!(raw.matches("VISIBLE_PREFIX").count(), 1);
             for banned in [
+                "LATER_HIDDEN_MIDDLE",
+                "UNRENDERED_FIELD",
                 "LATER_FRAME",
                 "LATER_USER_MARKER",
                 "EXPECTED_ANSWER",
@@ -891,6 +1065,104 @@ pub(in crate::runtime::tests) async fn run_case(
     assert_eq!(packets.lock().unwrap().len(), before + 4);
     rt.bind_agent_provider_account(&rt.identity().agent_id, "local")
         .await?;
+    // The same input has a different pre-admission and pre-evaluation
+    // projection. Replaying either must not touch the other or today's Mind.
+    let input_page: Value = serde_json::from_str(
+        &send_tool(
+            &rt,
+            "inputs",
+            "context_snapshot",
+            json!({"op":"inputs","limit":1}),
+        )
+        .await?,
+    )?;
+    assert_eq!(input_page["items"][0]["input_event_id"], late.event_id);
+    assert!(!input_page.to_string().contains("LATER_USER_MARKER"));
+    let earlier: Value = serde_json::from_str(
+        &send_tool(
+            &rt,
+            "inputs2",
+            "context_snapshot",
+            json!({"op":"inputs","limit":1,"cursor":input_page["next_cursor"]}),
+        )
+        .await?,
+    )?;
+    assert_eq!(earlier["items"][0]["input_event_id"], message.id);
+    assert!(send_tool(
+        &rt,
+        "bad-input-page",
+        "context_snapshot",
+        json!({"op":"inputs","cursor":first_cursor})
+    )
+    .await
+    .is_err());
+    let request = json!({"op":"before_input","input_event_id":message.id});
+    let captured = send_tool(&rt, "pre", "context_snapshot", request.clone()).await?;
+    assert_eq!(
+        send_tool(&rt, "pre", "context_snapshot", request).await?,
+        captured
+    );
+    let prior: CognitiveSnapshotRef = serde_json::from_str(&captured)?;
+    let boundary = prior.evaluation.as_ref().unwrap();
+    assert_eq!(prior.mind_version, 0);
+    assert_eq!(boundary.projection, "before_input_text_v1");
+    assert_eq!(prior.event_watermark + 1, boundary.input_sequence);
+    assert!(boundary.call_event_id.is_empty());
+    assert!(a
+        .capture_before_input_as_principal("foreign", &message.id)
+        .await
+        .is_err());
+    assert!(a
+        .capture_before_input_as_principal(who, call)
+        .await
+        .is_err());
+    assert!(send_tool(
+        &rt,
+        "pre",
+        "context_snapshot",
+        json!({"op":"before_evaluation","call_event_id":call})
+    )
+    .await
+    .is_err());
+    let mut replay = args(&prior.snapshot_id, true, true, "@original");
+    replay.as_object_mut().unwrap().remove("success_when");
+    replay["model"] = json!("astra");
+    for (command, variant) in [("replay", false), ("variant", true)] {
+        if variant {
+            replay["initial_context"]["inbox"] = json!({"base":"only","include":[]});
+            replay["initial_context"]["patch"] =
+                json!([{"op":"add_frame","id":"counterfactual","body":"(fact VARIANT_ONLY)"}]);
+        }
+        let receipt: Value = serde_json::from_str(&send(&rt, command, replay.clone()).await?)?;
+        let id = receipt["delegation_id"].as_str().unwrap();
+        wait(&rt, id, DelegationStatus::Completed).await?;
+        let result = a
+            .historical_fork_result_as_principal(who, id, None, 16)
+            .await?;
+        assert_eq!(result.items[0]["result"], ANSWER.repeat(48));
+        let packet = packets.lock().unwrap().last().unwrap().clone();
+        let messages = packet[if responses { "input" } else { "messages" }]
+            .as_array()
+            .unwrap();
+        assert_eq!(content(messages.last().unwrap()), QUESTION);
+        let raw = packet.to_string();
+        assert_eq!(raw.matches("站台的钟").count(), 1);
+        assert_eq!(raw.matches("VISIBLE_PREFIX").count(), 1);
+        assert!(!raw.contains("HEAD_MARKER") && !raw.contains("TYPED_MARKER"));
+        assert_eq!(raw.contains("EARLY_MATERIAL"), !variant);
+        assert_eq!(raw.contains("VARIANT_ONLY"), variant);
+        for marker in [
+            "EARLY_FRAME",
+            "LATER_FRAME",
+            "LATER_USER_MARKER",
+            "CHILD_ONLY",
+            "previous_response_id",
+            "ORIGINAL_PARENT_ANSWER",
+        ] {
+            assert!(!raw.contains(marker), "{marker}");
+        }
+    }
+    assert_eq!(packets.lock().unwrap().len(), before + 6);
     for status in [
         crate::memory::SessionStatus::Archived,
         crate::memory::SessionStatus::Active,
@@ -917,6 +1189,11 @@ pub(in crate::runtime::tests) async fn run_case(
         .await
         .is_err());
     assert!(send(&rt, "stale", plan).await.is_err());
+    assert!(a
+        .capture_before_input_as_principal(who, &message.id)
+        .await
+        .is_err());
+    assert!(send(&rt, "stale-input", replay).await.is_err());
     rt.inner
         .store
         .ensure_principal(NewPrincipal {

@@ -52,6 +52,8 @@ fn bounded_capture_sql(workspace: &Workspace, generation: &str, watermark: &str,
 struct Point {
     cut: Cut,
     live: BTreeMap<i64, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    evidence: Option<historical::Evidence>,
 }
 
 fn encode_point(data: &str, r: &Request<'_>) -> ResultOf<String> {
@@ -85,7 +87,7 @@ fn encode_point(data: &str, r: &Request<'_>) -> ResultOf<String> {
     {
         return Err("invalid version scope or oversized cut".into());
     }
-    let data = serde_json::to_string(&Point { cut, live })?;
+    let data = serde_json::to_string(&Point { cut, live, evidence: None })?;
     if data.len() > LIMIT {
         return Err("point budget".into());
     }
@@ -337,7 +339,8 @@ async fn load_point(
     }
     let point: Point = serde_json::from_str(&body)?;
     verify_identity(&point.cut, r, auth)?;
-    if point.live.len() > MAX_LIVE
+    if point.evidence.is_some()
+        || point.live.len() > MAX_LIVE
         || point.live.len() as i64 != point.cut.members
         || serde_json::to_string(&point)? != body
     {

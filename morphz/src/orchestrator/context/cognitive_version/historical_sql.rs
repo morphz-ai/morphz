@@ -98,60 +98,170 @@ pub(super) async fn evaluations(
     Ok((SnapshotPage { items, next_cursor }, lease))
 }
 
-// An activation may have several physical requests. Do not substitute its
-// most recent attempt. A missing projection count cannot rule out previews.
+// An activation may contain many retries. Both backends index the exact
+// (session, root, physical attempt); unrelated attempts never spend this budget.
+fn request_shape_sql() -> String {
+    let (index, attempt, state) = if D.sqlite() {
+        (
+            "INDEXED BY idx_events_session_root_attempt",
+            "json_extract(payload,'$.attempt_id')",
+            "json_extract(payload,'$.state')",
+        )
+    } else {
+        ("", "payload->>'attempt_id'", "payload->>'state'")
+    };
+    let bytes = D.bytes("payload");
+    let seq = D.seq();
+    format!(
+        "SELECT CASE WHEN {bytes}<=65536 THEN CAST(payload AS TEXT) END
+        FROM events {index} WHERE session_id=$1 AND root_turn_id=$2 AND {attempt}=$3
+        AND {seq}<$4 AND context_id=$5 AND activation_id=$6 AND lane_id IS NULL
+        AND topic='runtime/model_attempt_state' AND actor='Runtime-Orchestrator'
+        AND type='runtime_control' AND CASE WHEN {bytes}<=65536 THEN {state}='queued' ELSE TRUE END
+        ORDER BY {seq} DESC LIMIT 2"
+    )
+}
+
 async fn request_shape(
     c: &mut Conn,
     o: &Owner,
+    input: &str,
     activation: &str,
     attempt: &str,
     through: i64,
 ) -> ResultOf<serde_json::Value> {
-    let seq = D.seq();
-    let index = if D.sqlite() {
-        "INDEXED BY idx_events_activation_topic"
-    } else {
-        ""
-    };
-    let q = format!(
-        "SELECT CASE WHEN session_id=$3 AND context_id=$4 AND lane_id IS NULL
-            AND actor='Runtime-Orchestrator' AND type='runtime_control'
-            AND {}<=65536 THEN CAST(payload AS TEXT) END
-        FROM events {index} WHERE activation_id=$1 AND topic='runtime/model_attempt_state'
-        AND {seq}<$2 ORDER BY {seq} DESC LIMIT 65",
-        D.bytes("payload")
-    );
-    let rows = sqlx::query_scalar::<_, Option<String>>(&q)
-        .bind(activation)
-        .bind(through)
+    let rows = sqlx::query_scalar::<_, Option<String>>(&request_shape_sql())
         .bind(&o.session)
+        .bind(input)
+        .bind(attempt)
+        .bind(through)
         .bind(&o.context)
+        .bind(activation)
         .fetch_all(c)
         .await?;
-    if rows.len() == 65 {
-        return Err("HISTORY_REQUEST_OVER_BUDGET".into());
+    let body = match rows.as_slice() {
+        [] => return Err("HISTORY_REQUEST_UNAVAILABLE: missing physical request evidence".into()),
+        [Some(body)] => body,
+        [None] => return Err("HISTORY_REQUEST_OVER_BUDGET".into()),
+        _ => return Err("HISTORY_AMBIGUOUS_REQUEST".into()),
+    };
+    let v: serde_json::Value = serde_json::from_str(body)?;
+    if v["session_id"] != o.session
+        || v["context_id"] != o.context
+        || v["principal_id"] != o.principal
+        || v["activation_id"] != activation
+        || v["attempt_id"] != attempt
+        || v["state"] != "queued"
+    {
+        return Err("HISTORY_REQUEST_ROUTE_MISMATCH".into());
     }
-    let mut result = None;
-    for row in rows {
-        let v: serde_json::Value =
-            serde_json::from_str(&row.ok_or("HISTORY_REQUEST_OVER_BUDGET")?)?;
-        if v["attempt_id"] != attempt {
-            continue;
-        }
-        if v["state"] == "queued" {
-            if v["session_id"] != o.session
-                || v["context_id"] != o.context
-                || v["principal_id"] != o.principal
-                || v["activation_id"] != activation
-                || result.is_some()
-            {
-                return Err("HISTORY_AMBIGUOUS_REQUEST".into());
-            }
-            result = Some(v);
-        }
+    Ok(v)
+}
+
+fn admission_sql() -> String {
+    let client_expr = if D.sqlite() {
+        "json_extract(payload,'$.client_message_id')"
+    } else {
+        "payload->>'client_message_id'"
+    };
+    format!(
+        "SELECT {},CASE WHEN {}<={MAX_EVENT_BYTES} THEN {client_expr} END
+        FROM events WHERE id=$1 AND session_id=$2 AND context_id=$3 AND lane_id IS NULL
+        AND topic='chat/user_message'",
+        D.seq(),
+        D.bytes("payload")
+    )
+}
+
+// Resolve by the accepted message itself, not by an activation's latest call.
+// The owner/retention/generation checks are the same as for Cognitive Rewind.
+async fn admission(
+    workspace: &Workspace,
+    c: &mut Conn,
+    o: &Owner,
+    input: &str,
+    lease: &str,
+) -> ResultOf<(Point, u64)> {
+    let sql = admission_sql();
+    let (seq, client) = sqlx::query_as::<_, (i64, Option<String>)>(&sql)
+        .bind(input)
+        .bind(&o.session)
+        .bind(&o.context)
+        .fetch_optional(&mut *c)
+        .await?
+        .ok_or("HISTORY_INPUT_UNAVAILABLE")?;
+    let request = Request {
+        session: &o.session,
+        principal: &o.principal,
+        client: &client.ok_or("HISTORY_INPUT_UNAVAILABLE: missing or oversized receipt")?,
+        event: input,
+        generation: LIFE,
+    };
+    let auth = permit(workspace, c, &request, Utc::now()).await?;
+    let (point, _) = load_point(c, &request, &auth).await?;
+    if point.cut.binding != lease || seq <= 0 || point.live.keys().any(|n| *n >= seq || *n <= 0) {
+        return Err("HISTORY_ANCHOR_MISMATCH".into());
     }
-    Ok(result
-        .ok_or("HISTORY_REQUEST_UNAVAILABLE: missing physical request evidence within bound")?)
+    Ok((point, seq.try_into()?))
+}
+
+// The receipt does not yet exist in the pre-admission PostgreSQL snapshot.
+// Only this exact, authorized event is read in the newer visibility window.
+async fn pending_event(
+    workspace: &Workspace,
+    c: &mut Conn,
+    cut: &Cut,
+    input: &str,
+    seq: u64,
+    budget: &mut Budget,
+) -> ResultOf<Event> {
+    let mut current = cut.clone();
+    if !D.sqlite() {
+        current.visibility = sqlx::query_scalar("SELECT pg_current_snapshot()::text")
+            .fetch_one(&mut *c)
+            .await?;
+    }
+    let e = event(workspace, c, &current, input, budget)
+        .await?
+        .ok_or("HISTORY_INPUT_UNAVAILABLE")?;
+    if e.sequence != Some(seq)
+        || event_session(&e) != Some(&cut.session)
+        || event_principal(&e) != Some(&cut.principal)
+    {
+        return Err("HISTORY_INPUT_MISMATCH".into());
+    }
+    Ok(e)
+}
+
+async fn check_legacy_signals(
+    c: &mut Conn,
+    activation: &str,
+    trigger: &str,
+    members: &BTreeSet<String>,
+    count: u64,
+) -> ResultOf<()> {
+    let q = format!(
+        "SELECT CASE WHEN {}<={MAX_KEY} THEN s.event_id END
+        FROM activation_signals a JOIN thread_signals s ON s.id=a.signal_id
+        WHERE a.activation_id=$1 ORDER BY a.ordinal LIMIT $2",
+        D.bytes("s.event_id")
+    );
+    let signals = sqlx::query_scalar::<_, Option<String>>(&q)
+        .bind(activation)
+        .bind(i64::try_from(count)? + 1)
+        .fetch_all(c)
+        .await?;
+    if signals.len() as u64 != count
+        || signals.iter().any(|v| {
+            v.as_ref()
+                .is_none_or(|id| id != trigger && !members.contains(id))
+        })
+    {
+        return Err(
+            "HISTORY_SIGNAL_SET_UNAVAILABLE: use before_input for the original message".into(),
+        );
+    }
+    Ok(())
 }
 
 pub(super) async fn capture_historical(
@@ -160,17 +270,55 @@ pub(super) async fn capture_historical(
     o: &Owner,
     id: &str,
     gen: &str,
-    call: &str,
+    anchor: historical::Anchor<'_>,
 ) -> ResultOf<(Frozen, [Vec<serde_json::Value>; 4])> {
     let lease = authenticated(workspace, c, o, gen)
         .await
         .map_err(|_| historical::SCOPE_ERROR)?;
-    let q=format!("SELECT e.{},CASE WHEN {}<=1048576 THEN CAST(e.payload AS TEXT) END
+    let call = match anchor {
+        historical::Anchor::Evaluation(call) => call,
+        historical::Anchor::Input(input) => {
+            let (point, seq) = admission(workspace, c, o, input, &lease).await?;
+            let mut budget = Budget {
+                generation: Some(gen.to_owned()),
+                ..Default::default()
+            };
+            let (state, _) = mind(workspace, c, &point.cut, &mut budget).await?;
+            for (at, item) in &point.live {
+                let e = event(workspace, c, &point.cut, item, &mut budget)
+                    .await?
+                    .ok_or("HISTORY_OBSERVATION_UNAVAILABLE")?;
+                if e.sequence != Some((*at).try_into()?)
+                    || event_session(&e) != Some(o.session.as_str())
+                    || !is_observation(&e)
+                    || state.retired.contains(item)
+                {
+                    return Err("HISTORY_INBOX_MISMATCH: invalid admission member".into());
+                }
+                historical::visible_text(&e)?;
+            }
+            let pending = pending_event(workspace, c, &point.cut, input, seq, &mut budget).await?;
+            let original = historical::Original::from_event(None, &pending)?;
+            let evaluation = EvaluationBoundary {
+                call_event_id: String::new(),
+                model_attempt_id: String::new(),
+                input_event_id: input.to_owned(),
+                input_sequence: seq,
+                trigger_event_id: input.to_owned(),
+                trigger_sequence: seq,
+                input_digest: rewind::digest(&original.text)?,
+                projection: "before_input_text_v1".into(),
+                differences: vec!["pre_admission_not_evaluation".into()],
+            };
+            return freeze_history(o, id, point, state, budget, evaluation, None);
+        }
+    };
+    let q=format!("SELECT e.{},{}
         FROM events e WHERE e.id=$1 AND e.context_id=$2 AND e.session_id=$3 AND e.lane_id IS NULL
         AND e.actor='Agent-Morphz' AND e.topic='chat/assistant_call' AND e.type='agent_call'
         AND EXISTS(SELECT 1 FROM thread_activations a WHERE a.id=e.activation_id AND a.session_id=e.session_id
         AND a.context_id=e.context_id AND a.root_turn_id=e.root_turn_id AND a.initiating_principal_id=$4)",
-        D.seq(),D.bytes("e.payload"));
+        D.seq(),schema::call_payload(D, 1024 * 1024));
     let (n, payload) = sqlx::query_as::<_, (i64, Option<String>)>(&q)
         .bind(call)
         .bind(&o.context)
@@ -211,7 +359,7 @@ pub(super) async fn capture_historical(
         return Err("HISTORY_CALL_MISMATCH".into());
     }
 
-    let queued = request_shape(c, o, activation, attempt, n).await?;
+    let queued = request_shape(c, o, input, activation, attempt, n).await?;
     if [
         "root_turn_id",
         "trigger_event_id",
@@ -225,52 +373,67 @@ pub(super) async fn capture_historical(
         return Err("HISTORY_REQUEST_ROUTE_MISMATCH".into());
     }
     let shape = &queued["request_shape"];
-    if shape["input_signal_count"] != 1
-        || trigger != input
-        || !attempt.eq(activation)
-        || shape["observation_count"] != view.resident_event_ids.len()
-        || view.resident_event_ids.len() > MAX_LIVE
+    let evidence = shape
+        .get("history")
+        .map(|value| serde_json::from_value::<historical::Evidence>(value.clone()))
+        .transpose()
+        .map_err(|_| "HISTORY_VIEW_INCOMPLETE: missing bounded membership evidence")?;
+    let mut members = view
+        .resident_event_ids
+        .iter()
+        .cloned()
+        .collect::<BTreeSet<_>>();
+    let mut expected = members.len();
+    if let Some(proof) = &evidence {
+        if proof.previews.contains_key(input) {
+            return Err(
+                "HISTORY_ORIGINAL_INPUT_NOT_VISIBLE: preview only; use before_input".into(),
+            );
+        }
+        for id in proof.previews.keys() {
+            if !members.insert(id.clone()) {
+                return Err("HISTORY_VIEW_INCOMPLETE: ambiguous preview".into());
+            }
+        }
+        if !proof.routed.is_subset(&members) {
+            return Err("HISTORY_VIEW_INCOMPLETE: missing routed member".into());
+        }
+        expected = members.len() - proof.routed.len();
+    }
+    if shape["observation_count"] != expected
+        || members.len() > MAX_LIVE
         || !view.resident_event_ids.windows(2).all(|w| w[0] < w[1])
     {
-        return Err(
-            "HISTORY_VIEW_INCOMPLETE: preview, merged input, retry, continuation or over budget"
-                .into(),
-        );
+        return Err("HISTORY_VIEW_INCOMPLETE: missing observation or preview evidence; use before_input to replay the message".into());
     }
-
-    // Use the original version solely to verify the authorization generation
-    // and retention window. Neither its members nor its Mind are the request.
-    let client_expr = if D.sqlite() {
-        "json_extract(payload,'$.client_message_id')"
-    } else {
-        "payload->>'client_message_id'"
-    };
-    let sql = format!(
-        "SELECT CASE WHEN {}<={MAX_EVENT_BYTES} THEN {client_expr} END
-        FROM events WHERE id=$1 AND session_id=$2 AND context_id=$3 AND {}=$4 AND lane_id IS NULL",
-        D.bytes("payload"),
-        D.seq()
-    );
-    let client = sqlx::query_scalar::<_, Option<String>>(&sql)
-        .bind(input)
-        .bind(&o.session)
-        .bind(&o.context)
-        .bind(i64::try_from(seq)?)
-        .fetch_optional(&mut *c)
-        .await?
-        .flatten()
-        .ok_or("HISTORY_INPUT_UNAVAILABLE")?;
-    let request = Request {
-        session: &o.session,
-        principal: &o.principal,
-        client: &client,
-        event: input,
-        generation: LIFE,
-    };
-    let auth = permit(workspace, c, &request, Utc::now()).await?;
-    let (original, _) = load_point(c, &request, &auth).await?;
-    let mut cut = original.cut;
-    if cut.binding != lease || cut.revision > view.mind_version {
+    // Signals are execution wakeups, not extra user messages. An older
+    // merged request is recoverable when all its inputs are accounted for.
+    let count = shape["input_signal_count"]
+        .as_u64()
+        .ok_or("HISTORY_SIGNAL_COUNT_MISSING")?;
+    if count > MAX_LIVE as u64 {
+        return Err("HISTORY_SIGNAL_BUDGET".into());
+    }
+    if let Some(proof) = &evidence {
+        if proof.signals.len() as u64 != count
+            || proof
+                .signals
+                .iter()
+                .any(|s| s != trigger && !members.contains(s))
+        {
+            return Err("HISTORY_SIGNAL_SET_UNAVAILABLE".into());
+        }
+    } else if count > 1 {
+        check_legacy_signals(c, activation, trigger, &members, count).await?;
+    }
+    // Match the exact queued attempt to the committed view, not to the
+    // activation's name. A retry is another physical request, not a gap.
+    let (point, input_seq) = admission(workspace, c, o, input, &lease).await?;
+    let mut cut = point.cut;
+    if cut.revision > view.mind_version
+        || input_seq > seq
+        || (trigger == input) != (input_seq == seq)
+    {
         return Err("HISTORY_ANCHOR_MISMATCH".into());
     }
 
@@ -315,57 +478,120 @@ pub(super) async fn capture_historical(
         cut.base_id=sqlx::query_scalar("SELECT id FROM mind_snapshots WHERE context_id=$1 AND revision<=$2 ORDER BY revision DESC LIMIT 1")
             .bind(&o.context).bind(revision).fetch_optional(&mut *c).await?;
     }
-    let (mut state, _) = mind(workspace, c, &cut, &mut budget).await?;
+    if trigger != input {
+        let e = event(workspace, c, &cut, trigger, &mut budget)
+            .await?
+            .ok_or("HISTORY_TRIGGER_UNAVAILABLE")?;
+        if e.sequence != Some(seq)
+            || event_session(&e) != Some(o.session.as_str())
+            || e.payload
+                .get("root_turn_id")
+                .and_then(serde_json::Value::as_str)
+                != Some(input)
+            || e.payload.get("thread_id") != Some(&p["thread_id"])
+            || !((e.event_type == TYPE_TOOL_OUTPUT && e.topic == "chat/tool_output")
+                || (e.event_type == "runtime_control"
+                    && e.actor == "Runtime-ActionScheduler"
+                    && e.topic == "runtime/action_group_settled"))
+        {
+            return Err("HISTORY_TRIGGER_MISMATCH".into());
+        }
+    }
+    let (state, _) = mind(workspace, c, &cut, &mut budget).await?;
     let mut live = BTreeMap::new();
     let mut input_digest = None;
-    for item in &view.resident_event_ids {
-        let e = event(workspace, c, &cut, item, &mut budget)
+    for item in &members {
+        let mut e = event(workspace, c, &cut, item, &mut budget)
             .await?
             .ok_or("HISTORY_OBSERVATION_UNAVAILABLE")?;
         let at = e.sequence.ok_or("missing sequence")?;
-        if event_session(&e) != Some(o.session.as_str())
-            || at > view.event_sequence_upper_bound
-            || at > seq
+        if at > view.event_sequence_upper_bound
             || !is_observation(&e)
             || state.retired.contains(item)
             || live.insert(i64::try_from(at)?, item.clone()).is_some()
         {
-            return Err("HISTORY_INBOX_MISMATCH: outside input or session boundary".into());
+            return Err("HISTORY_INBOX_MISMATCH: outside recorded view".into());
         }
+        historical::project_observation(&mut e, evidence.as_ref())?;
         historical::visible_text(&e)?;
-        if item == input && at == seq {
+        if item == input && at == input_seq && event_session(&e) == Some(o.session.as_str()) {
             input_digest = Some(rewind::digest(&historical::input_text(&e)?)?);
         }
     }
     let input_digest = input_digest.ok_or("HISTORY_ORIGINAL_INPUT_NOT_VISIBLE")?;
-    let edges = state.relations.len();
-    let sources = |m: &MindState| m.frames.iter().map(|f| f.sources.len()).sum::<usize>();
-    let references = sources(&state);
-    historical::visible_mind(&mut state, &live, Some(&view))?;
-    let mut differences = vec![
-        "sealed_system_and_local_tools".into(),
-        "no_personalization_scheduler_or_provider_history".into(),
-        "branch_local_references_and_text_not_wire_replay".into(),
-        "no_retired_history_or_checkpoints".into(),
-    ];
-    if edges != state.relations.len() || references != sources(&state) {
-        differences.push("nonresident_edges_or_sources_omitted".into());
-    }
     let evaluation = EvaluationBoundary {
         call_event_id: call.into(),
         model_attempt_id: attempt.into(),
         input_event_id: input.into(),
-        input_sequence: seq,
+        input_sequence: input_seq,
         trigger_event_id: trigger.into(),
         trigger_sequence: seq,
         input_digest,
-        projection: "sealed_text_v1".into(),
-        differences,
+        projection: if trigger == input {
+            "sealed_text_v1"
+        } else {
+            "continuation_text_v1"
+        }
+        .into(),
+        differences: if trigger == input {
+            vec![]
+        } else {
+            vec!["resident_state_without_provider_continuation".into()]
+        },
     };
+    freeze_history(
+        o,
+        id,
+        Point {
+            cut,
+            live,
+            evidence,
+        },
+        state,
+        budget,
+        evaluation,
+        Some(&view),
+    )
+}
+
+fn freeze_history(
+    o: &Owner,
+    id: &str,
+    point: Point,
+    mut state: MindState,
+    budget: Budget,
+    mut evaluation: EvaluationBoundary,
+    view: Option<&ContextViewManifest>,
+) -> ResultOf<(Frozen, [Vec<serde_json::Value>; 4])> {
+    let Point {
+        mut cut,
+        live,
+        evidence,
+    } = point;
+    let revision = cut.revision;
+    let lease = cut.binding.clone();
+    let watermark = view.map_or(evaluation.input_sequence.saturating_sub(1), |v| {
+        v.event_sequence_upper_bound
+    });
+    let edges = state.relations.len();
+    let sources = |m: &MindState| m.frames.iter().map(|f| f.sources.len()).sum::<usize>();
+    let references = sources(&state);
+    historical::visible_mind(&mut state, &live, view)?;
+    evaluation.differences.extend([
+        "sealed_system_and_local_tools".to_owned(),
+        "no_personalization_scheduler_or_provider_history".into(),
+        "branch_local_references_and_text_not_wire_replay".into(),
+        "no_retired_history_or_checkpoints".into(),
+    ]);
+    if edges != state.relations.len() || references != sources(&state) {
+        evaluation
+            .differences
+            .push("nonresident_edges_or_sources_omitted".into());
+    }
     cut.client = rewind::digest(&evaluation)?;
     cut.input = id.into();
     cut.members = live.len() as i64;
-    cut.through = i64::try_from(view.event_sequence_upper_bound)?;
+    cut.through = i64::try_from(watermark)?;
     cut.format = 5; // older binaries must never treat historical handles as writable
     let dir = snapshot::directory(&state, &live);
     if serde_json::to_vec(&live)?.len() > MAX_PACK
@@ -373,11 +599,18 @@ pub(super) async fn capture_historical(
     {
         return Err("HISTORY_MANIFEST_OVER_BUDGET".into());
     }
-    let body = serde_json::to_string(&Point { cut, live })?;
+    let body = serde_json::to_string(&Point {
+        cut,
+        live,
+        evidence,
+    })?;
+    if body.len() > LIMIT {
+        return Err("HISTORY_MANIFEST_OVER_BUDGET".into());
+    }
     let info = CognitiveSnapshotRef {
         snapshot_id: id.into(),
-        mind_version: view.mind_version,
-        event_watermark: view.event_sequence_upper_bound,
+        mind_version: revision,
+        event_watermark: watermark,
         manifest_digest: rewind::digest(&body)?,
         expires_at: Utc::now() + chrono::Duration::hours(24),
         evaluation: Some(evaluation),

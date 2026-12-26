@@ -23,14 +23,14 @@ impl std::error::Error for DeliveryRevoked {}
 
 impl Projection {
     pub(super) fn presentation(&self) -> ResultOf<String> {
-        self.presentation_with_input(None)
+        self.render(None, false)
     }
-    fn presentation_with_input(&self, input: Option<usize>) -> ResultOf<String> {
+    fn render(&self, input: Option<usize>, historical: bool) -> ResultOf<String> {
         let active = |id: &String| !self.mind.retired.contains(id);
         let frames=self.mind.frames.iter().filter(|f|active(&f.id)).map(|f|{
             let sources=f.sources.iter().filter(|id|active(id)).collect::<Vec<_>>();
             let mut frame = json!({"id":f.id,"body":f.body,"sources":sources,"constructed":self.constructed.contains(&f.id)});
-            if input.is_some() {
+            if historical {
                 frame["revision"] = json!(f.revision);
             }
             frame
@@ -286,7 +286,7 @@ impl Projection {
 
 struct Local {
     projection: Projection,
-    original: Option<(usize, String)>,
+    original: Option<historical::Original>,
     index: Option<local_recall::Index>,
     scope: String,
     feedback: Vec<Value>,
@@ -334,15 +334,18 @@ impl Local {
     }
 
     fn messages(&self, s: &Start, round: u32) -> ResultOf<Vec<Message>> {
-        if let Some((index, text)) = &self.original {
-            let state = self.projection.presentation_with_input(Some(*index))?;
-            let feedback = json!({"round":round,"max_rounds":s.spec.execution.max_rounds,
+        if let Some(original) = &self.original {
+            let state = self.projection.render(original.index, true)?;
+            let mut feedback = json!({"round":round,"max_rounds":s.spec.execution.max_rounds,
                 "mind_version":self.projection.mind.version,"last_results":self.feedback});
+            if let Some(prefix) = &original.prefix {
+                feedback["partial_assistant_reply"] = json!(prefix);
+            }
             return Ok(vec![
                 message("system", SYSTEM.into()),
                 message("user", state),
                 message("user", feedback.to_string()),
-                message("user", text.clone()),
+                message("user", original.text.clone()),
             ]);
         }
         let state = self.projection.presentation()?;

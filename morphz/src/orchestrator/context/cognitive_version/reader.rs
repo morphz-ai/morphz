@@ -318,6 +318,39 @@ pub(super) async fn check_rewind_plan(
         );
     }
     let ncol = D.seq();
+    let attempt_plan = sqlx::query(&format!("{explain} {}", request_shape_sql()))
+        .bind(session)
+        .bind("missing_input")
+        .bind("missing_attempt")
+        .bind(i64::MAX)
+        .bind(ctx)
+        .bind("missing_activation")
+        .fetch_all(&mut *tx)
+        .await?
+        .into_iter()
+        .map(|r| r.get::<String, _>(if D.sqlite() { 3 } else { 0 }))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(!attempt_plan.contains("Seq Scan on events") && !attempt_plan.contains("SCAN events")
+        && !attempt_plan.contains("USE TEMP B-TREE")
+        && (attempt_plan.contains("events_session_root_attempt")
+            || (!D.sqlite() && attempt_plan.contains("events_activation_topic_sequence"))),
+        "{attempt_plan}");
+    let anchor_plan = sqlx::query(&format!("{explain} {}", admission_sql()))
+        .bind("noise_8192")
+        .bind(session)
+        .bind(ctx)
+        .fetch_all(&mut *tx)
+        .await?
+        .into_iter()
+        .map(|r| r.get::<String, _>(if D.sqlite() { 3 } else { 0 }))
+        .collect::<Vec<_>>()
+        .join("\n");
+    if D.sqlite() {
+        assert!(anchor_plan.contains("SEARCH events USING") && anchor_plan.contains("id=?"), "{anchor_plan}");
+    } else {
+        assert!(anchor_plan.contains("Index Cond: (id =") && !anchor_plan.contains("Seq Scan on events"), "{anchor_plan}");
+    }
     // Most of the physical history belongs to an unrelated Session. The
     // capture must seek into the appropriate projection and bound related IDs.
     sqlx::query(&format!("INSERT INTO session_projections(event_id,context_id,session_id,event_sequence)

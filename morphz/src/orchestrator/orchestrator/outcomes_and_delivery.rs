@@ -7,6 +7,7 @@ pub(super) struct ModelAttemptRequestShape {
     pub(super) composed_context_chars: usize,
     pub(super) tool_count: usize,
     pub(super) input_signal_count: usize,
+    pub(super) history: Option<serde_json::Value>,
 }
 
 impl Orchestrator {
@@ -3178,6 +3179,15 @@ impl Orchestrator {
         let context_id = self.context_id_for_session(session_id)?;
         let mut route = Vec::new();
         self.append_activation_route(attempt_id, &mut route);
+        let mut request_shape = json!({
+            "posture": posture.as_str(),
+            "context_encoding_chars": shape.composed_context_chars,
+            "observation_count": context.observations.len(),
+            "input_signal_count": shape.input_signal_count,
+        });
+        if let Some(evidence) = shape.history {
+            request_shape["history"] = evidence;
+        }
         let mut attributes = vec![
             ("phase".to_string(), json!(phase)),
             ("posture".to_string(), json!(posture.as_str())),
@@ -3187,15 +3197,7 @@ impl Orchestrator {
             ("tool_count".to_string(), json!(shape.tool_count)),
             ("pressure".to_string(), json!(context.pressure)),
             ("turn_budget".to_string(), json!(context.turn_budget)),
-            (
-                "request_shape".to_string(),
-                json!({
-                    "posture": posture.as_str(),
-                    "context_encoding_chars": shape.composed_context_chars,
-                    "observation_count": context.observations.len(),
-                    "input_signal_count": shape.input_signal_count,
-                }),
-            ),
+            ("request_shape".to_string(), request_shape),
             (
                 "provider_queue_timeout_secs".to_string(),
                 json!(self

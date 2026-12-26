@@ -3226,6 +3226,9 @@ impl Orchestrator {
                     composed_context_chars,
                     tool_count: tools.len(),
                     input_signal_count: bound_signals.len(),
+                    history: crate::orchestrator::context::cognitive_version::historical::evidence(
+                        &self.context_engine, &context, &visible_routed_input_ids, &bound_signals,
+                    ),
                 },
             )
             .await?;
