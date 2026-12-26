@@ -98,6 +98,11 @@
     "defaultReasoning": "System default reasoning effort",
     "defaultReasoningHint": "Used when a new Session or channel Session (such as WeChat) does not set its own reasoning effort.",
     "defaultReasoningSaved": "The system default reasoning effort was applied immediately and saved.",
+    "responseAnnotations": "Action explanations",
+    "responseAnnotationsHint": "Attach plain-language step intents and progress notes to new executions; applies to new requests without restarting.",
+    "responseAnnotationsOff": "Off",
+    "responseAnnotationsOn": "On",
+    "responseAnnotationsSaved": "Action explanations updated for new executions.",
     "agentModels": "Agent-available models",
     "agentModelsHint": "Additional routes the Agent may choose for a task; the default is always available.",
     "agentModelsBoundary": "This grants model-selection authority only. It does not switch in-flight Evaluations or enable cross-model failure fallback.",
@@ -1809,5 +1814,15 @@
     "tasks": "Open Tasks view (Ctrl+T)",
     "toggleTasks": "Toggle tasks view (Ctrl+T)",
     "connection": "WebSocket connection status"
+  },
+  "annotations": {
+    "badge": "Execution notes",
+    "resultLabel": "Result",
+    "stepLabel": "Step {{index}}",
+    "rawJson": "Raw JSON",
+    "toggleLabel": "Toggle action explanations",
+    "toggleHint": "Attach plain-language step intents and progress notes to new executions; applies to new requests without restarting",
+    "onShort": "Notes: on",
+    "offShort": "Notes: off"
   }
 }

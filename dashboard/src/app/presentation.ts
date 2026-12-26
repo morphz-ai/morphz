@@ -1,5 +1,6 @@
 import type { TFunction } from 'i18next'
 import type { ThreadRecord } from '../scheduler/types'
+import { isResponseAnnotationsPayload } from './sessionIo.ts'
 
 export interface ToolCallSummary {
   title: string
@@ -71,7 +72,7 @@ export function conversationEventKind(
   payload: Record<string, unknown>,
 ): ConversationEventKind | null {
   if (topic === 'chat/user_message' || topic === 'chat/steering') return 'user'
-  if (topic === 'session/io_output') return 'agent'
+  if (topic === 'session/io_output') return isResponseAnnotationsPayload(payload) ? 'progress' : 'agent'
   if (topic === 'session/io_state') return 'system'
   if (topic === 'runtime/model_public_output') {
     // Stream text is already visible to the user. Its durable snapshot must

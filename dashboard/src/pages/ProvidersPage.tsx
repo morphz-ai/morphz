@@ -482,6 +482,8 @@ export function ProvidersPage({ api, startInSetup = false, onModelCatalogChanged
   const [savingEvaluationModelPolicy, setSavingEvaluationModelPolicy] = useState(false)
   const [inferenceSnapshot, setInferenceSnapshot] = useState<InferenceSnapshot | null>(null)
   const [savingDefaultReasoning, setSavingDefaultReasoning] = useState(false)
+  const [responseAnnotationsMode, setResponseAnnotationsMode] = useState<'on' | 'off' | null>(null)
+  const [savingResponseAnnotations, setSavingResponseAnnotations] = useState(false)
 
   const refresh = useCallback(async () => {
     setLoading(true)
@@ -493,14 +495,17 @@ export function ProvidersPage({ api, startInSetup = false, onModelCatalogChanged
           error: reason instanceof Error ? reason.message : String(reason),
         }))
       const inferenceRequest = api.get<InferenceSnapshot>('/api/admin/inference').catch(() => null)
-      const [nextSnapshot, nextAttempts, nextOAuthServices, nextInference] = await Promise.all([
+      const annotationsRequest = api.get<{ mode?: string }>('/api/admin/response-annotations').catch(() => null)
+      const [nextSnapshot, nextAttempts, nextOAuthServices, nextInference, nextAnnotations] = await Promise.all([
         api.get<ProviderControlSnapshot>('/api/admin/providers'),
         api.get<ModelUsageRecord[]>('/api/admin/providers/attempts?limit=40'),
         oauthServicesRequest,
         inferenceRequest,
+        annotationsRequest,
       ])
       setSnapshot(nextSnapshot)
       setInferenceSnapshot(nextInference)
+      setResponseAnnotationsMode(nextAnnotations?.mode === 'on' || nextAnnotations?.mode === 'off' ? nextAnnotations.mode : null)
       setReviewerModel(resolvedRouteId(nextSnapshot.model_routes, nextSnapshot.auto_review_model))
       const nextPrimary = resolvedRouteId(nextSnapshot.model_routes, nextSnapshot.selected_model_alias)
       setPrimaryModel(nextPrimary)
@@ -1309,6 +1314,26 @@ export function ProvidersPage({ api, startInSetup = false, onModelCatalogChanged
     }
   }
 
+  const saveResponseAnnotations = async (next: 'on' | 'off') => {
+    if (savingResponseAnnotations || responseAnnotationsMode === null || next === responseAnnotationsMode) return
+    setSavingResponseAnnotations(true)
+    setError('')
+    try {
+      const updated = await api.command<{ mode: 'on' | 'off' }>(
+        '/api/admin/response-annotations',
+        'PUT',
+        { mode: next, expected_mode: responseAnnotationsMode },
+      )
+      setResponseAnnotationsMode(updated.mode)
+      setCatalogNotice(t('providers.responseAnnotationsSaved'))
+      await Promise.all([refresh(), onModelCatalogChanged?.()])
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason))
+    } finally {
+      setSavingResponseAnnotations(false)
+    }
+  }
+
   const selectPrimaryModel = (model: string) => {
     setPrimaryModel(model)
     setAllowedEvaluationModels(current => current.filter(candidate => candidate !== model))
@@ -1436,6 +1461,26 @@ export function ProvidersPage({ api, startInSetup = false, onModelCatalogChanged
             </select>
           </label>
         </div>
+        {responseAnnotationsMode !== null && (
+          <div className="provider-model-policy-primary">
+            <label>
+              <span><strong>{t('providers.responseAnnotations')}</strong><small>{t('providers.responseAnnotationsHint')}</small></span>
+              <select
+                aria-label={t('providers.responseAnnotations')}
+                disabled={savingResponseAnnotations}
+                value={responseAnnotationsMode}
+                onChange={event => {
+                  if (event.target.value === 'on' || event.target.value === 'off') {
+                    void saveResponseAnnotations(event.target.value)
+                  }
+                }}
+              >
+                <option value="off">{t('providers.responseAnnotationsOff')}</option>
+                <option value="on">{t('providers.responseAnnotationsOn')}</option>
+              </select>
+            </label>
+          </div>
+        )}
         <div className="provider-model-policy-agent">
           <div>
             <strong>{t('providers.agentModels')}</strong>

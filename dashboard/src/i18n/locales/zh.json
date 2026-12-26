@@ -98,6 +98,11 @@
     "defaultReasoning": "系统默认推理强度",
     "defaultReasoningHint": "新建会话以及未单独绑定强度的通道会话（如微信）默认使用此档位。",
     "defaultReasoningSaved": "系统默认推理强度已立即应用并保存。",
+    "responseAnnotations": "执行步骤说明",
+    "responseAnnotationsHint": "开启后新执行会附带步骤意图与进展说明；仅影响新请求，不重启服务。",
+    "responseAnnotationsOff": "关闭",
+    "responseAnnotationsOn": "开启",
+    "responseAnnotationsSaved": "执行步骤说明设置已保存，仅对新执行生效。",
     "agentModels": "Agent 可用模型",
     "agentModelsHint": "允许 Agent 根据任务选择的额外模型；默认模型始终可用。",
     "agentModelsBoundary": "这里只授予模型选择权，不会自动切换正在执行的求值，也不会启用跨模型故障转移。",
@@ -1814,5 +1819,15 @@
     "tasks": "打开任务视图 (Ctrl+T)",
     "toggleTasks": "切换任务视图 (Ctrl+T)",
     "connection": "实时连接状态"
+  },
+  "annotations": {
+    "badge": "执行说明",
+    "resultLabel": "结果",
+    "stepLabel": "步骤 {{index}}",
+    "rawJson": "原始 JSON",
+    "toggleLabel": "切换执行步骤说明",
+    "toggleHint": "开启后新执行会附带步骤意图与进展说明；仅影响新请求，不重启服务",
+    "onShort": "说明: 开",
+    "offShort": "说明: 关"
   }
 }

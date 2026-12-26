@@ -22,7 +22,7 @@ import type { TFunction } from 'i18next'
 import ReactMarkdown from 'react-markdown'
 import { SessionIoMessage } from './components/SessionIoMessage'
 import { MessageMarkdown as MarkdownBody } from './components/MessageMarkdown'
-import { inspectIoMessage } from './app/sessionIo'
+import { inspectIoMessage, isResponseAnnotationsPayload } from './app/sessionIo'
 import remarkGfm from 'remark-gfm'
 import remarkBreaks from 'remark-breaks'
 import { useLocation, useNavigate } from 'react-router-dom'
@@ -3518,6 +3518,8 @@ export default function App() {
   const [appearanceMode, setAppearanceMode] = useState<AppearanceMode>(initialAppearanceMode)
   const [systemPrefersDark, setSystemPrefersDark] = useState(initialSystemPrefersDark)
   const [showReasoningSummary, setShowReasoningSummary] = useState(initialShowReasoningSummary)
+  const [responseAnnotationsMode, setResponseAnnotationsMode] = useState<'on' | 'off' | null>(null)
+  const [changingResponseAnnotations, setChangingResponseAnnotations] = useState(false)
   const [conversationLayout, setConversationLayout] = useState<ConversationLayout>(initialConversationLayout)
   const [conversationMobileLane, setConversationMobileLane] = useState<ConversationMobileLane>('dialogue')
   const [objectiveTintEnabled, setObjectiveTintEnabled] = useState(initialObjectiveTintEnabled)
@@ -3904,7 +3906,10 @@ export default function App() {
       && scope.contextId === selectedScopeRef.current.contextId
       && scope.sessionId === selectedScopeRef.current.sessionId
     try {
-      const nextStatus = await DASHBOARD_API.get<RuntimeStatus>('/api/admin/status')
+      const [nextStatus, nextAnnotations] = await Promise.all([
+        DASHBOARD_API.get<RuntimeStatus>('/api/admin/status'),
+        DASHBOARD_API.tryGet<{ mode?: string }>('/api/admin/response-annotations'),
+      ])
       const next = await readNavigationHead<AgentRecord, ContextRecord, SessionRecord>(DASHBOARD_API, {
         ...scope, principalId, defaultContextId: nextStatus.context_id, defaultAgentId: nextStatus.agent_id,
         ...directoryDemandRef.current,
@@ -3913,6 +3918,7 @@ export default function App() {
       const sameScope = catalogScopeRef.current === key
       catalogScopeRef.current = `${principalId ?? ''}:${next.contextId}`
       setStatus(nextStatus)
+      setResponseAnnotationsMode(nextAnnotations?.mode === 'on' || nextAnnotations?.mode === 'off' ? nextAnnotations.mode : null)
       setAgents(next.agents)
       setContexts(before => next.readHeads.contexts || !sameScope ? next.contexts : mergeDirectoryPage(before, next.contexts))
       setSessions(before => next.readHeads.sessions || !sameScope ? next.sessions : mergeDirectoryPage(before, next.sessions))
@@ -4107,10 +4113,35 @@ export default function App() {
   const reloadRuntimeStatus = useCallback(async () => {
     try {
       setStatus(await DASHBOARD_API.get<RuntimeStatus>('/api/admin/status'))
+      const nextAnnotations = await DASHBOARD_API.tryGet<{ mode?: string }>('/api/admin/response-annotations')
+      setResponseAnnotationsMode(nextAnnotations?.mode === 'on' || nextAnnotations?.mode === 'off' ? nextAnnotations.mode : null)
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason))
     }
   }, [])
+
+  const toggleResponseAnnotations = useCallback(async () => {
+    if (changingResponseAnnotations || responseAnnotationsMode === null) return
+    const nextMode: 'on' | 'off' = responseAnnotationsMode === 'on' ? 'off' : 'on'
+    setChangingResponseAnnotations(true)
+    try {
+      const updated = await DASHBOARD_API.command<{ mode: 'on' | 'off' }>(
+        '/api/admin/response-annotations',
+        'PUT',
+        { mode: nextMode, expected_mode: responseAnnotationsMode },
+      )
+      setResponseAnnotationsMode(updated.mode)
+      setError('')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason))
+      const refreshed = await DASHBOARD_API.tryGet<{ mode?: string }>('/api/admin/response-annotations')
+      if (refreshed?.mode === 'on' || refreshed?.mode === 'off') {
+        setResponseAnnotationsMode(refreshed.mode)
+      }
+    } finally {
+      setChangingResponseAnnotations(false)
+    }
+  }, [changingResponseAnnotations, responseAnnotationsMode])
 
   const loadExecutionJobs = useCallback(async () => {
     if(activeViewRef.current!=='runtime') return
@@ -9450,6 +9481,18 @@ export default function App() {
                   const tintStyle = tintStyleForLineage(lineage)
                   const waitingForModelRead = kind === 'user' && queuedUserInputEventIds.has(event.id)
                   if (kind === 'progress') {
+                    if (isResponseAnnotationsPayload(event.payload)) {
+                      return (
+                        <div className={`progress-note response-annotation-note ${tintStyleForLineage(lineage) ? 'objective-tinted' : ''}`} style={tintStyle} key={event.id} data-event-id={event.id} data-event-actor={event.actor} data-event-time={event.timestamp}>
+                          <i />
+                          <div className="progress-note-body">
+                            <CausalIdentifierBadges lineage={lineage} t={t} tintStyleFor={tintStyleFor} />
+                            <SessionIoMessage payload={event.payload} t={t} />
+                          </div>
+                          <time>{formatTime(event.timestamp, i18n.language)}</time>
+                        </div>
+                      )
+                    }
                     return <div className={`progress-note ${tintStyleForLineage(lineage) ? 'objective-tinted' : ''}`} style={tintStyle} key={event.id}><i /> <div className="progress-note-body">{event.payload.disposition === 'steering_draft' && <p className="steering-draft-label">{t('conversation.steeringDraft')}</p>}<MarkdownBody text={typeof event.payload.text === 'string' ? event.payload.text : ''} /></div><time>{formatTime(event.timestamp, i18n.language)}</time></div>
                   }
                   const persistedReasoningSummary = visibleReasoningSummaries.get(event.id) ?? ''
@@ -9542,7 +9585,7 @@ export default function App() {
                       )}
                       <div className="message-body">
                         {event.topic === 'chat/steering' && <small className="message-input-queue-state" title={String(event.payload.thread_id ?? '')}>@{shortId(String(event.payload.thread_id ?? ''))}</small>}
-                        {inspectIoMessage(event.payload)?.chat === false ? <SessionIoMessage payload={event.payload} /> : typeof event.payload.text === 'string' && event.payload.text.trim()
+                        {inspectIoMessage(event.payload)?.chat === false ? <SessionIoMessage payload={event.payload} t={t} /> : typeof event.payload.text === 'string' && event.payload.text.trim()
                           ? <MarkdownBody text={event.payload.text} />
                           : event.payload.attachments?.length ? null : t('conversation.noText')}
                         <RuntimeFailureDetails payload={event.payload} />
@@ -9739,6 +9782,18 @@ export default function App() {
                         const tintStyle = tintStyleForLineage(lineage)
                         const persistedReasoningSummary = visibleReasoningSummaries.get(event.id) ?? ''
                         if (kind === 'progress') {
+                          if (isResponseAnnotationsPayload(event.payload)) {
+                            return (
+                              <div className={`progress-note response-annotation-note ${tintStyleForLineage(lineage) ? 'objective-tinted' : ''}`} style={tintStyle} key={event.id} data-event-id={event.id} data-event-actor={event.actor} data-event-time={event.timestamp}>
+                                <i />
+                                <div className="progress-note-body">
+                                  <CausalIdentifierBadges lineage={lineage} t={t} tintStyleFor={tintStyleFor} />
+                                  <SessionIoMessage payload={event.payload} t={t} />
+                                </div>
+                                <time>{formatTime(event.timestamp, i18n.language)}</time>
+                              </div>
+                            )
+                          }
                           return <div className={`progress-note ${tintStyleForLineage(lineage) ? 'objective-tinted' : ''}`} style={tintStyle} key={event.id}><i /> <div className="progress-note-body">{event.payload.disposition === 'steering_draft' && <p className="steering-draft-label">{t('conversation.steeringDraft')}</p>}<MarkdownBody text={typeof event.payload.text === 'string' ? event.payload.text : ''} /></div><time>{formatTime(event.timestamp, i18n.language)}</time></div>
                         }
                         if (kind === 'reasoning') {
@@ -9807,7 +9862,7 @@ export default function App() {
                               />
                             )}
                             <div className="message-body">
-                              {inspectIoMessage(event.payload)?.chat === false ? <SessionIoMessage payload={event.payload} /> : typeof event.payload.text === 'string' && event.payload.text.trim()
+                              {inspectIoMessage(event.payload)?.chat === false ? <SessionIoMessage payload={event.payload} t={t} /> : typeof event.payload.text === 'string' && event.payload.text.trim()
                                 ? <MarkdownBody text={event.payload.text} />
                                 : t('conversation.noText')}
                               <RuntimeFailureDetails payload={event.payload} />
@@ -10921,6 +10976,20 @@ export default function App() {
                   {reasoningEffortOptions.includes('max') && <option value="max">{t('reasoning.max')}</option>}
                 </select>
               </label>
+              {responseAnnotationsMode !== null && (
+                <button
+                  className={`composer-policy-control composer-annotations-control ${responseAnnotationsMode === 'on' ? 'is-active' : ''}`}
+                  type="button"
+                  aria-pressed={responseAnnotationsMode === 'on'}
+                  aria-label={t('annotations.toggleLabel')}
+                  title={t('annotations.toggleHint')}
+                  disabled={changingResponseAnnotations}
+                  onClick={() => void toggleResponseAnnotations()}
+                >
+                  <FileText size={11} />
+                  <span>{t(responseAnnotationsMode === 'on' ? 'annotations.onShort' : 'annotations.offShort')}</span>
+                </button>
+              )}
               <div className="context-budget-selector" ref={contextTokenBudgetRef}>
                 <button
                   className={`composer-policy-control context-budget-button ${contextTokenBudgetOpen ? 'is-active' : ''}`}

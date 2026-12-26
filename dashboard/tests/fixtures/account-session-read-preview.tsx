@@ -31,6 +31,7 @@ const api = new DashboardApiClient({
     } else if (path.endsWith('/attempts')) body = []
     else if (path.endsWith('/oauth/services')) body = { services: [] }
     else if (path === '/api/admin/inference') body = { model: '', models: [], model_options: [], reasoning_effort: null }
+    else if (path === '/api/admin/response-annotations') body = { mode: 'off' }
     else if (path === '/api/admin/providers') body = {
       generated_at: '', selected_model_alias: '', allowed_evaluation_models: [],
       permission_mode: '', reviewer: '', auth_adapters: [], provider_instances: {},

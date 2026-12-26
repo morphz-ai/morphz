@@ -258,6 +258,20 @@ test('providers page configures system default reasoning effort without a defaul
   assert.doesNotMatch(providersSource, /value="default"/)
 })
 
+test('dashboard exposes response annotation toggle and renders structured annotation cards', () => {
+  const sessionIoComponent = readFileSync(
+    new URL('../src/components/SessionIoMessage.tsx', import.meta.url),
+    'utf8',
+  )
+  assert.match(providersSource, /\/api\/admin\/response-annotations/)
+  assert.match(providersSource, /expected_mode: responseAnnotationsMode/)
+  assert.match(appSource, /\/api\/admin\/response-annotations/)
+  assert.match(appSource, /expected_mode: responseAnnotationsMode/)
+  assert.match(appSource, /composer-annotations-control/)
+  assert.match(sessionIoComponent, /parseResponseAnnotationsMessage/)
+  assert.match(sessionIoComponent, /response-annotation-card/)
+})
+
 test('composer permission presets persist the complete Session policy immediately', () => {
   assert.match(appSource, /selectedSession\?\.permission_mode/)
   assert.match(
