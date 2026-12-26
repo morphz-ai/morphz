@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { modelCatalogSchema } from "./inference.js";
+import { modelCatalogSchema, reasoningEffortSchema } from "./inference.js";
 
 export const apiProtocolSchema = z.enum([
   "openai-responses",
@@ -27,6 +27,14 @@ export const modelSettingsActionSchema = z.discriminatedUnion("action", [
       action: z.literal("default"),
       model: id,
       expectedCurrent: z.string(),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal("default-reasoning"),
+      reasoningEffort: reasoningEffortSchema,
+      expectedCurrentModel: z.string(),
+      expectedReasoningEffort: reasoningEffortSchema.nullable(),
     })
     .strict(),
   z

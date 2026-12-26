@@ -251,6 +251,13 @@ test('reasoning selector follows the selected model native capability list', () 
   assert.doesNotMatch(appSource, /inferredProviderReasoningEffort\(/)
 })
 
+test('providers page configures system default reasoning effort without a default placeholder', () => {
+  assert.match(providersSource, /api\.get<InferenceSnapshot>\('\/api\/admin\/inference'\)/)
+  assert.match(providersSource, /api\.command\('\/api\/admin\/inference', 'PUT', \{[\s\S]*?model: inferenceSnapshot\.model,[\s\S]*?reasoning_effort: next,[\s\S]*?\}\)/)
+  assert.match(providersSource, /aria-label=\{t\('providers\.defaultReasoning'\)\}/)
+  assert.doesNotMatch(providersSource, /value="default"/)
+})
+
 test('composer permission presets persist the complete Session policy immediately', () => {
   assert.match(appSource, /selectedSession\?\.permission_mode/)
   assert.match(

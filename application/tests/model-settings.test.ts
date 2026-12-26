@@ -666,6 +666,166 @@ test("switching default model clamps reasoning effort to a concrete supported le
   }
 });
 
+test("model-settings read exposes catalog.reasoning and default-reasoning enforces CAS, capability, and idempotency", async () => {
+  const calls: { url: string; method: string; body: any }[] = [];
+  let model = "astra";
+  let effort = "low";
+  const server = createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    calls.push({
+      url: req.url!,
+      method: req.method!,
+      body: body ? JSON.parse(body) : undefined,
+    });
+    res.setHeader("Content-Type", "application/json");
+    if (req.url === "/api/admin/providers") {
+      return res.end(
+        JSON.stringify({
+          selected_model_alias: model,
+          allowed_evaluation_models: [],
+          auth_adapters: [],
+          provider_instances: {},
+          auth_accounts: {},
+          model_routes: {},
+          discovered_models: [],
+        }),
+      );
+    }
+    if (req.url === "/api/admin/providers/oauth/services") {
+      return res.end(JSON.stringify({ services: [] }));
+    }
+    if (req.url === "/api/admin/response-annotations") {
+      return res.end(JSON.stringify({ mode: "off" }));
+    }
+    if (req.url === "/api/admin/inference") {
+      if (req.method === "PUT") {
+        const data = JSON.parse(body);
+        model = data.model;
+        if (typeof data.reasoning_effort === "string") effort = data.reasoning_effort;
+      }
+      return res.end(
+        JSON.stringify({
+          model,
+          models: ["astra", "compact"],
+          reasoning_effort: effort,
+          model_options: [
+            {
+              id: "astra",
+              label: "gpt-6.3-astra",
+              supported_reasoning_efforts: ["low", "medium", "high", "xhigh", "max"],
+            },
+            {
+              id: "compact",
+              label: "Compact",
+              supported_reasoning_efforts: ["low", "medium"],
+            },
+          ],
+        }),
+      );
+    }
+    res.end("{}");
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const port = (server.address() as { port: number }).port;
+    const config = {
+      url: `http://127.0.0.1:${port}`,
+      token: "test",
+      namespace: randomUUID(),
+    };
+    const settings = new RuntimeModelSettings(() => config);
+    const snapshot = await settings.read(AbortSignal.timeout(5000), () => {});
+    assert.equal(snapshot.catalog.reasoning?.current, "low");
+    assert.deepEqual(snapshot.catalog.reasoning?.levels, [
+      "none",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max",
+    ]);
+    await assert.rejects(
+      settings.apply(
+        {
+          action: "default-reasoning",
+          reasoningEffort: "high",
+          expectedCurrentModel: "stale-model",
+          expectedReasoningEffort: "low",
+        },
+        AbortSignal.timeout(5000),
+        () => {},
+      ),
+      /默认模型已被修改/,
+    );
+    await assert.rejects(
+      settings.apply(
+        {
+          action: "default-reasoning",
+          reasoningEffort: "high",
+          expectedCurrentModel: "astra",
+          expectedReasoningEffort: "medium",
+        },
+        AbortSignal.timeout(5000),
+        () => {},
+      ),
+      /默认思考强度已被修改/,
+    );
+    // Idempotent no-op when matching current level.
+    assert.deepEqual(
+      await settings.apply(
+        {
+          action: "default-reasoning",
+          reasoningEffort: "low",
+          expectedCurrentModel: "astra",
+          expectedReasoningEffort: "low",
+        },
+        AbortSignal.timeout(5000),
+        () => {},
+      ),
+      { kind: "saved" },
+    );
+    assert.equal(calls.filter((c) => c.method === "PUT").length, 0);
+    // Valid update sends model + reasoning_effort.
+    assert.deepEqual(
+      await settings.apply(
+        {
+          action: "default-reasoning",
+          reasoningEffort: "xhigh",
+          expectedCurrentModel: "astra",
+          expectedReasoningEffort: "low",
+        },
+        AbortSignal.timeout(5000),
+        () => {},
+      ),
+      { kind: "saved" },
+    );
+    assert.deepEqual(calls.find((c) => c.method === "PUT")?.body, {
+      model: "astra",
+      reasoning_effort: "xhigh",
+    });
+    // Unsupported level on compact is rejected.
+    model = "compact";
+    effort = "medium";
+    await assert.rejects(
+      settings.apply(
+        {
+          action: "default-reasoning",
+          reasoningEffort: "xhigh",
+          expectedCurrentModel: "compact",
+          expectedReasoningEffort: "medium",
+        },
+        AbortSignal.timeout(5000),
+        () => {},
+      ),
+      /不支持该思考强度/,
+    );
+    assert.equal(calls.filter((c) => c.method === "PUT").length, 1);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
 test("account-refresh preserves discovered_model_profiles and account-models persists supported_reasoning_efforts", async () => {
   const calls: { url: string; method: string; body: any }[] = [];
   const server = createServer(async (req, res) => {

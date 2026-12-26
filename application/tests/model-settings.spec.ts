@@ -859,6 +859,61 @@ test("模型设置在原窗口内；默认修改立即刷新目录，不跳 Dash
   ]);
   expect(await page.evaluate(() => (window as any).__opened)).toEqual([]);
 });
+test("默认思考强度仅显示模型支持的具体档位，切换后按 CAS 保存并回读", async ({
+  page,
+}) => {
+  const state = await prepare(page);
+  state.catalog = {
+    current: "first",
+    options: [
+      {
+        id: "first",
+        label: "First model",
+        supported_reasoning_efforts: ["low", "medium", "high", "xhigh", "max"],
+      },
+      {
+        id: "second",
+        label: "Second model",
+        supported_reasoning_efforts: ["low", "medium"],
+      },
+    ],
+    reasoning: {
+      current: "low",
+      levels: ["none", "low", "medium", "high", "xhigh", "max"],
+    },
+  };
+  const operations: any[] = [];
+  await page.route("**/api/model-settings/update", (r) => {
+    const action = r.request().postDataJSON();
+    operations.push(action);
+    if (action.action === "default-reasoning" && state.catalog.reasoning) {
+      state.catalog.reasoning.current = action.reasoningEffort;
+    }
+    return r.fulfill({ json: { kind: "saved" } });
+  });
+  const dialog = await open(page);
+  const select = dialog.getByLabel("默认思考强度", { exact: true });
+  await expect(select).toHaveValue("low");
+  const optionLabels = await select.locator("option").allTextContents();
+  const optionValues = await select
+    .locator("option")
+    .evaluateAll((nodes) => nodes.map((n) => (n as HTMLOptionElement).value));
+  expect(optionLabels).toEqual(["低", "中", "高", "极高", "最高"]);
+  expect(optionValues).toEqual(["low", "medium", "high", "xhigh", "max"]);
+  expect(optionValues).not.toContain("default");
+  expect(optionLabels).not.toContain("默认");
+  await select.selectOption("high");
+  await expect(dialog).toContainText("默认思考强度已保存");
+  await expect(select).toHaveValue("high");
+  expect(operations).toEqual([
+    {
+      action: "default-reasoning",
+      reasoningEffort: "high",
+      expectedCurrentModel: "first",
+      expectedReasoningEffort: "low",
+    },
+  ]);
+});
 test("API失败保留表单；成功清除密钥；取消、Esc 不残留秘密或破坏草稿", async ({
   page,
 }) => {

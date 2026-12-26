@@ -4,6 +4,7 @@ import { DomainError } from "../../core/src/model.js";
 import {
   modelOptionSchema,
   reasoningEffortSchema,
+  reasoningLevels,
   resolveReasoningEffort,
 } from "../../core/src/inference.js";
 import {
@@ -317,6 +318,9 @@ export class RuntimeModelSettings {
     assertActive();
     signal.throwIfAborted();
     if (inference.model) this.onDefaultModelObserved?.(inference.model);
+    const parsedReasoning = reasoningEffortSchema.safeParse(
+      inference.reasoning_effort,
+    );
     return {
       responseAnnotations: annotations.mode,
       ...(raw.selected_model_alias === inference.model &&
@@ -329,6 +333,10 @@ export class RuntimeModelSettings {
         options:
           inference.model_options ??
           inference.models.map((id) => ({ id, label: id })),
+        reasoning: {
+          current: parsedReasoning.success ? parsedReasoning.data : null,
+          levels: reasoningEffortSchema.options,
+        },
       },
       accounts: Object.entries(raw.auth_accounts)
         .filter(
@@ -534,6 +542,54 @@ export class RuntimeModelSettings {
           ...reasoningPatch,
         });
         this.onDefaultModelObserved?.(action.model);
+        return { kind: "saved" };
+      }
+      if (action.action === "default-reasoning") {
+        const current = inferenceSchema.parse(
+          await call("/api/admin/inference"),
+        );
+        if (current.model !== action.expectedCurrentModel) {
+          throw new DomainError(
+            "conflict",
+            "默认模型已被修改，请刷新后再选择。",
+          );
+        }
+        const parsedCurrent = reasoningEffortSchema.safeParse(
+          current.reasoning_effort,
+        );
+        const observed = parsedCurrent.success ? parsedCurrent.data : null;
+        if (observed !== action.expectedReasoningEffort) {
+          throw new DomainError(
+            "conflict",
+            "默认思考强度已被修改，请刷新后再选择。",
+          );
+        }
+        const levels = reasoningLevels(
+          {
+            current: current.model,
+            options:
+              current.model_options ??
+              current.models.map((id) => ({ id, label: id })),
+            reasoning: {
+              current: observed,
+              levels: reasoningEffortSchema.options,
+            },
+          },
+          current.model,
+        );
+        if (!levels.includes(action.reasoningEffort)) {
+          throw new DomainError(
+            "invalid",
+            "当前默认模型不支持该思考强度，请刷新模型列表。",
+          );
+        }
+        if (observed === action.reasoningEffort) {
+          return { kind: "saved" };
+        }
+        await call("/api/admin/inference", "PUT", {
+          model: current.model,
+          reasoning_effort: action.reasoningEffort,
+        });
         return { kind: "saved" };
       }
       if (action.action === "discover" || action.action === "connect-api") {

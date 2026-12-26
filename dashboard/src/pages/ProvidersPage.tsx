@@ -148,6 +148,55 @@ interface AuthAdapterDescriptor {
   last_verified_on?: string
 }
 
+type ReasoningEffortLevel = 'none' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
+const ALL_REASONING_EFFORTS: readonly ReasoningEffortLevel[] = ['none', 'low', 'medium', 'high', 'xhigh', 'max']
+const DEFAULT_REASONING_PREFERENCE: readonly ReasoningEffortLevel[] = ['medium', 'low', 'high']
+
+interface InferenceModelOption {
+  id: string
+  label: string
+  supported_reasoning_efforts?: string[] | null
+}
+
+interface InferenceSnapshot {
+  model: string
+  models?: string[]
+  model_options?: InferenceModelOption[]
+  reasoning_effort?: string | null
+}
+
+function resolveDefaultReasoningEffort(
+  options: readonly ReasoningEffortLevel[],
+  preferred?: string | null,
+): ReasoningEffortLevel | '' {
+  if (options.length === 0) return ''
+  if (preferred) {
+    const matched = options.find(level => level === preferred)
+    if (matched) return matched
+    const targetIndex = ALL_REASONING_EFFORTS.indexOf(preferred as ReasoningEffortLevel)
+    if (targetIndex >= 0) {
+      let best = options[0]
+      let bestDistance = Math.abs(ALL_REASONING_EFFORTS.indexOf(best) - targetIndex)
+      for (const candidate of options.slice(1)) {
+        const distance = Math.abs(ALL_REASONING_EFFORTS.indexOf(candidate) - targetIndex)
+        if (distance < bestDistance) {
+          best = candidate
+          bestDistance = distance
+        }
+      }
+      return best
+    }
+  }
+  for (const fallback of DEFAULT_REASONING_PREFERENCE) {
+    if (options.includes(fallback)) return fallback
+  }
+  return options[0]
+}
+
+function reasoningOptionLabel(level: ReasoningEffortLevel): string {
+  return level === 'none' ? 'reasoning.off' : `reasoning.${level}`
+}
+
 interface ModelRouteDiagnostic {
   checked_at: string
   binding: ModelAttemptBinding
@@ -431,6 +480,8 @@ export function ProvidersPage({ api, startInSetup = false, onModelCatalogChanged
   const [primaryModel, setPrimaryModel] = useState('')
   const [allowedEvaluationModels, setAllowedEvaluationModels] = useState<string[]>([])
   const [savingEvaluationModelPolicy, setSavingEvaluationModelPolicy] = useState(false)
+  const [inferenceSnapshot, setInferenceSnapshot] = useState<InferenceSnapshot | null>(null)
+  const [savingDefaultReasoning, setSavingDefaultReasoning] = useState(false)
 
   const refresh = useCallback(async () => {
     setLoading(true)
@@ -441,12 +492,15 @@ export function ProvidersPage({ api, startInSetup = false, onModelCatalogChanged
           data: undefined,
           error: reason instanceof Error ? reason.message : String(reason),
         }))
-      const [nextSnapshot, nextAttempts, nextOAuthServices] = await Promise.all([
+      const inferenceRequest = api.get<InferenceSnapshot>('/api/admin/inference').catch(() => null)
+      const [nextSnapshot, nextAttempts, nextOAuthServices, nextInference] = await Promise.all([
         api.get<ProviderControlSnapshot>('/api/admin/providers'),
         api.get<ModelUsageRecord[]>('/api/admin/providers/attempts?limit=40'),
         oauthServicesRequest,
+        inferenceRequest,
       ])
       setSnapshot(nextSnapshot)
+      setInferenceSnapshot(nextInference)
       setReviewerModel(resolvedRouteId(nextSnapshot.model_routes, nextSnapshot.auto_review_model))
       const nextPrimary = resolvedRouteId(nextSnapshot.model_routes, nextSnapshot.selected_model_alias)
       setPrimaryModel(nextPrimary)
@@ -1224,6 +1278,36 @@ export function ProvidersPage({ api, startInSetup = false, onModelCatalogChanged
   )).sort()
   const evaluationModelPolicyChanged = primaryModel !== effectivePrimaryModel
     || allowedEvaluationModels.join('\u0000') !== effectiveAllowedEvaluationModels.join('\u0000')
+  const matchedInferenceOption = inferenceSnapshot?.model
+    ? inferenceSnapshot.model_options?.find(option => option.id === inferenceSnapshot.model)
+    : undefined
+  const defaultReasoningOptions: ReasoningEffortLevel[] = !inferenceSnapshot?.model
+    ? []
+    : matchedInferenceOption?.supported_reasoning_efforts != null
+      ? ALL_REASONING_EFFORTS.filter(level => matchedInferenceOption.supported_reasoning_efforts!.includes(level))
+      : ['none', 'low', 'medium', 'high', 'max']
+  const currentDefaultReasoning = resolveDefaultReasoningEffort(
+    defaultReasoningOptions,
+    inferenceSnapshot?.reasoning_effort,
+  )
+
+  const saveDefaultReasoningEffort = async (next: string) => {
+    if (savingDefaultReasoning || !inferenceSnapshot?.model || !next || next === currentDefaultReasoning) return
+    setSavingDefaultReasoning(true)
+    setError('')
+    try {
+      await api.command('/api/admin/inference', 'PUT', {
+        model: inferenceSnapshot.model,
+        reasoning_effort: next,
+      })
+      setCatalogNotice(t('providers.defaultReasoningSaved'))
+      await Promise.all([refresh(), onModelCatalogChanged?.()])
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason))
+    } finally {
+      setSavingDefaultReasoning(false)
+    }
+  }
 
   const selectPrimaryModel = (model: string) => {
     setPrimaryModel(model)
@@ -1328,6 +1412,27 @@ export function ProvidersPage({ api, startInSetup = false, onModelCatalogChanged
                   {modelRouteDisplayLabel(route) || routeId} · {routeId}
                 </option>
               ))}
+            </select>
+          </label>
+        </div>
+        <div className="provider-model-policy-primary">
+          <label>
+            <span><strong>{t('providers.defaultReasoning')}</strong><small>{t('providers.defaultReasoningHint')}</small></span>
+            <select
+              aria-label={t('providers.defaultReasoning')}
+              disabled={savingDefaultReasoning || defaultReasoningOptions.length === 0}
+              value={currentDefaultReasoning}
+              onChange={event => {
+                if (event.target.value) void saveDefaultReasoningEffort(event.target.value)
+              }}
+            >
+              {defaultReasoningOptions.length === 0 ? (
+                <option value="">{t('reasoning.unavailable')}</option>
+              ) : (
+                defaultReasoningOptions.map(level => (
+                  <option value={level} key={level}>{t(reasoningOptionLabel(level))}</option>
+                ))
+              )}
             </select>
           </label>
         </div>

@@ -515,6 +515,11 @@ export const settingsEn: Readonly<Record<keyof typeof settingsZh, string>> = {
     "settings.model.error.authExpired":
       "Authorization expired. Cancel and sign in again.",
     "settings.model.notice.defaultSaved": "Default model saved.",
+    "settings.model.notice.defaultReasoningSaved": "Default reasoning effort saved.",
+    "settings.model.defaultReasoning": "Default reasoning effort",
+    "settings.model.defaultReasoningHelp":
+      "New sessions and channel sessions (such as WeChat) without an explicit override start at this level.",
+    "settings.model.defaultReasoningUnavailable": "Unavailable",
     "settings.model.title.login": "Connect account",
     "settings.model.title.add": "Add account",
     "settings.model.title.models": "Select models",

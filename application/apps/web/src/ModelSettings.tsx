@@ -19,7 +19,15 @@ import { ApiConnectionEditor } from "./ApiConnectionEditor.js";
 import { CollectionSearch } from "./CollectionSearch.js";
 import { applicationCall } from "./application-transport.js";
 import { copyText } from "./clipboard-text.js";
-import { modelLabel } from "../../../packages/core/src/inference.js";
+import {
+  modelLabel,
+  reasoningDisplayLabels,
+  reasoningEffortSchema,
+  reasoningLabels,
+  reasoningLevels,
+  resolveReasoningEffort,
+  type ReasoningEffort,
+} from "../../../packages/core/src/inference.js";
 import {
   modelSettingsSchema,
   modelSettingsResultSchema,
@@ -423,6 +431,39 @@ export function ModelSettings({
       changed();
       await load(signal);
     });
+  const defaultReasoningLevels =
+    snapshot?.catalog.reasoning && snapshot.catalog.current
+      ? reasoningLevels(snapshot.catalog, snapshot.catalog.current)
+      : [];
+  const defaultReasoningStops = reasoningEffortSchema.options.filter((level) =>
+    defaultReasoningLevels.includes(level),
+  );
+  const currentDefaultReasoning =
+    snapshot?.catalog.reasoning && snapshot.catalog.current
+      ? resolveReasoningEffort(
+          defaultReasoningStops,
+          snapshot.catalog.reasoning.current,
+        )
+      : undefined;
+  const effortLabel = (level: ReasoningEffort) =>
+    locale === "en" ? reasoningLabels[level] : reasoningDisplayLabels[level];
+  const saveDefaultReasoning = (next: ReasoningEffort) => {
+    if (!snapshot?.catalog.current) return;
+    void run(async (signal) => {
+      await update(
+        {
+          action: "default-reasoning",
+          reasoningEffort: next,
+          expectedCurrentModel: snapshot.catalog.current,
+          expectedReasoningEffort: snapshot.catalog.reasoning?.current ?? null,
+        },
+        signal,
+      );
+      setNotice(t("settings.model.notice.defaultReasoningSaved"));
+      changed();
+      await load(signal);
+    });
+  };
   const resetApi = () => {
     setApi({
       requestId: crypto.randomUUID(),
@@ -700,6 +741,39 @@ export function ModelSettings({
                   </small>
                 </form>
               </div>
+              {snapshot.catalog.reasoning && snapshot.catalog.current && (
+                <SettingsRow
+                  label={t("settings.model.defaultReasoning")}
+                  description={t("settings.model.defaultReasoningHelp")}
+                  descriptionId="default-reasoning-help"
+                  control={
+                    <Select
+                      aria-label={t("settings.model.defaultReasoning")}
+                      aria-describedby="default-reasoning-help"
+                      value={currentDefaultReasoning ?? ""}
+                      disabled={busy || defaultReasoningStops.length === 0}
+                      onChange={(e) => {
+                        const parsed = reasoningEffortSchema.safeParse(
+                          e.target.value,
+                        );
+                        if (parsed.success) saveDefaultReasoning(parsed.data);
+                      }}
+                    >
+                      {defaultReasoningStops.length === 0 ? (
+                        <option value="">
+                          {t("settings.model.defaultReasoningUnavailable")}
+                        </option>
+                      ) : (
+                        defaultReasoningStops.map((level) => (
+                          <option key={level} value={level}>
+                            {effortLabel(level)}
+                          </option>
+                        ))
+                      )}
+                    </Select>
+                  }
+                />
+              )}
               {snapshot.catalog.current && snapshot.agentModels && (
                 <div className="settings-row-embed">
                   <AgentModelAccess
@@ -948,6 +1022,40 @@ export function ModelSettings({
                 {t("settings.model.defaultModelHelp")}
               </small>
             </form>
+            {snapshot.catalog.reasoning && snapshot.catalog.current && (
+              <label className="settings-row model-reasoning-setting">
+                <span>
+                  {t("settings.model.defaultReasoning")}
+                  <small id="default-reasoning-help">
+                    {t("settings.model.defaultReasoningHelp")}
+                  </small>
+                </span>
+                <Select
+                  aria-label={t("settings.model.defaultReasoning")}
+                  aria-describedby="default-reasoning-help"
+                  value={currentDefaultReasoning ?? ""}
+                  disabled={busy || defaultReasoningStops.length === 0}
+                  onChange={(e) => {
+                    const parsed = reasoningEffortSchema.safeParse(
+                      e.target.value,
+                    );
+                    if (parsed.success) saveDefaultReasoning(parsed.data);
+                  }}
+                >
+                  {defaultReasoningStops.length === 0 ? (
+                    <option value="">
+                      {t("settings.model.defaultReasoningUnavailable")}
+                    </option>
+                  ) : (
+                    defaultReasoningStops.map((level) => (
+                      <option key={level} value={level}>
+                        {effortLabel(level)}
+                      </option>
+                    ))
+                  )}
+                </Select>
+              </label>
+            )}
             {snapshot.catalog.current && snapshot.agentModels && (
               <AgentModelAccess
                 key={JSON.stringify([snapshot.catalog.current, snapshot.agentModels])}
