@@ -1767,12 +1767,10 @@ impl Orchestrator {
         let mut recovery_observation_limit = 1usize;
         let mut critical_recovery_source = None;
         if bounded_critical_projection {
-            // The current one-shot tool envelope may carry full results while
-            // Context Encoding omits that same just-delivered batch. Once the
-            // request is already over limit, rebuild the active projection with
-            // all routed results available as ordinary recallable observations,
-            // then expose a deterministic bounded maintenance slice. Nothing
-            // is retired here and no settled Provider history is replayed.
+            // Reauthorize the whole working set, including just-delivered
+            // results normally omitted from Context for the one-shot tool
+            // envelope. This is the local proof, not a new wire snapshot.
+            // Paging it before Delta admission would change old Inbox rows.
             let full_pressure = context.pressure.clone();
             let mut recovery_context = self
                 .build_activation_context(
@@ -1793,20 +1791,8 @@ impl Orchestrator {
                 &measurement_messages[0],
                 &measurement_tools,
             )?;
+            self.context_engine.rerender_context_view(&mut recovery_context);
             critical_recovery_source = Some(recovery_context.clone());
-            let (total, visible) = self.context_engine.apply_critical_maintenance_projection(
-                &mut recovery_context,
-                recovery_observation_limit,
-                CRITICAL_MAINTENANCE_PREVIEW_CHARS,
-            );
-            tracing::warn!(
-                context_id = %context_id,
-                session_id,
-                total_active_observations = total,
-                projected_observations = visible,
-                event_code = "orchestrator.context_pressure.critical_projection_enabled",
-                "Context exceeds the physical request budget; enabling a bounded critical-maintenance Projection"
-            );
             context = recovery_context;
         }
         let context_tx_cooldown = effective_phase != "final-reply"
@@ -2302,24 +2288,7 @@ impl Orchestrator {
             .await?;
         let split_state = delta_requested && self.client.separates_delta_state(&activation_model_alias);
         let mut expanded_maintenance = false;
-        let mut request_prompt_measurement = if let Some(source) = critical_recovery_source.as_ref() {
-            let scope = (split_state && initial_request_policy.model_alias == activation_model_alias
-                && effective_phase == "critical-maintenance").then(|| critical::maintenance_scope(
-                    &initial_request_policy, &thread, source, request_overlay, response_annotations,
-                    &messages[0], &tools,
-                )).transpose()?;
-            let packed = Box::pin(self.pack_maintenance_request(
-                source, &messages, &tools, &initial_request_policy.model_alias, context_message_prefix,
-                request_overlay, scope.as_deref(), prompt_measurement.as_ref(),
-            )).await?;
-            recovery_observation_limit = packed.limit;
-            expanded_maintenance = packed.expanded;
-            context = packed.view;
-            messages = packed.messages;
-            packed.measurement
-        } else {
-            prompt_measurement.clone()
-        };
+        let mut request_prompt_measurement = prompt_measurement.clone();
         let mut full_tokens = prompt_measurement.as_ref().map(|c|c.tokens as u64);
         self.observability.record_turn_stage(
             &activation.root_turn_id,
@@ -2334,23 +2303,29 @@ impl Orchestrator {
         let mut prompt_cache_transport_seed_to_persist = None;
         let mut prompt_cache_lineage_step_to_persist: Option<PromptCacheLineageStep> = None;
         let mut full_fallback = None;
-        // A Chat evaluation also replaces the seed's state. Only the Inbox and
-        // Mind additions accumulate. Preserve the stored lineage for recovery.
+        // A maintenance read is ephemeral. Require the unpaged projection,
+        // the actual lease and the same stable model/tool contract. Native
+        // attachments still use the evidence-preserving maintenance packer.
+        let try_maintenance_delta = bounded_critical_projection && split_state
+            && effective_phase == "critical-maintenance" && maintenance_lease.is_some()
+            && critical_recovery_source.is_some() && continuation.media.is_empty()
+            && messages.len() == 2;
+        let mut maintenance_delta = false;
         let transport_shape_is_safe = delta_requested
             && initial_request_policy.model_alias == activation_model_alias
             && request_prompt_measurement.is_some()
-            && !bounded_critical_projection
             && !safety_refusal_recovery_active
             && !recovering_completion_intent
             && messages.len() >= 2
-            && messages.len() == 2 + retained_images.len() + continuation_messages.len()
+            && (try_maintenance_delta || (!bounded_critical_projection
+                && messages.len() == 2 + retained_images.len() + continuation_messages.len()))
             && segmented_model_text(&messages[1]).is_some()
             && (split_state || (continuation.media.is_empty() && retained_images.is_empty()))
             && continuation.fits_delta_seed();
         // Chat admission may replace this batch with a whole Chat lineage and
         // fold format definitions. Only the original, verified tool results
         // are absent from the canonical Work view on in-place promotion.
-        let mut promotion_batch = (transport_shape_is_safe && active_posture == SessionPosture::Chat)
+        let mut promotion_batch = (transport_shape_is_safe && !bounded_critical_projection && active_posture == SessionPosture::Chat)
             .then(|| continuation.structured_deltas.clone());
         let mut seed_request_index = 0;
         let mut delta_reason = if !delta_requested {
@@ -2372,10 +2347,13 @@ impl Orchestrator {
         // At most one extra local pass to bind a coordinated warning.
         // This includes an earlier Full forecast that had room to wait.
         for pass in 0..if transport_shape_is_safe { 2 } else { 0 } {
+            if try_maintenance_delta {
+                prompt_cache_context_observations.clone_from(&context.observations);
+            }
             let legacy_contract_digest = prompt_cache_transport_contract_digest_with_custom(
                 &initial_request_policy.model_alias,
                 &initial_request_policy.reasoning_effort,
-                &effective_phase,
+                if try_maintenance_delta { "work" } else { &effective_phase },
                 &messages[0],
                 &tools,
                 context.custom.as_ref(),
@@ -2391,9 +2369,14 @@ impl Orchestrator {
                 )
             };
             let (current_context_message, receipt_tail) = delta_context_projection(&messages[1])?;
-            let contract_inputs = SessionDeltaContractInputs::for_view(
+            let mut contract_inputs = SessionDeltaContractInputs::for_view(
                 &legacy_contract_digest, &thread, &context, request_overlay, response_annotations,
             )?;
+            if try_maintenance_delta {
+                // Look up the ordinary seed. The full critical directive is
+                // required in the new evaluation, never in the stored seed.
+                contract_inputs.runtime_directive = None;
+            }
             let session_contract_digest = session_delta_contract_digest(&contract_inputs);
             let session_contract_digest = bind_user_text_projection(
                 session_contract_digest, &context.observations, &mut prompt_cache_context_observations,
@@ -2417,7 +2400,7 @@ impl Orchestrator {
                 &thread, &context, ordinary_turn, split_state, objective_control_available,
                 session_id, &activation.root_turn_id,
             );
-            if !continuation.structured_deltas.is_empty() {
+            if !try_maintenance_delta && !continuation.structured_deltas.is_empty() {
                 let mut seed_known_refs = extract_known_format_definition_refs(
                     &current_context_message,
                     context_message_prefix,
@@ -2429,29 +2412,6 @@ impl Orchestrator {
                     active_posture == SessionPosture::Chat,
                 );
             }
-            let current_seed = prompt_cache_transport_seed(
-                contract_digest.clone(),
-                &current_context_message,
-                context
-                    .observations
-                    .iter()
-                    .map(|observation| observation.id.clone())
-                    .collect(),
-                continuation.structured_deltas.clone(),
-            )
-            .with_session_metadata(PromptCacheSessionSeedMetadata {
-                session_contract_digest: Some(session_contract_digest.clone()),
-                root_turn_id: Some(activation.root_turn_id.clone()),
-                context_version: Some(context.state.version),
-                session_directory_fingerprint: Some(session_directory_fingerprint.clone()),
-                observation_state_fingerprint: Some(observation_state_fingerprint.clone()),
-                pressure_level: Some(projected_pressure.to_owned()),
-                seed_max_observation_sequence: context
-                    .observations
-                    .iter()
-                    .map(|observation| observation.sequence)
-                    .max(),
-            });
             let prior_output_ids = continuation.delivered_output_ids.clone();
             let structured = self
                 .structured_delta_cache_transport_for_session(SessionDeltaCacheRequest {
@@ -2486,7 +2446,7 @@ impl Orchestrator {
                 .await?;
             // Keep adoption policy above unchanged. Scheduled work can only
             // share a step if the actual immutable seed already describes it.
-            append_execution = split_state && independent
+            append_execution = split_state && !try_maintenance_delta && independent
                 && (ordinary_turn || (active_posture == SessionPosture::Work
                     && allow_cross_turn && context.schedules.iter().all(|s|
                         s.thread_id != thread.id && s.source_turn_id != activation.root_turn_id)))
@@ -2524,7 +2484,7 @@ impl Orchestrator {
                     .as_ref()
                     .expect("Structured ContextDelta transport must carry its Context seed");
                 let peers = patch.as_mut().and_then(|p| p.peers.take());
-                let patch = patch.filter(|_| split_state).and_then(|p|
+                let patch = patch.filter(|_| split_state && !try_maintenance_delta).and_then(|p|
                     compact_split_evaluation(p, structured.structured_deltas.last()?));
                 // After an admitted continuation the compact volatile item
                 // participates in normal admission, just like the larger one.
@@ -2540,6 +2500,16 @@ impl Orchestrator {
                 let baseline = request_prompt_measurement.as_ref();
                 let count = self.count_encoding_tokens(&context, &candidate_messages, &tools,
                     &initial_request_policy.model_alias).await;
+                if try_maintenance_delta {
+                    if let Some(measured) = critical::admitted_measurement(&context, baseline, count) {
+                        maintenance_delta = true;
+                        expanded_maintenance = true;
+                        messages = candidate_messages;
+                        request_prompt_measurement = Some(measured);
+                        delta_reason = DeltaReason::Reuse;
+                    }
+                    break;
+                }
                 // A stable execution may drop the entire evaluation tail, but
                 // only after binding the physical receipts. Stage it locally
                 // with its canonical fallback. Always recheck the final body,
@@ -2679,6 +2649,11 @@ impl Orchestrator {
                     );
                 }
             }
+            // A maintenance request can read a verified seed but cannot
+            // start a generation or persist an evaluation.
+            if try_maintenance_delta {
+                break;
+            }
             // A rejected long segment must not pin the following steps to it.
             // Try the current snapshot once under the same admission gate.
             if full_fallback.is_none() {
@@ -2713,6 +2688,29 @@ impl Orchestrator {
                         context.event_sequence_upper_bound.max(continuation.delivered_output_sequence_upper_bound),
                         context.event_sequence_upper_bound.max(continuation.delivered_output_sequence_upper_bound),
                     ));
+                    let current_seed = prompt_cache_transport_seed(
+                        contract_digest.clone(),
+                        &current_context_message,
+                        context
+                            .observations
+                            .iter()
+                            .map(|observation| observation.id.clone())
+                            .collect(),
+                        continuation.structured_deltas.clone(),
+                    )
+                    .with_session_metadata(PromptCacheSessionSeedMetadata {
+                        session_contract_digest: Some(session_contract_digest.clone()),
+                        root_turn_id: Some(activation.root_turn_id.clone()),
+                        context_version: Some(context.state.version),
+                        session_directory_fingerprint: Some(session_directory_fingerprint.clone()),
+                        observation_state_fingerprint: Some(observation_state_fingerprint.clone()),
+                        pressure_level: Some(projected_pressure.to_owned()),
+                        seed_max_observation_sequence: context
+                            .observations
+                            .iter()
+                            .map(|observation| observation.sequence)
+                            .max(),
+                    });
                     prompt_cache_transport_seed_to_persist = Some(current_seed);
                     request_prompt_measurement = Some(measured);
                     tracing::info!(
@@ -2727,6 +2725,28 @@ impl Orchestrator {
                 }
             }
             break;
+        }
+        if let Some(source) = critical_recovery_source.as_ref().filter(|_| !maintenance_delta) {
+            tracing::debug!(
+                reason = ?delta_reason,
+                event_code = "orchestrator.context_pressure.critical_projection_enabled",
+                "Using a bounded maintenance projection"
+            );
+            delta_reason = DeltaReason::CriticalProjection;
+            let scope = (split_state && initial_request_policy.model_alias == activation_model_alias
+                && effective_phase == "critical-maintenance").then(|| critical::maintenance_scope(
+                    &initial_request_policy, &thread, source, request_overlay, response_annotations,
+                    &messages[0], &tools,
+                )).transpose()?;
+            let packed = Box::pin(self.pack_maintenance_request(
+                source, &messages, &tools, &initial_request_policy.model_alias, context_message_prefix,
+                request_overlay, scope.as_deref(), prompt_measurement.as_ref(),
+            )).await?;
+            recovery_observation_limit = packed.limit;
+            expanded_maintenance = packed.expanded;
+            context = packed.view;
+            messages = packed.messages;
+            request_prompt_measurement = packed.measurement;
         }
         let mut base_protocol_messages = messages;
         let restored_reasoning = if fresh_activation {
@@ -2953,6 +2973,104 @@ impl Orchestrator {
                 );
             }
             last_request_model_alias = Some(request_policy.model_alias.clone());
+            let mut binding_changed = model_choices_changed;
+            // Bind receipts before claiming signals. If the actual maintenance
+            // body no longer fits, page it once and bind only the visible rows.
+            loop {
+                if return_binding.annotations_enabled {
+                    let mut physical_binding = return_binding.clone();
+                    physical_binding.annotation_observation_refs.clear();
+                    let supplied_ids = context.observations.iter()
+                        .filter(|observation| observation.kind == TYPE_TOOL_OUTPUT)
+                        .map(|observation| observation.id.clone())
+                        .chain(visible_routed_input_ids.iter().cloned())
+                        .collect::<HashSet<_>>();
+                    for id in supplied_ids {
+                        if let Some(event) = self.context_engine.find_event(&context_id, &id).await? {
+                            if event.event_type == TYPE_TOOL_OUTPUT
+                                && !crate::session_io::response::is_annotations_event(&event)
+                                && event.sequence.is_some_and(|sequence| sequence <= visible_routed_input_sequence_upper_bound)
+                                && event.payload.get("session_id").and_then(serde_json::Value::as_str) == Some(session_id)
+                                && event.payload.get("thread_id").and_then(serde_json::Value::as_str) == Some(thread.id.as_str())
+                                && event.payload.get("thread_generation").and_then(serde_json::Value::as_u64) == Some(thread.generation)
+                            {
+                                physical_binding.annotation_observation_refs.push(self.context_engine.event_reference(&event));
+                            }
+                        }
+                    }
+                    physical_binding.annotation_observation_refs.sort();
+                    physical_binding.annotation_observation_refs.dedup();
+                    if physical_binding.annotation_observation_refs != return_binding.annotation_observation_refs {
+                        protocol_messages[1] = super::prompts::rebind_context_return(
+                            &protocol_messages[1], context_message_prefix, &physical_binding, Some(&return_binding),
+                        )?;
+                        if let Some(step) = prompt_cache_lineage_step_to_persist.as_mut() {
+                            let last = step.appended_deltas.last_mut()
+                                .filter(|delta| delta.kind == PromptCacheDeltaKind::TurnEntry)
+                                .ok_or("Missing current evaluation for structured continuation")?;
+                            last.text = update_delta_return_binding_text(&last.text, &physical_binding)?;
+                        } else if let Some(seed) = prompt_cache_transport_seed_to_persist.as_mut() {
+                            seed.context_message = replace_context_return_binding(
+                                &seed.context_message, context_message_prefix, &physical_binding,
+                            )?;
+                        }
+                        if let Some(fallback) = full_fallback.as_mut() {
+                            fallback.full_tail[0] = replace_context_return_binding(
+                                &fallback.full_tail[0], context_message_prefix, &physical_binding,
+                            )?;
+                        }
+                        if protocol_errors == 0 {
+                            base_protocol_messages[1] = protocol_messages[1].clone();
+                        }
+                        binding_changed = true;
+                    }
+                    for key in [&attempt_id, &model_attempt_id] {
+                        if let Some(mut route) = self.activation_routes.get_mut(key) { route.return_binding = physical_binding.clone(); }
+                    }
+                    return_binding = physical_binding;
+                }
+                if !maintenance_delta { break; }
+                if !model_choices_changed && request_index == 0 && protocol_messages.len() == 2
+                    && request_policy.model_alias == initial_request_policy.model_alias
+                    && request_policy.reasoning_effort == initial_request_policy.reasoning_effort
+                {
+                    if !binding_changed { break; }
+                    let count = self.count_encoding_tokens(
+                        &context, &protocol_messages, &tools, &request_policy.model_alias,
+                    ).await;
+                    if let Some(measured) = critical::admitted_measurement(&context, prompt_measurement.as_ref(), count) {
+                        request_prompt_measurement = Some(measured);
+                        binding_changed = false;
+                        break;
+                    }
+                }
+
+                // A policy change, retry or oversized rebound return must not
+                // inherit this one-shot admission. Keep any correction suffix.
+                maintenance_delta = false;
+                delta_reason = DeltaReason::CriticalProjection;
+                let source = critical_recovery_source.as_ref().ok_or("Missing maintenance view")?;
+                let overlay = EvaluationContextOverlay {
+                    return_binding: Some(&return_binding),
+                    evaluation_profile: harness_context.as_ref().map(|item| item.profile.as_str()),
+                    harness_binding: harness_context.as_ref().map(|item| item.binding.as_str()),
+                    runtime_directive: Some(("critical-maintenance", CRITICAL_MAINTENANCE_PROMPT)),
+                    omit_language_card,
+                    posture: active_posture,
+                };
+                let packed = Box::pin(self.pack_maintenance_request(
+                    source, &protocol_messages, &tools, &request_policy.model_alias,
+                    context_message_prefix, overlay, None, prompt_measurement.as_ref(),
+                )).await?;
+                recovery_observation_limit = packed.limit;
+                expanded_maintenance = packed.expanded;
+                context = packed.view;
+                protocol_messages = packed.messages;
+                base_protocol_messages[1] = protocol_messages[1].clone();
+                request_prompt_measurement = packed.measurement;
+                binding_changed = false;
+            }
+
             let mut signal_input_ids = Vec::new();
             if let Some(focus) = context.activation.as_ref() {
                 signal_input_ids.extend(
@@ -2996,59 +3114,6 @@ impl Orchestrator {
                 None,
             );
 
-            let mut binding_changed = model_choices_changed;
-            if return_binding.annotations_enabled {
-                let mut physical_binding = return_binding.clone();
-                physical_binding.annotation_observation_refs.clear();
-                let supplied_ids = context.observations.iter()
-                    .filter(|observation| observation.kind == TYPE_TOOL_OUTPUT)
-                    .map(|observation| observation.id.clone())
-                    .chain(visible_routed_input_ids.iter().cloned())
-                    .collect::<HashSet<_>>();
-                for id in supplied_ids {
-                    if let Some(event) = self.context_engine.find_event(&context_id, &id).await? {
-                        if event.event_type == TYPE_TOOL_OUTPUT
-                            && !crate::session_io::response::is_annotations_event(&event)
-                            && event.sequence.is_some_and(|sequence| sequence <= visible_routed_input_sequence_upper_bound)
-                            && event.payload.get("session_id").and_then(serde_json::Value::as_str) == Some(session_id)
-                            && event.payload.get("thread_id").and_then(serde_json::Value::as_str) == Some(thread.id.as_str())
-                            && event.payload.get("thread_generation").and_then(serde_json::Value::as_u64) == Some(thread.generation)
-                        {
-                            physical_binding.annotation_observation_refs.push(self.context_engine.event_reference(&event));
-                        }
-                    }
-                }
-                physical_binding.annotation_observation_refs.sort();
-                physical_binding.annotation_observation_refs.dedup();
-                if physical_binding.annotation_observation_refs != return_binding.annotation_observation_refs {
-                    protocol_messages[1] = super::prompts::rebind_context_return(
-                        &protocol_messages[1], context_message_prefix, &physical_binding, Some(&return_binding),
-                    )?;
-                    if let Some(step) = prompt_cache_lineage_step_to_persist.as_mut() {
-                        let last = step.appended_deltas.last_mut()
-                            .filter(|delta| delta.kind == PromptCacheDeltaKind::TurnEntry)
-                            .ok_or("Missing current evaluation for structured continuation")?;
-                        last.text = update_delta_return_binding_text(&last.text, &physical_binding)?;
-                    } else if let Some(seed) = prompt_cache_transport_seed_to_persist.as_mut() {
-                        seed.context_message = replace_context_return_binding(
-                            &seed.context_message, context_message_prefix, &physical_binding,
-                        )?;
-                    }
-                    if let Some(fallback) = full_fallback.as_mut() {
-                        fallback.full_tail[0] = replace_context_return_binding(
-                            &fallback.full_tail[0], context_message_prefix, &physical_binding,
-                        )?;
-                    }
-                    if protocol_errors == 0 {
-                        base_protocol_messages[1] = protocol_messages[1].clone();
-                    }
-                    binding_changed = true;
-                }
-                for key in [&attempt_id, &model_attempt_id] {
-                    if let Some(mut route) = self.activation_routes.get_mut(key) { route.return_binding = physical_binding.clone(); }
-                }
-                return_binding = physical_binding;
-            }
             // Only now has Runtime verified which tool results are eligible
             // for annotations. Keep the original retry base, audit records
             // and fallback intact. Remeasure the actual outgoing envelope.
@@ -3258,7 +3323,7 @@ impl Orchestrator {
                                 request_prompt_measurement.as_ref().map(|c| c.tokens as u64)
                             },
                             encoded: request_prompt_measurement.as_ref().map(|c|c.tokens as u64),
-                            delta: full_fallback.is_some(),
+                            delta: full_fallback.is_some() || maintenance_delta,
                             work: active_posture == SessionPosture::Work,
                             after_commit: request_index == 0 && (context_tx_receipt == ContextTxReceipt::Committed
                                 || trigger_event.as_ref().is_some_and(context_tx_output_succeeded)),
@@ -3566,6 +3631,7 @@ impl Orchestrator {
                         posture: active_posture,
                     };
                     full_fallback = None;
+                    maintenance_delta = false;
                     delta_reason = DeltaReason::Recovery;
                     prompt_cache_transport_seed_to_persist = None;
                     prompt_cache_lineage_step_to_persist = None;
@@ -3835,6 +3901,7 @@ impl Orchestrator {
                         posture: active_posture,
                     };
                     full_fallback = None;
+                    maintenance_delta = false;
                     delta_reason = DeltaReason::Recovery;
                     prompt_cache_transport_seed_to_persist = None;
                     prompt_cache_lineage_step_to_persist = None;
@@ -3974,6 +4041,7 @@ impl Orchestrator {
                 None
             };
             if let Some((is_explicit, execute_directly, detail)) = chat_escalation {
+                maintenance_delta = false;
                 delta_reason = DeltaReason::WorkEscalation;
                 prompt_cache_transport_seed_to_persist = None;
                 prompt_cache_lineage_step_to_persist = None;
