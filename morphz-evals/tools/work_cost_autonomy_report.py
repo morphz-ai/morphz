@@ -13,13 +13,25 @@ SCENARIOS = ("audit", "MIM", "IMI", "join")
 
 
 def validate(studies):
-    expected = {(m, s, a) for m in STUDY_MODELS for s in SCENARIOS for a in ARMS}
+    policies, schemas = validate_matrix(studies, {a: a for a in ARMS})
+    for m in STUDY_MODELS:
+        require(
+            len({policies[m, k] for k in "ACD"}) == 3
+            and schemas[m, True] != schemas[m, False],
+            "missing contrast",
+        )
+
+
+def validate_matrix(studies, base_arms):
+    """Validate the paired tasks and the original prompt policy under each variant."""
+    expected = {(m, s, a) for m in STUDY_MODELS for s in SCENARIOS for a in base_arms}
     versions, sources, sent = set(), set(), set()
     fixtures, policies, schemas = {}, {}, {}
     for d in studies:
-        key = m, s, a = d["model"], d["scenario"], d["arm"]
+        key = m, s, variant = d["model"], d["scenario"], d["arm"]
         require(key in expected, "duplicate or unknown arm")
         expected.remove(key)
+        a = base_arms[variant]
         require(d["live"] and d["complete"] and not d.get("failed"), "unfinished")
         require(
             d["window"] == WINDOW
@@ -100,12 +112,7 @@ def validate(studies):
                         "missing visibility check",
                     )
     require(not expected and len(versions) == 1, "unpaired studies")
-    for m in STUDY_MODELS:
-        require(
-            len({policies[m, k] for k in "ACD"}) == 3
-            and schemas[m, True] != schemas[m, False],
-            "missing contrast",
-        )
+    return policies, schemas
 
 
 def score(studies):
@@ -144,8 +151,7 @@ def score(studies):
     return counts, bill, aggregate(tails, rates)["all"]
 
 
-def report(studies):
-    validate(studies)
+def groups(studies):
     grouped = defaultdict(list)
     for d in studies:
         model = d["model"]
@@ -155,10 +161,15 @@ def report(studies):
         grouped[model, "all", arm].append(d)
         if scenario in ("MIM", "IMI"):
             grouped[model, "mirrors", arm].append(d)
+    return sorted(grouped.items())
+
+
+def report(studies):
+    validate(studies)
     print(
         "model scenario arm answers requests urgent/committed tx recalled reread-after-removal retired-seeds retire-no-estimate input cached output hit% cost after-first"
     )
-    for k, items in sorted(grouped.items()):
+    for k, items in groups(studies):
         c, b, t = score(items)
         print(
             *k,

@@ -259,7 +259,7 @@ def outcome(label, expected, replies, state, pages, rows, *, require_read=False)
     }
 
 
-def study(binary, model, arm, path, live):
+def study(binary, model, arm, path, live, *, feedback=None):
     require(not path.exists(), "never overwrite evidence")
     batches = 18
     init = [setup(i, "", batches) for i in range(batches + 4)]
@@ -277,6 +277,9 @@ def study(binary, model, arm, path, live):
             max_requests=2 * len(init) + 52,
         ) as env,
     ):
+        if feedback:
+            feedback.bind(Path(d), report)
+            record(path, report)
         f = Fixture(env, Path(d), "isolated")
         m = f.meter
         m.script = respond
@@ -291,7 +294,7 @@ def study(binary, model, arm, path, live):
                 treatment(q, arm, row)
 
         m.before_forward = observe
-        m.study_maintenance = lambda q, row: treatment(q, arm, row)
+        m.study_maintenance = feedback or (lambda q, row: treatment(q, arm, row))
         if live:
             m.script = None
         start = len(m.rows)
@@ -321,6 +324,8 @@ def study(binary, model, arm, path, live):
                     ]
                 )
                 item = outcome(label, key, replies, state, pages.count(f, mark), rows)
+                if live and feedback:
+                    feedback.record(events, rows, wire, replies, key)
                 report["turns"].append(item)
                 print(model, arm, label, item["correct"], len(rows), flush=True)
                 record(path, report)

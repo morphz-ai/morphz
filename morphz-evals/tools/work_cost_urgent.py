@@ -286,7 +286,7 @@ def offline_commit(home, session, base):
     }
 
 
-def study(binary, model, arm, path, live, pattern):
+def study(binary, model, arm, path, live, pattern, *, feedback=None):
     require(not path.exists() and pattern in ("MIM", "IMI", "join"), "invalid study")
     idx = [str(n) for n in range(WAVES * DOCS)]
     fixture = [
@@ -309,6 +309,9 @@ def study(binary, model, arm, path, live, pattern):
             max_requests=135,
         ) as env,
     ):
+        if feedback:
+            feedback.bind(Path(d), report)
+            record(path, report)
         f = Fixture(env, Path(d), "isolated")
         m = f.meter
         m.script = respond
@@ -350,7 +353,7 @@ def study(binary, model, arm, path, live, pattern):
                 m.script = respond if not live or m.plan else None
 
             m.before_forward = observe
-            m.study_maintenance = lambda q, row: treatment(q, arm, row)
+            m.study_maintenance = feedback or (lambda q, row: treatment(q, arm, row))
             try:
                 events, replies, wire, state = send(f, label, text)
                 require(not m.plan and not state["writes"], "unexpected execution")
@@ -376,6 +379,8 @@ def study(binary, model, arm, path, live, pattern):
                     rows,
                     require_read=joining and bool(actions),
                 )
+                if live and feedback:
+                    feedback.record(events, rows, wire, replies, key)
                 report["turns"].append(item)
                 print(model, arm, label, item["correct"], len(rows), trial, flush=True)
                 record(path, report)
