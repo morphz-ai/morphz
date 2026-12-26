@@ -786,8 +786,8 @@ where
     F: FnOnce() -> Result<T, ReadError> + Send + 'static,
     T: Send + 'static,
 {
-    static WORK: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
-    let permit = tokio::time::timeout(std::time::Duration::from_secs(2), WORK.acquire())
+    static WORK: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(32);
+    let permit = tokio::time::timeout(std::time::Duration::from_secs(60), WORK.acquire())
         .await
         .map_err(|_| "READ_BUSY: too many format readers")??;
     tokio::task::spawn_blocking(move || {

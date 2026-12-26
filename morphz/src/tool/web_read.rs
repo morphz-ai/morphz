@@ -21,14 +21,14 @@ use tokio::sync::Semaphore;
 pub(crate) const CAPABILITY: &str = "read_url";
 pub(super) const MAX_URL_BYTES: usize = 4_096;
 pub(super) const MAX_CURSOR_BYTES: usize = 96;
-const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
+const MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
 const MAX_PAGE_BYTES: usize = 24 * 1024;
-const FETCH_TIMEOUT: Duration = Duration::from_secs(30);
+const FETCH_TIMEOUT: Duration = Duration::from_secs(120);
 const CLIENT_TTL: Duration = Duration::from_secs(30);
 const SNAPSHOT_TTL: Duration = Duration::from_secs(300);
-const MAX_SNAPSHOTS: usize = 24;
-const MAX_SNAPSHOT_BYTES: usize = 16 * 1024 * 1024;
-const MAX_CONCURRENT_FETCHES: usize = 4;
+const MAX_SNAPSHOTS: usize = 128;
+const MAX_SNAPSHOT_BYTES: usize = 64 * 1024 * 1024;
+const MAX_CONCURRENT_FETCHES: usize = 128;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct WebReadError {
@@ -422,13 +422,13 @@ impl WebReader {
                 &page,
             )?));
         }
-        let permit = self.in_flight.clone().try_acquire_owned().map_err(|_| {
-            WebReadError::new(
-                "WEB_READ_BUSY",
-                "Too many public URL reads; try again later.",
-            )
-        })?;
         let decoded = tokio::time::timeout(FETCH_TIMEOUT, async {
+            let permit = self.in_flight.clone().acquire_owned().await.map_err(|_| {
+                WebReadError::new(
+                    "WEB_READ_BUSY",
+                    "Too many public URL reads; try again later.",
+                )
+            })?;
             #[cfg(test)]
             let fetched = if let Some(fixture) = &self.fixture {
                 self.fetch_for_read(fixture,&args,&decoders).await

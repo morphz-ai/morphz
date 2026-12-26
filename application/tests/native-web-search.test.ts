@@ -77,7 +77,10 @@ function exaProvider(
         headers: { "retry-after": "60" },
       });
     if (mode === "large")
-      return Response.json({ results: [], data: "x".repeat(256 * 1024) });
+      return Response.json({
+        results: [],
+        data: "x".repeat(8 * 1024 * 1024 + 1024),
+      });
     if (mode === "changed") return Response.json({ data: "new wire format" });
     if (mode === "empty") return Response.json({ results: [] });
     const bytes = new TextEncoder().encode(
@@ -124,7 +127,7 @@ test("keyed Exa REST makes one search call, keeps source links, and discards dup
       query: "故宫 开放时间",
       numResults: 5,
       type: "auto",
-      contents: { highlights: { maxCharacters: 300 } },
+      contents: { highlights: { maxCharacters: 800 } },
     },
   ]);
   assert.deepEqual(actual, {
@@ -185,7 +188,7 @@ test("Firecrawl and DeepSeek send only the keyed web-search request and normaliz
             enrichment: false,
             domainTools: false,
             highlights: false,
-            timeout: 10_000,
+            timeout: 60_000,
           }
         : { query: currentQuery, count: 2, need_content: false };
     const fetcher: typeof fetch = async (url, init) => {
@@ -349,7 +352,7 @@ test("JSON adapters reject false empty results, large bodies, and echoed credent
       () => Response.json({ success: true, data: { web: [null] } }),
       "invalid_response",
     ],
-    [() => Response.json({ padding: key.repeat(32_000) }), "invalid_response"],
+    [() => Response.json({ padding: key.repeat(215_000) }), "invalid_response"],
     [
       () =>
         Response.json({
@@ -495,4 +498,253 @@ test("native-search-sources envelope validates strictly and returns only enabled
     protocol: 1,
     sources: [],
   });
+});
+
+test("20 concurrent searches on the same scope succeed simultaneously, and the safety ceiling still enforces rate_limited", async () => {
+  let started = 0;
+  let release!: () => void;
+  const barrier = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const search = createWebSearch(async () => {
+    started++;
+    if (started === 20) release();
+    await barrier;
+    return Response.json({
+      results: [
+        {
+          title: "Result",
+          url: "https://example.org/ok",
+          snippet: "Snippet",
+        },
+      ],
+    });
+  });
+  const results = await Promise.all(
+    Array.from({ length: 20 }, (_, i) =>
+      search("deepseek", exaKey, `query-${i}`, 3),
+    ),
+  );
+  assert.equal(started, 20);
+  for (const res of results) {
+    assert.equal(res.status, "ok");
+    assert.equal(res.hits.length, 1);
+  }
+
+  let releaseCapped!: () => void;
+  const cappedBarrier = new Promise<void>((resolve) => {
+    releaseCapped = resolve;
+  });
+  const capped = createWebSearch(
+    async () => {
+      await cappedBarrier;
+      return Response.json({ results: [] });
+    },
+    Date.now,
+    { maxInFlightPerScope: 3, maxTotalActive: 4 },
+  );
+  const firstThree = [
+    capped("deepseek", exaKey, "q1", 1),
+    capped("deepseek", exaKey, "q2", 1),
+    capped("deepseek", exaKey, "q3", 1),
+  ];
+  const fourth = await capped("deepseek", exaKey, "q4", 1);
+  assert.equal(fourth.status, "rate_limited");
+  releaseCapped();
+  for (const res of await Promise.all(firstThree)) {
+    assert.equal(res.status, "ok");
+  }
+
+  let releaseTotal!: () => void;
+  const totalBarrier = new Promise<void>((resolve) => {
+    releaseTotal = resolve;
+  });
+  const totalCapped = createWebSearch(
+    async () => {
+      await totalBarrier;
+      return Response.json({ results: [] });
+    },
+    Date.now,
+    { maxInFlightPerScope: 10, maxTotalActive: 4 },
+  );
+  const fourOtherKeys = [
+    totalCapped("deepseek", "key-a", "q1", 1),
+    totalCapped("deepseek", "key-b", "q2", 1),
+    totalCapped("deepseek", "key-c", "q3", 1),
+    totalCapped("deepseek", "key-d", "q4", 1),
+  ];
+  const fifth = await totalCapped("deepseek", "key-e", "q5", 1);
+  assert.equal(fifth.status, "rate_limited");
+  releaseTotal();
+  for (const res of await Promise.all(fourOtherKeys)) {
+    assert.equal(res.status, "ok");
+  }
+});
+
+test("rows exceeding limit are sliced and per-row malformed/non-public hits are skipped without killing valid results", async () => {
+  const search = createWebSearch(
+    async () =>
+      new Response(
+        JSON.stringify({
+          results: [
+            null,
+            {
+              title: "Non-standard port",
+              url: "https://example.org:8080/api",
+              snippet: "skip",
+            },
+            {
+              title: "IP literal",
+              url: "http://1.2.3.4/page",
+              snippet: "skip",
+            },
+            {
+              title: "Local domain",
+              url: "http://service.local/doc",
+              snippet: "skip",
+            },
+            {
+              title: "Internal domain",
+              url: "http://intranet.internal/doc",
+              snippet: "skip",
+            },
+            {
+              title: "Backslash URL",
+              url: "https://example.org\\bad",
+              snippet: "skip",
+            },
+            {
+              title: "\u0007\u0000   ",
+              url: "https://alpha.example.org/one",
+              snippet: { not: "a string" },
+            },
+            {
+              title: "Second valid",
+              url: "https://beta.example.org/two",
+              snippet: "Good snippet",
+            },
+            {
+              title: "Duplicate second",
+              url: "https://beta.example.org/two#frag",
+              snippet: "Duplicate",
+            },
+            {
+              title: "Extra beyond limit",
+              url: "https://gamma.example.org/three",
+              snippet: "Sliced away",
+            },
+          ],
+        }),
+        { headers: { "content-type": "Application/JSON; charset=utf-8" } },
+      ),
+  );
+  const res = await search("deepseek", exaKey, "test", 2);
+  assert.deepEqual(res, {
+    protocol: 1,
+    source: "host:deepseek",
+    status: "ok",
+    hits: [
+      {
+        title: "alpha.example.org",
+        url: "https://alpha.example.org/one",
+        snippet: "",
+      },
+      {
+        title: "Second valid",
+        url: "https://beta.example.org/two",
+        snippet: "Good snippet",
+      },
+    ],
+  });
+});
+
+test("credential echo in any row (even skipped or beyond limit) still rejects the whole response", async () => {
+  const key = "fixture-secret-echo-guard-key";
+  for (const rows of [
+    [
+      { title: "Good", url: "https://good.example.org/", snippet: "ok" },
+      {
+        title: "Bad port echoing secret",
+        url: `https://bad.example.org:8080/${key}`,
+        snippet: "nope",
+      },
+    ],
+    [
+      { title: "Good", url: "https://good.example.org/", snippet: "ok" },
+      {
+        title: "Beyond limit echoing secret",
+        url: "https://later.example.org/",
+        snippet: `leaked ${key}`,
+      },
+    ],
+    [null],
+  ]) {
+    const res = await createWebSearch(async () =>
+      Response.json({ results: rows }),
+    )("deepseek", key, "query", 1);
+    assert.equal(res.status, "invalid_response");
+    assert.deepEqual(res.hits, []);
+    assert.equal(JSON.stringify(res).includes(key), false);
+  }
+});
+
+test("upstream HTTP 429 without Retry-After uses a 5-second fallback cooldown", async () => {
+  let calls = 0;
+  let clock = 10_000;
+  const search = createWebSearch(
+    async () => {
+      calls++;
+      if (calls === 1) return new Response(null, { status: 429 });
+      return Response.json({ results: [] });
+    },
+    () => clock,
+  );
+  const first = await search("deepseek", exaKey, "q1", 2);
+  assert.equal(first.status, "rate_limited");
+  assert.equal(first.retry_after_seconds, undefined);
+  assert.equal(calls, 1);
+
+  clock += 4_000;
+  const during = await search("deepseek", exaKey, "q2", 2);
+  assert.equal(during.status, "rate_limited");
+  assert.equal(during.retry_after_seconds, 1);
+  assert.equal(calls, 1);
+
+  clock += 1_000;
+  const after = await search("deepseek", exaKey, "q3", 2);
+  assert.equal(after.status, "ok");
+  assert.equal(calls, 2);
+});
+
+test("AgentTools native-search accepts limit 50 and 1500-char query, rejects 51 and 2001", async () => {
+  const tools = new AgentTools({
+    token: "fixture-host-control-token",
+    async resolveScope() {
+      throw new Error("web search uses its own verified input authority");
+    },
+    async webSearch(_route, provider, query, limit) {
+      return {
+        protocol: 1,
+        source: `host:${provider}`,
+        status: "ok",
+        hits: query && limit ? [] : [],
+      };
+    },
+  });
+  const callWith = (query: string, limit: number) =>
+    tools.call({
+      ...envelope,
+      arguments: {
+        action: "native-search",
+        search: {
+          protocol: 1,
+          source: "host:exa",
+          query,
+          limit,
+        },
+      },
+    });
+  assert.equal(((await callWith("中".repeat(1500), 50)) as { status: string }).status, "ok");
+  await assert.rejects(async () => callWith("ok", 51));
+  await assert.rejects(async () => callWith("中".repeat(2001), 5));
 });

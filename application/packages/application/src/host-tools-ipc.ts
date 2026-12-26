@@ -28,7 +28,8 @@ import { hostToolValidationFailure } from "./host-tool-validation.js";
 import { nativeWebSearchSources } from "./web-search-providers.js";
 
 const maxRequest = 4 * 1024 * 1024,
-  maxResponse = 2 * 1024 * 1024;
+  maxResponse = 2 * 1024 * 1024,
+  maxConnections = 512;
 function privateFile(path: string) {
   const info = lstatSync(path);
   if (
@@ -198,7 +199,7 @@ export async function listenLocalHostTools(
     pending = new Set<Promise<void>>();
   let closing = false;
   const server = createServer((socket) => {
-    if (closing || connections.size >= 32) {
+    if (closing || connections.size >= maxConnections) {
       socket.destroy();
       return;
     }

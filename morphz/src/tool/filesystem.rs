@@ -1540,8 +1540,9 @@ pub(in crate::tool) fn default_search_context() -> usize {
     2
 }
 
-pub(in crate::tool) const MAX_DISCOVERY_VISITS: usize = 20_000;
-pub(in crate::tool) const MAX_SEARCH_BYTES: u64 = 64 * 1024 * 1024;
+pub(in crate::tool) const MAX_DISCOVERY_VISITS: usize = 100_000;
+pub(in crate::tool) const MAX_SEARCH_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_SEARCH_FILE_BYTES: u64 = 8 * 1024 * 1024;
 
 #[async_trait::async_trait]
 impl Tool for SearchTool {
@@ -1804,7 +1805,7 @@ impl Tool for SearchTool {
                     continue;
                 }
                 let metadata = match std::fs::metadata(&path) {
-                    Ok(metadata) if metadata.len() <= 2 * 1024 * 1024 => metadata,
+                    Ok(metadata) if metadata.len() <= MAX_SEARCH_FILE_BYTES => metadata,
                     _ => continue,
                 };
                 if scanned_bytes.saturating_add(metadata.len()) > MAX_SEARCH_BYTES {

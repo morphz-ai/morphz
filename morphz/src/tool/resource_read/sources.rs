@@ -140,23 +140,25 @@ impl Sources {
             );
         }
         let source = &self.0[&reference.source];
-        static HOST_READS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
-        let _permit = HOST_READS
-            .try_acquire()
-            .map_err(|_| "READ_BUSY: too many Host reads")?;
-        let reply = tokio::time::timeout(
-            std::time::Duration::from_secs(20),
-            source.read(
-                &route,
-                ReadSourceRequest {
-                    protocol: 1,
-                    reference: reference.clone(),
-                    view: request.view,
-                    select: request.select.clone(),
-                    cursor: request.cursor.clone(),
-                },
-            ),
-        )
+        static HOST_READS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(128);
+        let reply = tokio::time::timeout(std::time::Duration::from_secs(120), async {
+            let _permit = HOST_READS
+                .acquire()
+                .await
+                .map_err(|_| "READ_BUSY: too many Host reads")?;
+            source
+                .read(
+                    &route,
+                    ReadSourceRequest {
+                        protocol: 1,
+                        reference: reference.clone(),
+                        view: request.view,
+                        select: request.select.clone(),
+                        cursor: request.cursor.clone(),
+                    },
+                )
+                .await
+        })
         .await
         .map_err(|_| "READ_UPSTREAM_TIMEOUT: Host did not complete the bounded point read")??;
         let actual = reply

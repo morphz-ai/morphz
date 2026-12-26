@@ -14,10 +14,12 @@ use super::{
 
 pub type SearchError = Box<dyn std::error::Error + Send + Sync>;
 pub(crate) const HOST_CAPABILITY: &str = "search_source";
-const ARGUMENT_BUDGET: usize = 8 * 1024;
-pub(super) const MAX_QUERY: usize = 512;
-pub(super) const MAX_HITS: usize = 10;
-const OUTPUT_BUDGET: usize = 16 * 1024;
+const ARGUMENT_BUDGET: usize = 32 * 1024;
+pub(super) const MAX_QUERY: usize = 2_000;
+pub(super) const MAX_HITS: usize = 50;
+const OUTPUT_BUDGET: usize = 256 * 1024;
+const MAX_HIT_TITLE_BYTES: usize = 2_048;
+const MAX_HIT_SNIPPET_BYTES: usize = 4_096;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -411,8 +413,8 @@ fn render_page(
     let mut matches = Vec::with_capacity(reply.hits.len());
     for hit in reply.hits {
         if hit.title.trim().is_empty()
-            || hit.title.len() > 640
-            || hit.snippet.len() > 1_280
+            || hit.title.len() > MAX_HIT_TITLE_BYTES
+            || hit.snippet.len() > MAX_HIT_SNIPPET_BYTES
             || super::web_read::validate_resource_url(&hit.url).is_err()
         {
             return Err(INVALID.into());
@@ -423,15 +425,22 @@ fn render_page(
             "ref": ResourceRef::new("url", hit.url)
         }));
     }
-    let page = serde_json::json!({
-        "source": source,
-        "coverage": "top_results",
-        "status": if matches.is_empty() { "no_matches" } else { "matches" },
-        "count": matches.len(),
-        "next": null,
-        "matches": matches,
-    })
-    .to_string();
+    let build_page = |entries: &[serde_json::Value]| {
+        serde_json::json!({
+            "source": source,
+            "coverage": "top_results",
+            "status": if entries.is_empty() { "no_matches" } else { "matches" },
+            "count": entries.len(),
+            "next": null,
+            "matches": entries,
+        })
+        .to_string()
+    };
+    let mut page = build_page(&matches);
+    while page.len() > OUTPUT_BUDGET && matches.len() > 1 {
+        matches.pop();
+        page = build_page(&matches);
+    }
     if page.len() > OUTPUT_BUDGET {
         return Err(INVALID.into());
     }
@@ -457,10 +466,31 @@ mod tests {
                 .limit,
             3
         );
+        assert_eq!(
+            SourceArgs::parse(r#"{"source":"host:exa","query":"故宫","limit":50}"#)
+                .unwrap()
+                .unwrap()
+                .limit,
+            50
+        );
+        let long_query = serde_json::json!({
+            "source": "host:exa",
+            "query": "中".repeat(1_500),
+            "limit": 5
+        })
+        .to_string();
+        assert!(SourceArgs::parse(&long_query).unwrap().is_some());
+        let too_long_query = serde_json::json!({
+            "source": "host:exa",
+            "query": "中".repeat(MAX_QUERY + 1),
+            "limit": 5
+        })
+        .to_string();
+        assert!(SourceArgs::parse(&too_long_query).is_err());
         for raw in [
             r#"{"source":null,"query":"hello","paths":["."]}"#,
             r#"{"source":"host:exa","query":"hello","paths":["."]}"#,
-            r#"{"source":"host:exa","query":"hello","limit":11}"#,
+            r#"{"source":"host:exa","query":"hello","limit":51}"#,
             r#"{"source":"host:exa","source":"host:other","query":"hello"}"#,
             r#"{"source":"host:exa","query":"hello","help":true}"#,
             r#"{"source":"host:exa","query":"hello","endpoint":"https://example.org"}"#,
@@ -540,6 +570,31 @@ mod tests {
             ),
         )
         .is_err());
+
+        let long_cjk_hit = SearchHit {
+            title: "标".repeat(300),
+            url: "https://example.org/cjk".into(),
+            snippet: "摘".repeat(800),
+        };
+        let rendered_cjk = render_page("host:exa", 5, page(SearchStatus::Ok, vec![long_cjk_hit]))
+            .expect("long CJK title and snippet within byte caps should succeed");
+        let parsed_cjk: serde_json::Value = serde_json::from_str(&rendered_cjk).unwrap();
+        assert_eq!(parsed_cjk["count"], 1);
+
+        let oversized_hits: Vec<SearchHit> = (0..50)
+            .map(|i| SearchHit {
+                title: "标".repeat(600),
+                url: format!("https://example.org/item-{i}"),
+                snippet: "摘".repeat(1_300),
+            })
+            .collect();
+        let trimmed = render_page("host:exa", 50, page(SearchStatus::Ok, oversized_hits))
+            .expect("oversized matches page should trim trailing entries instead of failing");
+        assert!(trimmed.len() <= OUTPUT_BUDGET);
+        let parsed_trimmed: serde_json::Value = serde_json::from_str(&trimmed).unwrap();
+        let count = parsed_trimmed["count"].as_u64().unwrap();
+        assert!((1..50).contains(&count), "expected trimming, got count={count}");
+        assert_eq!(parsed_trimmed["matches"].as_array().unwrap().len() as u64, count);
     }
 
     struct StubSource {

@@ -6,8 +6,8 @@ use pulldown_cmark::{Event, Options, Parser, Tag};
 use reqwest::Url;
 use std::io::Read;
 
-const MAX_DOM_NODES: usize = 24_000;
-const MAX_DOM_DEPTH: usize = 96;
+const MAX_DOM_NODES: usize = 100_000;
+const MAX_DOM_DEPTH: usize = 192;
 const MAX_DECODED_BYTES: usize = 3 * MAX_BODY_BYTES;
 const MAX_EXTRACTED_BYTES: usize = 2 * MAX_BODY_BYTES;
 const NO_CONTENT: WebReadError = WebReadError::new(

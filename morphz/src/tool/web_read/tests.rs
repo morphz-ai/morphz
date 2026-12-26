@@ -349,7 +349,7 @@ async fn refusals_do_not_return_html_or_fetch_a_second_target() {
         ("/chunked-limit", "WEB_READ_LIMIT", 1),
         ("/oversized-gzip", "WEB_READ_LIMIT", 1),
         ("/partial", "WEB_READ_HTTP_ERROR", 1),
-        ("/redirect-loop", "WEB_READ_REDIRECT_LIMIT", 5),
+        ("/redirect-loop", "WEB_READ_REDIRECT_LIMIT", 11),
     ] {
         let before = server.request_count();
         let error = tool
@@ -820,4 +820,25 @@ async fn public_dns_allows_only_configured_proxy_hosts_to_resolve_loopback() {
         Ok(_) => panic!("localhost should be denied in strict mode"),
     };
     assert!(err.to_string().contains("WEB_READ_PUBLIC_ONLY"), "{err}");
+}
+
+#[tokio::test]
+async fn concurrent_public_url_reads_do_not_fail_with_busy() {
+    let server = TestServer::spawn().await;
+    let tool = Arc::new(server.tool());
+    let mut handles = Vec::new();
+    for _ in 0..16 {
+        let tool = Arc::clone(&tool);
+        let input = serde_json::json!({"url": format!("{ORIGIN}/article")}).to_string();
+        handles.push(tokio::spawn(async move {
+            let result = tool.execute_result(&input).await?;
+            let parsed: serde_json::Value = serde_json::from_str(&result.text)?;
+            assert_eq!(parsed["title"], "耐心阅读");
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+        }));
+    }
+    for handle in handles {
+        handle.await.unwrap().unwrap();
+    }
+    assert_eq!(server.request_count(), 16);
 }

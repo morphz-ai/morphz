@@ -700,10 +700,10 @@ const nativeWebSearchEnvelope = z
               .refine(
                 (query) =>
                   Array.from(query).length >= 1 &&
-                  Array.from(query).length <= 512 &&
+                  Array.from(query).length <= 2000 &&
                   !/[\u0000-\u001f\u007f-\u009f]/u.test(query),
               ),
-            limit: z.number().int().min(1).max(10),
+            limit: z.number().int().min(1).max(50),
           })
           .strict(),
       })

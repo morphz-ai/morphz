@@ -8,12 +8,12 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
-const MAX_REDIRECTS: usize = 4;
+const MAX_REDIRECTS: usize = 10;
 const MAX_DNS_ADDRESSES: usize = 16;
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(90);
 const RETRY_BACKOFF: Duration = Duration::from_millis(150);
-const POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+const POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 const PUBLIC_ONLY: WebReadError = WebReadError::new(
     "WEB_READ_PUBLIC_ONLY",
     "Only public HTTP(S) destinations on their standard port are allowed.",
@@ -219,7 +219,7 @@ fn configure_client_builder(builder: reqwest::ClientBuilder) -> reqwest::ClientB
         .retry(reqwest::retry::never())
         .connect_timeout(CONNECT_TIMEOUT)
         .timeout(REQUEST_TIMEOUT)
-        .pool_max_idle_per_host(2)
+        .pool_max_idle_per_host(16)
         .pool_idle_timeout(POOL_IDLE_TIMEOUT)
         .no_gzip()
         .no_brotli()
