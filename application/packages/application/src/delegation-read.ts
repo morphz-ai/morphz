@@ -1,5 +1,9 @@
 import { z } from "zod";
-import type { DelegationLink } from "../../core/src/execution.js";
+import type { DelegationLink, ExecutionThread } from "../../core/src/execution.js";
+import {
+  reasoningEffortSchema,
+  type ExecutionModel,
+} from "../../core/src/inference.js";
 import { DomainError } from "../../core/src/model.js";
 
 export const delegationRecordSchema = z.object({
@@ -10,7 +14,9 @@ export const delegationRecordSchema = z.object({
   child_session_id: z.string().min(1),
   initiating_principal_id: z.string().nullable(),
   task: z.string(),
+  context_scope: z.string().optional(),
   status: z.enum(["queued", "running", "completed", "failed", "cancelled"]),
+  result_event_id: z.string().nullable().optional(),
   created_at: z.string(),
   updated_at: z.string(),
 });
@@ -70,4 +76,79 @@ export function requireDelegationLink(
   )
     throw new DomainError("forbidden", "无法核验子任务的原始委派关系。");
   return link;
+}
+
+export function isSealedCognitiveDelegation(record: DelegationRecord): boolean {
+  return record.context_scope === "cognitive_sealed";
+}
+
+export function isDetachedDelegationRequest(event: {
+  payload: Record<string, unknown>;
+}): boolean {
+  return event.payload.mode === "detached";
+}
+
+export function sealedDelegationThreadId(delegationId: string): string {
+  return delegationId;
+}
+
+export function sealedDelegationExecutionModel(
+  record: DelegationRecord,
+  event: RequestEvent,
+): ExecutionModel | undefined {
+  const alias =
+    typeof event.payload.model_alias === "string"
+      ? event.payload.model_alias.trim()
+      : "";
+  if (!alias) return undefined;
+  const effort = reasoningEffortSchema.safeParse(event.payload.reasoning_effort);
+  return {
+    model_attempt_id:
+      typeof event.payload.model_attempt_id === "string" &&
+      event.payload.model_attempt_id
+        ? event.payload.model_attempt_id
+        : record.id,
+    activation_id:
+      typeof event.payload.activation_id === "string" &&
+      event.payload.activation_id
+        ? event.payload.activation_id
+        : record.id,
+    model: alias,
+    requested_alias: alias,
+    reasoning_effort: effort.success ? effort.data : null,
+    observed_at: record.created_at,
+  };
+}
+
+export function sealedDelegationStatus(
+  status: DelegationRecord["status"],
+): { lifecycle: string; phase: string } {
+  if (status === "queued") return { lifecycle: "open", phase: "runnable" };
+  if (status === "running") return { lifecycle: "open", phase: "running" };
+  if (status === "completed") return { lifecycle: "completed", phase: "idle" };
+  if (status === "failed") return { lifecycle: "failed", phase: "idle" };
+  return { lifecycle: "cancelled", phase: "idle" };
+}
+
+export function sealedDelegationExecutionThread(
+  record: DelegationRecord,
+  event: RequestEvent,
+): ExecutionThread {
+  const { lifecycle, phase } = sealedDelegationStatus(record.status);
+  const executionModel = sealedDelegationExecutionModel(record, event);
+  return {
+    id: sealedDelegationThreadId(record.id),
+    sessionId: record.child_session_id,
+    contextId: record.child_context_id,
+    rootId: event.id,
+    parentThreadId: null,
+    title: record.task,
+    ...(executionModel ? { executionModel } : {}),
+    phase,
+    lifecycle,
+    controlState: "active",
+    revision: 1,
+    createdAt: record.created_at,
+    updatedAt: record.updated_at,
+  };
 }

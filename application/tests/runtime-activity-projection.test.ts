@@ -1915,3 +1915,286 @@ test("委派回传 JSON intent 在主活动与执行树投影中不会原样暴�
     await f.close();
   }
 });
+
+test("cognitive_sealed 委派在无子 threads 时可见、可读详情且随终态收敛，不请求子 scheduler", async () => {
+  const { f, internal, delivery, thread, bounds, contextId } = await fixture();
+  const source = internal as unknown as {
+    authorizePlatformRead: (...args: any[]) => Promise<any>;
+  };
+  const authorize = source.authorizePlatformRead;
+  let revoked = false;
+  try {
+    const principal = "TEST-sealed-initiator";
+    const record = {
+      id: "delegation_sealed_fixture",
+      parent_context_id: contextId,
+      parent_session_id: delivery.sessionId,
+      child_context_id: "delegate-context-sealed_fixture",
+      child_session_id: "delegate-session-sealed_fixture",
+      initiating_principal_id: principal,
+      task: "独立盲审投资人版 BP",
+      context_scope: "cognitive_sealed",
+      status: "running",
+      result_event_id: null,
+      created_at: now,
+      updated_at: now,
+    };
+    const event = {
+      id: "delegate_request_sealed_fixture",
+      actor: "Runtime",
+      type: "cognitive_fork",
+      topic: "chat/delegate",
+      timestamp: now,
+      sequence: 4,
+      payload: {
+        delegation_id: record.id,
+        parent_context_id: contextId,
+        context_id: contextId,
+        parent_session_id: delivery.sessionId,
+        session_id: delivery.sessionId,
+        child_context_id: record.child_context_id,
+        child_session_id: record.child_session_id,
+        principal_id: principal,
+        thread_id: "TEST-parent-sealed",
+        root_turn_id: delivery.rootId,
+        mode: "attached",
+        model_alias: "gpt-6.3-astra",
+        reasoning_effort: "max",
+        activation_id: "act_sealed_parent",
+        model_attempt_id: "attempt_sealed_parent",
+      },
+    };
+    const root = {
+      id: delivery.rootId,
+      actor: "Human",
+      type: "session_message",
+      topic: "chat/user_message",
+      timestamp: now,
+      sequence: 1,
+      payload: {
+        session_id: delivery.sessionId,
+        client_message_id: delivery.inputId,
+        root_turn_id: delivery.rootId,
+        session_io: {
+          request: {
+            ...delivery.request,
+            client_metadata: data(delivery.request.client_metadata),
+            message: {
+              ...delivery.request.message,
+              content: {
+                encoding: "json",
+                value: data(delivery.request.message.content.value),
+              },
+            },
+          },
+        },
+      },
+    };
+    const parent = thread("TEST-parent-sealed");
+    parent.phase = "waiting";
+    const childSchedulerReads: string[] = [];
+    internal.request = async (path, method = "GET") => {
+      assert.equal(method, "GET");
+      if (path.startsWith(`/api/admin/contexts/${record.child_context_id}/scheduler`)) {
+        childSchedulerReads.push(path);
+        throw new Error("must not read child scheduler for cognitive_sealed");
+      }
+      if (path.startsWith("/api/admin/delegations?"))
+        return { delegations: [record], has_more: false };
+      if (path === `/api/admin/delegations/${record.id}`) return record;
+      if (path.startsWith(`/api/admin/contexts/${contextId}/events?`))
+        return { context_id: contextId, events: [event], scan_exhaustive: true };
+      if (path.endsWith(`/events/${event.id}`)) return { event };
+      if (path.endsWith(`/events/${delivery.rootId}`)) return { event: root };
+      if (path.startsWith(`/api/admin/contexts/${contextId}/scheduler?`))
+        return { detail_bounds: bounds, threads: [parent], objectives: [] };
+      throw new Error(`unexpected read ${path}`);
+    };
+    source.authorizePlatformRead = (...args) => {
+      if (revoked) throw new Error("TEST 撤权");
+      return authorize(...args);
+    };
+
+    await internal.refreshActivity();
+    const activity = f.runtime.platformNavigationSnapshot(localAccess, [
+      f.projectId,
+    ]).runtime.activity!;
+    assert.deepEqual(childSchedulerReads, []);
+    const projectedParent = activity.threads.find((t) => t.id === parent.thread.id)!;
+    assert.ok(projectedParent.waitKinds?.includes("delegation"));
+    const projectedChild = activity.threads.find((t) => t.id === record.id)!;
+    assert.ok(projectedChild);
+    assert.equal(projectedChild.phase, "running");
+    assert.equal(projectedChild.lifecycle, "open");
+    assert.equal(projectedChild.title, record.task);
+    assert.equal(projectedChild.executionModel?.model, "gpt-6.3-astra");
+    assert.equal(projectedChild.executionModel?.reasoning_effort, "max");
+    assert.equal(projectedChild.delegation?.parentThreadId, parent.thread.id);
+
+    const scope = executionActivityScope(projectedChild, initialWorkspace());
+    assert.ok("runtime" in scope);
+    const viewer = await f.runtime.platformExecutionRead(
+      scope as any,
+      localAccess,
+      () => {},
+    );
+    const detail = await viewer.snapshot();
+    assert.deepEqual(detail.jobs, []);
+    assert.deepEqual(detail.approvals, []);
+    assert.equal(detail.threads?.[0]?.id, record.id);
+    assert.equal(detail.threads?.[0]?.lifecycle, "open");
+    assert.equal(detail.threads?.[0]?.phase, "running");
+    assert.equal(detail.threads?.[0]?.executionModel?.model, "gpt-6.3-astra");
+    assert.equal(detail.threads?.[0]?.executionModel?.reasoning_effort, "max");
+
+    await assert.rejects(
+      f.runtime.platformExecutionRead(
+        { ...(scope as any), threadId: "tampered-thread-id" },
+        localAccess,
+        () => {},
+      ),
+      /不匹配/,
+    );
+    revoked = true;
+    await assert.rejects(viewer.snapshot(), /撤权/);
+    revoked = false;
+
+    for (const status of ["completed", "failed", "cancelled"]) {
+      record.status = status;
+      await internal.refreshActivity();
+      const next = f.runtime.platformNavigationSnapshot(localAccess, [
+        f.projectId,
+      ]).runtime.activity!;
+      assert.equal(
+        next.threads.find((t) => t.id === record.id)?.lifecycle,
+        status,
+      );
+      assert.equal(
+        next.threads.find((t) => t.id === record.id)?.phase,
+        "idle",
+      );
+      assert.ok(
+        !next.threads
+          .find((t) => t.id === parent.thread.id)
+          ?.waitKinds?.includes("delegation"),
+      );
+    }
+  } finally {
+    await f.close();
+  }
+});
+
+test("detached 委派（密封与普通）显示运行中子项但不把父线程误标成等待", async () => {
+  const { f, internal, delivery, thread, bounds, contextId } = await fixture();
+  try {
+    const principal = "TEST-detached-initiator";
+    const sealed = {
+      id: "delegation_sealed_detached",
+      parent_context_id: contextId,
+      parent_session_id: delivery.sessionId,
+      child_context_id: "delegate-context-sealed_detached",
+      child_session_id: "delegate-session-sealed_detached",
+      initiating_principal_id: principal,
+      task: "后台密封盲审",
+      context_scope: "cognitive_sealed",
+      status: "running",
+      created_at: now,
+      updated_at: now,
+    };
+    const normal = {
+      id: "delegation_blank_detached",
+      parent_context_id: contextId,
+      parent_session_id: delivery.sessionId,
+      child_context_id: "delegate-context-blank_detached",
+      child_session_id: "delegate-session-blank_detached",
+      initiating_principal_id: principal,
+      task: "后台普通子任务",
+      context_scope: "blank",
+      status: "running",
+      created_at: now,
+      updated_at: now,
+    };
+    const mkEvent = (record: typeof sealed) => ({
+      id: `delegate_request_${record.id}`,
+      actor: "Runtime",
+      type: record.context_scope === "cognitive_sealed" ? "cognitive_fork" : "agent_call",
+      topic: "chat/delegate",
+      timestamp: now,
+      sequence: 4,
+      payload: {
+        delegation_id: record.id,
+        parent_context_id: contextId,
+        context_id: contextId,
+        parent_session_id: delivery.sessionId,
+        session_id: delivery.sessionId,
+        child_context_id: record.child_context_id,
+        child_session_id: record.child_session_id,
+        principal_id: principal,
+        thread_id: "TEST-parent-detached",
+        root_turn_id: delivery.rootId,
+        mode: "detached",
+      },
+    });
+    const events = [mkEvent(sealed), mkEvent(normal)];
+    const root = {
+      id: delivery.rootId,
+      actor: "Human",
+      type: "session_message",
+      topic: "chat/user_message",
+      timestamp: now,
+      sequence: 1,
+      payload: {
+        session_id: delivery.sessionId,
+        client_message_id: delivery.inputId,
+        root_turn_id: delivery.rootId,
+        session_io: {
+          request: {
+            ...delivery.request,
+            client_metadata: data(delivery.request.client_metadata),
+            message: {
+              ...delivery.request.message,
+              content: {
+                encoding: "json",
+                value: data(delivery.request.message.content.value),
+              },
+            },
+          },
+        },
+      },
+    };
+    const parent = thread("TEST-parent-detached");
+    parent.phase = "running";
+    const normalChild = thread("TEST-normal-child", "open", "TEST-normal-root");
+    normalChild.phase = "running";
+    Object.assign(normalChild.thread, {
+      context_id: normal.child_context_id,
+      session_id: normal.child_session_id,
+      initiating_principal_id: principal,
+    });
+    internal.request = async (path) => {
+      if (path.startsWith("/api/admin/delegations?"))
+        return { delegations: [sealed, normal], has_more: false };
+      if (path.startsWith(`/api/admin/contexts/${contextId}/events?`))
+        return { context_id: contextId, events, scan_exhaustive: true };
+      if (path.endsWith(`/events/${delivery.rootId}`)) return { event: root };
+      if (path.startsWith(`/api/admin/contexts/${normal.child_context_id}/scheduler?`))
+        return { detail_bounds: bounds, threads: [normalChild] };
+      if (path.startsWith(`/api/admin/contexts/${contextId}/scheduler?`))
+        return { detail_bounds: bounds, threads: [parent], objectives: [] };
+      throw new Error(`unexpected read ${path}`);
+    };
+    await internal.refreshActivity();
+    const activity = f.runtime.platformNavigationSnapshot(localAccess, [
+      f.projectId,
+    ]).runtime.activity!;
+    assert.ok(
+      !activity.threads
+        .find((t) => t.id === parent.thread.id)
+        ?.waitKinds?.includes("delegation"),
+    );
+    assert.equal(activity.threads.find((t) => t.id === sealed.id)?.phase, "running");
+    assert.equal(activity.threads.find((t) => t.id === normalChild.thread.id)?.phase, "running");
+  } finally {
+    await f.close();
+  }
+});

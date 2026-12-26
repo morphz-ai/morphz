@@ -104,7 +104,13 @@ import {
 import {
   delegationRecordSchema,
   delegationRequestLink,
+  isDetachedDelegationRequest,
+  isSealedCognitiveDelegation,
   requireDelegationLink,
+  sealedDelegationExecutionModel,
+  sealedDelegationExecutionThread,
+  sealedDelegationStatus,
+  sealedDelegationThreadId,
   type DelegationRecord,
 } from "./delegation-read.js";
 import { messageSourceSummary } from "../../core/src/message-source.js";
@@ -6855,7 +6861,7 @@ export class RuntimeBridge {
       ) !== record.parent_session_id
     )
       throw new DomainError("forbidden", "子任务缺少可核验的原始输入。");
-    return { record, link, source, inputId };
+    return { record, event, link, source, inputId };
   }
 
   private async platformDelegatedExecutionRead(
@@ -6886,6 +6892,42 @@ export class RuntimeBridge {
       return proof;
     };
     const proof = await verify();
+    if (isSealedCognitiveDelegation(proof.record)) {
+      if (scope.threadId !== sealedDelegationThreadId(proof.record.id))
+        throw new DomainError("forbidden", "子任务的读取范围不匹配。");
+      return {
+        snapshot: async (): Promise<ExecutionSnapshot> => {
+          const latest = await verify();
+          if (
+            !isSealedCognitiveDelegation(latest.record) ||
+            scope.threadId !== sealedDelegationThreadId(latest.record.id)
+          )
+            throw new DomainError("forbidden", "子任务的读取范围不匹配。");
+          return {
+            jobs: [],
+            approvals: [],
+            limit: 100,
+            threads: [
+              sealedDelegationExecutionThread(latest.record, latest.event),
+            ],
+          };
+        },
+        requestDetail: async () => {
+          await verify();
+          throw new DomainError(
+            "not_found",
+            "密封认知分叉不包含可单独查看的工具作业。",
+          );
+        },
+        result: async () => {
+          await verify();
+          throw new DomainError(
+            "not_found",
+            "密封认知分叉不包含可单独查看的工具作业。",
+          );
+        },
+      };
+    }
     const request = async (path: string, method?: string, body?: unknown) => {
       active();
       if ((method && method !== "GET") || body !== undefined)
@@ -6992,26 +7034,31 @@ export class RuntimeBridge {
     };
     const initial = await verify(true);
     const owner = initial.record.initiating_principal_id;
-    z.object({
-      snapshot: z.object({
-        thread: z.object({
-          id: z.literal(scope.threadId),
-          session_id: z.literal(scope.runtime.sessionId),
-          context_id: z.literal(scope.runtime.contextId),
-          initiating_principal_id: z.literal(owner),
+    if (isSealedCognitiveDelegation(initial.record)) {
+      if (scope.threadId !== sealedDelegationThreadId(initial.record.id))
+        throw new DomainError("forbidden", "无权控制这项原始委派。");
+    } else {
+      z.object({
+        snapshot: z.object({
+          thread: z.object({
+            id: z.literal(scope.threadId),
+            session_id: z.literal(scope.runtime.sessionId),
+            context_id: z.literal(scope.runtime.contextId),
+            initiating_principal_id: z.literal(owner),
+          }),
         }),
-      }),
-    }).parse(
-      await this.request(
-        `/api/sessions/${encodeURIComponent(scope.runtime.sessionId)}/threads/${encodeURIComponent(scope.threadId)}`,
-        "GET",
-        undefined,
-        access,
-        undefined,
-        "json",
-        true,
-      ),
-    );
+      }).parse(
+        await this.request(
+          `/api/sessions/${encodeURIComponent(scope.runtime.sessionId)}/threads/${encodeURIComponent(scope.threadId)}`,
+          "GET",
+          undefined,
+          access,
+          undefined,
+          "json",
+          true,
+        ),
+      );
+    }
     const proof = await verify(true);
     try {
       const result = z
@@ -14009,11 +14056,42 @@ export class RuntimeBridge {
           const { rootId: _rootId, ...reference } = link;
           if (
             ["queued", "running"].includes(record.status) &&
-            parent.lifecycle === "open"
+            parent.lifecycle === "open" &&
+            !isDetachedDelegationRequest(event)
           )
             parent.waitKinds = [
               ...new Set([...(parent.waitKinds ?? []), "delegation"]),
             ];
+          if (isSealedCognitiveDelegation(record)) {
+            const { lifecycle, phase } = sealedDelegationStatus(record.status);
+            const executionModel = sealedDelegationExecutionModel(
+              record,
+              event,
+            );
+            sources.set(proof.inputId, proof.source);
+            activity.threads.push({
+              id: sealedDelegationThreadId(record.id),
+              kind: "execution",
+              sessionId: record.child_session_id,
+              contextId: record.child_context_id,
+              rootId: event.id,
+              inputId: proof.inputId,
+              projectId: proof.source.projectId,
+              conversationId: proof.source.conversationId,
+              initiatingPrincipalId: record.initiating_principal_id,
+              title: record.task,
+              ...(executionModel ? { executionModel } : {}),
+              phase,
+              lifecycle,
+              controlState: "active",
+              parentThreadId: null,
+              delegation: reference,
+              revision: 1,
+              createdAt: record.created_at,
+              updatedAt: record.updated_at,
+            });
+            continue;
+          }
           const views = await Promise.all(
             [true, false].map(async (terminal) =>
               childView.parse(

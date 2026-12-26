@@ -512,3 +512,103 @@ test("real sub-agent cancellation follows its original delegation edge, not its 
     await x.f.close();
   }
 });
+
+test("sealed cognitive delegation cancel checks exact delegation id without requiring child thread row", async () => {
+  const x = await fixture();
+  try {
+    const owner = "runtime-human";
+    x.internal.state.sessions[x.delivery.sessionId].runtimePrincipalId = owner;
+    const record = {
+      id: "delegation_sealed_ctrl",
+      parent_context_id: x.contextId,
+      parent_session_id: x.delivery.sessionId,
+      child_context_id: "delegate-context-sealed_ctrl",
+      child_session_id: "delegate-session-sealed_ctrl",
+      initiating_principal_id: owner,
+      task: "TEST sealed delegation",
+      context_scope: "cognitive_sealed",
+      status: "running",
+      created_at: stamp,
+      updated_at: stamp,
+    };
+    const event = {
+      id: "delegate_request_sealed_ctrl",
+      actor: "Runtime",
+      type: "cognitive_fork",
+      topic: "chat/delegate",
+      timestamp: stamp,
+      sequence: 2,
+      payload: {
+        delegation_id: record.id,
+        parent_context_id: x.contextId,
+        context_id: x.contextId,
+        parent_session_id: x.delivery.sessionId,
+        session_id: x.delivery.sessionId,
+        child_context_id: record.child_context_id,
+        child_session_id: record.child_session_id,
+        principal_id: owner,
+        thread_id: x.thread.id,
+        root_turn_id: x.delivery.rootId,
+      },
+    };
+    const scope = {
+      runtime: {
+        sessionId: record.child_session_id,
+        contextId: record.child_context_id,
+        delegation: {
+          id: record.id,
+          requestEventId: event.id,
+          parentSessionId: record.parent_session_id,
+          parentContextId: record.parent_context_id,
+          parentThreadId: x.thread.id,
+        },
+      },
+      artifactId: null,
+      threadId: record.id,
+    };
+    const writes: string[] = [];
+    const childThreadReads: string[] = [];
+    x.internal.refreshActivity = async () => {};
+    x.internal.request = async (path: string, method = "GET") => {
+      if (path.includes("/api/sessions/delegate-session-sealed_ctrl/threads/")) {
+        childThreadReads.push(path);
+        throw new Error("must not query missing child thread for sealed fork");
+      }
+      if (method === "POST") {
+        writes.push(path);
+        assert.equal(path, `/api/admin/delegations/${record.id}/cancel`);
+        record.status = "cancelled";
+        return { cancelled: true, delegation: record };
+      }
+      if (path === `/api/admin/delegations/${record.id}`) return record;
+      if (path.endsWith(`/events/${event.id}`)) return { event };
+      if (path.endsWith("/events/root-input")) return { event: x.root };
+      throw new Error(`Unexpected ${path}`);
+    };
+    await assert.rejects(
+      x.f.session().executionControl({
+        scope: { ...scope, threadId: "wrong-thread-id" },
+        action: { type: "cancel-delegation" },
+      }),
+    );
+    await assert.rejects(
+      x.f.session().executionControl({
+        scope,
+        action: {
+          type: "cancel-thread",
+          threadId: record.id,
+          revision: 1,
+        },
+      }),
+    );
+    assert.equal(writes.length, 0);
+    const receipt = await x.f
+      .session()
+      .executionControl({ scope, action: { type: "cancel-delegation" } });
+    assert.deepEqual(receipt, { accepted: true, status: "cancelled" });
+    assert.deepEqual(childThreadReads, []);
+    assert.deepEqual(writes, [`/api/admin/delegations/${record.id}/cancel`]);
+  } finally {
+    await x.f.close();
+  }
+});
