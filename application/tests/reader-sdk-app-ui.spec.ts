@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, mkdirSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { createAppServer } from "../apps/service/src/http.js";
 import { openApplicationDomainsHost } from "../packages/application/src/application-domains-host.js";
 import { WorkspaceStore } from "../packages/application/src/store.js";
@@ -142,7 +143,7 @@ test("io.morphz.reader 完整浏览器端到端与多主题视觉验收", async 
   const importBtn = page.getByRole("button", { name: "导入书籍", exact: true }).first();
   await expect(importBtn).toHaveAttribute("data-variant", "secondary");
   await expect(importBtn).toHaveAttribute("data-size", "sm");
-  const shelfSearchBtn = page.getByRole("button", { name: "全书检索", exact: true }).first();
+  const shelfSearchBtn = page.getByRole("button", { name: "搜索", exact: true }).first();
   await expect(shelfSearchBtn).toHaveAttribute("data-variant", "ghost");
   await expect(shelfSearchBtn).toHaveAttribute("data-size", "icon-sm");
   const shelfRefreshBtn = page.getByRole("button", { name: "刷新", exact: true }).first();
@@ -263,7 +264,7 @@ test("io.morphz.reader 完整浏览器端到端与多主题视觉验收", async 
   await frame.locator("#searchInput").fill("三家分晋");
   await frame.locator("#btnSearchSubmit").click();
   await expect(frame.locator(".search-hit").first()).toBeVisible({ timeout: 10_000 });
-  await expect(frame.locator("#searchCount")).toContainText("匹配");
+  await expect(frame.locator("#searchCount")).toContainText("找到");
   await page.screenshot({
     path: join(screenshotDir, "reader-v11-search-modal.png"),
   });
@@ -901,7 +902,74 @@ test("io.morphz.reader 热保活切页零重载、关闭重开自动续读、章
   await page.screenshot({
     path: join(shotOutDir, "reader-v11-night-sheet-harmonized.png"),
   });
+
+  // Verify clean product copy (zero engineer jargon) and TOC tab scroll-to-top.
+  const dialogText = (await reopenedFrame.locator("#tocSheetDialog").textContent()) ?? "";
+  for (const banned of ["上一批目录", "下一批目录", "FTS5", "三元索引", "一并回收"]) {
+    expect(dialogText, `Found banned copy "${banned}" in TOC dialog`).not.toContain(banned);
+  }
+  await reopenedFrame.locator("#sheetBody").evaluate((el) => {
+    el.scrollTop = 180;
+  });
+  await reopenedFrame.locator("#sheetTabMarks").click();
+  const marksScrollTop = await reopenedFrame.locator("#sheetBody").evaluate((el) => el.scrollTop);
+  expect(marksScrollTop, "Expected sheetBody scrollTop to reset to 0 on tab switch").toBe(0);
   await reopenedFrame.locator("#btnSheetClose").click();
+
+  // Verify interactive reading progress scrubber jumps to mid-book & jump-back restores!
+  await page.getByRole("button", { name: "排版", exact: true }).click();
+  await reopenedFrame.locator('[data-pref-paper="system"]').click();
+  await reopenedFrame.locator("#btnTypoClose").click();
+
+  const scrubber = reopenedFrame.locator("#readerProgressRange");
+  await expect(scrubber).toBeVisible();
+  await scrubber.hover();
+  await scrubber.evaluate((input: HTMLInputElement) => {
+    input.value = "500";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await expect(reopenedFrame.locator("#progressScrubTip")).toBeVisible();
+  await expect(reopenedFrame.locator("#progressScrubTip")).toContainText("50%");
+  await page.waitForTimeout(100);
+  await page.screenshot({
+    path: join(shotOutDir, "reader-v11-progress-scrub.png"),
+  });
+  await scrubber.evaluate((input: HTMLInputElement) => {
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await expect(reopenedFrame.locator("#footerChapterTitle")).not.toContainText("卷一 周纪一", {
+    timeout: 10_000,
+  });
+  await expect(reopenedFrame.locator("#btnJumpBack")).toBeVisible();
+  await reopenedFrame.locator("#btnJumpBack").click();
+  await expect(reopenedFrame.locator("#footerChapterTitle")).toContainText("卷一 周纪一", {
+    timeout: 10_000,
+  });
+
+  // Wait for saveState / saveLastSession / saveProgress to settle before closing.
+  await page.waitForTimeout(800);
+
+  // Verify fallback resume when reader:lastSession is absent (upgrade/fresh view scenario)!
+  await page.getByRole("button", { name: "关闭应用 阅读" }).click();
+  await page.waitForTimeout(300);
+  await expect(page.locator("iframe.cognitive-application-frame")).toHaveCount(0);
+  const pdb = new DatabaseSync(join(tmpDir, "platform.sqlite"));
+  try {
+    const removed = pdb
+      .prepare(
+        "DELETE FROM app_private_store WHERE app_id = 'io.morphz.reader' AND store_key = 'reader:lastSession'",
+      )
+      .run();
+    expect(Number(removed.changes)).toBeGreaterThanOrEqual(1);
+  } finally {
+    pdb.close();
+  }
+  await openReaderFromLauncher(page);
+  const fallbackFrame = readerFrame(page);
+  await expect(fallbackFrame.locator("#readerView")).toBeVisible({ timeout: 15_000 });
+  await expect(fallbackFrame.locator("#footerChapterTitle")).toContainText("卷一 周纪一", {
+    timeout: 10_000,
+  });
 
   expect(consoleErrors, `Unexpected console/page errors: ${consoleErrors.join("\n")}`).toEqual([]);
 });

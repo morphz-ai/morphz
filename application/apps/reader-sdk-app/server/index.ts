@@ -199,6 +199,8 @@ export async function createReaderSdkAppServer(options: {
           const res = store.readSection(s, {
             bookId: String(p.bookId),
             sectionId: typeof p.sectionId === "string" ? p.sectionId : undefined,
+            sectionIndex:
+              typeof p.sectionIndex === "number" ? p.sectionIndex : undefined,
             offset: typeof p.offset === "number" ? p.offset : undefined,
             limit: typeof p.limit === "number" ? p.limit : undefined,
           });

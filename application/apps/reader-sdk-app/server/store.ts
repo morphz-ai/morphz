@@ -719,14 +719,20 @@ export class ReaderSdkStore {
     input: {
       bookId: string;
       sectionId?: string;
+      sectionIndex?: number;
       offset?: number;
       limit?: number;
     },
   ) {
     const book = this.getBook(scope, input.bookId);
     if (!book) return null;
+    const hasExplicitIndex =
+      typeof input.sectionIndex === "number" &&
+      Number.isInteger(input.sectionIndex) &&
+      input.sectionIndex >= 0;
     const targetSectionId =
-      input.sectionId ?? book.progress?.sectionId ?? undefined;
+      input.sectionId ??
+      (hasExplicitIndex ? undefined : (book.progress?.sectionId ?? undefined));
     const row = (
       targetSectionId
         ? this.db
@@ -735,13 +741,20 @@ export class ReaderSdkStore {
                WHERE tenant_id = ? AND principal_id = ? AND book_id = ? AND section_id = ?`,
             )
             .get(scope.tenantId, scope.principalId, input.bookId, targetSectionId)
-        : this.db
-            .prepare(
-              `SELECT * FROM reader_sections
-               WHERE tenant_id = ? AND principal_id = ? AND book_id = ?
-               ORDER BY section_index ASC LIMIT 1`,
-            )
-            .get(scope.tenantId, scope.principalId, input.bookId)
+        : hasExplicitIndex
+          ? this.db
+              .prepare(
+                `SELECT * FROM reader_sections
+                 WHERE tenant_id = ? AND principal_id = ? AND book_id = ? AND section_index = ?`,
+              )
+              .get(scope.tenantId, scope.principalId, input.bookId, input.sectionIndex!)
+          : this.db
+              .prepare(
+                `SELECT * FROM reader_sections
+                 WHERE tenant_id = ? AND principal_id = ? AND book_id = ?
+                 ORDER BY section_index ASC LIMIT 1`,
+              )
+              .get(scope.tenantId, scope.principalId, input.bookId)
     ) as Record<string, unknown> | undefined;
     if (!row) return null;
     const sectionIndex = Number(row.section_index);

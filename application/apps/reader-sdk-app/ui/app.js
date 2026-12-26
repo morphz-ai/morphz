@@ -410,13 +410,19 @@
     hostActive: true,
     lastSessionRevision: undefined,
     lastSessionTimer: null,
+    lastSessionInFlight: false,
     pendingLastSession: null,
     pendingHiddenShelfRefresh: false,
     pendingHiddenMarksRefresh: false,
     pendingHiddenDiscussionsRefresh: false,
     sectionCache: new Map(),
     MAX_CACHED_SECTIONS: 8,
+    sectionTitleCache: new Map(),
+    MAX_SECTION_TITLE_CACHE: 64,
     sectionLoadingTimer: null,
+    progressScrubbing: false,
+    scrubLookupTimer: null,
+    scrubTargetIndex: -1,
 
     // Transient Pagination State
     pageIndex: 0,
@@ -492,15 +498,91 @@
     return `${n} 字`;
   }
 
-  function bookPercent(book, sectionIndex) {
+  function bookPercent(book, sectionIndex, withinRatio) {
     if (!book || !book.sectionCount) return 0;
+    const totalSections = Math.max(1, book.sectionCount || 1);
     const idx =
       sectionIndex !== undefined
         ? sectionIndex
         : book.progress
           ? book.progress.sectionIndex
           : 0;
-    return Math.min(100, Math.max(0, Math.round(((idx + 1) / book.sectionCount) * 100)));
+    const within =
+      typeof withinRatio === "number"
+        ? clamp(withinRatio, 0, 1)
+        : sectionIndex === undefined &&
+            book.progress &&
+            typeof book.progress.scrollRatio === "number"
+          ? clamp(book.progress.scrollRatio, 0, 1)
+          : 0;
+    if (totalSections === 1) {
+      return Math.min(100, Math.max(0, Math.round(within * 100)));
+    }
+    if (idx >= totalSections - 1 && within >= 0.99) return 100;
+    return Math.min(
+      100,
+      Math.max(0, Math.round(((idx + within) / totalSections) * 100)),
+    );
+  }
+
+  function currentBookFraction() {
+    if (!state.book || !state.section) return 0;
+    const totalSections = Math.max(1, state.book.sectionCount || 1);
+    const secIdx = clamp(state.section.sectionIndex || 0, 0, totalSections - 1);
+    if (totalSections === 1) {
+      if (state.prefs.layout === "pages") {
+        return state.totalPages > 1
+          ? clamp(state.pageIndex / (state.totalPages - 1), 0, 1)
+          : 0;
+      }
+      return currentScrollRatio();
+    }
+    const isLastSection = secIdx >= totalSections - 1;
+    const isAtEnd =
+      state.prefs.layout === "pages"
+        ? state.totalPages <= 1 || state.pageIndex >= state.totalPages - 1
+        : currentScrollRatio() >= 0.99;
+    if (isLastSection && isAtEnd) return 1;
+    const within =
+      state.prefs.layout === "pages"
+        ? state.totalPages > 1
+          ? state.pageIndex / state.totalPages
+          : 0
+        : currentScrollRatio();
+    return clamp((secIdx + within) / totalSections, 0, 1);
+  }
+
+  function cacheSectionTitle(sectionIndex, title) {
+    if (typeof sectionIndex !== "number" || !Number.isInteger(sectionIndex) || sectionIndex < 0) {
+      return;
+    }
+    const clean = String(title || "").trim();
+    if (!clean) return;
+    if (state.sectionTitleCache.has(sectionIndex)) {
+      state.sectionTitleCache.delete(sectionIndex);
+    }
+    state.sectionTitleCache.set(sectionIndex, clean);
+    while (state.sectionTitleCache.size > state.MAX_SECTION_TITLE_CACHE) {
+      const oldest = state.sectionTitleCache.keys().next().value;
+      if (oldest === undefined) break;
+      state.sectionTitleCache.delete(oldest);
+    }
+  }
+
+  function seedSectionTitleCacheFromToc() {
+    if (!Array.isArray(state.tocItems)) return;
+    for (const node of state.tocItems) {
+      if (typeof node.tocIndex === "number" && node.title) {
+        cacheSectionTitle(node.tocIndex, node.title);
+      }
+    }
+  }
+
+  function syncRangeVisual(rangeEl) {
+    if (!rangeEl) return;
+    rangeEl.style.setProperty("--attr-min", rangeEl.min || "0");
+    rangeEl.style.setProperty("--attr-max", rangeEl.max || "1000");
+    rangeEl.style.setProperty("--control-value", rangeEl.value || "0");
   }
 
   function hashTone(str) {
@@ -661,7 +743,7 @@
           },
           {
             id: "search",
-            label: "全书检索",
+            label: "搜索",
             kind: "button",
             icon: "search",
             variant: "ghost",
@@ -799,7 +881,7 @@
       if (state.tocPageOffset > 0) {
         items.push({
           id: "toc-prev",
-          title: "← 上一批目录",
+          title: "上一页",
           actionId: `toc:page:${Math.max(0, state.tocPageOffset - state.TOC_PAGE_SIZE)}`,
         });
       }
@@ -817,16 +899,18 @@
       if (state.tocPageOffset + state.tocItems.length < state.tocTotal) {
         items.push({
           id: "toc-next",
-          title: `下一批目录 →（共 ${state.tocTotal} 条）`,
+          title: "下一页",
           actionId: `toc:page:${state.tocPageOffset + state.TOC_PAGE_SIZE}`,
         });
       }
+      const tocPageNum = Math.floor(state.tocPageOffset / state.TOC_PAGE_SIZE) + 1;
+      const tocTotalPages = Math.max(1, Math.ceil(state.tocTotal / state.TOC_PAGE_SIZE));
       sections = [
         {
-          id: "toc-list",
+          id: `toc-list-p${state.tocPageOffset}`,
           title:
             state.tocTotal > state.TOC_PAGE_SIZE
-              ? `目录 ${state.tocPageOffset + 1}-${Math.min(state.tocTotal, state.tocPageOffset + state.tocItems.length)} / ${state.tocTotal}`
+              ? `目录 · 第 ${tocPageNum} / ${tocTotalPages} 页`
               : `目录（${state.tocTotal}）`,
           emptyText: "暂无目录",
           items,
@@ -846,7 +930,7 @@
       if (state.discussionsNextCursor) {
         discItems.push({
           id: "disc-more",
-          title: "加载更多讨论",
+          title: "查看更多讨论",
           actionId: "disc:more",
         });
       }
@@ -871,7 +955,7 @@
       if (state.marksNextCursor) {
         items.push({
           id: "marks-more",
-          title: "加载更多笔记与书签",
+          title: "查看更多笔记",
           actionId: "marks:more",
         });
       }
@@ -896,7 +980,7 @@
     const panel = {
       id: "reader-panel",
       label: "目录与笔记",
-      tooltip: "章节目录、讨论历史、划线批注与书签",
+      tooltip: "目录、讨论与笔记",
       icon: "outline",
       ...(totalBadge > 0 ? { badgeCount: Math.min(9999, totalBadge) } : {}),
       headerActions,
@@ -976,22 +1060,55 @@
       state.lastSessionTimer = null;
     }
     if (!hasHostBridge || !state.pendingLastSession || !state.hostActive) return;
+    if (state.activeSavePromise || state.lastSessionInFlight) {
+      state.lastSessionTimer = setTimeout(flushLastSession, 60);
+      return;
+    }
     const payload = state.pendingLastSession;
     state.pendingLastSession = null;
-    void hostCall("privateStore", {
-      action: "set",
-      key: "reader:lastSession",
-      value: payload,
-      ...(state.lastSessionRevision !== undefined
-        ? { expectedRevision: state.lastSessionRevision }
-        : {}),
-    })
-      .then(function (res) {
+    state.lastSessionInFlight = true;
+    (async function () {
+      try {
+        const writeOnce = async function () {
+          return hostCall("privateStore", {
+            action: "set",
+            key: "reader:lastSession",
+            value: payload,
+            ...(state.lastSessionRevision !== undefined
+              ? { expectedRevision: state.lastSessionRevision }
+              : {}),
+          });
+        };
+        let res;
+        try {
+          res = await writeOnce();
+        } catch (err) {
+          if (err && err.message === "conflict") {
+            const latest = await hostCall("privateStore", {
+              action: "get",
+              key: "reader:lastSession",
+            });
+            state.lastSessionRevision =
+              latest && typeof latest.revision === "number"
+                ? latest.revision
+                : undefined;
+            res = await writeOnce();
+          } else {
+            throw err;
+          }
+        }
         if (res && typeof res.revision === "number") {
           state.lastSessionRevision = res.revision;
         }
-      })
-      .catch(function () {});
+      } catch {
+        // Non-fatal: reading continues smoothly.
+      } finally {
+        state.lastSessionInFlight = false;
+        if (state.pendingLastSession && state.hostActive && !state.lastSessionTimer) {
+          state.lastSessionTimer = setTimeout(flushLastSession, 40);
+        }
+      }
+    })();
   }
 
   function saveLastSession(payload, immediate) {
@@ -1072,8 +1189,8 @@
     if (!hasHostBridge) return;
     if (prefsSaveTimer) clearTimeout(prefsSaveTimer);
     prefsSaveTimer = setTimeout(async function () {
-      try {
-        const res = await hostCall("privateStore", {
+      const writeOnce = async function () {
+        return hostCall("privateStore", {
           action: "set",
           key: "reader:prefs",
           value: state.prefs,
@@ -1081,11 +1198,31 @@
             ? { expectedRevision: state.prefsRevision }
             : {}),
         });
+      };
+      try {
+        let res;
+        try {
+          res = await writeOnce();
+        } catch (err) {
+          if (err && err.message === "conflict") {
+            const latest = await hostCall("privateStore", {
+              action: "get",
+              key: "reader:prefs",
+            });
+            state.prefsRevision =
+              latest && typeof latest.revision === "number"
+                ? latest.revision
+                : undefined;
+            res = await writeOnce();
+          } else {
+            throw err;
+          }
+        }
         if (res && typeof res.revision === "number") {
           state.prefsRevision = res.revision;
         }
       } catch {
-        // Ignore stale revision or unavailable private store.
+        // Ignore unavailable private store.
       }
     }, 280);
   }
@@ -1180,10 +1317,10 @@
           ? "暂无归档书籍"
           : "书架还是空的";
       el("shelfEmptyDesc").textContent = q
-        ? "试试其他关键词，或点击「检索正文」跨全书搜词。"
+        ? "换个关键词试试，或点右上角「搜索」查找正文内容。"
         : state.shelfArchived
           ? "已归档的书籍会出现在这里。"
-          : "拖入文件或点击导入，自动识别 GBK / UTF-8 编码与卷章目录，支持百万字长书秒开与全书检索。";
+          : "拖入文件或点击导入，即可开始阅读，支持多格式电子书与全文搜索。";
       el("btnEmptyImport").hidden = Boolean(q || state.shelfArchived);
       moreWrap.hidden = true;
       return;
@@ -1293,7 +1430,7 @@
 
   function promptDeleteBook(book) {
     state.pendingDeleteBook = book;
-    el("confirmDeleteDesc").textContent = `确定删除《${book.title}》吗？关联的全文索引、批注与原始文件将被一并回收。`;
+    el("confirmDeleteDesc").textContent = `确定删除《${book.title}》吗？书籍文件以及其中的笔记和书签也会一并删除。`;
     el("confirmDeleteDialog").showModal();
   }
 
@@ -1343,7 +1480,7 @@
         const file = files[i];
         const prefix = files.length > 1 ? `(${i + 1}/${files.length}) ` : "";
         titleEl.textContent = `${prefix}正在上传《${file.name}》…`;
-        metaEl.textContent = "申请上传";
+        metaEl.textContent = "准备导入";
         fillEl.style.width = "12%";
 
         const mimeType = file.type || "application/octet-stream";
@@ -1354,7 +1491,7 @@
           byteLength: file.size,
         });
         fillEl.style.width = "38%";
-        metaEl.textContent = "传输原件";
+        metaEl.textContent = "上传中";
 
         const uploadResp = await fetch(ticket.uploadUrl, {
           method: "PUT",
@@ -1366,8 +1503,8 @@
         }
 
         fillEl.style.width = "72%";
-        titleEl.textContent = `${prefix}正在解析并建立全书索引…`;
-        metaEl.textContent = "索引中";
+        titleEl.textContent = `${prefix}正在整理章节…`;
+        metaEl.textContent = "整理中";
 
         const summary = await invokeWrite("books.import", {
           blobId: ticket.blobId,
@@ -1416,6 +1553,7 @@
     const switchingBook = !state.book || state.book.bookId !== bookId;
     if (switchingBook) {
       invalidateBookSectionCache();
+      state.sectionTitleCache.clear();
     }
     switchView("read");
     el("readerLoading").hidden = false;
@@ -1431,18 +1569,14 @@
       undefined;
 
     try {
+      // Respect the host per-connection concurrency cap (2 in-flight invokes):
+      // fetch detail + guessed section in parallel first, then load book marks.
       const detailPromise = invokeRead("books.get", {
         bookId,
         afterTocIndex: -1,
         tocLimit: state.TOC_PAGE_SIZE,
         afterSectionIndex: -1,
         sectionLimit: 1,
-      });
-      const marksPromise = invokeRead("books.marks.list", {
-        bookId,
-        limit: 80,
-      }).catch(function () {
-        return { marks: [], nextCursor: null };
       });
       const prefetchedSectionPromise = guessedSectionId
         ? invokeRead("books.read-section", {
@@ -1455,9 +1589,8 @@
           })
         : Promise.resolve(null);
 
-      const [detail, marksRes, prefetchedSection] = await Promise.all([
+      const [detail, prefetchedSection] = await Promise.all([
         detailPromise,
-        marksPromise,
         prefetchedSectionPromise,
       ]);
       if (!detail || !detail.book) {
@@ -1473,10 +1606,11 @@
       state.tocItems = (detail.toc && detail.toc.items) || [];
       state.tocTotal = (detail.toc && detail.toc.total) || 0;
       state.tocPageOffset = 0;
+      seedSectionTitleCacheFromToc();
       state.jumpHistory =
         (detail.book.progress && detail.book.progress.jumpHistory) || [];
-      state.marks = (marksRes && marksRes.marks) || [];
-      state.marksNextCursor = (marksRes && marksRes.nextCursor) || null;
+      state.marks = [];
+      state.marksNextCursor = null;
       state.discussions = [];
       state.discussionsNextCursor = null;
 
@@ -1521,6 +1655,22 @@
         preloadedSection: reusableSection,
       });
 
+      // Fetch full marks list after the initial section renders (stays within concurrency <= 2).
+      void invokeRead("books.marks.list", {
+        bookId,
+        limit: 80,
+      })
+        .then(function (marksRes) {
+          if (!state.book || state.book.bookId !== bookId) return;
+          state.marks = (marksRes && marksRes.marks) || [];
+          state.marksNextCursor = (marksRes && marksRes.nextCursor) || null;
+          syncInspectorPanel();
+          if (el("tocSheetDialog").open && state.inspectorTab === "marks") {
+            renderSheetContent();
+          }
+        })
+        .catch(function () {});
+
       // Auto-page TOC to the page containing the currently open chapter on long books.
       if (
         state.section &&
@@ -1545,8 +1695,9 @@
     }
   }
 
-  async function loadTocPage(offset) {
+  async function loadTocPage(offset, options) {
     if (!state.book) return;
+    const opts = options || {};
     try {
       const detail = await invokeRead("books.get", {
         bookId: state.book.bookId,
@@ -1558,8 +1709,23 @@
       state.tocItems = (detail.toc && detail.toc.items) || [];
       state.tocTotal = (detail.toc && detail.toc.total) || state.tocTotal;
       state.tocPageOffset = offset;
+      seedSectionTitleCacheFromToc();
       syncInspectorPanel();
-      if (el("tocSheetDialog").open) renderSheetContent();
+      if (el("tocSheetDialog").open) {
+        renderSheetContent();
+        if (opts.scrollTop) {
+          el("sheetBody").scrollTop = 0;
+        } else if (opts.scrollToActive) {
+          requestAnimationFrame(function () {
+            const activeBtn = el("sheetBody").querySelector(".sheet-toc-btn.is-active");
+            if (activeBtn && typeof activeBtn.scrollIntoView === "function") {
+              activeBtn.scrollIntoView({ block: "center" });
+            } else {
+              el("sheetBody").scrollTop = 0;
+            }
+          });
+        }
+      }
     } catch {
       showToast("加载目录失败。", true);
     }
@@ -1579,8 +1745,21 @@
       syncInspectorPanel();
       if (el("tocSheetDialog").open) renderSheetContent();
     } catch {
-      showToast("加载更多笔记失败。", true);
+      showToast("加载笔记失败，请重试。", true);
     }
+  }
+
+  function findCachedSectionByIndex(bookId, sectionIndex) {
+    if (!bookId || typeof sectionIndex !== "number") return null;
+    const prefix = `${bookId}:`;
+    for (const [k, sec] of state.sectionCache.entries()) {
+      if (k.startsWith(prefix) && sec && sec.sectionIndex === sectionIndex) {
+        state.sectionCache.delete(k);
+        state.sectionCache.set(k, sec);
+        return sec;
+      }
+    }
+    return null;
   }
 
   async function loadSection(sectionId, options) {
@@ -1589,7 +1768,11 @@
     hideAllPopovers();
     const cached =
       opts.preloadedSection ||
-      (sectionId ? getCachedSection(state.book.bookId, sectionId) : null);
+      (sectionId
+        ? getCachedSection(state.book.bookId, sectionId)
+        : typeof opts.sectionIndex === "number"
+          ? findCachedSectionByIndex(state.book.bookId, opts.sectionIndex)
+          : null);
 
     let sec = cached;
     if (!sec) {
@@ -1600,7 +1783,11 @@
       if (!sec) {
         sec = await invokeRead("books.read-section", {
           bookId: state.book.bookId,
-          ...(sectionId ? { sectionId } : {}),
+          ...(sectionId
+            ? { sectionId }
+            : typeof opts.sectionIndex === "number"
+              ? { sectionIndex: opts.sectionIndex }
+              : {}),
           offset: 0,
           limit: 120000,
         });
@@ -1611,6 +1798,9 @@
         return;
       }
       state.section = sec;
+      cacheSectionTitle(sec.sectionIndex, sec.title);
+      if (sec.prevSection) cacheSectionTitle(sec.sectionIndex - 1, sec.prevSection.title);
+      if (sec.nextSection) cacheSectionTitle(sec.sectionIndex + 1, sec.nextSection.title);
       state.pendingTargetOffset =
         typeof opts.charOffset === "number" ? opts.charOffset : 0;
       state.pendingTargetRatio =
@@ -1640,7 +1830,7 @@
           scrollRatio: initialRatio,
           updatedAt: Date.now(),
         },
-        false,
+        true,
       );
 
       if (state.pendingTargetOffset !== null || state.pendingTargetRatio !== null) {
@@ -1742,6 +1932,9 @@
     const prose = el("readerProse");
     const viewport = el("readerViewport");
     const prevTop = preserveScroll ? viewport.scrollTop : 0;
+    if (!preserveScroll && state.prefs.layout === "scroll") {
+      viewport.scrollTop = 0;
+    }
     prose.textContent = "";
 
     if (sec.html && sec.offset === 0 && sec.nextOffset === null) {
@@ -2198,20 +2391,13 @@
     if (!state.book || !state.section) return;
     const sec = state.section;
     el("footerChapterTitle").textContent = sec.title;
-    const pct = bookPercent(state.book, sec.sectionIndex);
-    const fillEl = el("readerProgressFill");
-    if (fillEl) {
-      const withinSec =
-        state.prefs.layout === "pages" && state.totalPages > 0
-          ? (state.pageIndex + 1) / state.totalPages
-          : 1;
-      const totalSections = Math.max(1, state.book.sectionCount || 1);
-      const finePct = clamp(
-        ((sec.sectionIndex + withinSec) / totalSections) * 100,
-        0,
-        100,
-      );
-      fillEl.style.width = `${finePct.toFixed(2)}%`;
+    const frac = currentBookFraction();
+    const pct = Math.round(frac * 100);
+    const rangeEl = el("readerProgressRange");
+    if (rangeEl && !state.progressScrubbing) {
+      rangeEl.value = String(Math.round(frac * 1000));
+      rangeEl.setAttribute("aria-valuetext", `${pct}% · ${sec.title}`);
+      syncRangeVisual(rangeEl);
     }
     if (state.prefs.layout === "pages") {
       el("footerPageMeta").textContent = `本章 ${state.pageIndex + 1} / ${state.totalPages} 页 · ${pct}%`;
@@ -2249,6 +2435,115 @@
       el("btnPdfPrev").disabled = !sec.prevSection;
       el("btnPdfNext").disabled = !sec.nextSection;
     }
+  }
+
+  function seekToBookProgress(fraction) {
+    if (!state.book || !state.section) return;
+    const frac = clamp(Number(fraction) || 0, 0, 1);
+    const totalSections = Math.max(1, state.book.sectionCount || 1);
+    let targetSectionIndex = 0;
+    let targetRatio = 0;
+    let goToLastPage = false;
+    if (frac >= 0.999) {
+      targetSectionIndex = totalSections - 1;
+      targetRatio = 1;
+      goToLastPage = true;
+    } else if (totalSections === 1) {
+      targetSectionIndex = 0;
+      targetRatio = frac;
+    } else {
+      const pos = frac * totalSections;
+      targetSectionIndex = clamp(Math.floor(pos), 0, totalSections - 1);
+      targetRatio = clamp(pos - targetSectionIndex, 0, 1);
+    }
+
+    if (targetSectionIndex === state.section.sectionIndex) {
+      restorePosition(undefined, targetRatio, goToLastPage);
+      scheduleSaveProgress();
+      persistViewState(true);
+      syncSurfaceContext(false);
+      return;
+    }
+
+    const snap = makeJumpSnapshot();
+    void loadSection(null, {
+      sectionIndex: targetSectionIndex,
+      scrollRatio: targetRatio,
+      goToLastPage,
+      pushJump: snap,
+    });
+  }
+
+  function updateScrubTooltip(rangeEl) {
+    const tip = el("progressScrubTip");
+    if (!tip || !rangeEl || !state.book || !state.section) return;
+    const frac = clamp((Number(rangeEl.value) || 0) / 1000, 0, 1);
+    const pct = Math.round(frac * 100);
+    const totalSections = Math.max(1, state.book.sectionCount || 1);
+    const targetIdx =
+      frac >= 0.999
+        ? totalSections - 1
+        : totalSections === 1
+          ? 0
+          : clamp(Math.floor(frac * totalSections), 0, totalSections - 1);
+
+    let label = "";
+    if (totalSections === 1 && state.prefs.layout === "pages" && state.totalPages > 1) {
+      const p = Math.round(frac * (state.totalPages - 1)) + 1;
+      label = `第 ${p} / ${state.totalPages} 页`;
+    } else {
+      label = state.sectionTitleCache.get(targetIdx) || `第 ${targetIdx + 1} / ${totalSections} 节`;
+    }
+    tip.textContent = `${pct}% · ${label}`;
+    tip.style.left = `${clamp(frac * 100, 10, 90)}%`;
+    tip.hidden = false;
+    rangeEl.setAttribute("aria-valuetext", `${pct}% · ${label}`);
+
+    if (
+      totalSections > 1 &&
+      !state.sectionTitleCache.has(targetIdx) &&
+      targetIdx !== state.scrubTargetIndex
+    ) {
+      state.scrubTargetIndex = targetIdx;
+      if (state.scrubLookupTimer) clearTimeout(state.scrubLookupTimer);
+      const bookId = state.book.bookId;
+      state.scrubLookupTimer = setTimeout(function () {
+        state.scrubLookupTimer = null;
+        if (!state.progressScrubbing || !state.book || state.book.bookId !== bookId) return;
+        void invokeRead("books.get", {
+          bookId,
+          afterTocIndex: -1,
+          tocLimit: 1,
+          afterSectionIndex: targetIdx - 1,
+          sectionLimit: 1,
+        })
+          .then(function (meta) {
+            const item = meta && meta.sections && meta.sections.items && meta.sections.items[0];
+            if (item && item.title) {
+              cacheSectionTitle(item.sectionIndex, item.title);
+              if (state.progressScrubbing && state.scrubTargetIndex === item.sectionIndex) {
+                const curPct = Math.round(clamp((Number(rangeEl.value) || 0) / 1000, 0, 1) * 100);
+                tip.textContent = `${curPct}% · ${item.title}`;
+                rangeEl.setAttribute("aria-valuetext", `${curPct}% · ${item.title}`);
+              }
+            }
+          })
+          .catch(function () {});
+      }, 140);
+    }
+  }
+
+  function endProgressScrub() {
+    if (state.scrubLookupTimer) {
+      clearTimeout(state.scrubLookupTimer);
+      state.scrubLookupTimer = null;
+    }
+    state.progressScrubbing = false;
+    state.scrubTargetIndex = -1;
+    const wrap = el("readerProgressWrap");
+    if (wrap) wrap.classList.remove("is-scrubbing");
+    const tip = el("progressScrubTip");
+    if (tip) tip.hidden = true;
   }
 
   function turnNext() {
@@ -2666,7 +2961,7 @@
     hideAllPopovers();
     state.activeMark = mark;
     el("markPopoverBadge").textContent =
-      mark.createdBy === "agent" ? "AI 共读批注" : markKindLabel(mark.kind);
+      mark.createdBy === "agent" ? "AI 批注" : markKindLabel(mark.kind);
     el("markPopoverQuote").textContent = mark.quote || "";
     el("markPopoverNote").value = mark.note || "";
     document.querySelectorAll("[data-mark-color]").forEach(function (btn) {
@@ -2699,7 +2994,8 @@
       state.searchMatches = [];
       state.searchCursor = null;
       el("searchResults").innerHTML = "";
-      el("searchCount").textContent = "检索中…";
+      el("searchResults").scrollTop = 0;
+      el("searchCount").textContent = "搜索中…";
     }
     state.searchLoading = true;
     try {
@@ -2720,8 +3016,8 @@
       state.searchCursor = (res && res.nextCursor) || null;
       renderSearchResults();
     } catch {
-      el("searchCount").textContent = "检索失败";
-      showToast("检索失败，请重试。", true);
+      el("searchCount").textContent = "搜索失败";
+      showToast("搜索失败，请重试。", true);
     } finally {
       state.searchLoading = false;
     }
@@ -2756,8 +3052,8 @@
     const list = el("searchResults");
     list.textContent = "";
     el("searchCount").textContent = state.searchMatches.length
-      ? `${state.searchMatches.length}${state.searchCursor ? "+" : ""} 处匹配`
-      : "无匹配结果";
+      ? `找到 ${state.searchMatches.length}${state.searchCursor ? "+" : ""} 处`
+      : "没有找到相关内容";
     el("searchMoreWrap").hidden = !state.searchCursor;
 
     if (!state.searchMatches.length) {
@@ -2823,7 +3119,7 @@
       const autoOffset =
         Math.floor(state.section.sectionIndex / state.TOC_PAGE_SIZE) *
         state.TOC_PAGE_SIZE;
-      void loadTocPage(autoOffset);
+      void loadTocPage(autoOffset, { scrollToActive: true });
     }
     renderSheetContent();
     const dlg = el("tocSheetDialog");
@@ -2881,7 +3177,8 @@
       el("btnSheetPrev").hidden = !hasPrevToc;
       el("btnSheetMore").hidden = !hasNextToc;
       moreWrap.hidden = !hasPrevToc && !hasNextToc;
-      el("btnSheetMore").textContent = "下一批目录";
+      el("btnSheetPrev").textContent = "上一页";
+      el("btnSheetMore").textContent = "下一页";
     } else {
       el("btnSheetPrev").hidden = true;
       el("btnSheetMore").hidden = false;
@@ -2988,8 +3285,8 @@
       }
       moreWrap.hidden = !(state.marksNextCursor || state.discussionsNextCursor);
       el("btnSheetMore").textContent = state.marksNextCursor
-        ? "加载更多笔记"
-        : "加载更多讨论";
+        ? "查看更多笔记"
+        : "查看更多讨论";
     }
   }
 
@@ -3145,6 +3442,7 @@
       el("tabShelfActive").setAttribute("aria-selected", "true");
       el("tabShelfArchived").classList.remove("is-active");
       el("tabShelfArchived").setAttribute("aria-selected", "false");
+      el("shelfView").scrollTop = 0;
       void loadShelf(false);
     });
     el("tabShelfArchived").addEventListener("click", function () {
@@ -3153,6 +3451,7 @@
       el("tabShelfArchived").setAttribute("aria-selected", "true");
       el("tabShelfActive").classList.remove("is-active");
       el("tabShelfActive").setAttribute("aria-selected", "false");
+      el("shelfView").scrollTop = 0;
       void loadShelf(false);
     });
 
@@ -3232,6 +3531,33 @@
     el("btnJumpBack").addEventListener("click", function () {
       void jumpBack();
     });
+
+    // Interactive Reading Progress Scrubber
+    const progressRange = el("readerProgressRange");
+    const progressWrap = el("readerProgressWrap");
+    if (progressRange && progressWrap) {
+      syncRangeVisual(progressRange);
+      const startScrub = function () {
+        state.progressScrubbing = true;
+        progressWrap.classList.add("is-scrubbing");
+      };
+      progressRange.addEventListener("pointerdown", startScrub);
+      progressRange.addEventListener("touchstart", startScrub, { passive: true });
+      progressRange.addEventListener("input", function () {
+        state.progressScrubbing = true;
+        progressWrap.classList.add("is-scrubbing");
+        syncRangeVisual(progressRange);
+        updateScrubTooltip(progressRange);
+      });
+      progressRange.addEventListener("change", function () {
+        const frac = clamp((Number(progressRange.value) || 0) / 1000, 0, 1);
+        endProgressScrub();
+        seekToBookProgress(frac);
+      });
+      progressRange.addEventListener("pointerup", endProgressScrub);
+      progressRange.addEventListener("pointercancel", endProgressScrub);
+      progressRange.addEventListener("blur", endProgressScrub);
+    }
 
     // PDF Controls
     el("btnPdfPrev").addEventListener("click", function () {
@@ -3416,7 +3742,7 @@
         if (m) {
           const [, secId, anchor] = m;
           state.activeFootnoteTarget = { sectionId: secId, anchor };
-          el("footnoteBody").textContent = "正在载入注释…";
+          el("footnoteBody").textContent = "正在打开注释…";
           positionPopoverNearRect(el("footnotePopover"), rect);
           void invokeRead("books.read-section", {
             bookId: state.book.bookId,
@@ -3426,10 +3752,10 @@
           })
             .then(function (sec) {
               const txt = sec ? String(sec.plainText || "") : "";
-              el("footnoteBody").textContent = txt.slice(0, 360) || "（注释内容为空）";
+              el("footnoteBody").textContent = txt.slice(0, 360) || "暂无注释内容";
             })
             .catch(function () {
-              el("footnoteBody").textContent = "注释加载失败。";
+              el("footnoteBody").textContent = "未能加载注释。";
             });
         }
         return;
@@ -3721,19 +4047,25 @@
     el("sheetTabToc").addEventListener("click", function () {
       state.inspectorTab = "toc";
       renderSheetContent();
+      el("sheetBody").scrollTop = 0;
     });
     el("sheetTabMarks").addEventListener("click", function () {
       state.inspectorTab = "marks";
       renderSheetContent();
+      el("sheetBody").scrollTop = 0;
     });
     el("btnSheetPrev").addEventListener("click", function () {
       if (state.inspectorTab === "toc" && state.tocPageOffset > 0) {
-        void loadTocPage(Math.max(0, state.tocPageOffset - state.TOC_PAGE_SIZE));
+        void loadTocPage(Math.max(0, state.tocPageOffset - state.TOC_PAGE_SIZE), {
+          scrollTop: true,
+        });
       }
     });
     el("btnSheetMore").addEventListener("click", function () {
       if (state.inspectorTab === "toc") {
-        void loadTocPage(state.tocPageOffset + state.TOC_PAGE_SIZE);
+        void loadTocPage(state.tocPageOffset + state.TOC_PAGE_SIZE, {
+          scrollTop: true,
+        });
       } else if (state.marksNextCursor) {
         void loadMoreMarks();
       } else if (state.book && state.discussionsNextCursor) {
@@ -3912,7 +4244,7 @@
       el("btnShelfImport").hidden = false;
       el("shelfEmpty").hidden = false;
       el("shelfEmptyTitle").textContent = "请在 Morphz 中打开「阅读」";
-      el("shelfEmptyDesc").textContent = "此界面运行于 Morphz 沙盒内，需要宿主提供安全的数据与文件通道。";
+      el("shelfEmptyDesc").textContent = "请在 Morphz 应用内打开「阅读」以查看书架和导入书籍。";
       el("btnEmptyImport").hidden = true;
       rejectReady(new Error("unsupported"));
       return;
@@ -4079,9 +4411,44 @@
             : undefined,
         silentFallback: true,
       });
-    } else {
+    } else if (lastSession && lastSession.mode === "shelf") {
       switchView("shelf");
       await loadShelf(false);
+    } else {
+      // Fallback for upgrades or fresh views before reader:lastSession exists:
+      // resume the single most recently read book if it has reading activity.
+      let resumed = false;
+      try {
+        const res = await invokeRead("books.list", { archived: false, limit: 1 });
+        const topBook = res && Array.isArray(res.books) ? res.books[0] : null;
+        const prog = topBook && topBook.progress;
+        const hasActivity = Boolean(
+          topBook &&
+            prog &&
+            prog.sectionId &&
+            (prog.sectionIndex > 0 ||
+              prog.charOffset > 0 ||
+              prog.scrollRatio > 0 ||
+              (topBook.lastReadAt && topBook.createdAt && topBook.lastReadAt !== topBook.createdAt)),
+        );
+        if (hasActivity) {
+          resumed = true;
+          await openBook(topBook.bookId, {
+            sectionId: prog.sectionId,
+            charOffset:
+              typeof prog.charOffset === "number" ? prog.charOffset : undefined,
+            scrollRatio:
+              typeof prog.scrollRatio === "number" ? prog.scrollRatio : undefined,
+            silentFallback: true,
+          });
+        }
+      } catch {
+        // Fall through to shelf.
+      }
+      if (!resumed) {
+        switchView("shelf");
+        await loadShelf(false);
+      }
     }
   }
 

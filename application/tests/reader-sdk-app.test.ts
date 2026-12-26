@@ -271,6 +271,22 @@ test("reader-sdk-app (3): SQLite FTS5 trigram search, short CJK search, keyset p
       )
       .all(book.bookId) as Array<{ detail: string }>;
     assert.match(marksPlan.map((p) => p.detail).join(" | "), /idx_reader_marks_cursor/);
+
+    // Verify indexed sectionIndex lookup used by interactive progress scrubber.
+    const byIndex = store.readSection(scope, { bookId: book.bookId, sectionIndex: 0 });
+    assert.ok(byIndex);
+    assert.equal(byIndex.sectionIndex, 0);
+    const secIdxPlan = store.db
+      .prepare(
+        `EXPLAIN QUERY PLAN
+         SELECT * FROM reader_sections
+         WHERE tenant_id = 'default' AND principal_id = 'alice' AND book_id = ? AND section_index = ?`,
+      )
+      .all(book.bookId, 0) as Array<{ detail: string }>;
+    assert.match(
+      secIdxPlan.map((p) => p.detail).join(" | "),
+      /SEARCH reader_sections USING INDEX/,
+    );
   } finally {
     store.close();
     rmSync(dir, { recursive: true, force: true });

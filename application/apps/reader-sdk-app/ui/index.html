@@ -26,7 +26,7 @@
           <path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
         </svg>
         <p class="drop-overlay-title">松开即可导入书籍</p>
-        <p class="drop-overlay-hint">支持 TXT、EPUB、PDF、Markdown、HTML 与 DOCX</p>
+        <p class="drop-overlay-hint">支持 TXT、EPUB、PDF、Markdown、HTML、DOCX</p>
       </div>
     </div>
 
@@ -38,7 +38,7 @@
       </header>
 
       <!-- View 1: Bookshelf -->
-      <main id="shelfView" class="shelf-view" aria-label="书架">
+      <main id="shelfView" class="shelf-view" aria-label="书架" hidden>
         <div class="shelf-inner">
           <div class="shelf-header">
             <div class="shelf-tabs" role="tablist" aria-label="书架筛选">
@@ -74,7 +74,7 @@
                   autocomplete="off"
                 />
               </label>
-              <button id="btnShelfSearchAll" class="btn btn-ghost shelf-standalone-only" type="button" title="全书检索 (⌘F)" hidden>
+              <button id="btnShelfSearchAll" class="btn btn-ghost shelf-standalone-only" type="button" title="搜索正文 (⌘F)" hidden>
                 <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M4 6h16" />
                   <path d="M4 12h10" />
@@ -82,7 +82,7 @@
                   <circle cx="17.5" cy="15.5" r="3" />
                   <path d="m20 18 1.5 1.5" />
                 </svg>
-                <span>检索正文</span>
+                <span>搜索正文</span>
               </button>
               <button id="btnShelfImport" class="btn btn-primary shelf-standalone-only" type="button" hidden>
                 <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -106,7 +106,7 @@
 
           <div id="shelfLoading" class="shelf-state" hidden>
             <span class="spinner" aria-hidden="true"></span>
-            <p>正在加载书架…</p>
+            <p>正在打开书架…</p>
           </div>
 
           <div id="shelfEmpty" class="shelf-empty" hidden>
@@ -119,7 +119,7 @@
             </div>
             <h2 id="shelfEmptyTitle" class="empty-title">书架还是空的</h2>
             <p id="shelfEmptyDesc" class="empty-desc">
-              拖入文件或点击导入，自动识别 GBK / UTF-8 编码与卷章目录，支持百万字长书秒开与全书检索。
+              拖入文件或点击导入，即可开始阅读，支持多格式电子书与全文搜索。
             </p>
             <button id="btnEmptyImport" class="btn btn-primary btn-lg" type="button">
               导入第一本书
@@ -130,7 +130,7 @@
           <div id="shelfGrid" class="shelf-grid" role="list"></div>
 
           <div id="shelfMoreWrap" class="shelf-more" hidden>
-            <button id="btnShelfMore" class="btn" type="button">加载更多书籍</button>
+            <button id="btnShelfMore" class="btn" type="button">查看更多</button>
           </div>
         </div>
       </main>
@@ -160,13 +160,13 @@
           </div>
 
           <div id="readerScanNotice" class="scan-notice" hidden>
-            此 PDF 暂无可提取文字层，可下载原文件查看完整版面。
+            这份 PDF 为扫描版，暂无法直接阅读文字，可下载原文件查看。
           </div>
 
           <div id="readerViewport" class="reader-viewport" data-layout="pages" tabindex="0">
             <div id="readerLoading" class="reader-loading" hidden>
               <span class="spinner" aria-hidden="true"></span>
-              <span>正在载入章节…</span>
+              <span>正在打开…</span>
             </div>
             <div id="readerPageClip" class="reader-page-clip">
               <div id="readerPageFlow" class="reader-page-flow">
@@ -180,7 +180,7 @@
                 ></article>
                 <div id="sectionChunkMore" class="section-chunk-more" hidden>
                   <button id="btnLoadMoreChunk" class="btn btn-sm" type="button">
-                    加载本节后文
+                    继续阅读本节
                   </button>
                 </div>
                 <nav id="scrollChapterNav" class="scroll-chapter-nav" hidden aria-label="章节切换">
@@ -203,13 +203,23 @@
             </svg>
           </button>
 
-          <div class="reader-progress-track" aria-hidden="true">
-            <div id="readerProgressFill" class="reader-progress-fill"></div>
+          <div id="readerProgressWrap" class="reader-progress-scrubber">
+            <div id="progressScrubTip" class="progress-scrub-tip" role="status" aria-live="off" hidden></div>
+            <input
+              id="readerProgressRange"
+              class="reader-progress-range"
+              type="range"
+              min="0"
+              max="1000"
+              step="1"
+              value="0"
+              aria-label="阅读进度"
+            />
           </div>
 
           <footer class="reader-footer-bar">
             <button id="btnFooterChapter" class="footer-chapter-btn" type="button" title="打开目录与笔记">
-              <span id="footerChapterTitle" class="footer-chapter-title">准备就绪</span>
+              <span id="footerChapterTitle" class="footer-chapter-title"></span>
             </button>
             <div class="footer-page-nav">
               <button id="btnFooterPrev" class="footer-page-btn" type="button" aria-label="上一页" title="上一页 (←)">
@@ -336,7 +346,7 @@
         </div>
         <div class="font-size-controls">
           <button id="btnFontDec" class="btn btn-sm" type="button" aria-label="减小字号">A-</button>
-          <input id="typoFontSizeRange" type="range" min="14" max="30" step="1" value="19" aria-label="字号滑块" />
+          <input id="typoFontSizeRange" type="range" min="14" max="30" step="1" value="19" aria-label="字号" />
           <button id="btnFontInc" class="btn btn-sm" type="button" aria-label="增大字号">A+</button>
         </div>
       </div>
@@ -346,7 +356,7 @@
           <span class="typo-label">行距</span>
           <span id="typoLineHeightVal" class="typo-value">1.88</span>
         </div>
-        <input id="typoLineHeightRange" type="range" min="1.5" max="2.3" step="0.05" value="1.88" aria-label="行距滑块" />
+        <input id="typoLineHeightRange" type="range" min="1.5" max="2.3" step="0.05" value="1.88" aria-label="行距" />
       </div>
 
       <div class="typo-group">
@@ -377,7 +387,7 @@
     <!-- Full-Book Search Dialog -->
     <dialog id="searchDialog" class="app-dialog search-dialog" closedby="any" aria-labelledby="searchDialogTitle">
       <div class="dialog-head">
-        <h2 id="searchDialogTitle" class="dialog-title">全书检索</h2>
+        <h2 id="searchDialogTitle" class="dialog-title">搜索正文</h2>
         <button id="btnSearchClose" class="btn-icon" type="button" aria-label="关闭搜索">
           <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M18 6 6 18" />
@@ -390,7 +400,7 @@
           id="searchInput"
           class="search-input"
           type="search"
-          placeholder="输入词句、人名或典故，回车检索…"
+          placeholder="搜索词句、人名或段落…"
           autocomplete="off"
         />
         <button id="btnSearchSubmit" class="btn btn-primary" type="button">搜索</button>
@@ -403,10 +413,10 @@
         <span id="searchCount" class="search-count"></span>
       </div>
       <div id="searchResults" class="search-results">
-        <p class="search-hint">支持任意长度中文精确检索，三字及以上自动走 FTS5 三元索引。</p>
+        <p class="search-hint">输入关键词按回车搜索，支持在当前书籍或全部藏书中查找。</p>
       </div>
       <div id="searchMoreWrap" class="dialog-more" hidden>
-        <button id="btnSearchMore" class="btn btn-sm" type="button">加载更多结果</button>
+        <button id="btnSearchMore" class="btn btn-sm" type="button">查看更多</button>
       </div>
     </dialog>
 
@@ -427,8 +437,8 @@
       </div>
       <div id="sheetBody" class="sheet-body"></div>
       <div id="sheetMoreWrap" class="dialog-more" hidden>
-        <button id="btnSheetPrev" class="btn btn-sm" type="button" hidden>上一批目录</button>
-        <button id="btnSheetMore" class="btn btn-sm" type="button">加载更多</button>
+        <button id="btnSheetPrev" class="btn btn-sm" type="button" hidden>上一页</button>
+        <button id="btnSheetMore" class="btn btn-sm" type="button">查看更多</button>
       </div>
     </dialog>
 
@@ -437,7 +447,7 @@
       <div class="dialog-head">
         <h2 id="confirmDeleteTitle" class="dialog-title">删除书籍</h2>
       </div>
-      <p id="confirmDeleteDesc" class="confirm-desc">确定删除这本书吗？关联的全文索引、批注与原始文件将被一并回收。</p>
+      <p id="confirmDeleteDesc" class="confirm-desc">确定删除这本书吗？书籍文件以及其中的笔记和书签也会一并删除。</p>
       <div class="dialog-footer">
         <button id="btnDeleteCancel" class="btn" type="button">取消</button>
         <button id="btnDeleteConfirm" class="btn btn-danger" type="button">删除</button>

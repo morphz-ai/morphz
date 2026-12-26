@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import type {
   DeclarativeInspectorItem,
   DeclarativeInspectorPanel,
@@ -46,7 +47,7 @@ function renderItem(
             className="h-auto w-full min-w-0 flex-1 flex-col items-start justify-start p-0 text-left font-normal hover:bg-transparent"
             onClick={() => onAction(item.actionId!, item.id)}
           >
-            <div className="flex items-center gap-1.5">
+            <div className="flex w-full min-w-0 items-center gap-1.5">
               <span className="truncate text-xs font-medium text-[var(--text-primary)]">
                 {item.title}
               </span>
@@ -69,7 +70,7 @@ function renderItem(
           </Button>
         ) : (
           <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-1.5">
+            <div className="flex w-full min-w-0 items-center gap-1.5">
               <span className="truncate text-xs font-medium text-[var(--text-primary)]">
                 {item.title}
               </span>
@@ -106,6 +107,56 @@ function renderItem(
   );
 }
 
+function CognitiveInspectorBody({
+  panel,
+  onAction,
+}: {
+  panel: DeclarativeInspectorPanel;
+  onAction(actionId: string, itemId?: string): void;
+}) {
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const sectionKey = panel.sections.map((section) => section.id).join("|");
+  useEffect(() => {
+    if (scrollRef.current) {
+      scrollRef.current.scrollTop = 0;
+    }
+  }, [sectionKey]);
+  return (
+    <div
+      ref={scrollRef}
+      className="flex h-full flex-col gap-3 overflow-y-auto px-3 py-3"
+    >
+      {panel.headerActions && panel.headerActions.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 pb-1 border-b border-[var(--border-subtle)]">
+          {panel.headerActions.map((action) =>
+            renderHeaderAction(action, onAction),
+          )}
+        </div>
+      )}
+      {panel.sections.map((section) => (
+        <section key={section.id} className="flex flex-col gap-1.5">
+          {section.title && (
+            <h3 className="px-0.5 text-[11px] font-medium uppercase tracking-wide text-[var(--text-tertiary)]">
+              {section.title}
+            </h3>
+          )}
+          {section.items.length === 0 ? (
+            section.emptyText ? (
+              <p className="px-1 py-2 text-xs text-[var(--text-tertiary)]">
+                {section.emptyText}
+              </p>
+            ) : null
+          ) : (
+            <div className="flex flex-col gap-1.5">
+              {section.items.map((item) => renderItem(item, onAction))}
+            </div>
+          )}
+        </section>
+      ))}
+    </div>
+  );
+}
+
 /** Safe declarative inspector renderer for sandboxed cognitive apps.
  * Never evaluates guest HTML or injects raw markup. */
 export function createCognitiveInspectorContribution(options: {
@@ -122,36 +173,6 @@ export function createCognitiveInspectorContribution(options: {
     icon: panel.icon,
     ...(panel.badgeCount !== undefined ? { badgeCount: panel.badgeCount } : {}),
     order: 20,
-    render: () => (
-      <div className="flex h-full flex-col gap-3 overflow-y-auto px-3 py-3">
-        {panel.headerActions && panel.headerActions.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1.5 pb-1 border-b border-[var(--border-subtle)]">
-            {panel.headerActions.map((action) =>
-              renderHeaderAction(action, onAction),
-            )}
-          </div>
-        )}
-        {panel.sections.map((section) => (
-          <section key={section.id} className="flex flex-col gap-1.5">
-            {section.title && (
-              <h3 className="px-0.5 text-[11px] font-medium uppercase tracking-wide text-[var(--text-tertiary)]">
-                {section.title}
-              </h3>
-            )}
-            {section.items.length === 0 ? (
-              section.emptyText ? (
-                <p className="px-1 py-2 text-xs text-[var(--text-tertiary)]">
-                  {section.emptyText}
-                </p>
-              ) : null
-            ) : (
-              <div className="flex flex-col gap-1.5">
-                {section.items.map((item) => renderItem(item, onAction))}
-              </div>
-            )}
-          </section>
-        ))}
-      </div>
-    ),
+    render: () => <CognitiveInspectorBody panel={panel} onAction={onAction} />,
   };
 }
