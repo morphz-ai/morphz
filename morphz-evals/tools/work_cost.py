@@ -303,6 +303,30 @@ class Meter(http.server.BaseHTTPRequestHandler):
                 meta["received"]["properties"] == meta["study_wire"]["properties"],
                 "unexpected non-input change",
             )
+        if maintenance := getattr(s, "study_maintenance", None):
+            require(not getattr(s, "study_input", None), "multiple treatments")
+            candidate = maintenance(q, meta)
+            # No changes to tools beyond the one task-local guidance sentence.
+            expected = [
+                {
+                    **tool,
+                    "description": tool["description"].replace(
+                        " Skip this for task-local continuity already provided by the Inbox.",
+                        "",
+                    ),
+                }
+                if tool.get("name") == "context_tx"
+                else tool
+                for tool in tools
+            ]
+            require(candidate["tools"] in (tools, expected), "tool schema changed")
+            require(
+                {**candidate, "tools": tools, "input": q["input"]} == q, "route changed"
+            )
+            body = json.dumps(
+                candidate, ensure_ascii=False, separators=(",", ":")
+            ).encode()
+            meta["study_wire"] = received(json.loads(body))
         url = s.endpoint
         conn = (
             http.client.HTTPSConnection
