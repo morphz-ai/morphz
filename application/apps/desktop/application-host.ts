@@ -45,6 +45,7 @@ import {
 import { runtimeAgentTools } from "../../packages/application/src/agent-tools.js";
 import { CollaboratorInvoker } from "../../packages/application/src/collaborator-invoker.js";
 import { LocalRuntimeConnection } from "../../packages/application/src/runtime-connection.js";
+import { createRuntimeDashboardProxy } from "./runtime-dashboard-proxy.js";
 import {
   ReaderOcr,
   type ReadingOcrEngine,
@@ -149,6 +150,9 @@ export async function openEmbeddedApplication(
   let localWebStartPromise:
     | Promise<{ url: string; proxyToken: string }>
     | undefined;
+  let runtimeDashboardProxy:
+    | ReturnType<typeof createRuntimeDashboardProxy>
+    | undefined;
   let collaboratorInvoker: CollaboratorInvoker | undefined;
   const localApiFile = join(directory, "local-api.json");
   const removeOwnedLocalApiFile = () => {
@@ -189,6 +193,12 @@ export async function openEmbeddedApplication(
       server.close(() => resolveClose());
       setImmediate(() => server.closeAllConnections?.());
     });
+  };
+  const closeRuntimeDashboardProxy = async () => {
+    const proxy = runtimeDashboardProxy;
+    runtimeDashboardProxy = undefined;
+    if (!proxy) return;
+    await proxy.close();
   };
   try {
     const identity = await loadIdentity(store, directory);
@@ -440,6 +450,17 @@ export async function openEmbeddedApplication(
         actantId: string;
       }) => runtime?.localFileExecutionNode(access),
       localRuntimeUrl: () => runtime?.runtimeEndpointUrl() ?? null,
+      ensureRuntimeDashboardUrl: async () => {
+        const config = runtime?.runtimeDashboardAuthConfig();
+        if (!config) return runtime?.runtimeEndpointUrl() ?? null;
+        if (!runtimeDashboardProxy) {
+          runtimeDashboardProxy = createRuntimeDashboardProxy(
+            () => runtime?.runtimeDashboardAuthConfig() ?? null,
+          );
+        }
+        const started = await runtimeDashboardProxy.start();
+        return started.launchUrl;
+      },
       localApiUrl: () => localApiUrl,
       ensureLocalWebProxy: async (webRoot: string) => {
         if (!isAbsolute(webRoot)) {
@@ -564,6 +585,7 @@ export async function openEmbeddedApplication(
           store.browserControlJournal().tasks.stop();
           connection.close();
           await closeLocalWebProxy();
+          await closeRuntimeDashboardProxy();
           await closeLocalApi();
           readerOcr.close();
           application.speechStreams.close();
@@ -579,6 +601,7 @@ export async function openEmbeddedApplication(
     };
   } catch (error) {
     await closeLocalWebProxy();
+    await closeRuntimeDashboardProxy();
     await closeLocalApi();
     await tools?.close();
     collaboratorInvoker?.dispose();

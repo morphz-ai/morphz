@@ -1238,7 +1238,7 @@ async fn handle_host_admission(
 ) -> Response {
     // A reservation is not a business permission. Only the private hosted
     // gateway may mint one; the forwarded request still uses normal auth.
-    if !is_operator_authorized(&state, &headers) {
+    if !is_direct_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     match gate.reserve() {

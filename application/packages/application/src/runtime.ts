@@ -16840,6 +16840,21 @@ export class RuntimeBridge {
     return this.config.url;
   }
 
+  runtimeDashboardAuthConfig(): {
+    endpointUrl: string;
+    gatewayToken: string;
+    operatorToken: string;
+    ownerPrincipalId: string;
+  } | null {
+    if (!this.hasOwnerOperatorAdmin) return null;
+    return {
+      endpointUrl: this.config.url,
+      gatewayToken: this.config.token,
+      operatorToken: this.config.operatorToken!,
+      ownerPrincipalId: this.principalId(localAccess.principalId),
+    };
+  }
+
   async createLocalEdgePairingCode(
     access: AccessContext = localAccess,
     expiresInSeconds = 600,

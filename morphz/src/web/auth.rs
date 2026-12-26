@@ -96,7 +96,7 @@ pub(super) async fn handle_issue_auth_ticket(
         }
     };
     let is_operator = is_operator_authorized(&state, &headers);
-    let principal = if is_operator {
+    let principal = if is_direct_operator_authorized(&state, &headers) {
         None
     } else {
         match request_principal(&state, &headers, None) {
@@ -261,10 +261,10 @@ pub(super) fn request_principal(
     headers: &HeaderMap,
     query_principal_id: Option<&str>,
 ) -> Result<PrincipalAssertion, SdkError> {
-    // Dashboard/operator authentication is independent from the trusted
-    // gateway. The operator surface uses the Runtime's administrative default
-    // identity unless it deliberately goes through a principal-scoped API.
-    if is_operator_authorized(state, headers) {
+    // Direct Dashboard/operator authentication is independent from the trusted
+    // gateway. Delegated operator calls carry both the gateway token and
+    // X-Morphz-Operator-Token so they retain their asserted Principal.
+    if is_direct_operator_authorized(state, headers) {
         return Ok(state.sdk.default_principal());
     }
     if state.identity.mode == ServerIdentityMode::Default {
@@ -652,7 +652,7 @@ pub(super) async fn handle_ensure_self_principal(
             "Self identity is authenticated by the ingress, not a request body",
         );
     }
-    let principal = if is_operator_authorized(&state, &headers) {
+    let principal = if is_direct_operator_authorized(&state, &headers) {
         state.sdk.default_principal()
     } else {
         match request_principal(&state, &headers, None) {
@@ -954,15 +954,18 @@ pub(super) fn edge_claim_token(headers: &HeaderMap) -> Result<&str, Response> {
         })
 }
 
-pub(super) fn is_authorized(state: &AppState, headers: &HeaderMap) -> bool {
-    is_operator_authorized(state, headers)
-        || state
-            .gateway_token
-            .as_deref()
-            .is_some_and(|expected| token_is_authorized(Some(expected), headers))
+fn is_gateway_token_authorized(state: &AppState, headers: &HeaderMap) -> bool {
+    state
+        .gateway_token
+        .as_deref()
+        .is_some_and(|expected| token_is_authorized(Some(expected), headers))
 }
 
-pub(super) fn is_operator_authorized(state: &AppState, headers: &HeaderMap) -> bool {
+pub(super) fn is_authorized(state: &AppState, headers: &HeaderMap) -> bool {
+    is_direct_operator_authorized(state, headers) || is_gateway_token_authorized(state, headers)
+}
+
+pub(super) fn is_direct_operator_authorized(state: &AppState, headers: &HeaderMap) -> bool {
     match state.auth_token.as_deref() {
         Some(expected) => token_is_authorized(Some(expected), headers),
         None => {
@@ -971,6 +974,22 @@ pub(super) fn is_operator_authorized(state: &AppState, headers: &HeaderMap) -> b
                 && token_is_authorized(None, headers)
         }
     }
+}
+
+pub(super) fn is_operator_authorized(state: &AppState, headers: &HeaderMap) -> bool {
+    if is_direct_operator_authorized(state, headers) {
+        return true;
+    }
+    if !is_delegated_operator_authorized(state, headers) {
+        return false;
+    }
+    if state.identity.mode == ServerIdentityMode::TrustedGateway {
+        return headers
+            .get("x-morphz-principal")
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|principal_id| validate_principal_id(principal_id).is_ok());
+    }
+    true
 }
 
 fn constant_time_token_eq(left: &str, right: &str) -> bool {
@@ -990,10 +1009,10 @@ fn constant_time_token_eq(left: &str, right: &str) -> bool {
 /// operator token in `X-Morphz-Operator-Token` for operator-gated per-request
 /// options without overriding `request_principal` to `default_principal()`.
 pub(super) fn is_delegated_operator_authorized(state: &AppState, headers: &HeaderMap) -> bool {
-    if is_operator_authorized(state, headers) {
+    if is_direct_operator_authorized(state, headers) {
         return true;
     }
-    if !is_authorized(state, headers) {
+    if !is_gateway_token_authorized(state, headers) {
         return false;
     }
     let Some(expected) = state.auth_token.as_deref() else {

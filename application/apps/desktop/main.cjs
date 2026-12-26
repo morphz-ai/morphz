@@ -1900,6 +1900,25 @@ else {
           throw new Error("只能打开不含登录凭据的 HTTP 或 HTTPS 链接。");
         await shell.openExternal(parsed.href);
       });
+      ipcMain.handle("open-runtime-dashboard", async (event) => {
+        requireMain(event);
+        const href =
+          (await host?.ensureRuntimeDashboardUrl?.()) ??
+          host?.localRuntimeUrl?.() ??
+          null;
+        if (!href || typeof href !== "string") {
+          throw new Error("本地智能体尚未就绪，暂时无法打开 Dashboard。");
+        }
+        const parsed = new URL(href);
+        if (
+          !["https:", "http:"].includes(parsed.protocol) ||
+          parsed.username ||
+          parsed.password
+        ) {
+          throw new Error("Dashboard 地址无效。");
+        }
+        await shell.openExternal(parsed.href);
+      });
       const pendingDirectorySelections = new Map();
       const SELECTION_TTL_MS = 10 * 60 * 1000;
       const prunePendingSelections = () => {

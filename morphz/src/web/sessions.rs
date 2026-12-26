@@ -528,7 +528,8 @@ pub(super) async fn handle_get_session_execution_targets(
 }
 
 fn personal_target_authority(state: &AppState, headers: &HeaderMap) -> bool {
-    state.identity.mode == ServerIdentityMode::Default && is_operator_authorized(state, headers)
+    state.identity.mode == ServerIdentityMode::Default
+        && is_direct_operator_authorized(state, headers)
 }
 
 #[derive(serde::Deserialize)]
@@ -1997,8 +1998,12 @@ pub(super) async fn handle_get_session_event_attachment(
     };
     let (session, reader_principal_id) = if let Some(issued) = ticket_auth {
         if issued.is_operator {
+            let reader_principal = issued
+                .principal
+                .map(|p| p.principal_id)
+                .unwrap_or_else(|| state.sdk.default_principal().principal_id);
             match state.runtime.get_session(&session_id).await {
-                Ok(Some(session)) => (session, state.sdk.default_principal().principal_id),
+                Ok(Some(session)) => (session, reader_principal),
                 Ok(None) => return error_response(StatusCode::NOT_FOUND, "session not found"),
                 Err(error) => {
                     return error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
@@ -2018,8 +2023,12 @@ pub(super) async fn handle_get_session_event_attachment(
             }
         }
     } else if is_operator_authorized(&state, &headers) && query.principal_id.is_none() {
+        let reader_principal = match request_principal(&state, &headers, None) {
+            Ok(principal) => principal.principal_id,
+            Err(error) => return sdk_error_response(error),
+        };
         match state.runtime.get_session(&session_id).await {
-            Ok(Some(session)) => (session, state.sdk.default_principal().principal_id),
+            Ok(Some(session)) => (session, reader_principal),
             Ok(None) => {
                 return error_response(
                     StatusCode::NOT_FOUND,

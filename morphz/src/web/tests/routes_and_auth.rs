@@ -5006,3 +5006,198 @@ async fn principal_capability_leases_endpoints_list_paginate_and_revoke_with_iso
     assert_eq!(replay_json["status"], "revoked");
     assert_eq!(replay_json["revision"], 2);
 }
+
+#[tokio::test]
+async fn delegated_operator_dashboard_uses_owner_principal_with_operator_control_plane() {
+    async fn read_json(response: axum::response::Response) -> Value {
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+    let db = TempSqliteDb::new().unwrap();
+    let (default_state, runtime) = test_state_at_with_workers(db.path(), true).await;
+    let owner = "morphz:owner:0123456789abcdef";
+    let state = Arc::new(AppState {
+        runtime: runtime.clone(),
+        sdk: MorphzSdk::new(runtime.clone()),
+        broadcast_tx: default_state.broadcast_tx.clone(),
+        auth_token: Some("dashboard-secret".to_string()),
+        gateway_token: Some("gateway-secret".to_string()),
+        default_agent_id: "agent-test".to_string(),
+        default_context_id: "context-test".to_string(),
+        identity: ServerIdentityConfig {
+            mode: ServerIdentityMode::TrustedGateway,
+            provider_id: "morphz-host".to_string(),
+            service_token_env: "MORPHZ_API_TOKEN".to_string(),
+        },
+        core_config_path: default_state.core_config_path.clone(),
+        managed_config_path: default_state.managed_config_path.clone(),
+        auth_tickets: Arc::new(AuthTicketStore::default()),
+        shutting_down: Arc::new(AtomicBool::new(false)),
+    });
+
+    // Register an execution target owned exclusively by `owner`.
+    runtime
+        .register_execution_target(crate::memory::ExecutionTargetRegistration {
+            id: "owner-dev-target".to_string(),
+            owner_principal_id: Some(owner.to_string()),
+            provider_node_id: None,
+            kind: crate::memory::ExecutionTargetKind::EdgeNode,
+            name: "Owner Mac".to_string(),
+            status: crate::memory::ExecutionTargetStatus::Online,
+            platform: Some("darwin".to_string()),
+            workspace_root: Some("/tmp".to_string()),
+            capabilities: vec!["read".to_string(), "exec".to_string()],
+            metadata: json!({}),
+            policy_digest: "policy-owner".to_string(),
+            last_seen_at: Some(chrono::Utc::now()),
+        })
+        .await
+        .unwrap();
+
+    let mut delegated_headers = gateway_headers(Some(owner));
+    delegated_headers.insert(
+        "x-morphz-operator-token",
+        "dashboard-secret".parse().unwrap(),
+    );
+
+    // 1. Valid delegated operator -> 200 OK with owner's principal_id.
+    let status_ok = handle_status(
+        State(Arc::clone(&state)),
+        delegated_headers.clone(),
+        Query(AuthQuery::default()),
+    )
+    .await
+    .into_response();
+    assert_eq!(status_ok.status(), StatusCode::OK);
+    let status_ok_json = read_json(status_ok).await;
+    assert_eq!(status_ok_json["principal_id"], owner);
+    assert_eq!(status_ok_json["identity_mode"], "trusted-gateway");
+
+    // 2. Missing X-Morphz-Operator-Token -> 401.
+    let missing_op = handle_status(
+        State(Arc::clone(&state)),
+        gateway_headers(Some(owner)),
+        Query(AuthQuery::default()),
+    )
+    .await
+    .into_response();
+    assert_eq!(missing_op.status(), StatusCode::UNAUTHORIZED);
+
+    // 3. Wrong X-Morphz-Operator-Token -> 401.
+    let mut wrong_op_headers = gateway_headers(Some(owner));
+    wrong_op_headers.insert("x-morphz-operator-token", "wrong-secret".parse().unwrap());
+    let wrong_op = handle_status(
+        State(Arc::clone(&state)),
+        wrong_op_headers,
+        Query(AuthQuery::default()),
+    )
+    .await
+    .into_response();
+    assert_eq!(wrong_op.status(), StatusCode::UNAUTHORIZED);
+
+    // 4. Missing X-Morphz-Principal -> 401.
+    let mut missing_principal_headers = gateway_headers(None);
+    missing_principal_headers.insert(
+        "x-morphz-operator-token",
+        "dashboard-secret".parse().unwrap(),
+    );
+    let missing_principal = handle_status(
+        State(Arc::clone(&state)),
+        missing_principal_headers,
+        Query(AuthQuery::default()),
+    )
+    .await
+    .into_response();
+    assert_eq!(missing_principal.status(), StatusCode::UNAUTHORIZED);
+
+    // 5. Direct operator still reports runtime's default principal.
+    let direct_status = handle_status(
+        State(Arc::clone(&state)),
+        dashboard_headers(),
+        Query(AuthQuery::default()),
+    )
+    .await
+    .into_response();
+    assert_eq!(direct_status.status(), StatusCode::OK);
+    let direct_json = read_json(direct_status).await;
+    assert_eq!(direct_json["principal_id"], runtime.identity().principal_id);
+
+    // 6. Delegated operator POST /api/sessions binds to owner and sees owner's targets,
+    //    whereas bare operator (principal-default) does not see owner-dev-target.
+    let created = handle_create_session(
+        State(Arc::clone(&state)),
+        delegated_headers.clone(),
+        Query(AuthQuery::default()),
+        Json(CreateSessionRequest {
+            initial_evaluation: None,
+            id: Some("gw-delegated-owner-session".to_string()),
+            agent_id: None,
+            parent_session_id: None,
+            title: Some("Owner Dashboard Session".to_string()),
+            mount: None,
+            context_sharing: None,
+        }),
+    )
+    .await
+    .into_response();
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let bindings = runtime
+        .list_session_principals("gw-delegated-owner-session")
+        .await
+        .unwrap();
+    assert!(bindings.iter().any(|b| b.principal_id == owner));
+
+    let owner_targets = handle_get_session_execution_targets(
+        State(Arc::clone(&state)),
+        Path("gw-delegated-owner-session".to_string()),
+        delegated_headers.clone(),
+        Query(AuthQuery::default()),
+    )
+    .await
+    .into_response();
+    assert_eq!(owner_targets.status(), StatusCode::OK);
+    let owner_targets_json = read_json(owner_targets).await;
+    assert!(owner_targets_json["targets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|t| t["id"] == "owner-dev-target"));
+
+    let direct_targets = handle_get_session_execution_targets(
+        State(Arc::clone(&state)),
+        Path("gw-delegated-owner-session".to_string()),
+        dashboard_headers(),
+        Query(AuthQuery::default()),
+    )
+    .await
+    .into_response();
+    assert_eq!(direct_targets.status(), StatusCode::OK);
+    let direct_targets_json = read_json(direct_targets).await;
+    assert!(!direct_targets_json["targets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|t| t["id"] == "owner-dev-target"));
+
+    // 7. POST /api/auth/ticket keeps is_operator=true AND binds principal=owner.
+    let ticket_resp = handle_issue_auth_ticket(
+        State(Arc::clone(&state)),
+        delegated_headers,
+        axum::body::Bytes::from_static(br#"{"purpose":"ws"}"#),
+    )
+    .await;
+    assert_eq!(ticket_resp.status(), StatusCode::OK);
+    let ticket_json = read_json(ticket_resp).await;
+    let ticket = ticket_json["ticket"].as_str().unwrap();
+    let consumed = state
+        .auth_tickets
+        .consume(ticket, AuthTicketPurpose::Ws)
+        .expect("ticket must be issued");
+    assert!(consumed.is_operator);
+    assert_eq!(
+        consumed.principal.as_ref().map(|p| p.principal_id.as_str()),
+        Some(owner)
+    );
+}

@@ -39,6 +39,13 @@ pub(super) async fn handle_status(
         return unauthorized_response();
     }
     let mut status = state.sdk.runtime_status();
+    if !is_direct_operator_authorized(&state, &headers) {
+        let principal = match request_principal(&state, &headers, None) {
+            Ok(principal) => principal,
+            Err(error) => return sdk_error_response(error),
+        };
+        status.principal_id = principal.principal_id;
+    }
     match state.runtime.inference_model_options().await {
         Ok(options) => {
             status.models = options.iter().map(|option| option.id.clone()).collect();

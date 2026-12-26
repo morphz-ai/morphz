@@ -1135,7 +1135,9 @@ export function SettingsDialog({
                       variant="secondary"
                       size="sm"
                       onClick={() => {
-                        if (window.morphzDesktop?.openExternal) {
+                        if (window.morphzDesktop?.openRuntimeDashboard) {
+                          void window.morphzDesktop.openRuntimeDashboard();
+                        } else if (window.morphzDesktop?.openExternal) {
                           void window.morphzDesktop.openExternal(dashboardUrl);
                         } else {
                           window.open(dashboardUrl, "_blank", "noopener,noreferrer");

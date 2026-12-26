@@ -106,6 +106,7 @@ contextBridge.exposeInMainWorld(
       },
     }),
     openExternal: (url) => ipcRenderer.invoke("open-external", url),
+    openRuntimeDashboard: () => ipcRenderer.invoke("open-runtime-dashboard"),
     macOS: process.platform === "darwin",
     platform: process.platform,
     fileLinkMenu: (link, generation) =>

@@ -194,6 +194,7 @@ declare global {
         onChange(callback: (state: DesktopAppearanceState) => void): () => void;
       };
       openExternal?(url: string): Promise<void>;
+      openRuntimeDashboard?(): Promise<void>;
       macOS?: boolean;
       platform?: "darwin" | "win32" | "linux" | string;
       fileLinkMenu?(
