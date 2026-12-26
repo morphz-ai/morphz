@@ -153,7 +153,13 @@ impl Work {
             kind: crate::memory::ThreadKind::DialogueTurn,
             executor_kind: "self".into(),
             executor_id: None,
-            target_id: None,
+            // Pre-created in the admission transaction, before the durable
+            // input is dispatched. A deferred choice must stay unbound.
+            target_id: s
+                .routing
+                .get("target_id")
+                .and_then(|v| v.as_str())
+                .map(str::to_owned),
             response_annotations: crate::memory::response_annotations_from_payload(&s.routing)?,
             supervision: crate::memory::ThreadSupervision::runtime("dialogue-router"),
         };

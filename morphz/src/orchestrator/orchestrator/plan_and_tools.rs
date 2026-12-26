@@ -102,6 +102,34 @@ pub(in crate::orchestrator::orchestrator) fn spawn_execution_job_lease_heartbeat
 }
 
 impl Orchestrator {
+    // An offline one-shot choice is persisted on the input, not bound to
+    // the Thread yet. Inheriting it must not start a job or switch machines.
+    pub(super) async fn deferred_thread_target(
+        &self,
+        session_id: &str,
+        root_turn_id: &str,
+    ) -> Result<Option<String>, DynError> {
+        Ok(self
+            .store
+            .query(crate::memory::QueryFilter {
+                event_id: Some(root_turn_id.to_owned()),
+                session_id: Some(session_id.to_owned()),
+                ..Default::default()
+            })
+            .await?
+            .into_iter()
+            .find(|event| event.id == root_turn_id)
+            .and_then(|event| {
+                event
+                    .payload
+                    .get("deferred_target_id")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                    .map(ToOwned::to_owned)
+            }))
+    }
+
     pub(super) async fn resolve_unbound_session_physical_target(
         &self,
         session_store: &Arc<dyn crate::memory::SessionStore>,
@@ -111,24 +139,8 @@ impl Orchestrator {
         routing: crate::tool::ToolExecutionRouting,
     ) -> Result<String, DynError> {
         let deferred_target_id = self
-            .store
-            .query(crate::memory::QueryFilter {
-                event_id: Some(thread.root_turn_id.clone()),
-                session_id: Some(thread.session_id.clone()),
-                ..Default::default()
-            })
-            .await?
-            .into_iter()
-            .find(|event| event.id == thread.root_turn_id)
-            .and_then(|event| {
-                event
-                    .payload
-                    .get("deferred_target_id")
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::trim)
-                    .filter(|id| !id.is_empty())
-                    .map(ToOwned::to_owned)
-            });
+            .deferred_thread_target(&thread.session_id, &thread.root_turn_id)
+            .await?;
         let selected_id = match deferred_target_id {
             Some(id) => Some(id),
             None => session_store

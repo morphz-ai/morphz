@@ -432,9 +432,14 @@ pub(super) async fn install_branch(
             ",'delegation_projection','active',0",
         )
     };
+    let target = start
+        .routing
+        .get("target_id")
+        .or_else(|| start.routing.get("deferred_target_id"))
+        .and_then(|v| v.as_str());
     sqlx::query(&format!("INSERT INTO sessions(id,agent_id,context_id,title,status,created_at,updated_at,last_activity_at,context_sharing,model_alias,reasoning_effort,permission_mode,sandbox_mode,default_target_id{columns})
-        SELECT $1,agent_id,$2,'Delegation',$5,$3,$3,$3,'isolated',$6,$7,CASE WHEN $8 THEN permission_mode END,CASE WHEN $8 THEN sandbox_mode END,CASE WHEN $8 THEN default_target_id END{values} FROM sessions WHERE id=$4"))
-        .bind(session).bind(ctx).bind(now).bind(&o.session).bind(status).bind(&start.model).bind(&start.effort).bind(normal).execute(&mut **tx).await?;
+        SELECT $1,agent_id,$2,'Delegation',$5,$3,$3,$3,'isolated',$6,$7,CASE WHEN $8 THEN permission_mode END,CASE WHEN $8 THEN sandbox_mode END,CASE WHEN $8 THEN COALESCE($9, default_target_id) END{values} FROM sessions WHERE id=$4"))
+        .bind(session).bind(ctx).bind(now).bind(&o.session).bind(status).bind(&start.model).bind(&start.effort).bind(normal).bind(target).execute(&mut **tx).await?;
     if D.sqlite() {
         sqlx::query("INSERT INTO session_mounts(session_id,generation,context_id,mount_kind,mounted_at) VALUES($1,1,$2,'delegation_projection',$3)")
             .bind(session).bind(ctx).bind(now).execute(&mut **tx).await?;

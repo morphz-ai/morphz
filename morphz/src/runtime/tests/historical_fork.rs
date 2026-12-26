@@ -974,8 +974,18 @@ pub(in crate::runtime::tests) async fn run_case(
     }
     rt.apply_context_transaction(ctx,"fork-parent",&format!(
         "(context-tx (base-version 1) (reason correction) (revise thesis (fact LATER_FRAME)) (retire {}) (unrelate thesis supports motif))",early.event_id)).await?;
+    let local = crate::execution_target::DEFAULT_EXECUTION_TARGET_ID;
     let late = a
-        .send("LATER_USER_MARKER", "User", Some("late".into()))
+        .send_as_principal_with_options(
+            "LATER_USER_MARKER",
+            "User",
+            who.clone(),
+            Some("late".into()),
+            SessionMessageOptions {
+                target_id: Some(local.into()),
+                ..Default::default()
+            },
+        )
         .await?;
     rt.wait_for_turn_reply("fork-parent", &late.event_id, timeout)
         .await?;
@@ -1449,6 +1459,53 @@ pub(in crate::runtime::tests) async fn run_case(
         &send_tool(&rt, "cap", "context_snapshot", json!({"op":"capabilities"})).await?,
     )?;
     assert_eq!(caps["historical"]["profiles"], json!(["normal", "sealed"]));
+    // The actual caller selected the Mac even though the Session still has
+    // an offline phone as its default. Historical material is NOT routing.
+    let phone = "offline-phone";
+    rt.register_execution_target(crate::memory::ExecutionTargetRegistration {
+        id: phone.into(),
+        owner_principal_id: Some(who.clone()),
+        provider_node_id: Some("node-offline-phone".into()),
+        kind: crate::memory::ExecutionTargetKind::EdgeNode,
+        name: "iPhone".into(),
+        status: crate::memory::ExecutionTargetStatus::Offline,
+        platform: Some("ios".into()),
+        workspace_root: Some("/workspace".into()),
+        capabilities: vec!["read".into()],
+        metadata: json!({}),
+        policy_digest: "policy-offline-phone".into(),
+        last_seen_at: None,
+    })
+    .await?;
+    rt.update_session(
+        "fork-parent",
+        SessionUpdate {
+            default_target_id: Some(Some(phone.into())),
+            ..Default::default()
+        },
+    )
+    .await?;
+    let parent = rt
+        .inner
+        .store
+        .get_thread_by_root(&late.event_id)
+        .await?
+        .unwrap();
+    assert_eq!(parent.target_id.as_deref(), Some(local));
+    let activation = rt
+        .inner
+        .store
+        .get_thread_activation(&crate::memory::stable_thread_activation_id(&late.event_id))
+        .await?
+        .unwrap();
+    let route = crate::tool::ToolCausalRoute {
+        thread_id: parent.id,
+        root_turn_id: parent.root_turn_id,
+        activation_id: activation.id,
+        model_attempt_id: None,
+        trigger_event_id: activation.trigger_event_id,
+        trigger_sequence: activation.trigger_sequence,
+    };
     for (key, point, original) in [
         ("native-input", &prior, true),
         ("native-eval", &snap, true),
@@ -1468,15 +1525,43 @@ pub(in crate::runtime::tests) async fn run_case(
         spec["execution"] = json!({"profile":"normal"});
         spec["model"] = json!("deepseek");
         let offset = packets.lock().unwrap().len();
-        let receipt: Value = serde_json::from_str(&send(&rt, key, spec.clone()).await?)?;
+        let receipt: Value = serde_json::from_str(
+            &crate::tool::CURRENT_CAUSAL_ROUTE
+                .scope(Some(route.clone()), send(&rt, key, spec.clone()))
+                .await?,
+        )?;
         assert!(receipt.get("result").is_none());
         let id = receipt["delegation_id"].as_str().unwrap();
         wait(&rt, id, DelegationStatus::Completed).await?;
         let record = rt.get_delegation(id).await?.unwrap();
         assert!(record.result_event_id.is_some());
         assert_eq!(record.context_scope, "cognitive_normal");
+        let child = rt.get_session(&record.child_session_id).await?.unwrap();
+        assert_eq!(child.default_target_id.as_deref(), Some(local));
+        let root = format!("fork_work_{}", id.strip_prefix("delegation_").unwrap());
+        let thread = rt.inner.store.get_thread_by_root(&root).await?.unwrap();
+        assert_eq!(thread.target_id.as_deref(), Some(local));
+        if !original {
+            let jobs = rt
+                .inner
+                .store
+                .list_execution_jobs(crate::memory::ExecutionJobFilter {
+                    thread_id: Some(thread.id),
+                    tool_name: Some("read".into()),
+                    include_terminal: true,
+                    limit: Some(2),
+                    ..Default::default()
+                })
+                .await?;
+            assert_eq!(jobs.len(), 1);
+            assert_eq!(jobs[0].target_id, local);
+        }
         assert_eq!(
-            serde_json::from_str::<Value>(&send(&rt, key, spec).await?)?["delegation_id"],
+            serde_json::from_str::<Value>(
+                &crate::tool::CURRENT_CAUSAL_ROUTE
+                    .scope(Some(route.clone()), send(&rt, key, spec))
+                    .await?
+            )?["delegation_id"],
             id
         );
         let sent = packets.lock().unwrap();
@@ -1518,6 +1603,10 @@ pub(in crate::runtime::tests) async fn run_case(
             );
         }
     }
+    assert_eq!(
+        a.record().await?.unwrap().default_target_id.as_deref(),
+        Some(phone)
+    );
     if !pg && !responses {
         let mut spec = args(&prior.snapshot_id, false, false, "LONG_FORK_AUDIT");
         spec["model"] = json!("astra");

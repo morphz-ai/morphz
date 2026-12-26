@@ -1723,25 +1723,10 @@ impl Orchestrator {
                     None => None,
                 };
                 let deferred_target_id = match (thread_target_id.as_deref(), activation_route) {
-                    (None, Some(route)) => self
-                        .store
-                        .query(crate::memory::QueryFilter {
-                            event_id: Some(route.root_turn_id.clone()),
-                            session_id: Some(session_id.to_string()),
-                            ..Default::default()
-                        })
-                        .await?
-                        .into_iter()
-                        .find(|event| event.id == route.root_turn_id)
-                        .and_then(|event| {
-                            event
-                                .payload
-                                .get("deferred_target_id")
-                                .and_then(serde_json::Value::as_str)
-                                .map(str::trim)
-                                .filter(|id| !id.is_empty())
-                                .map(ToOwned::to_owned)
-                        }),
+                    (None, Some(route)) => {
+                        self.deferred_thread_target(session_id, &route.root_turn_id)
+                            .await?
+                    }
                     _ => None,
                 };
                 let session_default_target_id = if thread_target_id.is_none() {

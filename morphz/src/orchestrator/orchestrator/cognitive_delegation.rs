@@ -93,6 +93,7 @@ impl Orchestrator {
         &self,
         request: &Event,
         parent: &SessionRecord,
+        parent_thread: Option<&ThreadRecord>,
         selection: crate::model_selection::ModelSelection,
         spec: &Spec,
     ) -> Result<Admission, DynError> {
@@ -111,24 +112,18 @@ impl Orchestrator {
         if let Some(root) = request.payload.get("root_turn_id") {
             routing.insert("cost_parent_root".into(), root.clone());
         }
-        if let Some(id) = request.payload.get("thread_id").and_then(|v| v.as_str()) {
-            if let Some(thread) = self
-                .context_engine
-                .session_store()
-                .ok_or("no store")?
-                .get_thread(id)
-                .await?
-            {
-                if thread.session_id != parent.id || thread.context_id != parent.context_id {
-                    return Err("wrong parent".into());
-                }
-                routing.insert("cost_parent_root".into(), json!(thread.root_turn_id));
-                if !thread.response_annotations.is_off() {
-                    routing.insert(
-                        "response_annotations".into(),
-                        json!(thread.response_annotations),
-                    );
-                }
+        if let Some(thread) = parent_thread {
+            routing.insert("cost_parent_root".into(), json!(thread.root_turn_id));
+            if !thread.response_annotations.is_off() {
+                routing.insert(
+                    "response_annotations".into(),
+                    json!(thread.response_annotations),
+                );
+            }
+        }
+        if spec.execution.profile == "normal" {
+            if let Some((key, id)) = self.delegation_target(parent_thread).await? {
+                routing.insert(key.into(), json!(id));
             }
         }
         if !spec.execution.files.is_empty() {

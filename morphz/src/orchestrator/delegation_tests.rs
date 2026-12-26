@@ -598,6 +598,94 @@ async fn attached_parent(
 }
 
 #[tokio::test]
+async fn delegation_inherits_the_callers_bound_or_deferred_node_before_session_defaults() {
+    for bound in [true, false] {
+        let f = Fixture::new().await;
+        let (parent, _, mut request) = attached_parent(&f, false).await;
+        let local = crate::execution_target::DEFAULT_EXECUTION_TARGET_ID;
+        let (chosen, default, key) = if bound {
+            f.store
+                .bind_thread_target(&parent.id, parent.revision, local)
+                .await
+                .unwrap();
+            (local, "phone", "target_id")
+        } else {
+            f.store
+                .append(Event::new(
+                    parent.root_turn_id.clone(),
+                    "Human".into(),
+                    TYPE_USER_MESSAGE.into(),
+                    "chat/user_message".into(),
+                    json!({"session_id":parent.session_id, "context_id":parent.context_id,
+                       "deferred_target_id":"phone","text":"offline selection"})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                ))
+                .await
+                .unwrap();
+            ("phone", local, "deferred_target_id")
+        };
+        f.store
+            .update_session(
+                &parent.session_id,
+                SessionUpdate {
+                    default_target_id: Some(Some(default.into())),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        f.orchestrator.bus.subscribe_ordered_observer(
+            "chat/user_message".into(),
+            Arc::new(move |ev| {
+                tx.try_send(ev).unwrap();
+                Box::pin(async { Ok(()) })
+            }),
+        );
+        request.payload.extend(
+            json!({
+                "child_session_id":"new-session","child_context_id":"new-context",
+                "delegation_id":"delegation_new","task":"Check target",
+                "context_scope":"blank","target_id":"not-a-trusted-route"
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+        f.orchestrator.start_delegation(&request).await.unwrap();
+        let started = tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(started.payload[key], chosen);
+        assert_eq!(started.payload.contains_key("target_id"), bound);
+        assert_eq!(started.payload.contains_key("deferred_target_id"), !bound);
+        assert_eq!(
+            f.store
+                .get_session("new-session")
+                .await
+                .unwrap()
+                .unwrap()
+                .default_target_id
+                .as_deref(),
+            Some(chosen)
+        );
+        assert_eq!(
+            f.store
+                .get_session(&parent.session_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .default_target_id
+                .as_deref(),
+            Some(default)
+        );
+    }
+}
+
+#[tokio::test]
 async fn attached_delegation_retains_the_receipt_without_waking_a_superseding_parent() {
     for supersede in [false, true] {
         let f = Fixture::new().await;

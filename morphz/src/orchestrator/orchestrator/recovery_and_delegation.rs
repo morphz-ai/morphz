@@ -1553,6 +1553,25 @@ impl Orchestrator {
     ) -> Result<(), DynError> {
         self.start_checked(event, created, None).await
     }
+    // The live caller chooses the workspace, not an observation in the
+    // snapshot or a model argument. Only inherit a destination, never a
+    // grant: child tools still pass normal authorization and availability.
+    pub(super) async fn delegation_target(
+        &self,
+        thread: Option<&ThreadRecord>,
+    ) -> Result<Option<(&'static str, String)>, DynError> {
+        let Some(thread) = thread else {
+            return Ok(None);
+        };
+        if let Some(id) = &thread.target_id {
+            return Ok(Some(("target_id", id.clone())));
+        }
+        Ok(self
+            .deferred_thread_target(&thread.session_id, &thread.root_turn_id)
+            .await?
+            .map(|id| ("deferred_target_id", id)))
+    }
+
     pub(super) async fn start_checked(
         &self,
         event: &Event,
@@ -1691,9 +1710,24 @@ impl Orchestrator {
             .get("thread_id")
             .and_then(serde_json::Value::as_str)
         {
-            Some(id) => session_store.get_thread(id).await?.filter(|thread| {
-                thread.session_id == parent_session_id && thread.context_id == parent_context_id
-            }),
+            Some(id) => {
+                let thread = session_store
+                    .get_thread(id)
+                    .await?
+                    .ok_or("delegate parent Thread does not exist")?;
+                if thread.session_id != parent_session_id
+                    || thread.context_id != parent_context_id
+                    || thread.agent_id != parent.agent_id
+                    || event
+                        .payload
+                        .get("root_turn_id")
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|root| root != thread.root_turn_id)
+                {
+                    return Err("delegate parent Thread route mismatch".into());
+                }
+                Some(thread)
+            }
             None => None,
         };
         model_selection.model = model_selection
@@ -1718,15 +1752,9 @@ impl Orchestrator {
             model_selection.reasoning_effort.as_deref(),
         )?;
         if let Some(route) = return_route.as_ref() {
-            let thread = session_store
-                .get_thread(&route.thread_id)
-                .await?
-                .ok_or_else(|| {
-                    format!(
-                        "delegate attached return Thread '{}' does not exist",
-                        route.thread_id
-                    )
-                })?;
+            let thread = parent_thread
+                .as_ref()
+                .ok_or("missing delegate parent Thread")?;
             let activation = session_store
                 .get_thread_activation(&route.activation_id)
                 .await?
@@ -1753,8 +1781,14 @@ impl Orchestrator {
         // Reconstruction, route binding and provider token counting must
         // not hold the global lock shared with ordinary delegations.
         let admission = if let Some(spec) = spec {
-            let a = Box::pin(self.preflight_fork(event, &parent, model_selection.clone(), spec))
-                .await?;
+            let a = Box::pin(self.preflight_fork(
+                event,
+                &parent,
+                parent_thread.as_ref(),
+                model_selection.clone(),
+                spec,
+            ))
+            .await?;
             guard = Some(self.delegation_start_lock.lock().await);
             if session_store
                 .get_delegation(&delegation_id)
@@ -1820,6 +1854,7 @@ impl Orchestrator {
         ) {
             return Err(format!("Unsupported delegate context_scope: {context_scope}").into());
         }
+        let target = self.delegation_target(parent_thread.as_ref()).await?;
         let instruction = match success_when.as_deref() {
             Some(success_when) => format!(
                 "You are a cognitively isolated Sub Agent delegated by Session '{parent_session_id}'. This is not a new process, container, or physical sandbox: you share the same Runtime workspace and permission boundary with the parent. Never modify Runtime configuration to manufacture isolation. Complete the task autonomously.\n\nTask:\n{task}\n\nSuccess condition:\n{success_when}\n\nWhen complete, return a self-contained final result. Your result will be delivered to the parent Session; do not address sibling Sessions."
@@ -1916,7 +1951,12 @@ impl Orchestrator {
                     } else {
                         Some(parent.sandbox_mode)
                     },
-                    default_target_id: Some(parent.default_target_id),
+                    default_target_id: Some(
+                        target
+                            .as_ref()
+                            .map(|(_, id)| id.clone())
+                            .or(parent.default_target_id),
+                    ),
                     ..Default::default()
                 },
             )
@@ -2020,6 +2060,9 @@ impl Orchestrator {
             ("return_session_id".to_string(), json!(parent_session_id)),
             ("text".to_string(), json!(instruction)),
         ];
+        if let Some((key, id)) = target {
+            start_payload.push((key.into(), json!(id)));
+        }
         // Diagnostic only: never change the child's independent causal root.
         if let Some(parent) = parent_thread.as_ref() {
             start_payload.push(("cost_parent_root".into(), json!(&parent.root_turn_id)));
