@@ -329,6 +329,34 @@ test("io.morphz.reader 完整浏览器端到端与多主题视觉验收", async 
   });
   await frame.locator("#btnTypoClose").click();
 
+  // Verify TOC dialog readability: no ::backdrop blur smudge, high opacity surface (>= 0.95).
+  await frame.locator("#btnFooterChapter").click();
+  await expect(frame.locator("#tocSheetDialog")).toBeVisible({ timeout: 5_000 });
+  const dialogMetrics = await frame.locator("#tocSheetDialog").evaluate((dlg) => {
+    const cs = getComputedStyle(dlg);
+    const bd = getComputedStyle(dlg, "::backdrop");
+    const bg = cs.backgroundColor;
+    let alpha = 1;
+    const rgba = bg.match(/rgba?\(([^)]+)\)/);
+    if (rgba && rgba[1]) {
+      const parts = rgba[1].split(",").map((p) => p.trim());
+      if (parts.length === 4) alpha = Number(parts[3]);
+    }
+    return {
+      bg,
+      alpha,
+      dialogBackdropFilter: cs.backdropFilter || "",
+      scrimBackdropFilter: bd.backdropFilter || "",
+    };
+  });
+  expect(dialogMetrics.scrimBackdropFilter, "Dialog ::backdrop must not blur book text").toBe("none");
+  expect(dialogMetrics.dialogBackdropFilter, "Dialog surface must not trigger WKWebView blur halo").toBe("none");
+  expect(dialogMetrics.alpha, `Expected opaque-enough dialog surface, got ${dialogMetrics.bg}`).toBeGreaterThanOrEqual(0.95);
+  await page.screenshot({
+    path: join(screenshotDir, "reader-v11-toc-sheet-desktop.png"),
+  });
+  await frame.locator("#btnSheetClose").click();
+
   // Switch back to shelf and capture shelf with populated book card
   await page.getByRole("button", { name: "书架", exact: true }).click();
   await expect(frame.locator("#shelfGrid .book-card").first()).toBeVisible({
@@ -354,5 +382,363 @@ test("io.morphz.reader 完整浏览器端到端与多主题视觉验收", async 
     path: join(screenshotDir, "reader-v11-mobile-read.png"),
   });
 
+  expect(consoleErrors, `Unexpected console/page errors: ${consoleErrors.join("\n")}`).toEqual([]);
+});
+
+test("io.morphz.reader 锚定讨论与加入对话端到端验证", async ({ page }) => {
+  test.setTimeout(90_000);
+  const consoleErrors: string[] = [];
+  const unexpectedResponses: string[] = [];
+  page.on("response", (res) => {
+    if (res.status() >= 400) {
+      unexpectedResponses.push(`${res.status()} ${res.url()}`);
+    }
+  });
+  page.on("console", (msg) => {
+    if (msg.type() === "error") {
+      if (
+        !msg.text().includes("ERR_") &&
+        !msg.text().includes("stream") &&
+        !msg.text().includes("Failed to load resource")
+      ) {
+        consoleErrors.push(msg.text());
+      }
+    }
+  });
+  page.on("pageerror", (err) => {
+    consoleErrors.push(String(err));
+  });
+
+  const shotOutDir = process.env.READER_SHOT_DIR || screenshotDir;
+  mkdirSync(shotOutDir, { recursive: true });
+
+  const discussionId = "disc_zztj_001";
+  let capturedBookId = "";
+  let capturedSectionId = "";
+  let capturedProjectId = "";
+  let listCalls = 0;
+
+  // Enable commentDiscussions capability on bootstrap so host advertises ui.discussions = true
+  await page.route("**/api/platform/bootstrap", async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    body.capabilities = { ...(body.capabilities || {}), commentDiscussions: true };
+    body.runtime = { ...(body.runtime || {}), connected: true };
+    await route.fulfill({ response, json: body });
+  });
+
+  // Also capture a real bookId & sectionId from the first cognitive-apps/invoke read-section response
+  // so our mocked discussions.list anchors to the exact rendered chapter DOM.
+  page.on("response", async (res) => {
+    if (!res.url().includes("/api/platform/cognitive-apps/invoke")) return;
+    if (res.request().method() !== "POST") return;
+    try {
+      const req = res.request().postDataJSON() as { operationId?: string } | null;
+      if (req?.operationId === "books.read-section") {
+        const json = (await res.json()) as { result?: { bookId?: string; sectionId?: string } };
+        if (json?.result?.bookId) capturedBookId = json.result.bookId;
+        if (json?.result?.sectionId) capturedSectionId = json.result.sectionId;
+      }
+    } catch {
+      /* Ignore unrelated responses. */
+    }
+  });
+
+  await page.route("**/api/platform/discussions/list*", async (route) => {
+    listCalls++;
+    const reqBody = route.request().postDataJSON() as {
+      projectId?: string;
+      source?: { objectId?: string; appId?: string; versionRef?: string };
+    } | null;
+    if (reqBody?.projectId) capturedProjectId = reqBody.projectId;
+    if (reqBody?.source?.objectId && !capturedBookId) {
+      capturedBookId = reqBody.source.objectId;
+    }
+    const items =
+      capturedBookId && capturedSectionId
+        ? [
+            {
+              id: discussionId,
+              session_id: "sess_1",
+              principal_id: "local",
+              source_event_id: "evt_0",
+              source_key: `cognitive:io.morphz.reader:${capturedBookId}`,
+              title: "为什么说智伯才胜德也？",
+              preview: "初命晋大夫魏斯、赵籍、韩虔为诸侯",
+              locator: {
+                kind: "platform-text",
+                quoteId: "00000000-0000-4000-8000-000000000001",
+                source: {
+                  kind: "cognitive-object",
+                  projectId: capturedProjectId || "proj_1",
+                  title: "资治通鉴精选",
+                  appId: "io.morphz.reader",
+                  objectId: capturedBookId,
+                  versionRef: reqBody?.source?.versionRef || "1",
+                  label: "卷一 周纪一",
+                  locator: {
+                    sectionId: capturedSectionId,
+                    sectionIndex: 1,
+                    start: 10,
+                    end: 26,
+                  },
+                },
+                anchor: {
+                  start: 10,
+                  end: 26,
+                  prefix: "威烈王二十三年，",
+                  suffix: "。臣光曰",
+                  field: capturedSectionId,
+                },
+              },
+              publish_to_session: false,
+              created_at_micros: 1700000000000000,
+            },
+          ]
+        : [];
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ items, nextCursor: null }),
+    });
+  });
+
+  await page.route("**/api/platform/discussions/read*", async (route) => {
+    const reqBody = route.request().postDataJSON() as { projectId?: string } | null;
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        descriptor: {
+          id: discussionId,
+          session_id: "sess_1",
+          principal_id: "local",
+          source_event_id: "evt_0",
+          source_key: `cognitive:io.morphz.reader:${capturedBookId}`,
+          title: "为什么说智伯才胜德也？",
+          preview: "初命晋大夫魏斯、赵籍、韩虔为诸侯",
+          locator: { kind: "platform-text" },
+          publish_to_session: false,
+          created_at_micros: 1700000000000000,
+        },
+        quote: {
+          id: "00000000-0000-4000-8000-000000000001",
+          source: {
+            kind: "cognitive-object",
+            projectId: reqBody?.projectId || capturedProjectId || "proj_1",
+            title: "资治通鉴精选",
+            appId: "io.morphz.reader",
+            objectId: capturedBookId,
+            versionRef: "1",
+            label: "卷一 周纪一",
+            locator: {
+              sectionId: capturedSectionId,
+              sectionIndex: 1,
+              start: 10,
+              end: 26,
+            },
+          },
+          text: "初命晋大夫魏斯、赵籍、韩虔为诸侯",
+          comment: "",
+        },
+      }),
+    });
+  });
+
+  await page.route("**/api/platform/discussions/history*", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        id: discussionId,
+        messages: [
+          {
+            id: "msg_1",
+            eventId: "evt_1",
+            rootId: "root_1",
+            createdAt: "2026-12-26T04:00:00.000Z",
+            kind: "input",
+            text: "为什么说智伯才胜德也？",
+          },
+          {
+            id: "msg_2",
+            eventId: "evt_2",
+            entryId: "entry_2",
+            rootId: "root_1",
+            createdAt: "2026-12-26T04:00:05.000Z",
+            kind: "reply",
+            text: "司马光认为智伯五贤兼备却不仁，才能越强反而加速祸患。",
+          },
+        ],
+        nextCursor: null,
+      }),
+    });
+  });
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(baseURL);
+  await page.waitForLoadState("networkidle");
+
+  await openReaderFromLauncher(page);
+  const frame = readerFrame(page);
+  const firstReady = frame.locator("#readerView, #shelfGrid .book-open-area").first();
+  await expect(firstReady).toBeVisible({ timeout: 20_000 });
+  if (!(await frame.locator("#readerView").isVisible().catch(() => false))) {
+    await frame.locator("#shelfGrid .book-open-area").first().click();
+  }
+  await expect(frame.locator("#readerView")).toBeVisible({ timeout: 15_000 });
+  await expect(frame.locator("#footerChapterTitle")).toContainText("卷一 周纪一", {
+    timeout: 10_000,
+  });
+
+  // Switch back to system paper tone (first test ended on paper) and verify both 讨论 & 加入对话 buttons!
+  await page.getByRole("button", { name: "排版", exact: true }).click();
+  await expect(frame.locator("#typographyPopover")).toBeVisible();
+  await frame.locator('[data-pref-paper="system"]').click();
+  await frame.locator("#btnTypoClose").click();
+
+  // Collapse the floating AI composer if expanded so the reader bottom bar & prose are unobstructed.
+  const collapseComposer = page.getByRole("button", { name: "收起 AI 输入框" });
+  if (await collapseComposer.isVisible().catch(() => false)) {
+    await collapseComposer.click();
+    await page.waitForTimeout(150);
+  }
+
+  // Trigger TOC sheet via topbar 目录 button and verify the anchored discussion card renders.
+  await page.getByRole("button", { name: "目录", exact: true }).first().click();
+  await expect(frame.locator("#tocSheetDialog")).toBeVisible({ timeout: 5_000 });
+  await frame.locator("#sheetTabMarks").click();
+  await expect(frame.locator("#sheetBody .sheet-disc-card").first()).toBeVisible({
+    timeout: 10_000,
+  });
+  await expect(frame.locator("#sheetBody .sheet-disc-card").first()).toContainText(
+    "为什么说智伯才胜德也？",
+  );
+  await frame.locator("#btnSheetClose").click();
+
+  // Verify inline discussion highlight renders inside prose and clicking reopens historical thread!
+  // Return to page 1 of 卷一 if the previous test left the book on page 2.
+  const pageMeta = (await frame.locator("#footerPageMeta").textContent()) ?? "";
+  if (!pageMeta.includes("本章 1 /")) {
+    await frame.locator("#btnFooterPrev").click();
+    await page.waitForTimeout(300);
+  }
+  const discSpan = frame.locator("mark.reader-discussion-span").first();
+  await expect(discSpan).toBeVisible({ timeout: 10_000 });
+  await expect(discSpan).toContainText("初命晋大夫魏斯");
+  await discSpan.click();
+  const discPanel = page.locator(".comment-discussion");
+  await expect(discPanel).toBeVisible({ timeout: 10_000 });
+  await expect(discPanel).toContainText("司马光认为智伯五贤兼备却不仁");
+  await page.screenshot({
+    path: join(shotOutDir, "reader-v11-discussion-panel.png"),
+  });
+  await discPanel.getByRole("button", { name: /关闭/ }).click();
+  await expect(discPanel).toBeHidden({ timeout: 5_000 });
+  await page.waitForTimeout(150);
+
+  // Select passage (unhighlighted text node) -> verify BOTH 讨论 and 加入对话 buttons appear!
+  const selected = await frame.locator("#readerProse").evaluate((prose) => {
+    const target = "礼莫大于分";
+    const walker = document.createTreeWalker(prose, NodeFilter.SHOW_TEXT);
+    let node: Text | null = null;
+    while ((node = walker.nextNode() as Text | null)) {
+      if (node.nodeValue && node.nodeValue.includes(target)) break;
+    }
+    if (!node || !node.nodeValue) return false;
+    (prose.ownerDocument.defaultView as Window | null)?.focus();
+    const start = node.nodeValue.indexOf(target);
+    const range = document.createRange();
+    range.setStart(node, start);
+    range.setEnd(node, start + target.length);
+    const sel = prose.ownerDocument.getSelection();
+    sel?.removeAllRanges();
+    sel?.addRange(range);
+    prose.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+    return true;
+  });
+  expect(selected).toBe(true);
+  await expect(frame.locator("#selectionPopover")).toBeVisible({ timeout: 5_000 });
+  await expect(frame.locator("#btnSelDiscuss")).toBeVisible({ timeout: 5_000 });
+  await expect(frame.locator("#btnSelDiscuss")).toHaveText("讨论");
+  await expect(frame.locator("#btnSelAsk")).toBeVisible();
+  await expect(frame.locator("#btnSelAsk")).toHaveText("加入对话");
+
+  // Click 讨论 -> native Morphz CommentDiscussionPanel opens next to the selected passage!
+  await frame.locator("#btnSelDiscuss").click();
+  await expect(discPanel).toBeVisible({ timeout: 10_000 });
+  await expect(discPanel).toContainText("礼莫大于分");
+
+  // Close discussion panel
+  await discPanel.getByRole("button", { name: /关闭/ }).click();
+  await expect(discPanel).toBeHidden({ timeout: 5_000 });
+  await page.waitForTimeout(150);
+
+  // Verify 加入对话 places the selected quote into the main composer
+  await frame.locator("#readerProse").evaluate((prose) => {
+    const walker = document.createTreeWalker(prose, NodeFilter.SHOW_TEXT);
+    let node: Text | null = null;
+    while ((node = walker.nextNode() as Text | null)) {
+      if (node.nodeValue && node.nodeValue.includes("三家分晋")) break;
+    }
+    if (!node || !node.nodeValue) return;
+    (prose.ownerDocument.defaultView as Window | null)?.focus();
+    const start = node.nodeValue.indexOf("三家分晋");
+    const range = document.createRange();
+    range.setStart(node, start);
+    range.setEnd(node, start + 4);
+    const sel = prose.ownerDocument.getSelection();
+    sel?.removeAllRanges();
+    sel?.addRange(range);
+    prose.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+  });
+  await expect(frame.locator("#selectionPopover")).toBeVisible({ timeout: 5_000 });
+  await frame.locator("#btnSelAsk").click();
+  await expect(page.locator("body")).toContainText("三家分晋", { timeout: 10_000 });
+
+  // Capture desktop TOC sheet screenshot directly into artifacts for visual inspection
+  await page.getByRole("button", { name: "目录", exact: true }).first().click();
+  await expect(frame.locator("#tocSheetDialog")).toBeVisible({ timeout: 5_000 });
+  const tocMetrics = await frame.locator("#tocSheetDialog").evaluate((dlg) => {
+    const cs = getComputedStyle(dlg);
+    const bd = getComputedStyle(dlg, "::backdrop");
+    return {
+      bg: cs.backgroundColor,
+      dialogBackdropFilter: cs.backdropFilter || "",
+      scrimBackdropFilter: bd.backdropFilter || "",
+    };
+  });
+  expect(tocMetrics.scrimBackdropFilter).toBe("none");
+  expect(tocMetrics.dialogBackdropFilter).toBe("none");
+  await page.waitForTimeout(150);
+  await page.screenshot({
+    path: join(shotOutDir, "reader-v11-toc-sheet-fixed-light.png"),
+  });
+
+  // Switch to dark paper tone behind the TOC sheet to verify readability too
+  await frame.locator("#btnSheetClose").click();
+  await page.getByRole("button", { name: "排版", exact: true }).click();
+  await frame.locator('[data-pref-paper="night"]').click();
+  await frame.locator("#btnTypoClose").click();
+  await page.getByRole("button", { name: "目录", exact: true }).first().click();
+  await expect(frame.locator("#tocSheetDialog")).toBeVisible({ timeout: 5_000 });
+  await page.waitForTimeout(150);
+  await page.screenshot({
+    path: join(shotOutDir, "reader-v11-toc-sheet-fixed-dark.png"),
+  });
+  await frame.locator("#btnSheetClose").click();
+
+  expect(listCalls).toBeGreaterThanOrEqual(1);
+  // In the mocked test (no live Runtime backend), only runtime/discussion stream probes may return 4xx/5xx.
+  const readerAppErrors = unexpectedResponses.filter(
+    (line) =>
+      line.includes("/cognitive-apps/") ||
+      line.includes("/discussions/") ||
+      line.includes("/app-views"),
+  );
+  expect(
+    readerAppErrors,
+    `Unexpected Reader/Discussions HTTP errors: ${readerAppErrors.join("\n")}`,
+  ).toEqual([]);
   expect(consoleErrors, `Unexpected console/page errors: ${consoleErrors.join("\n")}`).toEqual([]);
 });

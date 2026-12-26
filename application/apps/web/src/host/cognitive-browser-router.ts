@@ -70,6 +70,13 @@ export interface CognitiveBrowserRouterPorts {
   setSurfaceContext?(context: CognitiveSurfaceContext | null): void;
   setInspectorPanel?(panel: DeclarativeInspectorPanel | null): void;
   copyText?(text: string, signal: AbortSignal): Promise<{ copied: boolean }>;
+  readonly discussionsEnabled?: boolean;
+  discussions?(
+    request: {
+      source: CognitiveAppViewUi;
+    } & Omit<Extract<BrowserRequest, { method: "discussions" }>, "method">,
+    signal: AbortSignal,
+  ): Promise<BrowserResultMap["discussions"]>;
   readonly blobOrigin?: string;
   /** Optional v1 SDK host extensions for private storage, live stream & invalidation. */
   v1Extensions?: {
@@ -140,6 +147,7 @@ export function createCognitiveBrowserRouter(
 ) {
   const fixed = parseCognitiveAppViewResponse("readUi", initial);
   const compose = fixed.manifest.permissions.includes("input.compose");
+  const discussionsEnabled = Boolean(ports.discussionsEnabled);
   const declaredCapabilities: readonly CognitiveAppCapability[] =
     (fixed.definition as unknown as { format?: string }).format === "morphz-cognitive-app/v1.1"
       ? (fixed.definition as unknown as CognitiveAppManifestV1).capabilities
@@ -171,7 +179,8 @@ export function createCognitiveBrowserRouter(
         equal(context.authority, fixed.authority) &&
         context.view.id === fixed.view.id &&
         context.view.bindingRevision === fixed.binding.revision &&
-        context.ui.compose === compose,
+        context.ui.compose === compose &&
+        Boolean(context.ui.discussions) === discussionsEnabled,
       "forbidden",
     );
     if (requireActive) requireMatch(context.view.active, "forbidden");
@@ -232,7 +241,10 @@ export function createCognitiveBrowserRouter(
           active: presentation.active,
           state: fixed.view.state,
         },
-        ui: { compose },
+        ui: {
+          compose,
+          ...(discussionsEnabled ? { discussions: true } : {}),
+        },
         ...(declaredCapabilities.length
           ? { capabilities: declaredCapabilities }
           : {}),
@@ -616,6 +628,21 @@ export function createCognitiveBrowserRouter(
           result = ports.copyText
             ? await ports.copyText(request.text, signal)
             : { copied: false };
+          break;
+        }
+        case "discussions": {
+          if (!ports.discussions) {
+            result =
+              request.action === "list"
+                ? { enabled: false, items: [], nextCursor: null }
+                : { opened: false };
+          } else {
+            const { method: _method, ...rest } = request;
+            result = await ports.discussions(
+              structuredClone({ source, ...rest }),
+              signal,
+            );
+          }
           break;
         }
       }

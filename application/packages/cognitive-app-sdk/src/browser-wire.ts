@@ -143,7 +143,9 @@ const contextShape = z
         state: z.unknown(),
       })
       .strict(),
-    ui: z.object({ compose: z.boolean() }).strict(),
+    ui: z
+      .object({ compose: z.boolean(), discussions: z.boolean().optional() })
+      .strict(),
     capabilities: z.array(opaque).max(32).optional(),
     theme: z
       .object({
@@ -477,6 +479,61 @@ const privateStoreEntryShape = z
     updatedAt: timestamp,
   })
   .strict();
+
+export const discussionAnchorShape = z
+  .object({
+    start: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+    end: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+    prefix: z.string().max(80).refine(isPortableText),
+    suffix: z.string().max(80).refine(isPortableText),
+    field: z.string().max(500).refine(isPortableText).optional(),
+  })
+  .strict()
+  .refine((a) => a.end >= a.start);
+export type BrowserDiscussionAnchor = z.infer<typeof discussionAnchorShape>;
+
+export const discussionRectShape = z
+  .object({
+    left: z.number().finite(),
+    top: z.number().finite(),
+    width: z.number().finite().min(0),
+    height: z.number().finite().min(0),
+  })
+  .strict();
+export type BrowserDiscussionRect = z.infer<typeof discussionRectShape>;
+
+export const discussionCursorShape = z
+  .object({
+    createdAtMicros: z.number().int().safe(),
+    id: z.string().min(1).max(128).refine(isPortableText),
+  })
+  .strict();
+export type BrowserDiscussionCursor = z.infer<typeof discussionCursorShape>;
+
+export const browserDiscussionSummaryShape = z
+  .object({
+    id: z.string().min(1).max(128).refine(isPortableText),
+    title: z.string().max(500).refine(isPortableText),
+    preview: z.string().max(500).refine(isPortableText),
+    createdAtMicros: z.number().int().safe(),
+    publishToConversation: z.boolean(),
+    unread: z.boolean(),
+    label: z.string().max(500).refine(isPortableText).optional(),
+    locator: z.unknown().optional(),
+    anchor: discussionAnchorShape.optional(),
+  })
+  .strict();
+export type BrowserDiscussionSummary = Readonly<
+  Omit<z.infer<typeof browserDiscussionSummaryShape>, "locator">
+> & { readonly locator?: Record<string, JsonValue> };
+export type BrowserDiscussionsListResult = {
+  readonly enabled: boolean;
+  readonly items: readonly BrowserDiscussionSummary[];
+  readonly nextCursor: BrowserDiscussionCursor | null;
+};
+export type BrowserDiscussionsOpenResult = {
+  readonly opened: boolean;
+};
 export type PrivateStoreEntry = {
   readonly key: string;
   readonly value: JsonValue;
@@ -763,6 +820,41 @@ const requestShape = z.discriminatedUnion("method", [
       text: z.string().min(1).max(4096).refine(isPortableText),
     })
     .strict(),
+  z
+    .object({
+      method: z.literal("discussions"),
+      action: z.enum(["list", "open"]),
+      objectId: opaque,
+      versionRef: opaque.optional(),
+      discussionId: z.string().min(1).max(128).refine(isPortableText).optional(),
+      title: z
+        .string()
+        .trim()
+        .min(1)
+        .max(180)
+        .refine(isPortableText)
+        .optional(),
+      label: z
+        .string()
+        .trim()
+        .min(1)
+        .max(180)
+        .refine(isPortableText)
+        .optional(),
+      text: z
+        .string()
+        .trim()
+        .min(1)
+        .max(4000)
+        .refine(isPortableText)
+        .optional(),
+      locator: z.unknown().optional(),
+      anchor: discussionAnchorShape.optional(),
+      rect: discussionRectShape.optional(),
+      before: discussionCursorShape.optional(),
+      limit: z.number().int().min(1).max(50).optional(),
+    })
+    .strict(),
 ]);
 type RequestShape = z.infer<typeof requestShape>;
 export type BrowserRequest =
@@ -777,9 +869,25 @@ export type BrowserRequest =
             | "compose"
             | "saveState"
             | "setSurfaceContext"
-            | "setInspectorPanel";
+            | "setInspectorPanel"
+            | "discussions";
         }
     >
+  | {
+      readonly method: "discussions";
+      readonly action: "list" | "open";
+      readonly objectId: string;
+      readonly versionRef?: string;
+      readonly discussionId?: string;
+      readonly title?: string;
+      readonly label?: string;
+      readonly text?: string;
+      readonly locator?: Record<string, JsonValue>;
+      readonly anchor?: BrowserDiscussionAnchor;
+      readonly rect?: BrowserDiscussionRect;
+      readonly before?: BrowserDiscussionCursor;
+      readonly limit?: number;
+    }
   | {
       readonly method: "setSurfaceContext";
       readonly surfaceContext: BrowserSurfaceContextInput;
@@ -892,6 +1000,12 @@ function requestWire(input: unknown): BrowserRequest {
         ? { params: parseWireJson(request.params) }
         : {}),
     };
+  }
+  if (request.method === "discussions") {
+    const { locator, ...rest } = request;
+    return locator !== undefined
+      ? { ...rest, locator: parseBoundedOpaqueLocator(locator) }
+      : rest;
   }
   return request;
 }
@@ -1033,6 +1147,7 @@ export type BrowserResultMap = {
   setSurfaceContext: { readonly updated: true };
   setInspectorPanel: { readonly updated: true };
   copyText: { readonly copied: boolean };
+  discussions: BrowserDiscussionsListResult | BrowserDiscussionsOpenResult;
 };
 function validateSummaries(objects: readonly DomainObjectSummary[]) {
   check(
@@ -1309,6 +1424,29 @@ export function parseBrowserResult(
       return z.object({ updated: z.literal(true) }).strict().parse(raw);
     case "copyText":
       return z.object({ copied: z.boolean() }).strict().parse(raw);
+    case "discussions": {
+      if (request.action === "list") {
+        const page = z
+          .object({
+            enabled: z.boolean(),
+            items: z.array(browserDiscussionSummaryShape).max(50),
+            nextCursor: discussionCursorShape.nullable(),
+          })
+          .strict()
+          .parse(raw);
+        return {
+          enabled: page.enabled,
+          items: page.items.map((item) => {
+            const { locator, ...rest } = item;
+            return locator !== undefined
+              ? { ...rest, locator: parseBoundedOpaqueLocator(locator) }
+              : rest;
+          }),
+          nextCursor: page.nextCursor,
+        };
+      }
+      return z.object({ opened: z.boolean() }).strict().parse(raw);
+    }
   }
 }
 

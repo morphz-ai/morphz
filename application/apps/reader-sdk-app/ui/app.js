@@ -240,24 +240,24 @@
         ? solidDialog
         : ambientGlass
           ? isDark
-            ? "rgba(13, 18, 28, 0.82)"
-            : "rgba(255, 255, 255, 0.88)"
+            ? "rgba(22, 27, 38, 0.97)"
+            : "rgba(255, 255, 255, 0.98)"
           : isDark
-            ? "rgba(34, 34, 39, 0.92)"
-            : "rgba(255, 255, 255, 0.94)",
+            ? "#24242a"
+            : "#ffffff",
       "--morphz-surface-popover": solidSurfaces
         ? solidDialog
         : ambientGlass
           ? isDark
-            ? "rgba(14, 19, 30, 0.80)"
-            : "rgba(255, 255, 255, 0.88)"
+            ? "rgba(22, 27, 38, 0.95)"
+            : "rgba(255, 255, 255, 0.96)"
           : isDark
-            ? "rgba(34, 34, 39, 0.90)"
-            : "rgba(255, 255, 255, 0.94)",
+            ? "rgba(36, 36, 42, 0.97)"
+            : "rgba(255, 255, 255, 0.98)",
       "--morphz-popup-blur": solidSurfaces ? "none" : "blur(26px) saturate(1.75)",
       "--morphz-backdrop": isDark
         ? "rgba(0, 0, 0, 0.56)"
-        : "rgba(15, 23, 42, 0.22)",
+        : "rgba(15, 23, 42, 0.28)",
       "--morphz-elevation-small": isDark
         ? "0 1px 2px rgba(0, 0, 0, 0.26)"
         : "0 1px 2px rgba(0, 0, 0, 0.05)",
@@ -401,6 +401,10 @@
     TOC_PAGE_SIZE: 80,
     marks: [],
     marksNextCursor: null,
+    discussionsEnabled: false,
+    discussions: [],
+    discussionsNextCursor: null,
+    discussionsRefreshTimer: null,
     inspectorTab: "toc",
     jumpHistory: [],
 
@@ -819,6 +823,23 @@
         },
       ];
     } else {
+      const discItems = state.discussions.slice(0, 50).map(function (d) {
+        return {
+          id: `disc_${d.id}`.slice(0, 100),
+          title: (d.title || d.preview || "讨论").slice(0, 140),
+          ...(d.label ? { subtitle: d.label.slice(0, 180) } : {}),
+          ...(d.preview ? { excerpt: d.preview.slice(0, 400) } : {}),
+          badge: d.unread ? "新回复" : "讨论",
+          actionId: `disc:open:${d.id}`.slice(0, 200),
+        };
+      });
+      if (state.discussionsNextCursor) {
+        discItems.push({
+          id: "disc-more",
+          title: "加载更多讨论",
+          actionId: "disc:more",
+        });
+      }
       const items = state.marks.slice(0, 80).map(function (m) {
         const title =
           m.kind === "bookmark"
@@ -844,22 +865,30 @@
           actionId: "marks:more",
         });
       }
-      sections = [
-        {
-          id: "marks-list",
-          title: `笔记与书签（${state.marks.length}${state.marksNextCursor ? "+" : ""}）`,
-          emptyText: "选中正文即可划线、写笔记或问智能体。",
-          items,
-        },
-      ];
+      sections = [];
+      if (state.discussionsEnabled || state.discussions.length > 0) {
+        sections.push({
+          id: "disc-list",
+          title: `讨论（${state.discussions.length}${state.discussionsNextCursor ? "+" : ""}）`,
+          emptyText: "选中正文点击「讨论」，讨论历史会永久留在该位置。",
+          items: discItems,
+        });
+      }
+      sections.push({
+        id: "marks-list",
+        title: `笔记与书签（${state.marks.length}${state.marksNextCursor ? "+" : ""}）`,
+        emptyText: "选中正文即可划线、写笔记、讨论或加入对话。",
+        items,
+      });
     }
 
+    const totalBadge = state.marks.length + state.discussions.length;
     const panel = {
       id: "reader-panel",
       label: "目录与笔记",
-      tooltip: "章节目录、划线批注与书签",
+      tooltip: "章节目录、讨论历史、划线批注与书签",
       icon: "outline",
-      ...(state.marks.length > 0 ? { badgeCount: Math.min(9999, state.marks.length) } : {}),
+      ...(totalBadge > 0 ? { badgeCount: Math.min(9999, totalBadge) } : {}),
       headerActions,
       sections,
     };
@@ -1273,6 +1302,8 @@
       });
       state.marks = (marksRes && marksRes.marks) || [];
       state.marksNextCursor = (marksRes && marksRes.nextCursor) || null;
+      state.discussions = [];
+      state.discussionsNextCursor = null;
 
       const targetSectionId =
         opts.sectionId ||
@@ -1304,6 +1335,7 @@
         highlightText: opts.highlightText || null,
         skipProgressSave: true,
       });
+      void loadBookDiscussions(bookId, false);
       syncInspectorPanel();
     } catch {
       showToast("打开书籍失败，请重试。", true);
@@ -1509,6 +1541,7 @@
     el("btnScrollNext").disabled = !sec.nextSection;
 
     applyMarksToDom(prose, sec.marks || []);
+    applyDiscussionsToDom(prose, sec, state.discussions || []);
 
     if (preserveScroll) {
       viewport.scrollTop = prevTop;
@@ -1593,6 +1626,95 @@
       if (located) {
         wrapTextRange(prose, located.start, located.end, mark);
       }
+    }
+  }
+
+  function locateDiscussionOffsets(prose, disc) {
+    const fullText = prose.textContent || "";
+    const anchor = disc && disc.anchor;
+    const preview = String((disc && disc.preview) || "").trim();
+    if (anchor && typeof anchor.start === "number" && typeof anchor.end === "number") {
+      const start = Math.max(0, Math.min(anchor.start, fullText.length));
+      const end = Math.max(start, Math.min(anchor.end, fullText.length));
+      if (end > start) {
+        const candidate = fullText.slice(start, end);
+        const prefixOk =
+          !anchor.prefix ||
+          fullText.slice(Math.max(0, start - anchor.prefix.length), start) === anchor.prefix;
+        const suffixOk =
+          !anchor.suffix ||
+          fullText.slice(end, end + anchor.suffix.length) === anchor.suffix;
+        if (prefixOk && suffixOk && (!preview || candidate.startsWith(preview.slice(0, 16)))) {
+          return { start, end };
+        }
+      }
+      if (anchor.prefix || anchor.suffix) {
+        const probe = `${anchor.prefix || ""}${preview}`;
+        if (probe.length > 0) {
+          const idx = fullText.indexOf(probe);
+          if (idx >= 0) {
+            const pStart = idx + (anchor.prefix || "").length;
+            const spanLen = Math.max(preview.length, end - start);
+            return { start: pStart, end: Math.min(fullText.length, pStart + spanLen) };
+          }
+        }
+      }
+    }
+    if (!preview) return null;
+    const hint =
+      anchor && typeof anchor.start === "number"
+        ? anchor.start
+        : disc.locator && typeof disc.locator.start === "number"
+          ? disc.locator.start
+          : 0;
+    return findQuoteOffsets(prose, preview, hint);
+  }
+
+  function wrapDiscussionRange(root, startOffset, endOffset, disc) {
+    const { list } = collectTextNodes(root);
+    for (let i = list.length - 1; i >= 0; i--) {
+      const entry = list[i];
+      if (entry.end <= startOffset || entry.start >= endOffset) continue;
+      const localStart = Math.max(0, startOffset - entry.start);
+      const localEnd = Math.min(entry.node.nodeValue.length, endOffset - entry.start);
+      if (localEnd <= localStart) continue;
+      try {
+        const range = document.createRange();
+        range.setStart(entry.node, localStart);
+        range.setEnd(entry.node, localEnd);
+        const span = document.createElement("mark");
+        span.className = "reader-discussion-span";
+        span.setAttribute("data-discussion-id", disc.id);
+        span.setAttribute("data-unread", disc.unread ? "true" : "false");
+        span.title = disc.unread ? "有新回复 · 点击查看讨论" : "点击查看讨论历史";
+        range.surroundContents(span);
+      } catch {
+        // Safely skip overlapping DOM boundaries.
+      }
+    }
+  }
+
+  function applyDiscussionsToDom(prose, sec, discussions) {
+    if (!discussions || !discussions.length || !sec) return;
+    const matching = discussions.filter(function (d) {
+      if (!d || !d.id) return false;
+      const locSec = d.locator && d.locator.sectionId;
+      const anchorField = d.anchor && d.anchor.field;
+      return locSec === sec.sectionId || (!locSec && anchorField === sec.sectionId);
+    });
+    if (!matching.length) return;
+    const located = [];
+    for (const d of matching) {
+      const pos = locateDiscussionOffsets(prose, d);
+      if (pos && pos.end > pos.start) {
+        located.push({ disc: d, start: pos.start, end: pos.end });
+      }
+    }
+    located.sort(function (a, b) {
+      return b.start - a.start;
+    });
+    for (const item of located) {
+      wrapDiscussionRange(prose, item.start, item.end, item.disc);
     }
   }
 
@@ -1984,10 +2106,213 @@
       });
       hideAllPopovers();
       window.getSelection()?.removeAllRanges();
-      showToast("已引用到输入框");
+      showToast("已加入对话输入框");
     } catch {
-      showToast("引用到输入框失败，请重试。", true);
+      showToast("加入对话失败，请重试。", true);
     }
+  }
+
+  function computeAnchorForSelection(prose, start, end) {
+    const fullText = (prose && prose.textContent) || "";
+    const s = Math.max(0, Math.min(start || 0, fullText.length));
+    const e = Math.max(s, Math.min(end || s, fullText.length));
+    const prefix = fullText.slice(Math.max(0, s - 80), s);
+    const suffix = fullText.slice(e, Math.min(fullText.length, e + 80));
+    return {
+      start: s,
+      end: e,
+      prefix,
+      suffix,
+      ...(state.section && state.section.sectionId
+        ? { field: String(state.section.sectionId).slice(0, 500) }
+        : {}),
+    };
+  }
+
+  function syncDiscussionsVisibility() {
+    const btnSel = el("btnSelDiscuss");
+    const btnMark = el("btnMarkDiscuss");
+    if (btnSel) btnSel.hidden = !state.discussionsEnabled;
+    if (btnMark) btnMark.hidden = !state.discussionsEnabled;
+  }
+
+  async function loadBookDiscussions(bookId, append) {
+    if (!hasHostBridge || !state.discussionsEnabled || !bookId) return;
+    if (!state.book || state.book.bookId !== bookId) return;
+    try {
+      const payload = {
+        action: "list",
+        objectId: bookId,
+        versionRef: state.book.versionRef || "1",
+        title: String(state.book.title || "阅读").slice(0, 180),
+        limit: 50,
+      };
+      if (append && state.discussionsNextCursor) {
+        payload.before = state.discussionsNextCursor;
+      }
+      const res = await hostCall("discussions", payload);
+      if (!state.book || state.book.bookId !== bookId) return;
+      if (!res || res.enabled === false) {
+        if (!append) {
+          state.discussions = [];
+          state.discussionsNextCursor = null;
+        }
+        return;
+      }
+      const items = Array.isArray(res.items) ? res.items : [];
+      const nextCursor = res.nextCursor || null;
+      const prevSig = JSON.stringify([state.discussions, state.discussionsNextCursor]);
+      if (append) {
+        const seen = new Set(
+          state.discussions.map(function (d) {
+            return d.id;
+          }),
+        );
+        for (const item of items) {
+          if (item && item.id && !seen.has(item.id)) {
+            seen.add(item.id);
+            state.discussions.push(item);
+          }
+        }
+      } else {
+        state.discussions = items;
+      }
+      state.discussionsNextCursor = nextCursor;
+      const nextSig = JSON.stringify([state.discussions, state.discussionsNextCursor]);
+      if (prevSig === nextSig) return;
+      if (state.mode === "read" && state.section) {
+        renderSectionDom(state.section, true);
+        recomputeLayout(true);
+      }
+      syncInspectorPanel();
+      if (el("tocSheetDialog").open) renderSheetContent();
+    } catch {
+      // Discussions backend errors must never disrupt reading.
+    }
+  }
+
+  async function openDiscussionRequest(params) {
+    if (!state.book || !hasHostBridge || !state.discussionsEnabled) return;
+    const rect = params.rect
+      ? {
+          left: params.rect.left,
+          top: params.rect.top,
+          width: Math.max(0, params.rect.width),
+          height: Math.max(0, params.rect.height),
+        }
+      : undefined;
+    try {
+      const payload = {
+        action: "open",
+        objectId: state.book.bookId,
+        versionRef: state.book.versionRef || "1",
+        title: String(state.book.title || "阅读").slice(0, 180),
+        ...(params.label ? { label: String(params.label).slice(0, 180) } : {}),
+        ...(params.discussionId ? { discussionId: params.discussionId } : {}),
+        ...(params.text ? { text: String(params.text).slice(0, 4000) } : {}),
+        ...(params.locator ? { locator: params.locator } : {}),
+        ...(params.anchor ? { anchor: params.anchor } : {}),
+        ...(rect ? { rect } : {}),
+      };
+      await hostCall("discussions", payload);
+      if (!params.discussionId) {
+        hideAllPopovers();
+        window.getSelection()?.removeAllRanges();
+      }
+    } catch {
+      showToast("打开讨论失败，请重试。", true);
+    }
+  }
+
+  async function openDiscussionForSelection() {
+    if (!state.activeSelection || !state.book || !state.section) return;
+    const sel = state.activeSelection;
+    const selObj = window.getSelection();
+    const rect =
+      selObj && selObj.rangeCount
+        ? selObj.getRangeAt(0).getBoundingClientRect()
+        : el("selectionPopover").getBoundingClientRect();
+    const anchor = computeAnchorForSelection(el("readerProse"), sel.start, sel.end);
+    await openDiscussionRequest({
+      label: state.section.title,
+      text: sel.text,
+      locator: {
+        sectionId: state.section.sectionId,
+        sectionIndex: state.section.sectionIndex,
+        start: Math.max(0, sel.start || 0),
+        end: Math.max(0, sel.end || sel.text.length),
+      },
+      anchor,
+      rect,
+    });
+  }
+
+  async function openDiscussionForMark() {
+    if (!state.activeMark || !state.book || !state.section) return;
+    const mark = state.activeMark;
+    const quoteText = String(mark.quote || "").trim();
+    if (!quoteText) return;
+    const rect = el("markPopover").getBoundingClientRect();
+    const start = Math.max(0, mark.startOffset || 0);
+    const end = Math.max(start, mark.endOffset || start + quoteText.length);
+    const anchor = computeAnchorForSelection(el("readerProse"), start, end);
+    await openDiscussionRequest({
+      label: state.section.title,
+      text: quoteText,
+      locator: {
+        sectionId: mark.sectionId || state.section.sectionId,
+        sectionIndex: mark.sectionIndex ?? state.section.sectionIndex,
+        start,
+        end,
+      },
+      anchor,
+      rect,
+    });
+  }
+
+  async function openDiscussionById(disc, rect) {
+    if (!disc || !state.book) return;
+    await openDiscussionRequest({
+      discussionId: disc.id,
+      label: disc.label || (state.section ? state.section.title : undefined),
+      text: disc.preview || disc.title,
+      locator: disc.locator,
+      anchor: disc.anchor,
+      rect,
+    });
+  }
+
+  async function jumpToDiscussion(disc) {
+    if (!disc || !state.book) return;
+    const targetSecId =
+      (disc.locator && disc.locator.sectionId) ||
+      (disc.anchor && disc.anchor.field) ||
+      null;
+    const targetOffset =
+      (disc.locator && typeof disc.locator.start === "number"
+        ? disc.locator.start
+        : disc.anchor && typeof disc.anchor.start === "number"
+          ? disc.anchor.start
+          : 0);
+    if (targetSecId && (!state.section || state.section.sectionId !== targetSecId)) {
+      const snap = makeJumpSnapshot();
+      await loadSection(targetSecId, {
+        charOffset: targetOffset,
+        highlightText: disc.preview ? disc.preview.slice(0, 60) : null,
+        pushJump: snap,
+      });
+    } else if (disc.preview) {
+      flashMatchedText(disc.preview.slice(0, 40));
+    }
+    requestAnimationFrame(function () {
+      const span = document.querySelector(
+        `.reader-discussion-span[data-discussion-id="${disc.id}"]`,
+      );
+      const rect = span
+        ? span.getBoundingClientRect()
+        : el("readerViewport").getBoundingClientRect();
+      void openDiscussionById(disc, rect);
+    });
   }
 
   // ---- Popovers Positioning ----
@@ -2212,61 +2537,111 @@
       moreWrap.hidden = state.tocPageOffset + state.tocItems.length >= state.tocTotal;
       el("btnSheetMore").textContent = "下一批目录";
     } else {
-      if (!state.marks.length) {
+      const hasDisc = state.discussionsEnabled || state.discussions.length > 0;
+      if (!state.marks.length && !state.discussions.length) {
         const p = document.createElement("p");
         p.className = "search-hint";
-        p.textContent = "选中正文即可划线、写笔记或问智能体。";
+        p.textContent = "选中正文即可划线、写笔记、讨论或加入对话。";
         body.appendChild(p);
         moreWrap.hidden = true;
         return;
       }
-      for (const m of state.marks) {
-        const card = document.createElement("div");
-        card.className = "sheet-mark-card";
-        const head = document.createElement("div");
-        head.className = "sheet-mark-head";
-        const badge = document.createElement("span");
-        badge.className = "mark-badge";
-        badge.textContent = markKindLabel(m.kind);
-        const delBtn = document.createElement("button");
-        delBtn.type = "button";
-        delBtn.className = "btn btn-ghost btn-sm is-danger";
-        delBtn.textContent = "删除";
-        delBtn.addEventListener("click", function () {
-          void deleteMarkById(m.markId);
-        });
-        head.appendChild(badge);
-        head.appendChild(delBtn);
-
-        const jumpBtn = document.createElement("button");
-        jumpBtn.type = "button";
-        jumpBtn.className = "sheet-mark-jump";
-        const quoteEl = document.createElement("div");
-        quoteEl.className = "sheet-mark-quote";
-        quoteEl.textContent = m.quote || `书签 · 第 ${m.sectionIndex + 1} 节`;
-        jumpBtn.appendChild(quoteEl);
-        if (m.note) {
-          const noteEl = document.createElement("div");
-          noteEl.className = "sheet-mark-note";
-          noteEl.textContent = m.note;
-          jumpBtn.appendChild(noteEl);
-        }
-        jumpBtn.addEventListener("click", function () {
-          el("tocSheetDialog").close();
-          const snap = makeJumpSnapshot();
-          void loadSection(m.sectionId, {
-            charOffset: m.startOffset || 0,
-            highlightText: m.quote ? m.quote.slice(0, 60) : null,
-            pushJump: snap,
+      if (hasDisc && state.discussions.length > 0) {
+        const dTitle = document.createElement("div");
+        dTitle.className = "sheet-section-title";
+        dTitle.textContent = `讨论（${state.discussions.length}${state.discussionsNextCursor ? "+" : ""}）`;
+        body.appendChild(dTitle);
+        for (const d of state.discussions) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "sheet-disc-card";
+          const head = document.createElement("div");
+          head.className = "sheet-disc-head";
+          if (d.unread) {
+            const dot = document.createElement("span");
+            dot.className = "sheet-disc-unread-dot";
+            dot.setAttribute("aria-label", "有新回复");
+            head.appendChild(dot);
+          }
+          const badge = document.createElement("span");
+          badge.className = "sheet-disc-badge";
+          badge.textContent = d.unread ? "新回复" : "讨论";
+          head.appendChild(badge);
+          btn.appendChild(head);
+          const q = document.createElement("div");
+          q.className = "sheet-disc-quote";
+          q.textContent = d.title || d.preview || "讨论";
+          btn.appendChild(q);
+          if (d.label || d.preview) {
+            const sub = document.createElement("div");
+            sub.className = "sheet-disc-sub";
+            sub.textContent = d.label || d.preview;
+            btn.appendChild(sub);
+          }
+          btn.addEventListener("click", function () {
+            el("tocSheetDialog").close();
+            void jumpToDiscussion(d);
           });
-        });
-
-        card.appendChild(head);
-        card.appendChild(jumpBtn);
-        body.appendChild(card);
+          body.appendChild(btn);
+        }
       }
-      moreWrap.hidden = !state.marksNextCursor;
-      el("btnSheetMore").textContent = "加载更多笔记";
+      if (state.marks.length > 0) {
+        if (hasDisc && state.discussions.length > 0) {
+          const mTitle = document.createElement("div");
+          mTitle.className = "sheet-section-title";
+          mTitle.textContent = `笔记与书签（${state.marks.length}${state.marksNextCursor ? "+" : ""}）`;
+          body.appendChild(mTitle);
+        }
+        for (const m of state.marks) {
+          const card = document.createElement("div");
+          card.className = "sheet-mark-card";
+          const head = document.createElement("div");
+          head.className = "sheet-mark-head";
+          const badge = document.createElement("span");
+          badge.className = "mark-badge";
+          badge.textContent = markKindLabel(m.kind);
+          const delBtn = document.createElement("button");
+          delBtn.type = "button";
+          delBtn.className = "btn btn-ghost btn-sm is-danger";
+          delBtn.textContent = "删除";
+          delBtn.addEventListener("click", function () {
+            void deleteMarkById(m.markId);
+          });
+          head.appendChild(badge);
+          head.appendChild(delBtn);
+
+          const jumpBtn = document.createElement("button");
+          jumpBtn.type = "button";
+          jumpBtn.className = "sheet-mark-jump";
+          const quoteEl = document.createElement("div");
+          quoteEl.className = "sheet-mark-quote";
+          quoteEl.textContent = m.quote || `书签 · 第 ${m.sectionIndex + 1} 节`;
+          jumpBtn.appendChild(quoteEl);
+          if (m.note) {
+            const noteEl = document.createElement("div");
+            noteEl.className = "sheet-mark-note";
+            noteEl.textContent = m.note;
+            jumpBtn.appendChild(noteEl);
+          }
+          jumpBtn.addEventListener("click", function () {
+            el("tocSheetDialog").close();
+            const snap = makeJumpSnapshot();
+            void loadSection(m.sectionId, {
+              charOffset: m.startOffset || 0,
+              highlightText: m.quote ? m.quote.slice(0, 60) : null,
+              pushJump: snap,
+            });
+          });
+
+          card.appendChild(head);
+          card.appendChild(jumpBtn);
+          body.appendChild(card);
+        }
+      }
+      moreWrap.hidden = !(state.marksNextCursor || state.discussionsNextCursor);
+      el("btnSheetMore").textContent = state.marksNextCursor
+        ? "加载更多笔记"
+        : "加载更多讨论";
     }
   }
 
@@ -2358,6 +2733,32 @@
       void deleteMarkById(actionId.slice("mark:delete:".length));
     } else if (actionId === "marks:more") {
       void loadMoreMarks();
+    } else if (actionId.startsWith("disc:open:")) {
+      const discId = actionId.slice("disc:open:".length);
+      const disc = state.discussions.find(function (d) {
+        return d.id === discId;
+      });
+      if (disc) void jumpToDiscussion(disc);
+    } else if (actionId === "disc:more") {
+      if (state.book) void loadBookDiscussions(state.book.bookId, true);
+    } else if (actionId.startsWith("discussion:jump:")) {
+      const rest = actionId.slice("discussion:jump:".length);
+      const parts = rest.split(":");
+      const bookId = parts[0];
+      const sectionId = parts[1] || undefined;
+      const offset = parts[2] !== undefined ? Number(parts[2]) || 0 : 0;
+      if (bookId) {
+        if (state.book && state.book.bookId === bookId && state.mode === "read") {
+          const snap = makeJumpSnapshot();
+          if (sectionId && (!state.section || state.section.sectionId !== sectionId)) {
+            void loadSection(sectionId, { charOffset: offset, pushJump: snap });
+          } else {
+            restorePosition(offset, null, false);
+          }
+        } else {
+          void openBook(bookId, { sectionId, charOffset: offset });
+        }
+      }
     }
   }
 
@@ -2678,6 +3079,20 @@
         return;
       }
 
+      const discEl = target.closest(".reader-discussion-span");
+      if (discEl) {
+        const sel = window.getSelection();
+        if (sel && !sel.isCollapsed) return;
+        const discId = discEl.getAttribute("data-discussion-id");
+        const disc = state.discussions.find(function (x) {
+          return x.id === discId;
+        });
+        if (disc) {
+          void openDiscussionById(disc, discEl.getBoundingClientRect());
+        }
+        return;
+      }
+
       const markEl = target.closest(".reader-mark-span");
       if (markEl) {
         const sel = window.getSelection();
@@ -2750,6 +3165,9 @@
         ev.preventDefault();
         el("btnSelNoteSubmit").click();
       }
+    });
+    el("btnSelDiscuss").addEventListener("click", function () {
+      void openDiscussionForSelection();
     });
     el("btnSelAsk").addEventListener("click", function () {
       if (!state.activeSelection) return;
@@ -2825,6 +3243,9 @@
       } catch {
         showToast("保存失败。", true);
       }
+    });
+    el("btnMarkDiscuss").addEventListener("click", function () {
+      void openDiscussionForMark();
     });
     el("btnMarkAsk").addEventListener("click", function () {
       if (!state.activeMark) return;
@@ -2952,8 +3373,10 @@
     el("btnSheetMore").addEventListener("click", function () {
       if (state.inspectorTab === "toc") {
         void loadTocPage(state.tocPageOffset + state.TOC_PAGE_SIZE);
-      } else {
+      } else if (state.marksNextCursor) {
         void loadMoreMarks();
+      } else if (state.book && state.discussionsNextCursor) {
+        void loadBookDiscussions(state.book.bookId, true);
       }
     });
 
@@ -3033,7 +3456,10 @@
       if (pendingHiddenRefresh) {
         pendingHiddenRefresh = false;
         if (state.mode === "shelf") void loadShelf(false);
-        else if (state.book) void refreshActiveMarks();
+        else if (state.book) {
+          void refreshActiveMarks();
+          void loadBookDiscussions(state.book.bookId, false);
+        }
       }
     });
     window.addEventListener("pagehide", function () {
@@ -3101,6 +3527,8 @@
           channel = msg.channel;
           const ctx = msg.context || {};
           applyTheme(ctx.theme);
+          state.discussionsEnabled = Boolean(ctx.ui && ctx.ui.discussions);
+          syncDiscussionsVisibility();
           if (ctx.view && typeof ctx.view.revision === "number") {
             state.viewRevision = ctx.view.revision;
           }
@@ -3136,6 +3564,20 @@
           ) {
             if (state.mode === "shelf") void loadShelf(false);
             else if (state.book) void refreshActiveMarks();
+          }
+          if (
+            domains.includes("conversations") &&
+            state.mode === "read" &&
+            state.book &&
+            state.discussionsEnabled
+          ) {
+            if (state.discussionsRefreshTimer) {
+              clearTimeout(state.discussionsRefreshTimer);
+            }
+            state.discussionsRefreshTimer = setTimeout(function () {
+              state.discussionsRefreshTimer = null;
+              if (state.book) void loadBookDiscussions(state.book.bookId, false);
+            }, 200);
           }
           return;
         }

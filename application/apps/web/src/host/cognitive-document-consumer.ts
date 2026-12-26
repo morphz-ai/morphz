@@ -197,6 +197,18 @@ export function createCognitiveDocumentConsumer(options: {
             guarded(() => options.routerPorts.copyText!(text, signal), signal),
         }
       : {}),
+    ...(options.routerPorts.discussionsEnabled !== undefined
+      ? { discussionsEnabled: options.routerPorts.discussionsEnabled }
+      : {}),
+    ...(options.routerPorts.discussions
+      ? {
+          discussions: (request, signal) =>
+            guarded(
+              () => options.routerPorts.discussions!(request, signal),
+              signal,
+            ),
+        }
+      : {}),
     ...(options.routerPorts.setToolbarActions
       ? {
           setToolbarActions: (actions) => {

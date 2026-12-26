@@ -879,3 +879,177 @@ test("Phase 1B-2 (5): Application record-input validates cognitiveSurface & cogn
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("Phase 1B-2 (discussions): generic discussions wire bridge parses list/open, validates bounds, and forwards through router", async () => {
+  const source = makeViewUi("io.morphz.reader", "view-disc-1");
+  const received: unknown[] = [];
+
+  // Enabled router exposes ui.discussions === true and forwards list/open.
+  const enabledRouter = createCognitiveBrowserRouter(source, {
+    call: async (method) => {
+      if (method === "cognitive-app-views.read-ui") return source;
+      throw new Error(`unexpected ${method}`);
+    },
+    openObject: async (p) => ({ opened: true, object: p.object }),
+    compose: async () => ({ prepared: true }),
+    discussionsEnabled: true,
+    discussions: async (req) => {
+      received.push(req);
+      if (req.action === "list") {
+        return {
+          enabled: true,
+          items: [
+            {
+              id: "disc_001",
+              title: "为什么说才胜德也",
+              preview: "智伯之亡也，才胜德也。",
+              createdAtMicros: 1700000000000000,
+              publishToConversation: false,
+              unread: true,
+              label: "卷一 周纪一",
+              locator: { sectionId: "sec_1", sectionIndex: 1, start: 42, end: 52 },
+              anchor: {
+                start: 42,
+                end: 52,
+                prefix: "臣光曰：",
+                suffix: "夫才与德异",
+                field: "sec_1",
+              },
+            },
+          ],
+          nextCursor: { createdAtMicros: 1700000000000000, id: "disc_001" },
+        };
+      }
+      return { opened: true };
+    },
+  });
+
+  const enabledCtx = parseBrowserContext(
+    enabledRouter.context({
+      active: true,
+      theme: { appearance: "light", accent: "cyan" },
+      presentation: { mode: "workspace", returnControl: null },
+    }),
+  );
+  assert.equal(enabledCtx.ui.discussions, true);
+
+  const listReq = parseBrowserRequest(
+    {
+      method: "discussions",
+      action: "list",
+      objectId: "book_zztj",
+      versionRef: "1",
+      title: "资治通鉴",
+      limit: 50,
+    },
+    enabledCtx,
+  );
+  const listRes = await enabledRouter.request(
+    listReq,
+    enabledCtx,
+    new AbortController().signal,
+  );
+  const parsedList = parseBrowserResult(listReq, listRes, enabledCtx) as {
+    enabled: boolean;
+    items: Array<{ id: string; unread: boolean; locator?: Record<string, unknown> }>;
+    nextCursor: { createdAtMicros: number; id: string } | null;
+  };
+  assert.equal(parsedList.enabled, true);
+  assert.equal(parsedList.items.length, 1);
+  assert.equal(parsedList.items[0]?.id, "disc_001");
+  assert.equal(parsedList.items[0]?.unread, true);
+  assert.equal(parsedList.items[0]?.locator?.sectionId, "sec_1");
+
+  const openReq = parseBrowserRequest(
+    {
+      method: "discussions",
+      action: "open",
+      objectId: "book_zztj",
+      versionRef: "1",
+      title: "资治通鉴",
+      label: "卷一 周纪一",
+      text: "智伯之亡也，才胜德也。",
+      locator: { sectionId: "sec_1", sectionIndex: 1, start: 42, end: 52 },
+      anchor: {
+        start: 42,
+        end: 52,
+        prefix: "臣光曰：",
+        suffix: "夫才与德异",
+        field: "sec_1",
+      },
+      rect: { left: 100, top: 200, width: 120, height: 24 },
+    },
+    enabledCtx,
+  );
+  const openRes = await enabledRouter.request(
+    openReq,
+    enabledCtx,
+    new AbortController().signal,
+  );
+  assert.deepEqual(openRes, { opened: true });
+  assert.equal(received.length, 2);
+
+  // Forbidden body keys in locator and limit > 50 are rejected.
+  assert.throws(() =>
+    parseBrowserRequest(
+      {
+        method: "discussions",
+        action: "open",
+        objectId: "book_zztj",
+        locator: { body: "not allowed" },
+      },
+      enabledCtx,
+    ),
+  );
+  assert.throws(() =>
+    parseBrowserRequest(
+      {
+        method: "discussions",
+        action: "list",
+        objectId: "book_zztj",
+        limit: 51,
+      },
+      enabledCtx,
+    ),
+  );
+
+  // Disabled router omits ui.discussions (backward compatible) and degrades cleanly.
+  const disabledRouter = createCognitiveBrowserRouter(source, {
+    call: async (method) => {
+      if (method === "cognitive-app-views.read-ui") return source;
+      throw new Error(`unexpected ${method}`);
+    },
+    openObject: async (p) => ({ opened: true, object: p.object }),
+    compose: async () => ({ prepared: true }),
+  });
+  const disabledCtx = parseBrowserContext(
+    disabledRouter.context({
+      active: true,
+      theme: { appearance: "light", accent: "cyan" },
+      presentation: { mode: "workspace", returnControl: null },
+    }),
+  );
+  assert.equal(disabledCtx.ui.discussions, undefined);
+  assert.deepEqual(
+    await disabledRouter.request(
+      parseBrowserRequest(
+        { method: "discussions", action: "list", objectId: "book_zztj" },
+        disabledCtx,
+      ),
+      disabledCtx,
+      new AbortController().signal,
+    ),
+    { enabled: false, items: [], nextCursor: null },
+  );
+  assert.deepEqual(
+    await disabledRouter.request(
+      parseBrowserRequest(
+        { method: "discussions", action: "open", objectId: "book_zztj" },
+        disabledCtx,
+      ),
+      disabledCtx,
+      new AbortController().signal,
+    ),
+    { opened: false },
+  );
+});

@@ -67,6 +67,7 @@ export interface CognitiveDocumentViewProps {
   toolbarTarget?: HTMLElement | null;
   invalidationEvent?: AppInvalidationMessage | null;
   invalidationRevision?: number;
+  conversationInvalidationRevision?: number;
   onSurfaceContextChange?(context: CognitiveSurfaceContext | null): void;
   onInspectorPanelChange?(panel: DeclarativeInspectorPanel | null): void;
   inspectorActionRef?: {
@@ -310,6 +311,33 @@ export function CognitiveDocumentView(props: CognitiveDocumentViewProps) {
               }
               return { copied: false };
             }),
+          discussionsEnabled: plan.routerPorts.discussionsEnabled,
+          ...(plan.routerPorts.discussions
+            ? {
+                discussions: async (request, signal) => {
+                  const frameEl =
+                    container.current?.querySelector<HTMLIFrameElement>(
+                      "iframe.cognitive-application-frame",
+                    ) ?? container.current?.querySelector("iframe");
+                  let translatedRect = request.rect;
+                  if (request.rect && frameEl) {
+                    const frameRect = frameEl.getBoundingClientRect();
+                    translatedRect = {
+                      left: request.rect.left + frameRect.left,
+                      top: request.rect.top + frameRect.top,
+                      width: request.rect.width,
+                      height: request.rect.height,
+                    };
+                  }
+                  return plan.routerPorts.discussions!(
+                    translatedRect
+                      ? { ...request, rect: translatedRect }
+                      : request,
+                    signal,
+                  );
+                },
+              }
+            : {}),
           setToolbarActions: (actions) => {
             if (!current(mount)) return;
             setToolbarActions(actions);
@@ -402,6 +430,29 @@ export function CognitiveDocumentView(props: CognitiveDocumentViewProps) {
       accessChanged: false,
     });
   }, [plan, props.invalidationRevision]);
+
+  const lastConversationInvalidationRev = useRef<number | undefined>(
+    props.conversationInvalidationRevision,
+  );
+  useEffect(() => {
+    if (
+      props.conversationInvalidationRevision === undefined ||
+      lastConversationInvalidationRev.current ===
+        props.conversationInvalidationRevision
+    ) {
+      return;
+    }
+    lastConversationInvalidationRev.current =
+      props.conversationInvalidationRevision;
+    const mount = mounted.current;
+    if (!mount?.live || mount.plan !== plan || !mount.consumer) return;
+    mount.consumer.emitEvent({
+      type: "invalidated",
+      reason: "discussion_update",
+      domains: ["conversations"],
+      accessChanged: false,
+    });
+  }, [plan, props.conversationInvalidationRevision]);
 
   const closeMenu = useCallback((restoreFocus = false) => {
     setMenuOpen(false);

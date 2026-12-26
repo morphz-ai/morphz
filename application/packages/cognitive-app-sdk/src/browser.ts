@@ -135,6 +135,20 @@ export type CognitiveBrowserClient = Readonly<{
     panel: DeclarativeInspectorPanel | null,
   ): Promise<BrowserResultMap["setInspectorPanel"]>;
   copyText(text: string): Promise<BrowserResultMap["copyText"]>;
+  discussions: Readonly<{
+    list(
+      input: Omit<
+        Extract<BrowserRequestFor<"discussions">, { method: "discussions" }>,
+        "method" | "action" | "discussionId" | "text" | "rect"
+      >,
+    ): Promise<BrowserResultMap["discussions"]>;
+    open(
+      input: Omit<
+        Extract<BrowserRequestFor<"discussions">, { method: "discussions" }>,
+        "method" | "action" | "before" | "limit"
+      >,
+    ): Promise<BrowserResultMap["discussions"]>;
+  }>;
   onInvalidated(listener: (event: AppInvalidationMessage) => void): () => void;
   onToolbarAction(listener: (actionId: string) => void): () => void;
   onInspectorAction(
@@ -769,6 +783,20 @@ export function connectMorphz(): Promise<CognitiveBrowserClient> {
       request("setSurfaceContext", { surfaceContext }),
     setInspectorPanel: (panel) => request("setInspectorPanel", { panel }),
     copyText: (text) => request("copyText", { text }),
+    discussions: Object.freeze({
+      list: (
+        input: Omit<
+          Extract<BrowserRequestFor<"discussions">, { method: "discussions" }>,
+          "method" | "action" | "discussionId" | "text" | "rect"
+        >,
+      ) => request("discussions", { ...input, action: "list" }),
+      open: (
+        input: Omit<
+          Extract<BrowserRequestFor<"discussions">, { method: "discussions" }>,
+          "method" | "action" | "before" | "limit"
+        >,
+      ) => request("discussions", { ...input, action: "open" }),
+    }),
     onInvalidated: (listener) => {
       if (!active()) throw new CognitiveBrowserError("disposed");
       if (typeof listener !== "function")

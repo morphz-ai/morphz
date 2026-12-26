@@ -243,7 +243,8 @@
         </div>
         <span class="popover-divider" aria-hidden="true"></span>
         <button id="btnSelNote" class="popover-action" type="button">笔记</button>
-        <button id="btnSelAsk" class="popover-action is-accent" type="button">问智能体</button>
+        <button id="btnSelDiscuss" class="popover-action is-accent" type="button" hidden>讨论</button>
+        <button id="btnSelAsk" class="popover-action" type="button">加入对话</button>
         <button id="btnSelCopy" class="popover-action" type="button">复制</button>
       </div>
       <form id="selNoteForm" class="inline-note-form" hidden>
@@ -271,7 +272,8 @@
       <div class="mark-popover-actions">
         <button id="btnMarkDelete" class="btn btn-ghost btn-sm is-danger" type="button">删除</button>
         <div class="mark-popover-right">
-          <button id="btnMarkAsk" class="btn btn-ghost btn-sm" type="button">问智能体</button>
+          <button id="btnMarkDiscuss" class="btn btn-ghost btn-sm is-accent-text" type="button" hidden>讨论</button>
+          <button id="btnMarkAsk" class="btn btn-ghost btn-sm" type="button">加入对话</button>
           <button id="btnMarkSave" class="btn btn-primary btn-sm" type="button">保存</button>
         </div>
       </div>
@@ -417,7 +419,7 @@
       </div>
       <div class="seg-group seg-group-full" role="tablist" aria-label="目录与笔记切换">
         <button id="sheetTabToc" class="seg-btn is-active" type="button" role="tab" aria-selected="true">目录</button>
-        <button id="sheetTabMarks" class="seg-btn" type="button" role="tab" aria-selected="false">笔记与书签</button>
+        <button id="sheetTabMarks" class="seg-btn" type="button" role="tab" aria-selected="false">讨论与笔记</button>
       </div>
       <div id="sheetBody" class="sheet-body"></div>
       <div id="sheetMoreWrap" class="dialog-more" hidden>

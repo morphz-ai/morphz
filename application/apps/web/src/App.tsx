@@ -72,7 +72,21 @@ import {
   useInspectorOwner,
 } from "./host/use-inspector-owner.js";
 import { createCognitiveInspectorContribution } from "./features/applications/cognitive-inspector-contribution.js";
-import type { DeclarativeInspectorPanel } from "../../../packages/cognitive-app-sdk/src/browser-wire.js";
+import {
+  discussionAnchorShape,
+  parseBoundedOpaqueLocator,
+  type BrowserDiscussionSummary,
+  type DeclarativeInspectorPanel,
+} from "../../../packages/cognitive-app-sdk/src/browser-wire.js";
+import {
+  commentDiscussionSourceKey,
+  nativeDiscussionDescriptorSchema,
+} from "../../../packages/core/src/comment-discussions.js";
+import type {
+  TextQuote,
+  TextQuoteSource,
+} from "../../../packages/core/src/text-quotes.js";
+import type { QuotePoint } from "./text-quote-dom.js";
 import type { CognitiveSurfaceContext } from "../../../packages/core/src/cognitive-app-surface-context.js";
 const ArtifactEditor = lazy(() =>
   import("./ArtifactEditor.js").then((m) => ({ default: m.ArtifactEditor })),
@@ -2879,6 +2893,15 @@ function WorkspaceApp({
   const cognitiveInspectorActionRef = useRef<
     ((actionId: string, itemId?: string) => void) | null
   >(null);
+  const commentDiscussionsRef = useRef<{
+    enabled: boolean;
+    controller: typeof commentDiscussions.controller;
+    unread: ReadonlyMap<string, string>;
+    open: typeof commentDiscussions.open;
+    openItem: typeof commentDiscussions.openItem;
+    projectId: string;
+    conversationId: string;
+  } | null>(null);
   useEffect(() => {
     setCognitiveSurfaceContext(null);
     setCognitiveInspectorPanel(null);
@@ -2949,6 +2972,157 @@ function WorkspaceApp({
       } finally {
         signal.removeEventListener("abort", onAbort);
       }
+    },
+    discussionsEnabled: Boolean(client.boot?.capabilities.commentDiscussions),
+    async discussions(request, signal) {
+      if (!documentCurrent() || signal.aborted) throw { code: "unavailable" };
+      const disc = commentDiscussionsRef.current;
+      if (!disc?.enabled || !disc.projectId || !disc.conversationId) {
+        return request.action === "list"
+          ? { enabled: false, items: [], nextCursor: null }
+          : { opened: false };
+      }
+      const quoteSource: Extract<TextQuoteSource, { kind: "cognitive-object" }> = {
+        kind: "cognitive-object",
+        projectId: disc.projectId,
+        title: request.title ?? request.source.manifest.title,
+        appId: request.source.binding.appId,
+        objectId: request.objectId,
+        versionRef: request.versionRef ?? "1",
+        ...(request.label ? { label: request.label } : {}),
+        ...(request.locator ? { locator: request.locator } : {}),
+      };
+      if (request.action === "list") {
+        const raw = (await applicationCall(
+          "discussions.list",
+          {
+            projectId: disc.projectId,
+            conversationId: disc.conversationId,
+            source: quoteSource,
+            ...(request.before ? { before: request.before } : {}),
+            limit: request.limit ?? 50,
+          },
+          { signal, identityGeneration: cognitiveIdentityGeneration },
+        )) as {
+          items: unknown[];
+          nextCursor: { createdAtMicros: number; id: string } | null;
+        };
+        if (!documentCurrent() || signal.aborted) throw { code: "unavailable" };
+        const seen = new Set<string>();
+        const mapped: BrowserDiscussionSummary[] = [];
+        for (const entry of raw?.items ?? []) {
+          const parsed = nativeDiscussionDescriptorSchema.safeParse(entry);
+          if (!parsed.success) continue;
+          const desc = parsed.data;
+          seen.add(desc.id);
+          const loc = desc.locator ?? {};
+          const rawSource =
+            loc.source && typeof loc.source === "object"
+              ? (loc.source as Record<string, unknown>)
+              : undefined;
+          let itemLocator: Record<string, unknown> | undefined;
+          if (rawSource?.locator !== undefined) {
+            try {
+              itemLocator = parseBoundedOpaqueLocator(rawSource.locator);
+            } catch {
+              itemLocator = undefined;
+            }
+          }
+          const parsedAnchor = discussionAnchorShape.safeParse(loc.anchor);
+          const label =
+            typeof rawSource?.label === "string"
+              ? rawSource.label.slice(0, 500)
+              : undefined;
+          mapped.push({
+            id: desc.id,
+            title: desc.title.slice(0, 500),
+            preview: desc.preview.slice(0, 500),
+            createdAtMicros: desc.created_at_micros,
+            publishToConversation: desc.publish_to_session,
+            unread: disc.unread.has(desc.id),
+            ...(label ? { label } : {}),
+            ...(itemLocator
+              ? { locator: itemLocator as BrowserDiscussionSummary["locator"] }
+              : {}),
+            ...(parsedAnchor.success ? { anchor: parsedAnchor.data } : {}),
+          });
+        }
+        if (!request.before) {
+          const targetKey = commentDiscussionSourceKey(quoteSource);
+          for (const view of disc.controller.views.values()) {
+            if (
+              !view.submitted ||
+              seen.has(view.id) ||
+              commentDiscussionSourceKey(view.quote.source) !== targetKey
+            ) {
+              continue;
+            }
+            const viewSrc = view.quote.source;
+            if (viewSrc.kind !== "cognitive-object") continue;
+            seen.add(view.id);
+            let localLocator: Record<string, unknown> | undefined;
+            if (viewSrc.locator !== undefined) {
+              try {
+                localLocator = parseBoundedOpaqueLocator(viewSrc.locator);
+              } catch {
+                localLocator = undefined;
+              }
+            }
+            const localAnchor = discussionAnchorShape.safeParse(
+              view.quote.anchor,
+            );
+            mapped.unshift({
+              id: view.id,
+              title: (
+                view.messages.find((m) => m.kind === "input")?.text ??
+                view.quote.text
+              ).slice(0, 500),
+              preview: Array.from(view.quote.text).slice(0, 160).join(""),
+              createdAtMicros: Date.now() * 1000,
+              publishToConversation: view.publish,
+              unread: disc.unread.has(view.id),
+              ...(viewSrc.label ? { label: viewSrc.label.slice(0, 500) } : {}),
+              ...(localLocator
+                ? { locator: localLocator as BrowserDiscussionSummary["locator"] }
+                : {}),
+              ...(localAnchor.success ? { anchor: localAnchor.data } : {}),
+            });
+          }
+        }
+        return {
+          enabled: true,
+          items: mapped.slice(0, 50),
+          nextCursor: raw?.nextCursor ?? null,
+        };
+      }
+      const quote: TextQuote = {
+        id: crypto.randomUUID(),
+        source: quoteSource,
+        text: request.text ?? request.title ?? request.source.manifest.title,
+        comment: "",
+        ...(request.anchor ? { anchor: request.anchor } : {}),
+      };
+      const point: QuotePoint = request.rect
+        ? {
+            x: request.rect.left + request.rect.width,
+            y: request.rect.top + request.rect.height,
+            rect: new DOMRect(
+              request.rect.left,
+              request.rect.top,
+              request.rect.width,
+              request.rect.height,
+            ),
+          }
+        : {
+            x: Math.round(window.innerWidth * 0.62),
+            y: 120,
+          };
+      if (request.discussionId) {
+        disc.openItem(request.discussionId, quote, point);
+      } else {
+        disc.open({ quote, point });
+      }
+      return { opened: true };
     },
   };
   const place: NavigationPlace = {
@@ -3144,6 +3318,23 @@ function WorkspaceApp({
     model: chosenModel,
     reasoningEffort: effectiveReasoning ?? (requestEvaluation && sessionEvaluation.defaults.reasoningEffort) ?? undefined,
   });
+  useLayoutEffect(() => {
+    commentDiscussionsRef.current = {
+      enabled: commentDiscussions.enabled,
+      controller: commentDiscussions.controller,
+      unread: commentDiscussions.unread,
+      open: commentDiscussions.open,
+      openItem: commentDiscussions.openItem,
+      projectId: conversationProjectId,
+      conversationId,
+    };
+  });
+  useLayoutEffect(
+    () => () => {
+      commentDiscussionsRef.current = null;
+    },
+    [],
+  );
   const mac = /Mac|iPhone|iPad/.test(navigator.platform),
     shortcut = mac ? "⌘J" : "Ctrl+J";
   function prefer(change: Partial<Preferences>) {
@@ -3960,6 +4151,41 @@ function WorkspaceApp({
       openScriptLocation,
       openBrowser,
       openLocalDocument: openLocalDocumentById,
+      openCognitiveObject: async (source) => {
+        if (
+          cognitiveView.value?.binding.appId === source.appId &&
+          cognitiveInspectorActionRef.current
+        ) {
+          const loc =
+            source.locator && typeof source.locator === "object"
+              ? (source.locator as Record<string, unknown>)
+              : {};
+          const sectionId =
+            typeof loc.sectionId === "string" ? loc.sectionId : "";
+          const start =
+            typeof loc.start === "number" && Number.isFinite(loc.start)
+              ? Math.max(0, Math.floor(loc.start))
+              : 0;
+          cognitiveInspectorActionRef.current(
+            `discussion:jump:${source.objectId}:${sectionId}:${start}`.slice(
+              0,
+              200,
+            ),
+          );
+          return;
+        }
+        const entry = cognitiveApplications.find(
+          (item) => item.metadata.appId === source.appId,
+        );
+        if (entry) {
+          await launchDockApplication({
+            id: entry.metadata.appId,
+            version: entry.metadata.version,
+          });
+          return;
+        }
+        setNotice(t("conversation.reference.keptWithoutPosition"));
+      },
       activateApplication,
       selectConversation,
     },
@@ -8061,6 +8287,10 @@ function WorkspaceApp({
                       invalidationRevision={
                         client.workspaceChangeRevision +
                         (client.domainChangeRevisions?.channels ?? 0)
+                      }
+                      conversationInvalidationRevision={
+                        commentDiscussions.controller.version +
+                        commentDiscussions.unread.size
                       }
                       onSurfaceContextChange={setCognitiveSurfaceContext}
                       onInspectorPanelChange={setCognitiveInspectorPanel}
