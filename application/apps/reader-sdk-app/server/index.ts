@@ -266,6 +266,9 @@ export async function createReaderSdkAppServer(options: {
           if (!progress) {
             throw new CognitiveOperationRejection({ code: "not_found", detail: "书籍或章节不存在。" });
           }
+          if (s.sourceKind !== "human") {
+            store.recordExternalProgressDirective(s, String(p.bookId), progress);
+          }
           return progress as unknown as JsonValue;
         },
       },
@@ -297,8 +300,8 @@ export async function createReaderSdkAppServer(options: {
               ? p.kind
               : "highlight") as ReaderMark["kind"],
             color: typeof p.color === "string" ? p.color : undefined,
-            startOffset: typeof p.startOffset === "number" ? p.startOffset : 0,
-            endOffset: typeof p.endOffset === "number" ? p.endOffset : 0,
+            startOffset: typeof p.startOffset === "number" ? p.startOffset : undefined,
+            endOffset: typeof p.endOffset === "number" ? p.endOffset : undefined,
             quote: typeof p.quote === "string" ? p.quote : "",
             note: typeof p.note === "string" ? p.note : "",
             createdBy: s.sourceKind === "human" ? "human" : "agent",
@@ -355,6 +358,115 @@ export async function createReaderSdkAppServer(options: {
               .catch(() => undefined);
           }
           return { deleted: removed.deleted };
+        },
+      },
+      {
+        definition: needOp("books.sync-state"),
+        handler: async (_params, ctx) => {
+          const s = scopeFor(ctx);
+          return store.getSyncState(s) as unknown as JsonValue;
+        },
+      },
+      {
+        definition: needOp("books.navigate"),
+        handler: async (params, ctx) => {
+          const p = asObj(params);
+          const s = scopeFor(ctx);
+          const nav = store.navigate(s, {
+            action:
+              p.action === "back" || p.action === "shelf" || p.action === "open"
+                ? p.action
+                : undefined,
+            bookId: typeof p.bookId === "string" ? p.bookId : undefined,
+            sectionId: typeof p.sectionId === "string" ? p.sectionId : undefined,
+            sectionIndex:
+              typeof p.sectionIndex === "number" ? p.sectionIndex : undefined,
+            sectionDelta:
+              typeof p.sectionDelta === "number" ? p.sectionDelta : undefined,
+            percent: typeof p.percent === "number" ? p.percent : undefined,
+            query: typeof p.query === "string" ? p.query : undefined,
+            charOffset:
+              typeof p.charOffset === "number" ? p.charOffset : undefined,
+            scrollRatio:
+              typeof p.scrollRatio === "number" ? p.scrollRatio : undefined,
+            pageDelta:
+              typeof p.pageDelta === "number" ? p.pageDelta : undefined,
+            highlightText:
+              typeof p.highlightText === "string" ? p.highlightText : undefined,
+            reason: typeof p.reason === "string" ? p.reason : undefined,
+          });
+          if (!nav.ok) {
+            throw new CognitiveOperationRejection({
+              code: "not_found",
+              detail: nav.detail,
+            });
+          }
+          const { ok: _ok, ...result } = nav;
+          return result as unknown as JsonValue;
+        },
+      },
+      {
+        definition: needOp("books.set-preferences"),
+        handler: async (params, ctx) => {
+          const p = asObj(params);
+          const s = scopeFor(ctx);
+          return store.setPreferences(s, {
+            layout: typeof p.layout === "string" ? p.layout : undefined,
+            font: typeof p.font === "string" ? p.font : undefined,
+            fontSize: typeof p.fontSize === "number" ? p.fontSize : undefined,
+            lineHeight:
+              typeof p.lineHeight === "number" ? p.lineHeight : undefined,
+            width: typeof p.width === "string" ? p.width : undefined,
+            paper: typeof p.paper === "string" ? p.paper : undefined,
+            indent: typeof p.indent === "boolean" ? p.indent : undefined,
+          }) as unknown as JsonValue;
+        },
+      },
+      {
+        definition: needOp("books.update-meta"),
+        handler: async (params, ctx) => {
+          const p = asObj(params);
+          const s = scopeFor(ctx);
+          const updated = store.updateBookMeta(s, {
+            bookId: String(p.bookId),
+            title: typeof p.title === "string" ? p.title : undefined,
+            author: typeof p.author === "string" ? p.author : undefined,
+            language: typeof p.language === "string" ? p.language : undefined,
+            edition: typeof p.edition === "string" ? p.edition : undefined,
+          });
+          if (!updated) {
+            throw new CognitiveOperationRejection({
+              code: "not_found",
+              detail: "书籍不存在。",
+            });
+          }
+          return {
+            bookId: updated.bookId,
+            title: updated.title,
+            author: updated.author,
+            language: updated.language,
+            edition: updated.edition,
+            updatedAt: updated.updatedAt,
+          } as unknown as JsonValue;
+        },
+      },
+      {
+        definition: needOp("books.set-archived"),
+        handler: async (params, ctx) => {
+          const p = asObj(params);
+          const s = scopeFor(ctx);
+          const ok = store.setBookArchived(
+            s,
+            String(p.bookId),
+            p.archived === true,
+          );
+          if (!ok) {
+            throw new CognitiveOperationRejection({
+              code: "not_found",
+              detail: "书籍不存在。",
+            });
+          }
+          return { bookId: String(p.bookId), archived: p.archived === true };
         },
       },
       {

@@ -902,3 +902,112 @@ test("reader-sdk-app (5): legacy reader.sqlite migration, FTS5 backfill, idempot
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("reader-sdk-app (6): foreground Agent delegation, navigate directives, auto-located marks, preferences, meta, archive, and sync-state PK plan", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "morphz-reader-nav-"));
+  const store = new ReaderSdkStore(join(dir, "reader.sqlite"));
+  try {
+    const scope = { tenantId: "default", principalId: "alice" };
+    const parsed = await parseBookBytes("资治通鉴.txt", GB18030_SAMPLE);
+    const book = store.importBook(scope, {
+      projectId: "proj-1",
+      blobId: null,
+      fileName: "资治通鉴.txt",
+      fileSha256: "b".repeat(64),
+      parsed,
+    });
+
+    const s0 = store.getSyncState(scope);
+    assert.equal(s0.booksSeq, 1);
+    assert.equal(s0.marksSeq, 0);
+    assert.equal(s0.prefsSeq, 0);
+    assert.equal(s0.directiveSeq, 0);
+
+    // 1. Auto-locate quote offset in createMark when startOffset/endOffset are omitted
+    const mark = store.createMark(scope, {
+      bookId: book.bookId,
+      sectionId: "sec-1",
+      kind: "agent_note",
+      quote: "魏斯赵籍",
+      note: "三家分晋之始",
+      createdBy: "agent",
+    });
+    assert.ok(mark);
+    assert.ok(mark.endOffset > mark.startOffset);
+    assert.equal(store.getSyncState(scope).marksSeq, 1);
+
+    // 2. Foreground navigation by query across chapters pushes jumpHistory & bumps directiveSeq
+    const navQuery = store.navigate(scope, {
+      bookId: book.bookId,
+      query: "商鞅变法",
+      reason: "查看商鞅变法",
+    });
+    assert.equal(navQuery.ok, true);
+    if (navQuery.ok && navQuery.action === "open") {
+      assert.equal(navQuery.sectionId, "sec-2");
+      assert.equal(navQuery.highlightText, "商鞅变法");
+      assert.equal(navQuery.directiveSeq, 1);
+    }
+    const afterJump = store.getBook(scope, book.bookId);
+    assert.ok(afterJump?.progress && afterJump.progress.jumpHistory.length === 1);
+
+    // 3. Navigate back pops jumpHistory
+    const navBack = store.navigate(scope, { action: "back", bookId: book.bookId });
+    assert.equal(navBack.ok, true);
+    if (navBack.ok && navBack.action === "back") {
+      assert.equal(navBack.sectionId, "sec-1");
+    }
+
+    // 4. Navigate by percent & sectionDelta & shelf
+    const navPct = store.navigate(scope, { bookId: book.bookId, percent: 60 });
+    assert.equal(navPct.ok, true);
+    const navShelf = store.navigate(scope, { action: "shelf" });
+    assert.equal(navShelf.ok, true);
+    assert.equal(navShelf.action, "shelf");
+
+    // 5. Preferences & meta & archive bump sync state
+    const prefRes = store.setPreferences(scope, { paper: "sage", fontSize: 22, layout: "scroll" });
+    assert.equal(prefRes.prefsSeq, 1);
+    assert.equal(prefRes.prefs.paper, "sage");
+    assert.equal(prefRes.prefs.fontSize, 22);
+    const metaRes = store.updateBookMeta(scope, { bookId: book.bookId, title: "资治通鉴精校", author: "司马光" });
+    assert.equal(metaRes?.title, "资治通鉴精校");
+    assert.equal(store.setBookArchived(scope, book.bookId, true), true);
+    assert.equal(store.getBook(scope, book.bookId)?.archived, true);
+
+    // 6. Confirm sync-state query uses PRIMARY KEY index
+    const syncPlan = store.db
+      .prepare(
+        `EXPLAIN QUERY PLAN
+         SELECT * FROM reader_sync_state WHERE tenant_id = ? AND principal_id = ?`,
+      )
+      .all("default", "alice") as Array<{ detail: string }>;
+    assert.match(syncPlan.map((p) => p.detail).join(" | "), /SEARCH reader_sync_state USING INDEX/);
+
+    // 7. Verify manifest grants foreground-delegable on all user-facing ops & blocks task-run via SDK check
+    const manifestPath = join(process.cwd(), "apps/reader-sdk-app/manifest.json");
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as {
+      operations: Array<{ id: string; authority: string }>;
+    };
+    const byId = new Map(manifest.operations.map((o) => [o.id, o.authority]));
+    for (const opId of [
+      "books.list",
+      "books.import",
+      "books.save-progress",
+      "books.marks.create",
+      "books.marks.update",
+      "books.marks.delete",
+      "books.delete",
+      "books.navigate",
+      "books.set-preferences",
+      "books.update-meta",
+      "books.set-archived",
+    ]) {
+      assert.equal(byId.get(opId), "foreground-delegable", `Expected ${opId} to be foreground-delegable`);
+    }
+    assert.equal(byId.get("books.sync-state"), "autonomous-allowed");
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

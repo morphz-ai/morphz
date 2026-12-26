@@ -1005,7 +1005,7 @@ textarea:focus-visible,
   display: flex;
   flex-direction: column;
   /* Reserve clearance above Morphz's collapsed floating composer pill */
-  padding-bottom: max(74px, calc(env(safe-area-inset-bottom, 0px) + 68px));
+  padding-bottom: max(68px, calc(env(safe-area-inset-bottom, 0px) + 64px));
 }
 
 .pdf-bar {
@@ -1153,10 +1153,49 @@ textarea:focus-visible,
   pointer-events: none;
 }
 
+.reader-bottom-hud {
+  position: absolute;
+  left: 50%;
+  bottom: max(74px, calc(env(safe-area-inset-bottom, 0px) + 68px));
+  z-index: 16;
+  width: min(760px, calc(100% - 32px));
+  padding: 4px 14px;
+  border-radius: 14px;
+  border: 1px solid var(--r-border);
+  background: var(--r-surface-popover);
+  box-shadow: var(--r-elevation-popover);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translate(-50%, 8px);
+  transition:
+    opacity 180ms var(--r-ease),
+    transform 180ms var(--r-ease),
+    visibility 0s linear 180ms;
+}
+
+.reader-bottom-hud.is-visible {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: translate(-50%, 0);
+  transition:
+    opacity 180ms var(--r-ease),
+    transform 180ms var(--r-ease),
+    visibility 0s;
+}
+
+@media (max-width: 768px) {
+  .reader-bottom-hud {
+    width: calc(100% - 20px);
+    padding: 4px 10px;
+  }
+}
+
 .reader-progress-scrubber {
   position: relative;
   flex: none;
-  margin: 0 18px;
+  margin: 0 4px;
   height: 22px;
   display: flex;
   align-items: center;
@@ -1587,7 +1626,7 @@ textarea:focus-visible,
   justify-content: center;
   gap: 10px;
   height: 32px;
-  padding: 0 20px;
+  padding: 0 2px;
   font-size: 12px;
   color: var(--r-muted);
   font-variant-numeric: tabular-nums;

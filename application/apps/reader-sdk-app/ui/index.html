@@ -203,45 +203,47 @@
             </svg>
           </button>
 
-          <div id="readerProgressWrap" class="reader-progress-scrubber">
-            <div id="progressScrubTip" class="progress-scrub-tip" role="status" aria-live="off" hidden></div>
-            <input
-              id="readerProgressRange"
-              class="reader-progress-range"
-              type="range"
-              min="0"
-              max="1000"
-              step="1"
-              value="0"
-              aria-label="阅读进度"
-            />
-          </div>
-
-          <footer class="reader-footer-bar">
-            <button id="btnFooterChapter" class="footer-chapter-btn" type="button" title="打开目录与笔记">
-              <span id="footerChapterTitle" class="footer-chapter-title"></span>
-            </button>
-            <div class="footer-page-nav">
-              <button id="btnFooterPrev" class="footer-page-btn" type="button" aria-label="上一页" title="上一页 (←)">
-                <svg class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="m15 18-6-6 6-6" />
-                </svg>
-              </button>
-              <span id="footerPageMeta" class="footer-meta"></span>
-              <button id="btnFooterNext" class="footer-page-btn" type="button" aria-label="下一页" title="下一页 (→)">
-                <svg class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="m9 18 6-6-6-6" />
-                </svg>
-              </button>
+          <div id="readerBottomHud" class="reader-bottom-hud" aria-label="阅读进度与导航">
+            <div id="readerProgressWrap" class="reader-progress-scrubber">
+              <div id="progressScrubTip" class="progress-scrub-tip" role="status" aria-live="off" hidden></div>
+              <input
+                id="readerProgressRange"
+                class="reader-progress-range"
+                type="range"
+                min="0"
+                max="1000"
+                step="1"
+                value="0"
+                aria-label="阅读进度"
+              />
             </div>
-            <button id="btnJumpBack" class="jump-back-pill" type="button" hidden>
-              <svg class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M9 14 4 9l5-5" />
-                <path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" />
-              </svg>
-              <span id="jumpBackLabel">返回跳转前位置</span>
-            </button>
-          </footer>
+
+            <footer class="reader-footer-bar">
+              <button id="btnFooterChapter" class="footer-chapter-btn" type="button" title="打开目录与笔记">
+                <span id="footerChapterTitle" class="footer-chapter-title"></span>
+              </button>
+              <div class="footer-page-nav">
+                <button id="btnFooterPrev" class="footer-page-btn" type="button" aria-label="上一页" title="上一页 (←)">
+                  <svg class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="m15 18-6-6 6-6" />
+                  </svg>
+                </button>
+                <span id="footerPageMeta" class="footer-meta"></span>
+                <button id="btnFooterNext" class="footer-page-btn" type="button" aria-label="下一页" title="下一页 (→)">
+                  <svg class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="m9 18 6-6-6-6" />
+                  </svg>
+                </button>
+              </div>
+              <button id="btnJumpBack" class="jump-back-pill" type="button" hidden>
+                <svg class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M9 14 4 9l5-5" />
+                  <path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" />
+                </svg>
+                <span id="jumpBackLabel">返回跳转前位置</span>
+              </button>
+            </footer>
+          </div>
         </div>
       </main>
     </div>

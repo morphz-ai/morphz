@@ -7,6 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import { createAppServer } from "../apps/service/src/http.js";
 import { openApplicationDomainsHost } from "../packages/application/src/application-domains-host.js";
 import { WorkspaceStore } from "../packages/application/src/store.js";
+import { localAccess } from "../packages/core/src/model.js";
 
 const WEB_ROOT = resolve(process.cwd(), "dist/web");
 let screenshotDir = "";
@@ -55,6 +56,17 @@ function readerFrame(page: Page): FrameLocator {
   return page
     .frameLocator("iframe.cognitive-application-frame")
     .frameLocator("iframe");
+}
+
+async function ensureHudVisible(frame: FrameLocator) {
+  const hud = frame.locator("#readerBottomHud");
+  const visible = await hud
+    .evaluate((el) => el.classList.contains("is-visible"))
+    .catch(() => false);
+  if (!visible) {
+    await frame.locator("#readerPageClip").click({ position: { x: 180, y: 120 } });
+    await expect(hud).toHaveClass(/is-visible/, { timeout: 5_000 });
+  }
 }
 
 async function openReaderFromLauncher(page: Page) {
@@ -182,13 +194,15 @@ test("io.morphz.reader 完整浏览器端到端与多主题视觉验收", async 
     await expect(btn).toHaveAttribute("data-size", "icon-sm");
   }
 
-  // Capture reading view in default (dark/scenery or current) theme
+  // Capture immersive clean view (bottom HUD auto-hidden by default)
   await page.waitForTimeout(300);
+  await expect(frame.locator("#readerBottomHud")).not.toHaveClass(/is-visible/);
   await page.screenshot({
     path: join(screenshotDir, "reader-v11-read-default.png"),
   });
 
-  // Verify pagination controls exist and turning page works
+  // Clicking prose reveals the floating HUD; clicking again hides it cleanly.
+  await ensureHudVisible(frame);
   const metaBefore = (await frame.locator("#footerPageMeta").textContent()) ?? "";
   expect(metaBefore).toContain("本章 1 /");
   const totalPagesMatch = /本章 \d+ \/ (\d+) 页/.exec(metaBefore);
@@ -217,9 +231,11 @@ test("io.morphz.reader 完整浏览器端到端与多主题视觉验收", async 
   await page.waitForTimeout(250);
   await expect(frame.locator("#footerPageMeta")).toContainText(`本章 2 / ${totalPages} 页`);
 
-  // Explicit footer single-page buttons
+  // Explicit footer single-page buttons (reveal HUD first since turning pages auto-hides it)
+  await ensureHudVisible(frame);
   await frame.locator("#btnFooterNext").click();
   await expect(frame.locator("#footerPageMeta")).toContainText(`本章 3 / ${totalPages} 页`);
+  await ensureHudVisible(frame);
   await frame.locator("#btnFooterPrev").click();
   await expect(frame.locator("#footerPageMeta")).toContainText(`本章 2 / ${totalPages} 页`);
 
@@ -331,6 +347,7 @@ test("io.morphz.reader 完整浏览器端到端与多主题视觉验收", async 
   await frame.locator("#btnTypoClose").click();
 
   // Verify TOC dialog readability: no ::backdrop blur smudge, high opacity surface (>= 0.95).
+  await ensureHudVisible(frame);
   await frame.locator("#btnFooterChapter").click();
   await expect(frame.locator("#tocSheetDialog")).toBeVisible({ timeout: 5_000 });
   const dialogMetrics = await frame.locator("#tocSheetDialog").evaluate((dlg) => {
@@ -372,6 +389,7 @@ test("io.morphz.reader 完整浏览器端到端与多主题视觉验收", async 
   await page.setViewportSize({ width: 390, height: 844 });
   await frame.locator("#shelfGrid .book-open-area").first().click();
   await expect(frame.locator("#readerView")).toBeVisible({ timeout: 15_000 });
+  await ensureHudVisible(frame);
   await frame.locator("#btnFooterChapter").click();
   await expect(frame.locator("#tocSheetDialog")).toBeVisible({ timeout: 5_000 });
   await page.screenshot({
@@ -624,6 +642,7 @@ test("io.morphz.reader 锚定讨论与加入对话端到端验证", async ({ pag
   // Return to page 1 of 卷一 if the previous test left the book on page 2.
   const pageMeta = (await frame.locator("#footerPageMeta").textContent()) ?? "";
   if (!pageMeta.includes("本章 1 /")) {
+    await ensureHudVisible(frame);
     await frame.locator("#btnFooterPrev").click();
     await page.waitForTimeout(300);
   }
@@ -761,11 +780,15 @@ test("io.morphz.reader 热保活切页零重载、关闭重开自动续读、章
   mkdirSync(shotOutDir, { recursive: true });
 
   const invokeOps: string[] = [];
+  let lastInvokeEnvelope: Record<string, unknown> | null = null;
   page.on("request", (req) => {
     if (req.url().includes("/api/platform/cognitive-apps/invoke") && req.method() === "POST") {
       try {
-        const body = req.postDataJSON() as { operationId?: string } | null;
-        if (body?.operationId) invokeOps.push(body.operationId);
+        const body = req.postDataJSON() as Record<string, unknown> | null;
+        if (body && typeof body.operationId === "string") {
+          invokeOps.push(body.operationId);
+          lastInvokeEnvelope = body;
+        }
       } catch {
         /* ignore non-JSON */
       }
@@ -800,6 +823,7 @@ test("io.morphz.reader 热保活切页零重载、关闭重开自动续读、章
   // Ensure page 2 & wait for debounced saveProgress + saveLastSession + saveState to flush.
   const meta0 = (await frame.locator("#footerPageMeta").textContent()) ?? "";
   if (meta0.includes("本章 1 /")) {
+    await ensureHudVisible(frame);
     await frame.locator("#btnFooterNext").click();
   }
   await expect(frame.locator("#footerPageMeta")).toContainText("本章 2 /");
@@ -858,6 +882,7 @@ test("io.morphz.reader 热保活切页零重载、关闭重开自动续读、章
   // Move to page 2, wait for privateStore lastSession + progress persistence, then CLOSE Reader!
   const metaBack = (await frame.locator("#footerPageMeta").textContent()) ?? "";
   if (metaBack.includes("本章 1 /")) {
+    await ensureHudVisible(frame);
     await frame.locator("#btnFooterNext").click();
   }
   await expect(frame.locator("#footerPageMeta")).toContainText("本章 2 /");
@@ -916,11 +941,24 @@ test("io.morphz.reader 热保活切页零重载、关闭重开自动续读、章
   expect(marksScrollTop, "Expected sheetBody scrollTop to reset to 0 on tab switch").toBe(0);
   await reopenedFrame.locator("#btnSheetClose").click();
 
-  // Verify interactive reading progress scrubber jumps to mid-book & jump-back restores!
+  // Verify auto-hide immersive HUD: hidden by default, revealed on prose click.
   await page.getByRole("button", { name: "排版", exact: true }).click();
   await reopenedFrame.locator('[data-pref-paper="system"]').click();
   await reopenedFrame.locator("#btnTypoClose").click();
 
+  const hud = reopenedFrame.locator("#readerBottomHud");
+  await expect(hud).not.toHaveClass(/is-visible/);
+  await page.waitForTimeout(150);
+  await page.screenshot({
+    path: join(shotOutDir, "reader-v11-immersive-clean.png"),
+  });
+  await ensureHudVisible(reopenedFrame);
+  await page.waitForTimeout(150);
+  await page.screenshot({
+    path: join(shotOutDir, "reader-v11-hud-revealed.png"),
+  });
+
+  // Verify interactive reading progress scrubber jumps to mid-book & jump-back restores!
   const scrubber = reopenedFrame.locator("#readerProgressRange");
   await expect(scrubber).toBeVisible();
   await scrubber.hover();
@@ -941,6 +979,44 @@ test("io.morphz.reader 热保活切页零重载、关闭重开自动续读、章
     timeout: 10_000,
   });
   await expect(reopenedFrame.locator("#btnJumpBack")).toBeVisible();
+  await reopenedFrame.locator("#btnJumpBack").click();
+  await expect(reopenedFrame.locator("#footerChapterTitle")).toContainText("卷一 周纪一", {
+    timeout: 10_000,
+  });
+
+  // Verify live foreground Agent control via real domains.cognitiveApps.service.invoke!
+  await page.waitForTimeout(300);
+  expect(lastInvokeEnvelope, "Expected captured invoke envelope").not.toBeNull();
+  const baseEnv = lastInvokeEnvelope as unknown as Record<string, unknown>;
+  await domains.cognitiveApps.authority.withSession(
+    localAccess,
+    () => {},
+    async (actor) => {
+      const prefRes = await domains.cognitiveApps.service.invoke(actor, {
+        ...baseEnv,
+        operationId: "books.set-preferences",
+        parameters: { paper: "sage", fontSize: 21 },
+        resources: [],
+        commandId: `cmd_e2e_prefs_${Date.now()}`,
+      });
+      expect("result" in prefRes).toBe(true);
+      const navRes = await domains.cognitiveApps.service.invoke(actor, {
+        ...baseEnv,
+        operationId: "books.navigate",
+        parameters: { query: "商鞅变法", reason: "查看商鞅变法" },
+        resources: [],
+        commandId: `cmd_e2e_nav_${Date.now()}`,
+      });
+      expect("result" in navRes).toBe(true);
+    },
+  );
+  await expect(reopenedFrame.locator("#footerChapterTitle")).toContainText("卷三 周纪三", {
+    timeout: 10_000,
+  });
+  await expect(reopenedFrame.locator("#readerView")).toHaveAttribute("data-paper", "sage", {
+    timeout: 10_000,
+  });
+  await ensureHudVisible(reopenedFrame);
   await reopenedFrame.locator("#btnJumpBack").click();
   await expect(reopenedFrame.locator("#footerChapterTitle")).toContainText("卷一 周纪一", {
     timeout: 10_000,

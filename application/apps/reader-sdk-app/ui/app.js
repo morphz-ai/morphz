@@ -423,6 +423,19 @@
     progressScrubbing: false,
     scrubLookupTimer: null,
     scrubTargetIndex: -1,
+    hudVisible: false,
+    hudPinned: false,
+    hudHovering: false,
+    hudHideTimer: null,
+    lastBooksSeq: 0,
+    lastMarksSeq: 0,
+    lastPrefsSeq: 0,
+    lastDirectiveSeq: 0,
+    appliedDirectiveSeq: 0,
+    syncCheckTimer: null,
+    syncCheckInFlight: false,
+    pendingHiddenSyncCheck: false,
+    syncBootstrapped: false,
 
     // Transient Pagination State
     pageIndex: 0,
@@ -1257,6 +1270,7 @@
     hideAllPopovers();
     syncToolbar();
     if (mode === "shelf") {
+      hideBottomHud(0);
       syncSurfaceContext(true);
       syncInspectorPanel();
     }
@@ -1872,6 +1886,9 @@
         scheduleSaveProgress(opts.pushJump);
       }
 
+      if (opts.pushJump) {
+        showBottomHud({ temporaryMs: 2600 });
+      }
       syncSurfaceContext(true);
       syncInspectorPanel();
       if (el("tocSheetDialog").open) renderSheetContent();
@@ -2544,10 +2561,76 @@
     if (wrap) wrap.classList.remove("is-scrubbing");
     const tip = el("progressScrubTip");
     if (tip) tip.hidden = true;
+    if (!state.hudPinned && !state.hudHovering && !hudHasFocus()) {
+      hideBottomHud(900);
+    }
+  }
+
+  function hudHasFocus() {
+    const hud = el("readerBottomHud");
+    return Boolean(hud && document.activeElement && hud.contains(document.activeElement));
+  }
+
+  function showBottomHud(options) {
+    const hud = el("readerBottomHud");
+    if (!hud || state.mode !== "read") return;
+    const opts = options || {};
+    if (state.hudHideTimer) {
+      clearTimeout(state.hudHideTimer);
+      state.hudHideTimer = null;
+    }
+    state.hudVisible = true;
+    hud.classList.add("is-visible");
+    if (opts.pinned) {
+      state.hudPinned = true;
+    }
+    if (
+      typeof opts.temporaryMs === "number" &&
+      opts.temporaryMs > 0 &&
+      !state.hudPinned &&
+      !state.hudHovering &&
+      !state.progressScrubbing
+    ) {
+      hideBottomHud(opts.temporaryMs);
+    }
+  }
+
+  function hideBottomHud(delayMs) {
+    const hud = el("readerBottomHud");
+    if (state.hudHideTimer) {
+      clearTimeout(state.hudHideTimer);
+      state.hudHideTimer = null;
+    }
+    if (!hud) return;
+    if (delayMs > 0) {
+      state.hudHideTimer = setTimeout(function () {
+        state.hudHideTimer = null;
+        if (state.hudPinned || state.hudHovering || state.progressScrubbing || hudHasFocus()) {
+          return;
+        }
+        state.hudVisible = false;
+        hud.classList.remove("is-visible");
+      }, delayMs);
+      return;
+    }
+    state.hudPinned = false;
+    state.hudVisible = false;
+    hud.classList.remove("is-visible");
+  }
+
+  function toggleBottomHud() {
+    if (state.hudVisible && state.hudPinned) {
+      hideBottomHud(0);
+    } else {
+      showBottomHud({ pinned: true });
+    }
   }
 
   function turnNext() {
     if (!state.section) return;
+    if (!state.hudHovering && !state.progressScrubbing) {
+      hideBottomHud(0);
+    }
     if (state.prefs.layout === "pages" && state.pageIndex < state.totalPages - 1) {
       setPageIndex(state.pageIndex + 1, false);
       scheduleSaveProgress();
@@ -2560,6 +2643,9 @@
 
   function turnPrev() {
     if (!state.section) return;
+    if (!state.hudHovering && !state.progressScrubbing) {
+      hideBottomHud(0);
+    }
     if (state.prefs.layout === "pages" && state.pageIndex > 0) {
       setPageIndex(state.pageIndex - 1, false);
       scheduleSaveProgress();
@@ -3501,17 +3587,64 @@
     el("btnFooterPrev").addEventListener("click", turnPrev);
     el("btnFooterNext").addEventListener("click", turnNext);
     el("readerViewport").addEventListener("click", function (ev) {
-      if (state.mode !== "read" || state.prefs.layout !== "pages") return;
+      if (state.mode !== "read") return;
       const target = ev.target;
       if (!(target instanceof Element)) return;
-      if (target.closest("#readerPageClip")) return;
-      if (target.closest("button, a, input, textarea, .floating-popover")) return;
+      if (target.closest("button, a, input, textarea, .floating-popover, .reader-bottom-hud, .reader-mark-span, .reader-discussion-span")) {
+        return;
+      }
       const sel = window.getSelection();
       if (sel && !sel.isCollapsed) return;
-      const rect = el("readerViewport").getBoundingClientRect();
-      if (ev.clientX < rect.left + rect.width / 2) turnPrev();
-      else turnNext();
+      if (state.prefs.layout === "pages" && !target.closest("#readerPageClip")) {
+        const rect = el("readerViewport").getBoundingClientRect();
+        if (ev.clientX < rect.left + rect.width / 2) turnPrev();
+        else turnNext();
+        return;
+      }
+      toggleBottomHud();
     });
+
+    // Auto-hide HUD: reveal on bottom hover or keyboard focus.
+    const readerViewEl = el("readerView");
+    const bottomHudEl = el("readerBottomHud");
+    if (readerViewEl && bottomHudEl) {
+      readerViewEl.addEventListener("mousemove", function (ev) {
+        if (state.mode !== "read") return;
+        const rect = readerViewEl.getBoundingClientRect();
+        const distFromBottom = rect.bottom - ev.clientY;
+        if (distFromBottom >= 0 && distFromBottom <= 145) {
+          state.hudHovering = true;
+          showBottomHud();
+        } else if (distFromBottom > 165 && !bottomHudEl.matches(":hover")) {
+          if (state.hudHovering) {
+            state.hudHovering = false;
+            hideBottomHud(650);
+          }
+        }
+      });
+      readerViewEl.addEventListener("mouseleave", function () {
+        state.hudHovering = false;
+        hideBottomHud(500);
+      });
+      bottomHudEl.addEventListener("mouseenter", function () {
+        state.hudHovering = true;
+        showBottomHud();
+      });
+      bottomHudEl.addEventListener("mouseleave", function () {
+        state.hudHovering = false;
+        hideBottomHud(650);
+      });
+      bottomHudEl.addEventListener("focusin", function () {
+        showBottomHud();
+      });
+      bottomHudEl.addEventListener("focusout", function () {
+        setTimeout(function () {
+          if (!hudHasFocus() && !state.hudHovering && !state.progressScrubbing) {
+            hideBottomHud(400);
+          }
+        }, 0);
+      });
+    }
     el("btnScrollPrev").addEventListener("click", function () {
       if (state.section && state.section.prevSection) {
         void loadSection(state.section.prevSection.sectionId, { charOffset: 0 });
@@ -4100,6 +4233,7 @@
 
       if (ev.key === "Escape") {
         hideAllPopovers();
+        hideBottomHud(0);
         return;
       }
 
@@ -4108,6 +4242,16 @@
         return;
       }
       if (state.mode !== "read") return;
+
+      if (
+        (ev.key.toLowerCase() === "i" || ev.key.toLowerCase() === "h") &&
+        !ev.metaKey &&
+        !ev.ctrlKey
+      ) {
+        ev.preventDefault();
+        toggleBottomHud();
+        return;
+      }
 
       if (ev.key === "ArrowRight" || ev.key === "PageDown") {
         ev.preventDefault();
@@ -4195,6 +4339,239 @@
       if (state.mode === "read" && state.book && state.discussionsEnabled) {
         void loadBookDiscussions(state.book.bookId, false);
       }
+    }
+    if (state.pendingHiddenSyncCheck) {
+      state.pendingHiddenSyncCheck = false;
+      scheduleSyncStateCheck();
+    }
+  }
+
+  function scheduleSyncStateCheck() {
+    if (!hasHostBridge || !state.syncBootstrapped) return;
+    if (document.hidden || !state.hostActive) {
+      state.pendingHiddenSyncCheck = true;
+      return;
+    }
+    if (state.syncCheckTimer) clearTimeout(state.syncCheckTimer);
+    state.syncCheckTimer = setTimeout(function () {
+      state.syncCheckTimer = null;
+      void runSyncStateCheck();
+    }, 180);
+  }
+
+  async function runSyncStateCheck() {
+    if (
+      !hasHostBridge ||
+      !state.syncBootstrapped ||
+      document.hidden ||
+      !state.hostActive ||
+      state.syncCheckInFlight
+    ) {
+      return;
+    }
+    state.syncCheckInFlight = true;
+    try {
+      const sync = await invokeRead("books.sync-state", {});
+      if (!sync || typeof sync !== "object") return;
+
+      // 1. Live reading preferences updated by Agent
+      if (typeof sync.prefsSeq === "number" && sync.prefsSeq > state.lastPrefsSeq) {
+        state.lastPrefsSeq = sync.prefsSeq;
+        if (sync.prefs && typeof sync.prefs === "object") {
+          state.prefs = Object.assign({}, DEFAULT_PREFS, state.prefs, sync.prefs);
+          applyPrefs();
+          savePrefs();
+        }
+      }
+
+      // 2. Live navigation directive issued by Agent
+      if (
+        typeof sync.directiveSeq === "number" &&
+        sync.directiveSeq > state.lastDirectiveSeq
+      ) {
+        state.lastDirectiveSeq = sync.directiveSeq;
+        state.appliedDirectiveSeq = sync.directiveSeq;
+        if (sync.directive && typeof sync.directive === "object") {
+          await applyNavigationDirective(sync.directive, sync.directiveSeq);
+        }
+      }
+
+      // 3. Marks/highlights updated by Agent
+      if (typeof sync.marksSeq === "number" && sync.marksSeq > state.lastMarksSeq) {
+        state.lastMarksSeq = sync.marksSeq;
+        if (
+          state.mode === "read" &&
+          state.book &&
+          (!sync.lastMarkBookId || sync.lastMarkBookId === state.book.bookId)
+        ) {
+          void refreshActiveMarks();
+        }
+      }
+
+      // 4. Books imported, deleted, archived, or metadata edited by Agent
+      if (typeof sync.booksSeq === "number" && sync.booksSeq > state.lastBooksSeq) {
+        state.lastBooksSeq = sync.booksSeq;
+        if (state.mode === "shelf") {
+          void loadShelf(false);
+        } else if (state.book) {
+          const curBookId = state.book.bookId;
+          const detail = await invokeRead("books.get", {
+            bookId: curBookId,
+            afterTocIndex: -1,
+            tocLimit: 1,
+            afterSectionIndex: -1,
+            sectionLimit: 1,
+          }).catch(function () {
+            return null;
+          });
+          if (!detail || !detail.book) {
+            invalidateBookSectionCache(curBookId);
+            state.book = null;
+            state.section = null;
+            switchView("shelf");
+            queueSaveState({ view: "shelf" }, true);
+            saveLastSession({ mode: "shelf", updatedAt: Date.now() }, true);
+            void loadShelf(false);
+          } else {
+            state.book = detail.book;
+            syncSurfaceContext(true);
+            syncInspectorPanel();
+          }
+        }
+      }
+    } catch {
+      // Ignore transient sync check errors.
+    } finally {
+      state.syncCheckInFlight = false;
+    }
+  }
+
+  async function applyNavigationDirective(directive, directiveSeq) {
+    if (!directive || typeof directive !== "object") return;
+    if (directive.action === "shelf") {
+      switchView("shelf");
+      queueSaveState({ view: "shelf" }, true);
+      saveLastSession(
+        {
+          mode: "shelf",
+          appliedDirectiveSeq: directiveSeq,
+          updatedAt: Date.now(),
+        },
+        true,
+      );
+      void loadShelf(false);
+      return;
+    }
+    if (directive.action === "back") {
+      await jumpBack();
+      showBottomHud({ temporaryMs: 2600 });
+      return;
+    }
+    if (directive.action !== "open" || typeof directive.bookId !== "string" || !directive.bookId) {
+      return;
+    }
+    const targetBookId = directive.bookId;
+    const targetSectionId =
+      typeof directive.sectionId === "string" ? directive.sectionId : undefined;
+    const targetOffset =
+      typeof directive.charOffset === "number" ? directive.charOffset : undefined;
+    const targetRatio =
+      typeof directive.scrollRatio === "number" ? directive.scrollRatio : undefined;
+    const highlightText =
+      typeof directive.highlightText === "string" ? directive.highlightText : null;
+    const pageDelta =
+      typeof directive.pageDelta === "number" ? Math.trunc(directive.pageDelta) : 0;
+
+    const sameBook =
+      state.mode === "read" && state.book && state.book.bookId === targetBookId;
+    const sameSection =
+      sameBook &&
+      state.section &&
+      (!targetSectionId || state.section.sectionId === targetSectionId);
+
+    if (sameSection && pageDelta !== 0 && state.prefs.layout === "pages") {
+      const nextPage = clamp(state.pageIndex + pageDelta, 0, Math.max(0, state.totalPages - 1));
+      setPageIndex(nextPage, false);
+      persistViewState(true);
+      syncSurfaceContext(false);
+      saveLastSession(
+        {
+          mode: "read",
+          bookId: state.book.bookId,
+          sectionId: state.section.sectionId,
+          charOffset: currentCharOffset(),
+          scrollRatio: currentScrollRatio(),
+          appliedDirectiveSeq: directiveSeq,
+          updatedAt: Date.now(),
+        },
+        true,
+      );
+      showBottomHud({ temporaryMs: 2600 });
+    } else if (sameSection) {
+      restorePosition(targetOffset, targetRatio, false);
+      if (highlightText) flashMatchedText(highlightText);
+      persistViewState(true);
+      syncSurfaceContext(false);
+      saveLastSession(
+        {
+          mode: "read",
+          bookId: state.book.bookId,
+          sectionId: state.section.sectionId,
+          charOffset: currentCharOffset(),
+          scrollRatio: currentScrollRatio(),
+          appliedDirectiveSeq: directiveSeq,
+          updatedAt: Date.now(),
+        },
+        true,
+      );
+      showBottomHud({ temporaryMs: 2600 });
+    } else if (sameBook && targetSectionId) {
+      const snap = makeJumpSnapshot();
+      await loadSection(targetSectionId, {
+        charOffset: targetOffset,
+        scrollRatio: targetRatio,
+        highlightText,
+        skipProgressSave: true,
+        ...(snap ? { pushJump: snap } : {}),
+      });
+      saveLastSession(
+        {
+          mode: "read",
+          bookId: targetBookId,
+          sectionId: targetSectionId,
+          charOffset: currentCharOffset(),
+          scrollRatio: currentScrollRatio(),
+          appliedDirectiveSeq: directiveSeq,
+          updatedAt: Date.now(),
+        },
+        true,
+      );
+      showBottomHud({ temporaryMs: 2600 });
+    } else {
+      await openBook(targetBookId, {
+        sectionId: targetSectionId,
+        charOffset: targetOffset,
+        scrollRatio: targetRatio,
+        highlightText,
+      });
+      saveLastSession(
+        {
+          mode: "read",
+          bookId: targetBookId,
+          sectionId: targetSectionId,
+          charOffset: currentCharOffset(),
+          scrollRatio: currentScrollRatio(),
+          appliedDirectiveSeq: directiveSeq,
+          updatedAt: Date.now(),
+        },
+        true,
+      );
+      showBottomHud({ temporaryMs: 2600 });
+    }
+
+    const label = directive.reason || directive.sectionTitle || directive.bookTitle;
+    if (label) {
+      showToast(`已跳至：${String(label).slice(0, 32)}`, false, 2200);
     }
   }
 
@@ -4305,8 +4682,12 @@
         if (msg.type === "morphz-cognitive-ui/v1:event") {
           const domains = (msg.event && msg.event.domains) || [];
           const wantsContent = domains.includes("content");
+          const wantsWorkspace = domains.includes("workspace");
           const wantsConversations = domains.includes("conversations");
           if (document.hidden || !state.hostActive) {
+            if (wantsContent || wantsWorkspace) {
+              state.pendingHiddenSyncCheck = true;
+            }
             if (wantsContent) {
               pendingHiddenRefresh = true;
               if (state.mode === "shelf") state.pendingHiddenShelfRefresh = true;
@@ -4316,6 +4697,9 @@
               state.pendingHiddenDiscussionsRefresh = true;
             }
             return;
+          }
+          if (wantsWorkspace || wantsContent) {
+            scheduleSyncStateCheck();
           }
           if (wantsContent) {
             if (state.mode === "shelf") void loadShelf(false);
@@ -4365,7 +4749,46 @@
   }
 
   async function bootstrapFromContext(ctx) {
-    const [, lastSession] = await Promise.all([loadPrefs(), loadLastSession()]);
+    const [, lastSession, syncState] = await Promise.all([
+      loadPrefs(),
+      loadLastSession(),
+      invokeRead("books.sync-state", {}).catch(function () {
+        return null;
+      }),
+    ]);
+    if (syncState && typeof syncState === "object") {
+      state.lastBooksSeq = Number(syncState.booksSeq) || 0;
+      state.lastMarksSeq = Number(syncState.marksSeq) || 0;
+      state.lastPrefsSeq = Number(syncState.prefsSeq) || 0;
+      state.lastDirectiveSeq = Number(syncState.directiveSeq) || 0;
+      if (syncState.prefs && typeof syncState.prefs === "object") {
+        state.prefs = Object.assign({}, DEFAULT_PREFS, state.prefs, syncState.prefs);
+        applyPrefs();
+      }
+    }
+    state.syncBootstrapped = true;
+
+    const lastAppliedDirective =
+      lastSession && typeof lastSession.appliedDirectiveSeq === "number"
+        ? lastSession.appliedDirectiveSeq
+        : 0;
+    const directiveTime =
+      syncState && syncState.directive && typeof syncState.directive.at === "string"
+        ? Date.parse(syncState.directive.at)
+        : 0;
+    const lastSessionTime =
+      lastSession && typeof lastSession.updatedAt === "number"
+        ? lastSession.updatedAt
+        : 0;
+    const hasPendingDirective = Boolean(
+      lastSession &&
+        syncState &&
+        syncState.directive &&
+        typeof syncState.directiveSeq === "number" &&
+        syncState.directiveSeq > lastAppliedDirective &&
+        directiveTime > lastSessionTime,
+    );
+
     const viewState = (ctx && ctx.view && ctx.view.state) || {};
     const savedBookId =
       (viewState.object && viewState.object.objectId) || viewState.bookId;
@@ -4384,7 +4807,11 @@
           ? viewState.scrollRatio
           : undefined;
     state.booting = false;
-    if (savedBookId && (viewState.view === "read" || viewState.object)) {
+
+    if (hasPendingDirective) {
+      state.appliedDirectiveSeq = syncState.directiveSeq;
+      await applyNavigationDirective(syncState.directive, syncState.directiveSeq);
+    } else if (savedBookId && (viewState.view === "read" || viewState.object)) {
       await openBook(savedBookId, {
         sectionId: savedSectionId,
         charOffset: savedOffset,

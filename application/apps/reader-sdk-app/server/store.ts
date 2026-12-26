@@ -234,6 +234,21 @@ CREATE TABLE IF NOT EXISTS reader_legacy_migrations (
   migrated_at TEXT NOT NULL,
   PRIMARY KEY (tenant_id, principal_id, legacy_book_id)
 );
+
+CREATE TABLE IF NOT EXISTS reader_sync_state (
+  tenant_id TEXT NOT NULL,
+  principal_id TEXT NOT NULL,
+  books_seq INTEGER NOT NULL DEFAULT 0,
+  marks_seq INTEGER NOT NULL DEFAULT 0,
+  last_mark_book_id TEXT,
+  prefs_seq INTEGER NOT NULL DEFAULT 0,
+  prefs_json TEXT,
+  prefs_updated_at TEXT,
+  directive_seq INTEGER NOT NULL DEFAULT 0,
+  directive_json TEXT,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (tenant_id, principal_id)
+);
 `;
 
 const LIST_COVER_MAX_CHARS = 16_000;
@@ -532,6 +547,7 @@ export class ReaderSdkStore {
       throw err;
     }
 
+    this.bumpSyncState(scope, { bumpBooks: true });
     return this.getBook(scope, bookId)!;
   }
 
@@ -1112,24 +1128,56 @@ export class ReaderSdkStore {
       sectionId: string;
       kind: ReaderMark["kind"];
       color?: string;
-      startOffset: number;
-      endOffset: number;
-      quote: string;
+      startOffset?: number;
+      endOffset?: number;
+      quote?: string;
       note?: string;
       createdBy: "human" | "agent";
     },
   ): ReaderMark | null {
     const secRow = this.db
       .prepare(
-        `SELECT section_index FROM reader_sections
+        `SELECT section_index, plain_text FROM reader_sections
          WHERE tenant_id = ? AND principal_id = ? AND book_id = ? AND section_id = ?`,
       )
       .get(scope.tenantId, scope.principalId, input.bookId, input.sectionId) as
-      | { section_index: number }
+      | { section_index: number; plain_text: string }
       | undefined;
     if (!secRow) return null;
+    const quote = String(input.quote ?? "").slice(0, 4000);
+    const plainText = String(secRow.plain_text ?? "");
+    let startOffset =
+      typeof input.startOffset === "number" && Number.isFinite(input.startOffset)
+        ? Math.max(0, Math.floor(input.startOffset))
+        : 0;
+    let endOffset =
+      typeof input.endOffset === "number" && Number.isFinite(input.endOffset)
+        ? Math.max(0, Math.floor(input.endOffset))
+        : 0;
+
+    // Auto-locate exact quote offsets when omitted or mismatched so Agent marks land precisely.
+    if (
+      quote &&
+      (endOffset <= startOffset || plainText.slice(startOffset, endOffset) !== quote)
+    ) {
+      const exactIdx = plainText.indexOf(quote);
+      if (exactIdx >= 0) {
+        startOffset = exactIdx;
+        endOffset = exactIdx + quote.length;
+      } else {
+        const probe = quote.trim().slice(0, 48);
+        const probeIdx = probe ? plainText.indexOf(probe) : -1;
+        if (probeIdx >= 0) {
+          startOffset = probeIdx;
+          endOffset = Math.min(plainText.length, probeIdx + probe.length);
+        }
+      }
+    }
+
     const now = new Date().toISOString();
     const markId = `mark_${randomUUID().replaceAll("-", "").slice(0, 20)}`;
+    const color = input.color ?? (input.kind === "agent_note" ? "cyan" : "amber");
+    const note = (input.note ?? "").slice(0, 10000);
     this.db
       .prepare(
         `INSERT INTO reader_marks (
@@ -1145,26 +1193,27 @@ export class ReaderSdkStore {
         input.sectionId,
         Number(secRow.section_index),
         input.kind,
-        input.color ?? (input.kind === "agent_note" ? "cyan" : "amber"),
-        Math.max(0, Math.floor(input.startOffset)),
-        Math.max(0, Math.floor(input.endOffset)),
-        input.quote.slice(0, 4000),
-        (input.note ?? "").slice(0, 10000),
+        color,
+        startOffset,
+        endOffset,
+        quote,
+        note,
         input.createdBy,
         now,
         now,
       );
+    this.bumpSyncState(scope, { bumpMarks: true, lastMarkBookId: input.bookId });
     return {
       markId,
       bookId: input.bookId,
       sectionId: input.sectionId,
       sectionIndex: Number(secRow.section_index),
       kind: input.kind,
-      color: input.color ?? (input.kind === "agent_note" ? "cyan" : "amber"),
-      startOffset: Math.max(0, Math.floor(input.startOffset)),
-      endOffset: Math.max(0, Math.floor(input.endOffset)),
-      quote: input.quote.slice(0, 4000),
-      note: (input.note ?? "").slice(0, 10000),
+      color,
+      startOffset,
+      endOffset,
+      quote,
+      note,
       createdBy: input.createdBy,
       createdAt: now,
       updatedAt: now,
@@ -1193,6 +1242,7 @@ export class ReaderSdkStore {
          WHERE tenant_id = ? AND principal_id = ? AND mark_id = ?`,
       )
       .run(note, color, now, scope.tenantId, scope.principalId, input.markId);
+    this.bumpSyncState(scope, { bumpMarks: true, lastMarkBookId: input.bookId });
     return this.mapMark({ ...existing, note, color, updated_at: now });
   }
 
@@ -1209,6 +1259,9 @@ export class ReaderSdkStore {
       .run(now, now, scope.tenantId, scope.principalId, input.bookId, input.markId) as {
       changes: number;
     };
+    if (res.changes > 0) {
+      this.bumpSyncState(scope, { bumpMarks: true, lastMarkBookId: input.bookId });
+    }
     return res.changes > 0;
   }
 
@@ -1226,7 +1279,660 @@ export class ReaderSdkStore {
       .run(archived ? 1 : 0, now, scope.tenantId, scope.principalId, bookId) as {
       changes: number;
     };
+    if (res.changes > 0) {
+      this.bumpSyncState(scope, { bumpBooks: true });
+    }
     return res.changes > 0;
+  }
+
+  updateBookMeta(
+    scope: ReaderScope,
+    input: {
+      bookId: string;
+      title?: string;
+      author?: string;
+      language?: string;
+      edition?: string;
+    },
+  ): ReaderBookSummary | null {
+    const existing = this.getBook(scope, input.bookId);
+    if (!existing) return null;
+    const nextTitle =
+      typeof input.title === "string" && input.title.trim()
+        ? input.title.trim().slice(0, 180)
+        : existing.title;
+    const nextAuthor =
+      typeof input.author === "string"
+        ? input.author.trim().slice(0, 180)
+        : existing.author;
+    const nextLanguage =
+      typeof input.language === "string"
+        ? input.language.trim().slice(0, 40)
+        : existing.language;
+    const nextEdition =
+      typeof input.edition === "string"
+        ? input.edition.trim().slice(0, 120)
+        : existing.edition;
+    const nextVer = String((Number.parseInt(existing.versionRef, 10) || 1) + 1);
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `UPDATE reader_books
+         SET title = ?, author = ?, language = ?, edition = ?, version_ref = ?, updated_at = ?
+         WHERE tenant_id = ? AND principal_id = ? AND book_id = ? AND deleted_at IS NULL`,
+      )
+      .run(
+        nextTitle,
+        nextAuthor,
+        nextLanguage,
+        nextEdition,
+        nextVer,
+        now,
+        scope.tenantId,
+        scope.principalId,
+        input.bookId,
+      );
+    this.bumpSyncState(scope, { bumpBooks: true });
+    return this.getBook(scope, input.bookId);
+  }
+
+  getSyncState(scope: ReaderScope): {
+    booksSeq: number;
+    marksSeq: number;
+    lastMarkBookId: string | null;
+    prefsSeq: number;
+    prefs: Record<string, unknown> | null;
+    prefsUpdatedAt: string | null;
+    directiveSeq: number;
+    directive: Record<string, unknown> | null;
+    updatedAt: string | null;
+  } {
+    const row = this.db
+      .prepare(
+        `SELECT books_seq, marks_seq, last_mark_book_id, prefs_seq, prefs_json, prefs_updated_at,
+                directive_seq, directive_json, updated_at
+         FROM reader_sync_state
+         WHERE tenant_id = ? AND principal_id = ?`,
+      )
+      .get(scope.tenantId, scope.principalId) as Record<string, unknown> | undefined;
+    if (!row) {
+      return {
+        booksSeq: 0,
+        marksSeq: 0,
+        lastMarkBookId: null,
+        prefsSeq: 0,
+        prefs: null,
+        prefsUpdatedAt: null,
+        directiveSeq: 0,
+        directive: null,
+        updatedAt: null,
+      };
+    }
+    let prefs: Record<string, unknown> | null = null;
+    let directive: Record<string, unknown> | null = null;
+    try {
+      if (row.prefs_json) prefs = JSON.parse(String(row.prefs_json)) as Record<string, unknown>;
+    } catch {
+      prefs = null;
+    }
+    try {
+      if (row.directive_json) {
+        directive = JSON.parse(String(row.directive_json)) as Record<string, unknown>;
+      }
+    } catch {
+      directive = null;
+    }
+    return {
+      booksSeq: Number(row.books_seq) || 0,
+      marksSeq: Number(row.marks_seq) || 0,
+      lastMarkBookId: row.last_mark_book_id === null ? null : String(row.last_mark_book_id),
+      prefsSeq: Number(row.prefs_seq) || 0,
+      prefs,
+      prefsUpdatedAt: row.prefs_updated_at === null ? null : String(row.prefs_updated_at),
+      directiveSeq: Number(row.directive_seq) || 0,
+      directive,
+      updatedAt: row.updated_at === null ? null : String(row.updated_at),
+    };
+  }
+
+  private bumpSyncState(
+    scope: ReaderScope,
+    patch: {
+      bumpBooks?: boolean;
+      bumpMarks?: boolean;
+      lastMarkBookId?: string | null;
+      setPrefs?: Record<string, unknown>;
+      setDirective?: Record<string, unknown>;
+    },
+  ): {
+    booksSeq: number;
+    marksSeq: number;
+    prefsSeq: number;
+    directiveSeq: number;
+    updatedAt: string;
+  } {
+    const now = new Date().toISOString();
+    const current = this.getSyncState(scope);
+    const booksSeq = current.booksSeq + (patch.bumpBooks ? 1 : 0);
+    const marksSeq = current.marksSeq + (patch.bumpMarks ? 1 : 0);
+    const lastMarkBookId =
+      patch.lastMarkBookId !== undefined ? patch.lastMarkBookId : current.lastMarkBookId;
+    const prefsSeq = current.prefsSeq + (patch.setPrefs ? 1 : 0);
+    const prefsJson = patch.setPrefs
+      ? JSON.stringify(patch.setPrefs)
+      : current.prefs
+        ? JSON.stringify(current.prefs)
+        : null;
+    const prefsUpdatedAt = patch.setPrefs ? now : current.prefsUpdatedAt;
+    const directiveSeq = current.directiveSeq + (patch.setDirective ? 1 : 0);
+    const directiveJson = patch.setDirective
+      ? JSON.stringify(patch.setDirective)
+      : current.directive
+        ? JSON.stringify(current.directive)
+        : null;
+
+    this.db
+      .prepare(
+        `INSERT INTO reader_sync_state (
+          tenant_id, principal_id, books_seq, marks_seq, last_mark_book_id,
+          prefs_seq, prefs_json, prefs_updated_at, directive_seq, directive_json, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(tenant_id, principal_id) DO UPDATE SET
+          books_seq = excluded.books_seq,
+          marks_seq = excluded.marks_seq,
+          last_mark_book_id = excluded.last_mark_book_id,
+          prefs_seq = excluded.prefs_seq,
+          prefs_json = excluded.prefs_json,
+          prefs_updated_at = excluded.prefs_updated_at,
+          directive_seq = excluded.directive_seq,
+          directive_json = excluded.directive_json,
+          updated_at = excluded.updated_at`,
+      )
+      .run(
+        scope.tenantId,
+        scope.principalId,
+        booksSeq,
+        marksSeq,
+        lastMarkBookId,
+        prefsSeq,
+        prefsJson,
+        prefsUpdatedAt,
+        directiveSeq,
+        directiveJson,
+        now,
+      );
+    return { booksSeq, marksSeq, prefsSeq, directiveSeq, updatedAt: now };
+  }
+
+  setPreferences(
+    scope: ReaderScope,
+    input: {
+      layout?: string;
+      font?: string;
+      fontSize?: number;
+      lineHeight?: number;
+      width?: string;
+      paper?: string;
+      indent?: boolean;
+    },
+  ): {
+    prefsSeq: number;
+    prefs: Record<string, unknown>;
+    updatedAt: string;
+  } {
+    const current = this.getSyncState(scope).prefs ?? {};
+    const merged: Record<string, unknown> = { ...current };
+    if (input.layout === "pages" || input.layout === "scroll") merged.layout = input.layout;
+    if (input.font === "serif" || input.font === "kaiti" || input.font === "sans") {
+      merged.font = input.font;
+    }
+    if (typeof input.fontSize === "number" && Number.isFinite(input.fontSize)) {
+      merged.fontSize = Math.max(14, Math.min(30, Math.round(input.fontSize)));
+    }
+    if (typeof input.lineHeight === "number" && Number.isFinite(input.lineHeight)) {
+      merged.lineHeight = Math.max(
+        1.5,
+        Math.min(2.3, Math.round(input.lineHeight * 100) / 100),
+      );
+    }
+    if (input.width === "narrow" || input.width === "medium" || input.width === "wide") {
+      merged.width = input.width;
+    }
+    if (
+      input.paper === "system" ||
+      input.paper === "paper" ||
+      input.paper === "sage" ||
+      input.paper === "night"
+    ) {
+      merged.paper = input.paper;
+    }
+    if (typeof input.indent === "boolean") merged.indent = input.indent;
+    const synced = this.bumpSyncState(scope, { setPrefs: merged });
+    return { prefsSeq: synced.prefsSeq, prefs: merged, updatedAt: synced.updatedAt };
+  }
+
+  recordExternalProgressDirective(
+    scope: ReaderScope,
+    bookId: string,
+    progress: ReaderProgress,
+  ): number {
+    const book = this.getBook(scope, bookId);
+    const secRow = this.db
+      .prepare(
+        `SELECT title FROM reader_sections
+         WHERE tenant_id = ? AND principal_id = ? AND book_id = ? AND section_id = ?`,
+      )
+      .get(scope.tenantId, scope.principalId, bookId, progress.sectionId) as
+      | { title: string }
+      | undefined;
+    const synced = this.bumpSyncState(scope, {
+      setDirective: {
+        action: "open",
+        bookId,
+        bookTitle: book?.title ?? "",
+        sectionId: progress.sectionId,
+        sectionIndex: progress.sectionIndex,
+        sectionTitle: secRow?.title ?? "",
+        charOffset: progress.charOffset,
+        scrollRatio: progress.scrollRatio,
+        pageDelta: 0,
+        at: progress.updatedAt,
+      },
+    });
+    return synced.directiveSeq;
+  }
+
+  navigate(
+    scope: ReaderScope,
+    input: {
+      action?: "open" | "back" | "shelf";
+      bookId?: string;
+      sectionId?: string;
+      sectionIndex?: number;
+      sectionDelta?: number;
+      percent?: number;
+      query?: string;
+      charOffset?: number;
+      scrollRatio?: number;
+      pageDelta?: number;
+      highlightText?: string;
+      reason?: string;
+    },
+  ):
+    | { ok: true; action: "shelf"; directiveSeq: number }
+    | { ok: false; reason: "no_book" | "no_section" | "query_not_found"; detail: string }
+    | {
+        ok: true;
+        action: "open" | "back";
+        bookId: string;
+        bookTitle: string;
+        sectionId: string;
+        sectionIndex: number;
+        sectionTitle: string;
+        charOffset: number;
+        scrollRatio: number | null;
+        percent: number;
+        pageDelta: number;
+        highlightText: string | null;
+        directiveSeq: number;
+      } {
+    const now = new Date().toISOString();
+    const action = input.action ?? "open";
+    const reasonText =
+      typeof input.reason === "string" ? input.reason.trim().slice(0, 120) : "";
+
+    if (action === "shelf") {
+      const synced = this.bumpSyncState(scope, {
+        setDirective: {
+          action: "shelf",
+          ...(reasonText ? { reason: reasonText } : {}),
+          at: now,
+        },
+      });
+      return { ok: true, action: "shelf", directiveSeq: synced.directiveSeq };
+    }
+
+    const book = input.bookId
+      ? this.getBook(scope, input.bookId)
+      : (this.listBooks(scope, { archived: false, limit: 1 }).books[0] ?? null);
+    if (!book) {
+      return { ok: false, reason: "no_book", detail: "书籍不存在。" };
+    }
+
+    if (action === "back") {
+      const history = book.progress?.jumpHistory ?? [];
+      const top = history[0];
+      if (!top) {
+        const curSec = this.db
+          .prepare(
+            `SELECT section_id, section_index, title FROM reader_sections
+             WHERE tenant_id = ? AND principal_id = ? AND book_id = ? AND section_id = ?`,
+          )
+          .get(
+            scope.tenantId,
+            scope.principalId,
+            book.bookId,
+            book.progress?.sectionId ?? "",
+          ) as { section_id: string; section_index: number; title: string } | undefined;
+        const synced = this.bumpSyncState(scope, {
+          setDirective: {
+            action: "back",
+            bookId: book.bookId,
+            bookTitle: book.title,
+            ...(reasonText ? { reason: reasonText } : {}),
+            at: now,
+          },
+        });
+        const totalSec = Math.max(1, book.sectionCount || 1);
+        return {
+          ok: true,
+          action: "back",
+          bookId: book.bookId,
+          bookTitle: book.title,
+          sectionId: curSec?.section_id ?? book.progress?.sectionId ?? "",
+          sectionIndex: curSec?.section_index ?? book.progress?.sectionIndex ?? 0,
+          sectionTitle: curSec?.title ?? "",
+          charOffset: book.progress?.charOffset ?? 0,
+          scrollRatio: book.progress?.scrollRatio ?? null,
+          percent: Math.round(
+            (((curSec?.section_index ?? 0) + (book.progress?.scrollRatio ?? 0)) / totalSec) *
+              100,
+          ),
+          pageDelta: 0,
+          highlightText: null,
+          directiveSeq: synced.directiveSeq,
+        };
+      }
+      const nextHistory = history.slice(1);
+      const secRow = this.db
+        .prepare(
+          `SELECT section_id, section_index, title, page_number FROM reader_sections
+           WHERE tenant_id = ? AND principal_id = ? AND book_id = ? AND section_id = ?`,
+        )
+        .get(scope.tenantId, scope.principalId, book.bookId, top.sectionId) as
+        | { section_id: string; section_index: number; title: string; page_number: number | null }
+        | undefined;
+      if (secRow) {
+        this.db
+          .prepare(
+            `INSERT INTO reader_progress (
+              tenant_id, principal_id, book_id, section_id, section_index,
+              char_offset, page_number, scroll_ratio, jump_history_json, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+            ON CONFLICT(tenant_id, principal_id, book_id) DO UPDATE SET
+              section_id = excluded.section_id,
+              section_index = excluded.section_index,
+              char_offset = excluded.char_offset,
+              page_number = excluded.page_number,
+              scroll_ratio = excluded.scroll_ratio,
+              jump_history_json = excluded.jump_history_json,
+              updated_at = excluded.updated_at`,
+          )
+          .run(
+            scope.tenantId,
+            scope.principalId,
+            book.bookId,
+            secRow.section_id,
+            Number(secRow.section_index),
+            Math.max(0, Math.floor(top.charOffset || 0)),
+            secRow.page_number ?? null,
+            JSON.stringify(nextHistory),
+            now,
+          );
+      }
+      const targetSecId = secRow?.section_id ?? top.sectionId;
+      const targetSecIdx = secRow?.section_index ?? top.sectionIndex;
+      const targetTitle = secRow?.title ?? top.label;
+      const synced = this.bumpSyncState(scope, {
+        setDirective: {
+          action: "open",
+          bookId: book.bookId,
+          bookTitle: book.title,
+          sectionId: targetSecId,
+          sectionIndex: targetSecIdx,
+          sectionTitle: targetTitle,
+          charOffset: Math.max(0, Math.floor(top.charOffset || 0)),
+          scrollRatio: null,
+          pageDelta: 0,
+          ...(reasonText ? { reason: reasonText } : {}),
+          at: now,
+        },
+      });
+      const totalSec = Math.max(1, book.sectionCount || 1);
+      return {
+        ok: true,
+        action: "back",
+        bookId: book.bookId,
+        bookTitle: book.title,
+        sectionId: targetSecId,
+        sectionIndex: targetSecIdx,
+        sectionTitle: targetTitle,
+        charOffset: Math.max(0, Math.floor(top.charOffset || 0)),
+        scrollRatio: null,
+        percent: Math.round((targetSecIdx / totalSec) * 100),
+        pageDelta: 0,
+        highlightText: null,
+        directiveSeq: synced.directiveSeq,
+      };
+    }
+
+    // action === "open"
+    const totalSections = Math.max(1, book.sectionCount || 1);
+    let targetSecRow:
+      | { section_id: string; section_index: number; title: string; char_count: number; page_number: number | null }
+      | undefined;
+    let charOffset =
+      typeof input.charOffset === "number" && Number.isFinite(input.charOffset)
+        ? Math.max(0, Math.floor(input.charOffset))
+        : 0;
+    let scrollRatio: number | null =
+      typeof input.scrollRatio === "number" && Number.isFinite(input.scrollRatio)
+        ? Math.max(0, Math.min(1, input.scrollRatio))
+        : null;
+    let highlightText =
+      typeof input.highlightText === "string" && input.highlightText.trim()
+        ? input.highlightText.trim().slice(0, 120)
+        : null;
+    const pageDelta =
+      typeof input.pageDelta === "number" && Number.isFinite(input.pageDelta)
+        ? Math.trunc(input.pageDelta)
+        : 0;
+
+    const queryText = typeof input.query === "string" ? input.query.trim() : "";
+    if (queryText) {
+      const hitRes = this.search(scope, {
+        query: queryText,
+        bookId: book.bookId,
+        includeArchived: true,
+        limit: 1,
+      });
+      const hit = hitRes.matches[0];
+      if (!hit) {
+        return {
+          ok: false,
+          reason: "query_not_found",
+          detail: `未在《${book.title}》中找到「${queryText}」。`,
+        };
+      }
+      targetSecRow = this.db
+        .prepare(
+          `SELECT section_id, section_index, title, char_count, page_number FROM reader_sections
+           WHERE tenant_id = ? AND principal_id = ? AND book_id = ? AND section_id = ?`,
+        )
+        .get(scope.tenantId, scope.principalId, book.bookId, hit.sectionId) as
+        | { section_id: string; section_index: number; title: string; char_count: number; page_number: number | null }
+        | undefined;
+      charOffset = hit.charOffset;
+      scrollRatio = null;
+      if (!highlightText) highlightText = queryText.slice(0, 120);
+    } else if (input.sectionId) {
+      targetSecRow = this.db
+        .prepare(
+          `SELECT section_id, section_index, title, char_count, page_number FROM reader_sections
+           WHERE tenant_id = ? AND principal_id = ? AND book_id = ? AND section_id = ?`,
+        )
+        .get(scope.tenantId, scope.principalId, book.bookId, input.sectionId) as
+        | { section_id: string; section_index: number; title: string; char_count: number; page_number: number | null }
+        | undefined;
+    } else if (typeof input.sectionIndex === "number" && Number.isInteger(input.sectionIndex)) {
+      const clampedIdx = Math.max(0, Math.min(totalSections - 1, input.sectionIndex));
+      targetSecRow = this.db
+        .prepare(
+          `SELECT section_id, section_index, title, char_count, page_number FROM reader_sections
+           WHERE tenant_id = ? AND principal_id = ? AND book_id = ? AND section_index = ?`,
+        )
+        .get(scope.tenantId, scope.principalId, book.bookId, clampedIdx) as
+        | { section_id: string; section_index: number; title: string; char_count: number; page_number: number | null }
+        | undefined;
+    } else if (typeof input.sectionDelta === "number" && input.sectionDelta !== 0) {
+      const curIdx = book.progress?.sectionIndex ?? 0;
+      const clampedIdx = Math.max(0, Math.min(totalSections - 1, curIdx + Math.trunc(input.sectionDelta)));
+      targetSecRow = this.db
+        .prepare(
+          `SELECT section_id, section_index, title, char_count, page_number FROM reader_sections
+           WHERE tenant_id = ? AND principal_id = ? AND book_id = ? AND section_index = ?`,
+        )
+        .get(scope.tenantId, scope.principalId, book.bookId, clampedIdx) as
+        | { section_id: string; section_index: number; title: string; char_count: number; page_number: number | null }
+        | undefined;
+    } else if (typeof input.percent === "number" && Number.isFinite(input.percent)) {
+      const frac = Math.max(0, Math.min(1, input.percent / 100));
+      let targetIdx = 0;
+      if (frac >= 0.999) {
+        targetIdx = totalSections - 1;
+        scrollRatio = 1;
+      } else if (totalSections === 1) {
+        targetIdx = 0;
+        scrollRatio = frac;
+      } else {
+        const pos = frac * totalSections;
+        targetIdx = Math.max(0, Math.min(totalSections - 1, Math.floor(pos)));
+        scrollRatio = Math.max(0, Math.min(1, pos - targetIdx));
+      }
+      targetSecRow = this.db
+        .prepare(
+          `SELECT section_id, section_index, title, char_count, page_number FROM reader_sections
+           WHERE tenant_id = ? AND principal_id = ? AND book_id = ? AND section_index = ?`,
+        )
+        .get(scope.tenantId, scope.principalId, book.bookId, targetIdx) as
+        | { section_id: string; section_index: number; title: string; char_count: number; page_number: number | null }
+        | undefined;
+      if (targetSecRow && typeof input.charOffset !== "number") {
+        charOffset = Math.round((scrollRatio ?? 0) * Number(targetSecRow.char_count || 0));
+      }
+    } else {
+      const fallbackSecId = book.progress?.sectionId;
+      targetSecRow = (
+        fallbackSecId
+          ? this.db
+              .prepare(
+                `SELECT section_id, section_index, title, char_count, page_number FROM reader_sections
+                 WHERE tenant_id = ? AND principal_id = ? AND book_id = ? AND section_id = ?`,
+              )
+              .get(scope.tenantId, scope.principalId, book.bookId, fallbackSecId)
+          : this.db
+              .prepare(
+                `SELECT section_id, section_index, title, char_count, page_number FROM reader_sections
+                 WHERE tenant_id = ? AND principal_id = ? AND book_id = ?
+                 ORDER BY section_index ASC LIMIT 1`,
+              )
+              .get(scope.tenantId, scope.principalId, book.bookId)
+      ) as
+        | { section_id: string; section_index: number; title: string; char_count: number; page_number: number | null }
+        | undefined;
+      if (typeof input.charOffset !== "number" && book.progress) {
+        charOffset = book.progress.charOffset;
+      }
+      if (scrollRatio === null && book.progress) {
+        scrollRatio = book.progress.scrollRatio;
+      }
+    }
+
+    if (!targetSecRow) {
+      return { ok: false, reason: "no_section", detail: "章节不存在。" };
+    }
+
+    const totalSecChars = Math.max(0, Number(targetSecRow.char_count || 0));
+    if (scrollRatio === null && totalSecChars > 0) {
+      scrollRatio = Math.max(0, Math.min(1, charOffset / totalSecChars));
+    }
+
+    let pushJump: ReaderJumpEntry | undefined;
+    const prev = book.progress;
+    const movingFar =
+      prev &&
+      (prev.sectionId !== targetSecRow.section_id ||
+        Math.abs((prev.charOffset ?? 0) - charOffset) > 1200);
+    if (movingFar && pageDelta === 0) {
+      const prevSec = this.db
+        .prepare(
+          `SELECT title FROM reader_sections
+           WHERE tenant_id = ? AND principal_id = ? AND book_id = ? AND section_id = ?`,
+        )
+        .get(scope.tenantId, scope.principalId, book.bookId, prev.sectionId) as
+        | { title: string }
+        | undefined;
+      pushJump = {
+        sectionId: prev.sectionId,
+        sectionIndex: prev.sectionIndex,
+        charOffset: prev.charOffset,
+        label: String(prevSec?.title || "上一处").slice(0, 60),
+        at: now,
+      };
+    }
+
+    if (pageDelta === 0 || movingFar) {
+      this.saveProgress(scope, {
+        bookId: book.bookId,
+        sectionId: targetSecRow.section_id,
+        charOffset,
+        pageNumber: targetSecRow.page_number ?? null,
+        scrollRatio: scrollRatio ?? 0,
+        ...(pushJump ? { pushJump } : {}),
+      });
+    }
+
+    const synced = this.bumpSyncState(scope, {
+      setDirective: {
+        action: "open",
+        bookId: book.bookId,
+        bookTitle: book.title,
+        sectionId: targetSecRow.section_id,
+        sectionIndex: Number(targetSecRow.section_index),
+        sectionTitle: targetSecRow.title,
+        charOffset,
+        scrollRatio,
+        pageDelta,
+        ...(highlightText ? { highlightText } : {}),
+        ...(reasonText ? { reason: reasonText } : {}),
+        at: now,
+      },
+    });
+
+    const pct = Math.min(
+      100,
+      Math.max(
+        0,
+        Math.round(
+          ((Number(targetSecRow.section_index) + (scrollRatio ?? 0)) / totalSections) * 100,
+        ),
+      ),
+    );
+    return {
+      ok: true,
+      action: "open",
+      bookId: book.bookId,
+      bookTitle: book.title,
+      sectionId: targetSecRow.section_id,
+      sectionIndex: Number(targetSecRow.section_index),
+      sectionTitle: targetSecRow.title,
+      charOffset,
+      scrollRatio,
+      percent: pct,
+      pageDelta,
+      highlightText,
+      directiveSeq: synced.directiveSeq,
+    };
   }
 
   deleteBook(
@@ -1271,6 +1977,7 @@ export class ReaderSdkStore {
       this.db.exec("ROLLBACK");
       throw err;
     }
+    this.bumpSyncState(scope, { bumpBooks: true });
     return {
       deleted: true,
       blobId: row.blob_id === null ? null : String(row.blob_id),
