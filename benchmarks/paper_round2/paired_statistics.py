@@ -57,6 +57,8 @@ def evidence(m,ecs):
     for tag,r in ecs["trials"].items():
         if not tag.startswith(("p0-","p1-")) or not r["finished"]:
             continue
+        if tag.startswith("p1-15-") and r['error']=="ValueError" and not r.get('launch') and not w[tag]:
+            continue
         revision=PARENT if tag.startswith("p0-") or tag.startswith("p1-53-") else REVISION
         expected=("codex-cli 0.180.0" if tag.endswith("codex") else f"morphz 0.1.5 (git {revision})")
         checked=bool(r["launch"]==expected and r["launch_rc"]==0)

@@ -50,9 +50,9 @@ def extract(file,after=0):
 
 
 def harbor():
-    for result in sorted(Path('trials').glob('p[01]-??-morphz/result.json')):
+    for result in sorted(Path('trials').glob('p[01]-*-morphz/result.json')):
         label=result.parent.name
-        if not re.fullmatch(r'p[01]-\d{2}-morphz',label):
+        if not re.fullmatch(r'(?:p[01]-\d{2}|p1-15s)-morphz',label):
             continue
         db=result.parent/'agent/morphz.db'
         if db.is_file() and not db.parent.is_symlink():

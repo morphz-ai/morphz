@@ -1,0 +1,23 @@
+{
+ "files": {
+  "continued-skills.sh": "648516f2e367353e6d15b133620e01bacad635b4863f8c703c79a6b6c2d9e61c",
+  "ecs_skills.py": "84a9a0d58e088607fd282f860b93c69a1d86e93c2a537e1f1f317d7d5f86a378",
+  "paired_continuation.py": "ab9987b527f39b058ea3a45b51455b0ded724bdcc0401a723729881b38630a88",
+  "paired_skills.py": "b66033839738d3a337b833ec39ac3fd86b658443b9443d007e97efdd1760c23f",
+  "staging.lock.json": "578f77becf6f2f1332c489e521958a88d585b6137d0413c6f857726a6854a207"
+ },
+ "instruction": "c0c3c8ef00cbd7399e9b4a401c6eeace2445043da641b5a2042dd6605cdd3644",
+ "order": [
+  "Morphz",
+  "Codex"
+ ],
+ "package": "sha256:1efe0a63bbdc3f71dd6fbdf6313ab33ce3f71159a05ad79dd18278d9217a672c",
+ "policy": "Both prior launches failed before agent setup. Register the supplied skill in both native user discovery roots. First model attempt only. Same prompt, limits and verifier.",
+ "prior": {
+  "p1-15-codex": "620bb81f2c079ff26233ad8853e2d46e61a8fc52dda9ce4e71d4b7f4ba9c61ad",
+  "p1-15-morphz": "825ab6843d66b156e26344bc7172a3dec1ece304109cf09c83f3a36136de80d7"
+ },
+ "rank": 15,
+ "skill": "00709861067d0cbb634609778b1be0469de6d6cef5293fcd24cbd469faaae42c",
+ "task": "cumulative-layout-shift"
+}

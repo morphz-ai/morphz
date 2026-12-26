@@ -7,8 +7,8 @@ from pathlib import Path
 import re
 import sys
 
-TRIAL=r'(?:p[01]-\d\d-(?:morphz|codex)|smoke-\d+-(?:morphz|codex))'
-FIELDS=('result.json','agent/launch-check.json','agent/exit.json','verifier/ctrf.json',
+TRIAL=r'(?:(?:p[01]-\d\d|p1-15s)-(?:morphz|codex)|smoke-\d+-(?:morphz|codex))'
+FIELDS=('result.json','agent/launch-check.json','agent/exit.json','agent/skill.setup.json','verifier/ctrf.json',
         'verifier/test-stdout.txt','verifier/reward.txt','verifier/reward-details.json')
 LIMIT=8<<20
 

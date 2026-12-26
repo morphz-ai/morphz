@@ -49,6 +49,8 @@
 Harbor 0.31.0 使用 [4.1.0 CPU 数据集核查记录](../second_round_20261226/preparation.md)。原 63 题按题包、配置、环境、评分文件分别核实。[初始清单](paired.lock.json)保留 8 核执行节点的分配，[16 核补充清单](large.lock.json)在正式首题之前锁定数据库迁移题。[支付流水线题](compose.lock.json)在原计划中已有名额，8 核评分环境和三个附属服务的调度预留合计 11 核，也安排在同一次临时升配窗口内独占运行。该预留只用于本地调度，未修改官方配置。合计可覆盖 54 题。接续指示要求不再跑已完成的题，因此 1、3、7 号保留在预试，正式计划收窄至其余 51 题（首版 1 题，续版 50 题），每个系统每题第一次独立尝试计入。两侧启动次序按原清单交替，升配题单独调度。安全或素材范围外的 9 题仍在清单中。CPU 子集和 66 题全集的任务对应关系已核实，另 3 题需要 H100。
 
 - 普通题、多容器题和高资源题先做配对预试。容器启动检查与预试均不进入正式得分。第一次冒烟检查暴露了旧 SQLite 观察工具和 Codex 附带运行文件的兼容问题，修复装置后两臂均通过独立冒烟检查。
+- 第 15 题携带浏览器技能，Harbor 在两侧 Agent 建立之前报告适配器未声明支持技能。两份零请求、无得分的回执原样保留。[技能登记记录](skills.lock.json)固定了题包内文件摘要。首次正式作答使用两侧各自的原生技能搜索目录，核对目录内副本与题包逐字节一致。登记成功只说明能被发现，不能证明模型主动阅读或使用。
+- 第 17 题模拟 48 小时，每小时对应 360 秒。05:42 起按[并发修订](overlap.lock.json)在两个模拟任务并行期间，另外串行接入一侧的 2 核 4 GiB 小题。实际纳入的任务在主表逐侧标明。该窗口给宿主预留的专用核由 1 减至 0，含附属服务的调度预留合计 8 核、26 GiB。保留官方配额和时限，每题内部两侧次序不变，不同题之间的先后顺序有调整。资源和耗时可能受同时执行的其他题影响。
 - 只接受 Harbor 原始有效回执，保留失败、超时、无效分及重试记录。按完整配对计算差异，未经配对的单侧结果另列。原始零分不通过重判替换。
 - 东京机按量计费。8 核原估价每小时 2.616945 元，16 核 32 GiB 报价每小时 4.313 元。公网出流量及实际扣费以账单为准。每 15 秒采样容器和宿主机，短时峰值可能遗漏。CPU 限流时间来自各容器 cgroup 的累计读数，不等同于墙钟等待时间。
 
@@ -70,4 +72,7 @@ python3 -B -m benchmarks.paper_round2.reconcile_live "$M"
 python3 -B -m benchmarks.paper_round2.usage_events "$M" docs/research/paper_evaluation/second_round_20261227
 python3 -B -m benchmarks.paper_round2.state_results "$M" docs/research/paper_evaluation/second_round_20261227
 python3 -B -m benchmarks.paper_round2.paper_status "$M" docs/research/paper_evaluation/second_round_20261227
+python3 -B -m benchmarks.paper_round2.terminal_results "$M" docs/research/paper_evaluation/second_round_20261227
 ```
+
+最后一条命令还需要私有目录内的 `analysis/pilot.sha256` 和经核对的 `analysis/harbor-evidence/`。在批次未完成时加上 `--partial` 只核对现有完整配对，不提前计算正式差异。

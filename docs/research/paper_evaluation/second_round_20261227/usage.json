@@ -625,40 +625,40 @@
    "commit": "35985f3ae5437c3440ca33c2b47466e063532300",
    "arm": "morphz",
    "plan": 50,
-   "valid": 3,
+   "valid": 11,
    "all": {
-    "tasks": 3,
-    "passed": 2,
-    "hit": 0.9085952781517568,
-    "per_success": 399034.0,
-    "requests": 92,
-    "input": 4231521,
-    "cached": 3844740,
-    "output": 43810,
-    "reasoning": 18131,
-    "weighted": 798068.0
+    "tasks": 11,
+    "passed": 6,
+    "hit": 0.9025280814102264,
+    "per_success": 996789.2999999999,
+    "requests": 423,
+    "input": 35620095,
+    "cached": 32148136,
+    "output": 180274,
+    "reasoning": 64432,
+    "weighted": 5980735.8
    },
-   "elapsed_sum": 2166.513
+   "elapsed_sum": 8605.333
   },
   {
    "phase": "p1",
    "commit": "35985f3ae5437c3440ca33c2b47466e063532300",
    "arm": "codex",
    "plan": 50,
-   "valid": 3,
+   "valid": 11,
    "all": {
-    "tasks": 3,
-    "passed": 2,
-    "hit": 0.9499095120908471,
-    "per_success": 192591.0,
-    "requests": 83,
-    "input": 2177639,
-    "cached": 2068560,
-    "output": 34535,
-    "reasoning": 10742,
-    "weighted": 385182.0
+    "tasks": 11,
+    "passed": 6,
+    "hit": 0.9680392541366337,
+    "per_success": 404934.7416666667,
+    "requests": 368,
+    "input": 21397592,
+    "cached": 20713709,
+    "output": 142008,
+    "reasoning": 38778,
+    "weighted": 2429608.45
    },
-   "elapsed_sum": 1686.197
+   "elapsed_sum": 6852.275
   }
  ],
  "cloud": {
@@ -687,14 +687,14 @@
     "cpu": 8,
     "hourly": 2.616945,
     "start": 1798314851,
-    "end": 1798315826.8883324,
+    "end": 1798321407.7331061,
     "closed": false,
-    "seconds": 975.8883323669434,
-    "tx_bytes": 17527237,
-    "cny": 0.709401692207225
+    "seconds": 6556.733106136322,
+    "tx_bytes": 434532415,
+    "cny": 4.7662805328994216
    }
   ],
-  "estimate": 9.507973844985003,
-  "tx_gib": 1.0345575995743275
+  "estimate": 13.564852685677199,
+  "tx_gib": 1.4229239355772734
  }
 }

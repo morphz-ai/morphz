@@ -1,0 +1,32 @@
+{
+ "launch": "One additional 2-vCPU, 4096 MiB arm at a time, only during the paired 48-hour simulation. Preserve task limits, within-pair order and all results. Stop admitting work on simulator completion or high load.",
+ "maximum_concurrency": 3,
+ "phase": "p1",
+ "ranks": [
+  18,
+  22,
+  25,
+  26,
+  27,
+  28,
+  29,
+  31,
+  37,
+  42
+ ],
+ "reserved_total": [
+  8,
+  26624,
+  38912
+ ],
+ "sha256": {
+  "continued-staged.sh": "747004ed959915865dd9d8913a943e32bf4f30d55d6ac2b5d928dfa6e09f0209",
+  "ecs_overlap.py": "9f67830fa866ec3ac4cbfdbd3e355eb7deb09a6f67869d31c296a6134cd3f1b0",
+  "skills.lock.json": "16d2da3002a7a4438b26d4b27b0a1aca6936cff8d56ca26129bd202fdb122fde",
+  "staging.lock.json": "578f77becf6f2f1332c489e521958a88d585b6137d0413c6f857726a6854a207"
+ },
+ "while_active": [
+  "p1-17-codex",
+  "p1-17-morphz"
+ ]
+}

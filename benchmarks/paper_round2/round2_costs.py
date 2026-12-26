@@ -97,6 +97,7 @@ def harbor_costs(ecs,usage):
         for arm in ('morphz','codex'):
             trials={tag:r for tag,r in ecs['trials'].items()
                     if tag.startswith(phase+'-') and tag.endswith('-'+arm) and r['finished']
+                    and not (tag.startswith("p1-15-") and r['error']=="ValueError" and not r.get("launch") and not r.get("wire_count"))
                     and ((phase=='p0' or tag.startswith('p1-53-'))==(revision==PARENT))}
             assert len(trials)<=plan
             if not trials:

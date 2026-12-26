@@ -7,10 +7,39 @@ from unittest import TestCase
 from .ecs_resume import pending_scope, PARENT, REVISION, replace_once
 from .paired_statistics import matched_state
 from .round2_costs import aggregate, break_even, harbor_costs, infrastructure
+from .terminal_results import cohort, label
 from .usage_events import QUERY, check, records, signature
 
 
 class ContinuationTests(TestCase):
+    def test_skill_bootstrap_neither_replaces_a_score_nor_adds_a_model_attempt(self):
+        self.assertEqual(label(15, "codex"), "p1-15s-codex")
+        self.assertEqual(label(3, "morphz"), "p0-03-morphz")
+        self.assertEqual(label(53, "morphz"), "p1-53-morphz")
+        early = dict(finished="yes", valid=False, error="ValueError", reward=None, elapsed=1)
+        real = dict(finished="yes", valid=True, error=None, reward=1, elapsed=3)
+        jobs = {"p1-15-codex": early, "p1-15s-codex": real}
+        [record] = harbor_costs({"trials": jobs}, {"p1-15s-codex": {"weighted": 5}})
+        self.assertEqual(record["all"]["tasks"], 1)
+        self.assertEqual(record["all"]["weighted"], 5)
+        self.assertEqual(record["elapsed_sum"], 3)
+        early.update(wire_count=1)
+        self.assertEqual(harbor_costs({"trials": jobs}, {})[0]["all"]["tasks"], 2)
+
+    def test_no_mixed_binary_or_pilot_and_no_dropping_failed_cost(self):
+        hit = dict(valid=True, error=None, reward=1, elapsed=5, phases={"agent_execution": 3},
+                   usage={"weighted": 2}, resources={"sample_sum_peak": 7})
+        miss = dict(hit, reward=0, usage={"weighted": 4}, elapsed=11)
+        r = dict(commit=REVISION, phase="p1", morphz=hit, codex=miss)
+        s = dict(r, morphz=miss, codex=hit)
+        result = cohort({4:r, 5:s}, [4, 5])
+        self.assertEqual(result["estimate"]["only"], [1, 1])
+        self.assertEqual(result["metrics"]["morphz"]["usage"]["per_success"], 6)
+        self.assertEqual(result["metrics"]["codex"]["elapsed_median_s"], 8)
+        for invalid in [dict(s, phase="p0"), dict(s, commit=PARENT)]:
+            with self.assertRaises(AssertionError):
+                cohort({4:r, 5:invalid}, [4, 5])
+
     def test_already_spent_trials_are_excluded(self):
         path=Path(__file__).resolve().parents[2]/"docs/research/paper_evaluation/second_round_20261227/paired.lock.json"
         doc=json.loads(path.read_text())

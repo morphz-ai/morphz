@@ -33,6 +33,15 @@ def duration(j):
 
 def export():
     sampled=defaultdict(list)
+    overlap=set()
+    if Path("queue.jsonl").is_file():
+        with Path("queue.jsonl").open() as src:
+            for row in src:
+                if not row.endswith("\n"):
+                    continue
+                event=json.loads(row)
+                if event.get('event')=='start' and event.get('overlap')==17:
+                    overlap.add(event['label'])
     last=None
     minimum=None
     with Path("resources.jsonl").open() as log:
@@ -49,13 +58,13 @@ def export():
                     sampled[x["name"].split("__")[0]].append((last,x))
     info={}
     for trial in sorted(Path("trials").iterdir()):
-        if not re.fullmatch(r"p[01]-\d{2}-(codex|morphz)|smoke-[a-z0-9-]+",trial.name):
+        if not re.fullmatch(r"(?:p[01]-\d{2}|p1-15s)-(codex|morphz)|smoke-[a-z0-9-]+",trial.name):
             continue
         doc=read(trial/"result.json")
         launch=read(trial/"agent/launch-check.json")
         rc=read(trial/"agent/exit.json").get("rc")
         reward=((doc.get("verifier_result") or {}).get("rewards") or {}).get("reward")
-        record=dict(result=sha(trial/"result.json"),launch=launch.get("version","").strip()[:96],
+        record=dict(ctr_overlap=trial.name in overlap,skill=read(trial/"agent/skill.setup.json").get("sha256"),result=sha(trial/"result.json"),launch=launch.get("version","").strip()[:96],
                     launch_rc=launch.get("rc"),agent_rc=rc,task_checksum=doc.get("task_checksum"),
                     reward=reward,valid=doc.get("reward_valid"),started=doc.get("started_at"),
                     finished=doc.get("finished_at"),elapsed=duration(doc),
@@ -91,6 +100,7 @@ def export():
     print(json.dumps(dict(epoch=time.time(),trials=info,last_sample=last,min_free=minimum,
          phase_boundaries=boundaries,boot=int(next(x.split()[1] for x in Path('/proc/stat').read_text().splitlines() if x.startswith('btime '))),
          continuation=sha(Path('continuation.lock.json')),compose=sha(Path('compose.lock.json')),
+         skills=sha(Path('skills.lock.json')),overlap=sha(Path('overlap.lock.json')),
          plan=sha(Path("paired.lock.json")),large=sha(Path("large.lock.json")),
          node_tx=Path("/sys/class/net/eth0/statistics/tx_bytes").read_text().strip())))
 if __name__=="__main__":

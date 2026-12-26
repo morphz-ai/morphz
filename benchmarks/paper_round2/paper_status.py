@@ -121,9 +121,15 @@ def build(m,d):
         if v["error"] or not v["valid"] or v["reward"] not in (0,1):return '待核验'
         return int(v["reward"])
     pairs=[]
+    skill_plan=read(d/"skills.lock.json") if (d/"skills.lock.json").exists() else None
+    if skill_plan:
+        for k,h in skill_plan["prior"].items():
+            v=ecs["trials"][k]
+            assert v["result"]==h and v["error"]=="ValueError" and not v["valid"]
+            assert not v["launch"] and not v.get("wire_count") and k not in s["ecs"]
     for job in plan["jobs"]:
         n=job["rank"]
-        tag=f'p1-{n:02d}-'
+        tag="p1-15s-" if n==15 and skill_plan else f'p1-{n:02d}-'
         if n in PILOTS:
             assert all(tag+k not in ecs["trials"] for k in ("morphz","codex"))
             pairs.append([n,job["task"],"—","—","预试已完成，不重复执行"])
@@ -139,8 +145,13 @@ def build(m,d):
             l,r=[ecs["trials"][tag+k] for k in ("morphz","codex")]
             assert l["task_checksum"] and l["task_checksum"]==r["task_checksum"]
             assert l["evidence"]["agent/instruction.md"]==r["evidence"]["agent/instruction.md"]
+            if n==15 and skill_plan:
+                assert l['skill']==r['skill']==skill_plan['skill']
+        parallel=[k for k in ("morphz","codex") if ecs["trials"].get(tag+k,{}).get("ctr_overlap")]
         pairs.append([n,job["task"],x,y,("16 核独占" if n in (53,61) else "常规批次")
-                      +" · "+(PARENT if n==53 else REVISION)[:9]+(" · 评分权限受阻" if n==61 else "")])
+                      +" · "+(PARENT if n==53 else REVISION)[:9]+(" · 评分权限受阻" if n==61 else "")
+                      +(" · 原生技能注册" if n==15 and skill_plan else "")
+                      +(" · 与第 17 题并发（"+"、".join(parallel)+"）" if parallel else "")])
     completed=[(x,y)for _,_,x,y,_ in pairs if type(x)==type(y)==int]
     scored=sum(type(i)==int for r in pairs for i in r[2:4])
     audit=stats(m,pairs,ecs)
@@ -193,6 +204,9 @@ def build(m,d):
         t+=["","第 61 题首次评分均因文件权限问题中止。两份原始回执虽返回 0，均不能据此判断模型解题失败。"
             "[独立核验](staging-diagnostic.json)只读取原始交付物，更正目录权限后，两边均通过 3/3 项业务检查，分别得 1。"
             "主表保留首次原始分，补验不参与计分。"]
+    if skill_plan:
+        t+=["","第 15 题首次调度时 Harbor 在 Agent 启动前拒绝了两侧的技能适配器。两次均无模型请求和得分。"
+            "原始失败保留在[技能修订记录](skills.lock.json)中。以两侧首次真正启动的正式作答为准。"]
     cloud=costs["cloud"]
     if cloud:
         t+=["",f'东京机按配置报价与运行时段估算约 {cloud["estimate"]:.2f} 元。主机累计发送约 {cloud["tx_gib"]:.2f} GiB，'
