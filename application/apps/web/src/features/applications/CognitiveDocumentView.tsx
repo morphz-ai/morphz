@@ -399,6 +399,12 @@ export function CognitiveDocumentView(props: CognitiveDocumentViewProps) {
   }, [plan]);
 
   useEffect(() => {
+    if (!props.toolbarTarget) {
+      setMenuOpen(false);
+    }
+  }, [props.toolbarTarget]);
+
+  useEffect(() => {
     const mount = mounted.current;
     if (
       !mount?.live ||

@@ -1906,27 +1906,160 @@ function WorkspaceApp({
       key: cognitiveLocationKey,
       epoch: renderNavigation,
     };
+  const cognitiveIdentity = {
+    centerId: client.boot!.centerId,
+    principalId: client.boot!.principalId,
+    csrfToken: client.boot!.csrfToken,
+  };
+  const cognitiveIdentityScopeKey = JSON.stringify([
+    cognitiveIdentity.centerId,
+    cognitiveIdentity.principalId,
+    cognitiveIdentity.csrfToken,
+  ]);
   const cognitive = useCognitiveOriginal({
     location: prefs.cognitiveLocation,
-    identity: {
-      centerId: client.boot!.centerId,
-      principalId: client.boot!.principalId,
-      csrfToken: client.boot!.csrfToken,
-    },
+    identity: cognitiveIdentity,
     navigationEpoch: cognitiveReadNavigation.current.epoch,
     isCurrent: () => origin.isActive() && !!host.currentProjection(),
   });
-  const cognitiveView = useCognitiveView({
-    location: prefs.cognitiveLocation,
-    identity: {
-      centerId: client.boot!.centerId,
-      principalId: client.boot!.principalId,
-      csrfToken: client.boot!.csrfToken,
-    },
-    navigationEpoch: cognitiveReadNavigation.current.epoch,
-    isCurrent: () => origin.isActive() && !!host.currentProjection(),
+  type WarmCognitiveSlot = {
+    readonly id: string;
+    readonly key: string;
+    readonly location: Extract<CognitiveNavigationLocation, { kind: "view" }>;
+    readonly epoch: number;
+    readonly entryKey: string;
+    readonly scope: string;
+  };
+  const MAX_WARM_COGNITIVE_SLOTS = 4;
+  const [warmCognitiveSlots, setWarmCognitiveSlots] = useState<
+    Array<WarmCognitiveSlot | null>
+  >(() => [null, null, null, null]);
+  const warmSlotLastUsedRef = useRef<Record<string, number>>({});
+  const activeWarmDesiredKey =
+    prefs.cognitiveLocation?.kind === "view" ? cognitiveLocationKey : null;
+  const scopedWarmSlots = warmCognitiveSlots.map((slot) =>
+    slot && slot.scope === cognitiveIdentityScopeKey ? slot : null,
+  );
+  const activeWarmSlotIndex = activeWarmDesiredKey
+    ? scopedWarmSlots.findIndex((slot) => slot?.key === activeWarmDesiredKey)
+    : -1;
+  const warmIsCurrent = () => origin.isActive() && !!host.currentProjection();
+  const warmView0 = useCognitiveView({
+    location: scopedWarmSlots[0]?.location ?? null,
+    identity: cognitiveIdentity,
+    navigationEpoch: scopedWarmSlots[0]?.epoch ?? 0,
+    isCurrent: warmIsCurrent,
     hintRevision: client.workspaceChangeRevision,
   });
+  const warmView1 = useCognitiveView({
+    location: scopedWarmSlots[1]?.location ?? null,
+    identity: cognitiveIdentity,
+    navigationEpoch: scopedWarmSlots[1]?.epoch ?? 0,
+    isCurrent: warmIsCurrent,
+    hintRevision: client.workspaceChangeRevision,
+  });
+  const warmView2 = useCognitiveView({
+    location: scopedWarmSlots[2]?.location ?? null,
+    identity: cognitiveIdentity,
+    navigationEpoch: scopedWarmSlots[2]?.epoch ?? 0,
+    isCurrent: warmIsCurrent,
+    hintRevision: client.workspaceChangeRevision,
+  });
+  const warmView3 = useCognitiveView({
+    location: scopedWarmSlots[3]?.location ?? null,
+    identity: cognitiveIdentity,
+    navigationEpoch: scopedWarmSlots[3]?.epoch ?? 0,
+    isCurrent: warmIsCurrent,
+    hintRevision: client.workspaceChangeRevision,
+  });
+  const warmViews = [warmView0, warmView1, warmView2, warmView3] as const;
+  const idleCognitiveView: typeof warmView0 = {
+    requested: false,
+    blocked: false,
+    status: "idle",
+    value: null,
+    location: null,
+    message: "",
+    reload() {},
+    captureLease: () => null,
+  };
+  const cognitiveView =
+    activeWarmSlotIndex >= 0
+      ? warmViews[activeWarmSlotIndex]!
+      : activeWarmDesiredKey
+        ? { ...idleCognitiveView, requested: true, blocked: true, status: "loading" as const }
+        : idleCognitiveView;
+  useLayoutEffect(() => {
+    setWarmCognitiveSlots((prev) => {
+      let changed = false;
+      const next = prev.map((slot) => {
+        if (slot && slot.scope !== cognitiveIdentityScopeKey) {
+          delete warmSlotLastUsedRef.current[slot.id];
+          changed = true;
+          return null;
+        }
+        return slot;
+      });
+      if (prefs.cognitiveLocation?.kind === "view") {
+        const key = cognitiveLocationKey;
+        const existingIdx = next.findIndex((slot) => slot?.key === key);
+        if (existingIdx >= 0) {
+          warmSlotLastUsedRef.current[next[existingIdx]!.id] = Date.now();
+          return changed ? next : prev;
+        }
+        let targetIdx = next.findIndex((slot) => slot === null);
+        if (targetIdx < 0) {
+          let oldestIdx = 0;
+          let oldestAt = Infinity;
+          for (let i = 0; i < MAX_WARM_COGNITIVE_SLOTS; i++) {
+            const candidate = next[i];
+            if (!candidate) {
+              oldestIdx = i;
+              break;
+            }
+            const usedAt = warmSlotLastUsedRef.current[candidate.id] ?? 0;
+            if (usedAt < oldestAt) {
+              oldestAt = usedAt;
+              oldestIdx = i;
+            }
+          }
+          const evicted = next[oldestIdx];
+          if (evicted) delete warmSlotLastUsedRef.current[evicted.id];
+          targetIdx = oldestIdx;
+        }
+        const slotId = crypto.randomUUID();
+        warmSlotLastUsedRef.current[slotId] = Date.now();
+        next[targetIdx] = {
+          id: slotId,
+          key,
+          location: prefs.cognitiveLocation,
+          epoch: cognitiveReadNavigation.current.epoch,
+          entryKey: cognitiveEntryKeyForSlot(prefs.cognitiveLocation.slot),
+          scope: cognitiveIdentityScopeKey,
+        };
+        changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [
+    cognitiveIdentityScopeKey,
+    cognitiveLocationKey,
+    prefs.cognitiveLocation,
+  ]);
+  const evictWarmCognitiveEntry = useCallback((entryKey: string) => {
+    setWarmCognitiveSlots((prev) => {
+      let changed = false;
+      const next = prev.map((slot) => {
+        if (slot && slot.entryKey === entryKey) {
+          delete warmSlotLastUsedRef.current[slot.id];
+          changed = true;
+          return null;
+        }
+        return slot;
+      });
+      return changed ? next : prev;
+    });
+  }, []);
   const cognitiveStorageScope = `${client.boot!.centerId}:${client.boot!.principalId}`;
   const [runningCognitiveStore, setRunningCognitiveStore] = useState<{
     scope: string;
@@ -1971,33 +2104,60 @@ function WorkspaceApp({
     [cognitiveStorageScope],
   );
   useEffect(() => {
-    if (cognitiveView.status === "ready" && cognitiveView.value) {
-      const slot: LocalRunningCognitiveViewSlot = {
-        projectId: cognitiveView.value.binding.projectId,
-        appId: cognitiveView.value.authority.appId,
-        version: cognitiveView.value.authority.version,
-        expectedDefinitionHash: cognitiveView.value.authority.definitionHash,
-      };
-      const key = cognitiveEntryKeyForSlot(slot);
-      const existing = runningCognitiveViews.find((view) => view.key === key);
-      if (!existing || !sameCognitiveViewSlot(existing.slot, slot)) {
-        recordRunningCognitiveView(slot);
+    let evictIds: string[] | null = null;
+    for (let i = 0; i < MAX_WARM_COGNITIVE_SLOTS; i++) {
+      const slot = scopedWarmSlots[i];
+      const view = warmViews[i]!;
+      if (!slot) continue;
+      if (view.status === "ready" && view.value) {
+        const runningSlot: LocalRunningCognitiveViewSlot = {
+          projectId: view.value.binding.projectId,
+          appId: view.value.authority.appId,
+          version: view.value.authority.version,
+          expectedDefinitionHash: view.value.authority.definitionHash,
+        };
+        const key = cognitiveEntryKeyForSlot(runningSlot);
+        const existing = runningCognitiveViews.find((v) => v.key === key);
+        if (!existing || !sameCognitiveViewSlot(existing.slot, runningSlot)) {
+          recordRunningCognitiveView(runningSlot);
+        }
+      } else if (
+        view.status === "closed" ||
+        view.status === "absent" ||
+        view.status === "unbound"
+      ) {
+        const key = cognitiveEntryKeyForSlot(slot.location.slot);
+        if (runningCognitiveViews.some((v) => v.key === key)) {
+          removeRunningCognitiveView(key);
+        }
+        if (i !== activeWarmSlotIndex) {
+          if (!evictIds) evictIds = [];
+          evictIds.push(slot.id);
+        }
       }
-      return;
     }
-    if (
-      prefs.cognitiveLocation?.kind === "view" &&
-      (cognitiveView.status === "closed" || cognitiveView.status === "absent")
-    ) {
-      const key = cognitiveEntryKeyForSlot(prefs.cognitiveLocation.slot);
-      if (runningCognitiveViews.some((view) => view.key === key)) {
-        removeRunningCognitiveView(key);
-      }
+    if (evictIds && evictIds.length > 0) {
+      const dropSet = new Set(evictIds);
+      setWarmCognitiveSlots((prev) =>
+        prev.map((slot) => {
+          if (slot && dropSet.has(slot.id)) {
+            delete warmSlotLastUsedRef.current[slot.id];
+            return null;
+          }
+          return slot;
+        }),
+      );
     }
   }, [
-    cognitiveView.status,
-    cognitiveView.value,
-    prefs.cognitiveLocation,
+    warmView0.status,
+    warmView0.value,
+    warmView1.status,
+    warmView1.value,
+    warmView2.status,
+    warmView2.value,
+    warmView3.status,
+    warmView3.value,
+    activeWarmSlotIndex,
     runningCognitiveViews,
     recordRunningCognitiveView,
     removeRunningCognitiveView,
@@ -2879,20 +3039,62 @@ function WorkspaceApp({
     },
     [],
   );
-  const cognitiveDocumentKey = JSON.stringify([
-    client.boot!.centerId,
-    client.boot!.principalId,
-    client.boot!.csrfToken,
-    cognitiveReadNavigation.current.epoch,
-    cognitiveLocationKey,
+  const warmCognitiveSourcesRef = useRef<Array<CognitiveAppViewUi | null>>([
+    null,
+    null,
+    null,
+    null,
   ]);
-  const [cognitiveSurfaceContext, setCognitiveSurfaceContext] =
-    useState<CognitiveSurfaceContext | null>(null);
-  const [cognitiveInspectorPanel, setCognitiveInspectorPanel] =
-    useState<DeclarativeInspectorPanel | null>(null);
-  const cognitiveInspectorActionRef = useRef<
+  useLayoutEffect(() => {
+    warmCognitiveSourcesRef.current = [
+      warmViews[0].value,
+      warmViews[1].value,
+      warmViews[2].value,
+      warmViews[3].value,
+    ];
+  });
+  useLayoutEffect(
+    () => () => {
+      warmCognitiveSourcesRef.current = [null, null, null, null];
+    },
+    [],
+  );
+  const [warmSurfaceContexts, setWarmSurfaceContexts] = useState<
+    Record<string, CognitiveSurfaceContext | null>
+  >({});
+  const [warmInspectorPanels, setWarmInspectorPanels] = useState<
+    Record<string, DeclarativeInspectorPanel | null>
+  >({});
+  const slotInspectorRef0 = useRef<
     ((actionId: string, itemId?: string) => void) | null
   >(null);
+  const slotInspectorRef1 = useRef<
+    ((actionId: string, itemId?: string) => void) | null
+  >(null);
+  const slotInspectorRef2 = useRef<
+    ((actionId: string, itemId?: string) => void) | null
+  >(null);
+  const slotInspectorRef3 = useRef<
+    ((actionId: string, itemId?: string) => void) | null
+  >(null);
+  const slotInspectorActionRefs = [
+    slotInspectorRef0,
+    slotInspectorRef1,
+    slotInspectorRef2,
+    slotInspectorRef3,
+  ] as const;
+  const activeWarmSlot =
+    activeWarmSlotIndex >= 0 ? scopedWarmSlots[activeWarmSlotIndex] : null;
+  const cognitiveSurfaceContext = activeWarmSlot
+    ? (warmSurfaceContexts[activeWarmSlot.id] ?? null)
+    : null;
+  const cognitiveInspectorPanel = activeWarmSlot
+    ? (warmInspectorPanels[activeWarmSlot.id] ?? null)
+    : null;
+  const cognitiveInspectorActionRef =
+    activeWarmSlotIndex >= 0
+      ? slotInspectorActionRefs[activeWarmSlotIndex]!
+      : slotInspectorRef0;
   const commentDiscussionsRef = useRef<{
     enabled: boolean;
     controller: typeof commentDiscussions.controller;
@@ -2903,52 +3105,75 @@ function WorkspaceApp({
     conversationId: string;
   } | null>(null);
   useEffect(() => {
-    setCognitiveSurfaceContext(null);
-    setCognitiveInspectorPanel(null);
-  }, [cognitiveDocumentKey, cognitiveView.requested]);
-  const cognitiveDocumentLease = cognitiveView.value
-    ? cognitiveView.captureLease(cognitiveView.value)
-    : null;
-  const cognitiveDocumentSource = cognitiveView.value;
+    const liveIds = new Set(
+      scopedWarmSlots.filter(Boolean).map((slot) => slot!.id),
+    );
+    setWarmSurfaceContexts((prev) => {
+      const keys = Object.keys(prev);
+      if (keys.every((k) => liveIds.has(k))) return prev;
+      const next: Record<string, CognitiveSurfaceContext | null> = {};
+      for (const k of keys) if (liveIds.has(k)) next[k] = prev[k]!;
+      return next;
+    });
+    setWarmInspectorPanels((prev) => {
+      const keys = Object.keys(prev);
+      if (keys.every((k) => liveIds.has(k))) return prev;
+      const next: Record<string, DeclarativeInspectorPanel | null> = {};
+      for (const k of keys) if (liveIds.has(k)) next[k] = prev[k]!;
+      return next;
+    });
+  }, [
+    scopedWarmSlots[0]?.id,
+    scopedWarmSlots[1]?.id,
+    scopedWarmSlots[2]?.id,
+    scopedWarmSlots[3]?.id,
+  ]);
   const cognitiveDocumentPrivateCommit = origin.capturePrivateCommit();
   const cognitiveIdentityGeneration = client.boot!.csrfToken;
-  const documentCurrent = () => {
-    const current = host.currentProjection();
-    return (
-      !!current &&
-      cognitiveDocumentPrivateCommit(current) &&
-      !!cognitiveDocumentLease?.isCurrent() &&
-      cognitivePublication.current?.source === cognitiveDocumentSource &&
-      !!cognitiveDocumentSource &&
-      currentCognitiveViewSource(cognitiveDocumentSource)
-    );
+  const buildSlotCurrent = (idx: number) => {
+    const view = warmViews[idx]!;
+    const source = view.value;
+    const lease = source ? view.captureLease(source) : null;
+    return () => {
+      const current = host.currentProjection();
+      return (
+        !!current &&
+        cognitiveDocumentPrivateCommit(current) &&
+        !!lease?.isCurrent() &&
+        warmCognitiveSourcesRef.current[idx] === source &&
+        !!source &&
+        currentCognitiveViewSource(source)
+      );
+    };
   };
-  const cognitiveRouterPorts: CognitiveBrowserRouterPorts = {
+  const buildSlotRouterPorts = (
+    slotCurrent: () => boolean,
+  ): CognitiveBrowserRouterPorts => ({
     async call(method, parameters, options) {
-      if (!documentCurrent() || options.signal?.aborted)
+      if (!slotCurrent() || options.signal?.aborted)
         throw { code: "unavailable" };
       const value = await applicationCall(method, parameters, {
         ...options,
         identityGeneration: cognitiveIdentityGeneration,
       });
-      if (!documentCurrent() || options.signal?.aborted)
+      if (!slotCurrent() || options.signal?.aborted)
         throw { code: "unavailable" };
       return value;
     },
     async compose(request, signal) {
-      if (!documentCurrent() || signal.aborted) throw { code: "unavailable" };
+      if (!slotCurrent() || signal.aborted) throw { code: "unavailable" };
       const owner = cognitivePublication.current;
       if (!owner) throw { code: "unavailable" };
       return owner.prepare(request, signal);
     },
     async openObject(request, signal) {
-      if (!documentCurrent() || signal.aborted) throw { code: "unavailable" };
+      if (!slotCurrent() || signal.aborted) throw { code: "unavailable" };
       const owner = cognitivePublication.current;
       if (!owner) throw { code: "unavailable" };
       return owner.openObject(request, signal);
     },
     async bindProject(request, signal) {
-      if (!documentCurrent() || signal.aborted) throw { code: "unavailable" };
+      if (!slotCurrent() || signal.aborted) throw { code: "unavailable" };
       const pending = requestProjectAssociation({
         appId: request.source.binding.appId,
         instanceId: request.source.authority.instanceId,
@@ -2975,7 +3200,7 @@ function WorkspaceApp({
     },
     discussionsEnabled: Boolean(client.boot?.capabilities.commentDiscussions),
     async discussions(request, signal) {
-      if (!documentCurrent() || signal.aborted) throw { code: "unavailable" };
+      if (!slotCurrent() || signal.aborted) throw { code: "unavailable" };
       const disc = commentDiscussionsRef.current;
       if (!disc?.enabled || !disc.projectId || !disc.conversationId) {
         return request.action === "list"
@@ -3007,7 +3232,7 @@ function WorkspaceApp({
           items: unknown[];
           nextCursor: { createdAtMicros: number; id: string } | null;
         };
-        if (!documentCurrent() || signal.aborted) throw { code: "unavailable" };
+        if (!slotCurrent() || signal.aborted) throw { code: "unavailable" };
         const seen = new Set<string>();
         const mapped: BrowserDiscussionSummary[] = [];
         for (const entry of raw?.items ?? []) {
@@ -3124,7 +3349,19 @@ function WorkspaceApp({
       }
       return { opened: true };
     },
-  };
+  });
+  const slotCurrentFns = [
+    buildSlotCurrent(0),
+    buildSlotCurrent(1),
+    buildSlotCurrent(2),
+    buildSlotCurrent(3),
+  ] as const;
+  const slotRouterPortsList = [
+    buildSlotRouterPorts(slotCurrentFns[0]),
+    buildSlotRouterPorts(slotCurrentFns[1]),
+    buildSlotRouterPorts(slotCurrentFns[2]),
+    buildSlotRouterPorts(slotCurrentFns[3]),
+  ] as const;
   const place: NavigationPlace = {
     view: prefs.view,
     projectId: navigationProject?.id ?? prefs.projectId,
@@ -3635,6 +3872,16 @@ function WorkspaceApp({
     entry: CognitiveApplicationEntry,
     scopeKey: string,
   ) {
+    const warmIdx = scopedWarmSlots.findIndex(
+      (slot) => slot?.entryKey === entry.key,
+    );
+    if (
+      warmIdx >= 0 &&
+      warmViews[warmIdx]!.status === "ready" &&
+      activateRunningCognitiveView(entry)
+    ) {
+      return;
+    }
     const current = cognitiveChoiceOwner.current;
     if (
       !currentCognitiveChoiceWindow() ||
@@ -4487,6 +4734,28 @@ function WorkspaceApp({
       ? "dark"
       : "light"
     : undefined;
+  const cognitivePresentationTheme = useMemo(
+    () => ({
+      appearance: prefs.appearance,
+      accent: prefs.accent,
+      resolvedScheme: effectiveDark ? ("dark" as const) : ("light" as const),
+      ambientBackdrop: ambientBackdropMode ?? ("solid" as const),
+      reducedTransparency: Boolean(
+        typeof document !== "undefined" &&
+          document.documentElement.dataset.reducedTransparency === "true",
+      ),
+      nativeContrast: Boolean(
+        typeof document !== "undefined" &&
+          document.documentElement.dataset.nativeContrast === "more",
+      ),
+      motion:
+        typeof document !== "undefined" &&
+        document.documentElement.dataset.appMotion === "reduce"
+          ? ("reduced" as const)
+          : ("full" as const),
+    }),
+    [prefs.appearance, prefs.accent, effectiveDark, ambientBackdropMode],
+  );
   const ambientSoftware = useMemo(
     () => Boolean(ambientBackdropMode) && isSoftwareWebGLRenderer(),
     [ambientBackdropMode],
@@ -6754,6 +7023,7 @@ function WorkspaceApp({
         version: entry.metadata.version,
         expectedDefinitionHash: entry.metadata.definitionHash,
       });
+      evictWarmCognitiveEntry(entry.key);
       removeRunningCognitiveView(entry.key);
     } else {
       await closeRunningApplication(entry.key);
@@ -6966,6 +7236,7 @@ function WorkspaceApp({
             }
           }
         }
+        evictWarmCognitiveEntry(key);
         removeRunningCognitiveView(key);
         if (wasForeground) {
           const deskId = personalSpace("desk")?.id;
@@ -8115,6 +8386,87 @@ function WorkspaceApp({
                     </Button>
                   </div>
                 )}
+                {scopedWarmSlots.map((slot, idx) => {
+                  if (!slot) return null;
+                  const view = warmViews[idx]!;
+                  const isForeground =
+                    idx === activeWarmSlotIndex &&
+                    prefs.cognitiveLocation?.kind === "view";
+                  const slotMountKey = JSON.stringify([
+                    client.boot!.centerId,
+                    client.boot!.principalId,
+                    client.boot!.csrfToken,
+                    slot.id,
+                    slot.epoch,
+                    slot.key,
+                  ]);
+                  return (
+                    <div
+                      key={slot.id}
+                      className="cognitive-warm-pane"
+                      hidden={!isForeground}
+                    >
+                      <Suspense fallback={null}>
+                        <CognitiveDocumentView
+                          source={view.value}
+                          mountKey={slotMountKey}
+                          status={view.status}
+                          message={view.message}
+                          current={slotCurrentFns[idx]!}
+                          routerPorts={slotRouterPortsList[idx]!}
+                          presentation={{
+                            theme: cognitivePresentationTheme,
+                            presentation: {
+                              mode: "workspace",
+                              returnControl: null,
+                            },
+                            active:
+                              isForeground &&
+                              !historyVisible &&
+                              creating !== "document",
+                          }}
+                          onRetry={view.reload}
+                          onClose={() => {
+                            const entryKey = cognitiveEntryKeyForSlot(
+                              slot.location.slot,
+                            );
+                            void closeRunningApplication(entryKey);
+                          }}
+                          toolbarTarget={
+                            isForeground
+                              ? standaloneCognitiveAppOpen
+                                ? pageToolbarTarget
+                                : detailToolbarTarget
+                              : null
+                          }
+                          invalidationRevision={
+                            client.workspaceChangeRevision +
+                            (client.domainChangeRevisions?.channels ?? 0)
+                          }
+                          conversationInvalidationRevision={
+                            commentDiscussions.controller.version +
+                            commentDiscussions.unread.size
+                          }
+                          onSurfaceContextChange={(ctx) =>
+                            setWarmSurfaceContexts((prev) =>
+                              prev[slot.id] === ctx
+                                ? prev
+                                : { ...prev, [slot.id]: ctx },
+                            )
+                          }
+                          onInspectorPanelChange={(panel) =>
+                            setWarmInspectorPanels((prev) =>
+                              prev[slot.id] === panel
+                                ? prev
+                                : { ...prev, [slot.id]: panel },
+                            )
+                          }
+                          inspectorActionRef={slotInspectorActionRefs[idx]!}
+                        />
+                      </Suspense>
+                    </div>
+                  );
+                })}
                 <ApplicationHost
                   toolbarTarget={toolbarTarget}
                   manageTrigger={manageApplicationsTrigger}
@@ -8234,69 +8586,7 @@ function WorkspaceApp({
                   )}
                 >
                   <Suspense fallback={null}>
-                  {cognitiveView.requested ? (
-                    <CognitiveDocumentView
-                      source={cognitiveView.value}
-                      mountKey={cognitiveDocumentKey}
-                      status={cognitiveView.status}
-                      message={cognitiveView.message}
-                      current={documentCurrent}
-                      routerPorts={cognitiveRouterPorts}
-                      presentation={{
-                        theme: {
-                          appearance: prefs.appearance,
-                          accent: prefs.accent,
-                          resolvedScheme: effectiveDark ? "dark" : "light",
-                          ambientBackdrop: ambientBackdropMode ?? "solid",
-                          reducedTransparency: Boolean(
-                            typeof document !== "undefined" &&
-                              document.documentElement.dataset
-                                .reducedTransparency === "true",
-                          ),
-                          nativeContrast: Boolean(
-                            typeof document !== "undefined" &&
-                              document.documentElement.dataset
-                                .nativeContrast === "more",
-                          ),
-                          motion:
-                            typeof document !== "undefined" &&
-                            document.documentElement.dataset.appMotion ===
-                              "reduce"
-                              ? "reduced"
-                              : "full",
-                        },
-                        presentation: {
-                          mode: "workspace",
-                          returnControl: null,
-                        },
-                        active: !historyVisible && creating !== "document",
-                      }}
-                      onRetry={cognitiveView.reload}
-                      onClose={() => {
-                        if (activeCognitiveKey) {
-                          void closeRunningApplication(activeCognitiveKey);
-                        } else {
-                          prefer({ cognitiveLocation: null });
-                        }
-                      }}
-                      toolbarTarget={
-                        standaloneCognitiveAppOpen
-                          ? pageToolbarTarget
-                          : detailToolbarTarget
-                      }
-                      invalidationRevision={
-                        client.workspaceChangeRevision +
-                        (client.domainChangeRevisions?.channels ?? 0)
-                      }
-                      conversationInvalidationRevision={
-                        commentDiscussions.controller.version +
-                        commentDiscussions.unread.size
-                      }
-                      onSurfaceContextChange={setCognitiveSurfaceContext}
-                      onInspectorPanelChange={setCognitiveInspectorPanel}
-                      inspectorActionRef={cognitiveInspectorActionRef}
-                    />
-                  ) : cognitive.requested ? (
+                  {cognitiveView.requested ? null : cognitive.requested ? (
                     <CognitiveOriginalView
                       original={cognitive.value}
                       message={cognitive.message}

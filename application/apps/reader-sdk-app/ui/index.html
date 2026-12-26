@@ -203,6 +203,10 @@
             </svg>
           </button>
 
+          <div class="reader-progress-track" aria-hidden="true">
+            <div id="readerProgressFill" class="reader-progress-fill"></div>
+          </div>
+
           <footer class="reader-footer-bar">
             <button id="btnFooterChapter" class="footer-chapter-btn" type="button" title="打开目录与笔记">
               <span id="footerChapterTitle" class="footer-chapter-title">准备就绪</span>
@@ -423,6 +427,7 @@
       </div>
       <div id="sheetBody" class="sheet-body"></div>
       <div id="sheetMoreWrap" class="dialog-more" hidden>
+        <button id="btnSheetPrev" class="btn btn-sm" type="button" hidden>上一批目录</button>
         <button id="btnSheetMore" class="btn btn-sm" type="button">加载更多</button>
       </div>
     </dialog>

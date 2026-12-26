@@ -1185,6 +1185,12 @@ const appPrivateStoreKeyArgsSchema = z
 const appPrivateStoreSetArgsSchema = appPrivateStoreKeyArgsSchema
   .extend({
     valueJson: z.string().min(2).max(262_144),
+    expectedRevision: z
+      .number()
+      .int()
+      .min(0)
+      .max(Number.MAX_SAFE_INTEGER)
+      .optional(),
   })
   .strict();
 const appPrivateStoreListArgsSchema = z

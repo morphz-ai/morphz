@@ -2,7 +2,7 @@
   "format": "morphz-cognitive-app/v1.1",
   "protocol": "morphz-domain/v1",
   "id": "io.morphz.reader",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "title": "阅读",
   "description": "长书精读与批注应用，支持 GBK/UTF-8 TXT、EPUB、PDF、Markdown、HTML 与 DOCX，内置全书检索与 AI 共读。",
   "icon": "book",
@@ -36,26 +36,26 @@
   "ui": {
     "entry": "ui/index.html",
     "mode": "multi-asset",
-    "packageVersion": "1.0.3",
-    "sha256": "e3fa7e04387c3e877787e40e7542275c0f71e5651689d2ed5731c408000325a3",
+    "packageVersion": "1.0.4",
+    "sha256": "82aa8bfef374e220a6d49ed78120a968ebc51b69a4a2df5480686ff36d4ec179",
     "assets": [
       {
         "path": "ui/index.html",
         "mediaType": "text/html;charset=utf-8",
-        "sha256": "e3fa7e04387c3e877787e40e7542275c0f71e5651689d2ed5731c408000325a3",
-        "byteLength": 22953
+        "sha256": "82aa8bfef374e220a6d49ed78120a968ebc51b69a4a2df5480686ff36d4ec179",
+        "byteLength": 23212
       },
       {
         "path": "ui/app.css",
         "mediaType": "text/css;charset=utf-8",
-        "sha256": "445cf97d3f1a5cb38d62ccf6507ea55532c3cd5d8f2bf652aca52f456c7872bb",
-        "byteLength": 42030
+        "sha256": "5f391f866480f396ceca064e599eab4789308131f82547f91cc658eb4d8726a3",
+        "byteLength": 44442
       },
       {
         "path": "ui/app.js",
         "mediaType": "application/javascript;charset=utf-8",
-        "sha256": "178285eccdebad4bd2b91692fd99bc69c9e45d49a55a9eb271eb419782c209e3",
-        "byteLength": 126539
+        "sha256": "e2eaba5e7984089b842bb5f5a10a62bd404d3981ebdd5ef5e5d6969a950229b2",
+        "byteLength": 142255
       }
     ]
   },

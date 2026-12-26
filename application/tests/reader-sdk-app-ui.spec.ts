@@ -581,8 +581,11 @@ test("io.morphz.reader 锚定讨论与加入对话端到端验证", async ({ pag
 
   await openReaderFromLauncher(page);
   const frame = readerFrame(page);
-  const firstReady = frame.locator("#readerView, #shelfGrid .book-open-area").first();
-  await expect(firstReady).toBeVisible({ timeout: 20_000 });
+  await expect(
+    frame
+      .locator("#readerView:not([hidden]), #shelfGrid .book-open-area")
+      .first(),
+  ).toBeVisible({ timeout: 20_000 });
   if (!(await frame.locator("#readerView").isVisible().catch(() => false))) {
     await frame.locator("#shelfGrid .book-open-area").first().click();
   }
@@ -740,5 +743,165 @@ test("io.morphz.reader 锚定讨论与加入对话端到端验证", async ({ pag
     readerAppErrors,
     `Unexpected Reader/Discussions HTTP errors: ${readerAppErrors.join("\n")}`,
   ).toEqual([]);
+  expect(consoleErrors, `Unexpected console/page errors: ${consoleErrors.join("\n")}`).toEqual([]);
+});
+
+test("io.morphz.reader 热保活切页零重载、关闭重开自动续读、章节 LRU 缓存与深夜纸面弹窗暗色协调", async ({ page }) => {
+  test.setTimeout(90_000);
+  const consoleErrors: string[] = [];
+  page.on("console", (msg) => {
+    if (msg.type() === "error") consoleErrors.push(msg.text());
+  });
+  page.on("pageerror", (err) => {
+    consoleErrors.push(String(err));
+  });
+
+  const shotOutDir = process.env.READER_SHOT_DIR || screenshotDir;
+  mkdirSync(shotOutDir, { recursive: true });
+
+  const invokeOps: string[] = [];
+  page.on("request", (req) => {
+    if (req.url().includes("/api/platform/cognitive-apps/invoke") && req.method() === "POST") {
+      try {
+        const body = req.postDataJSON() as { operationId?: string } | null;
+        if (body?.operationId) invokeOps.push(body.operationId);
+      } catch {
+        /* ignore non-JSON */
+      }
+    }
+  });
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(baseURL);
+  await page.waitForLoadState("networkidle");
+
+  // Open Reader and ensure we are on 卷一 周纪一, page 2, system paper tone.
+  await openReaderFromLauncher(page);
+  const frame = readerFrame(page);
+  await expect(
+    frame
+      .locator("#readerView:not([hidden]), #shelfGrid .book-open-area")
+      .first(),
+  ).toBeVisible({ timeout: 20_000 });
+  if (!(await frame.locator("#readerView").isVisible().catch(() => false))) {
+    await frame.locator("#shelfGrid .book-open-area").first().click();
+  }
+  await expect(frame.locator("#readerView")).toBeVisible({ timeout: 15_000 });
+  await expect(frame.locator("#footerChapterTitle")).toContainText("卷一 周纪一", { timeout: 10_000 });
+
+  // Collapse floating AI composer so footer controls are unobstructed.
+  const collapseComposer = page.getByRole("button", { name: "收起 AI 输入框" });
+  if (await collapseComposer.isVisible().catch(() => false)) {
+    await collapseComposer.click();
+    await page.waitForTimeout(150);
+  }
+
+  // Ensure page 2 & wait for debounced saveProgress + saveLastSession + saveState to flush.
+  const meta0 = (await frame.locator("#footerPageMeta").textContent()) ?? "";
+  if (meta0.includes("本章 1 /")) {
+    await frame.locator("#btnFooterNext").click();
+  }
+  await expect(frame.locator("#footerPageMeta")).toContainText("本章 2 /");
+  await page.waitForTimeout(800);
+
+  // Plant a unique warm-instance token inside the Reader iframe window.
+  await frame.locator("#readerView").evaluate(() => {
+    (window as unknown as { __readerWarmToken?: string }).__readerWarmToken = "warm-1";
+  });
+
+  // Start tracking requests AFTER initial open is completely settled.
+  invokeOps.length = 0;
+
+  // Switch away: 对话 -> 事项 -> back via sidebar 运行中的应用 -> 对话 -> back via 全部应用 Launcher!
+  await page.getByRole("button", { name: /^对话$/ }).first().click();
+  await page.waitForTimeout(250);
+  await page.getByRole("button", { name: /事项/ }).first().click();
+  await page.waitForTimeout(250);
+  await page.locator('aside [aria-label="运行中的应用"] button, aside button:has-text("阅读")').first().click();
+  await expect(frame.locator("#readerView")).toBeVisible({ timeout: 5_000 });
+
+  await page.getByRole("button", { name: /^对话$/ }).first().click();
+  await page.waitForTimeout(250);
+  await openReaderFromLauncher(page);
+  await expect(frame.locator("#readerView")).toBeVisible({ timeout: 5_000 });
+
+  // Assert the EXACT same iframe stayed warm (zero reload, zero books.get / books.read-section)!
+  const tokenAfterSwitch = await frame.locator("#readerView").evaluate(() => {
+    return (window as unknown as { __readerWarmToken?: string }).__readerWarmToken;
+  });
+  expect(tokenAfterSwitch, "Reader iframe must remain warm across view switches").toBe("warm-1");
+  expect(
+    invokeOps.filter((op) => op === "books.get" || op === "books.read-section"),
+    `Expected zero reload invoke calls after switching back, got: ${invokeOps.join(",")}`,
+  ).toEqual([]);
+  await expect(frame.locator("#footerChapterTitle")).toContainText("卷一 周纪一");
+  await expect(frame.locator("#footerPageMeta")).toContainText("本章 2 /");
+
+  // Verify chapter LRU cache: jump to 卷二 -> wait for load -> jump back to 卷一 -> zero second read-section!
+  await page.getByRole("button", { name: "目录", exact: true }).first().click();
+  await expect(frame.locator("#tocSheetDialog")).toBeVisible({ timeout: 5_000 });
+  await frame.locator("#sheetTabToc").click();
+  await frame.locator(".sheet-toc-btn", { hasText: "卷二 周纪二" }).first().click();
+  await expect(frame.locator("#footerChapterTitle")).toContainText("卷二 周纪二", { timeout: 10_000 });
+  await page.waitForTimeout(200);
+  invokeOps.length = 0;
+  await page.getByRole("button", { name: "目录", exact: true }).first().click();
+  await expect(frame.locator("#tocSheetDialog")).toBeVisible({ timeout: 5_000 });
+  await frame.locator(".sheet-toc-btn", { hasText: "卷一 周纪一" }).first().click();
+  await expect(frame.locator("#footerChapterTitle")).toContainText("卷一 周纪一", { timeout: 5_000 });
+  expect(
+    invokeOps.filter((op) => op === "books.read-section"),
+    `Expected cached chapter jump back to make 0 read-section calls, got: ${invokeOps.join(",")}`,
+  ).toEqual([]);
+
+  // Move to page 2, wait for privateStore lastSession + progress persistence, then CLOSE Reader!
+  const metaBack = (await frame.locator("#footerPageMeta").textContent()) ?? "";
+  if (metaBack.includes("本章 1 /")) {
+    await frame.locator("#btnFooterNext").click();
+  }
+  await expect(frame.locator("#footerPageMeta")).toContainText("本章 2 /");
+  await page.waitForTimeout(800);
+
+  // Explicit close via sidebar "关闭应用 阅读"
+  await page.getByRole("button", { name: "关闭应用 阅读" }).click();
+  await page.waitForTimeout(400);
+  await expect(page.locator("iframe.cognitive-application-frame")).toHaveCount(0);
+
+  // Reopen Reader from Launcher -> MUST automatically resume 《资治通鉴精选》 卷一 周纪一, page 2!
+  await openReaderFromLauncher(page);
+  const reopenedFrame = readerFrame(page);
+  await expect(reopenedFrame.locator("#readerView")).toBeVisible({ timeout: 15_000 });
+  await expect(reopenedFrame.locator("#footerChapterTitle")).toContainText("卷一 周纪一", {
+    timeout: 10_000,
+  });
+  await expect(reopenedFrame.locator("#footerPageMeta")).toContainText("本章 2 /", {
+    timeout: 10_000,
+  });
+
+  // Verify "night" paper tone harmonizes TOC dialog into a dark surface (not glaring white)!
+  await page.getByRole("button", { name: "排版", exact: true }).click();
+  await expect(reopenedFrame.locator("#typographyPopover")).toBeVisible();
+  await reopenedFrame.locator('[data-pref-paper="night"]').click();
+  await reopenedFrame.locator("#btnTypoClose").click();
+  await page.getByRole("button", { name: "目录", exact: true }).first().click();
+  await expect(reopenedFrame.locator("#tocSheetDialog")).toBeVisible({ timeout: 5_000 });
+  const nightDialogBg = await reopenedFrame.locator("#tocSheetDialog").evaluate((dlg) => {
+    const bg = getComputedStyle(dlg).backgroundColor;
+    const m = bg.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+    return {
+      bg,
+      luminance: m ? (Number(m[1]) + Number(m[2]) + Number(m[3])) / 3 : 255,
+    };
+  });
+  expect(
+    nightDialogBg.luminance,
+    `Expected dark dialog surface in night paper mode, got ${nightDialogBg.bg}`,
+  ).toBeLessThan(80);
+  await page.waitForTimeout(150);
+  await page.screenshot({
+    path: join(shotOutDir, "reader-v11-night-sheet-harmonized.png"),
+  });
+  await reopenedFrame.locator("#btnSheetClose").click();
+
   expect(consoleErrors, `Unexpected console/page errors: ${consoleErrors.join("\n")}`).toEqual([]);
 });

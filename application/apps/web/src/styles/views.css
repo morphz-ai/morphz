@@ -2087,6 +2087,16 @@ h3 {
   flex: 1;
   min-height: 0;
 }
+.cognitive-warm-pane {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+}
+.cognitive-warm-pane[hidden] {
+  display: none;
+}
 .cognitive-application-frame {
   display: block;
   border: 0;
