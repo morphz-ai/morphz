@@ -12,6 +12,7 @@ export type CodeStream = {
   inputs: RecordedInput[];
   messages: LiveMessage[];
   loading: boolean;
+  followSignal?: number;
   onOpenQuote: (
     quote: import("../../../../../packages/core/src/text-quotes.js").TextQuote,
   ) => void;

@@ -205,6 +205,7 @@ export function Conversation({
   positions,
   revealInputId,
   revealFollow = true,
+  revealNonce = 0,
   sourceJump,
   onSourceJump,
   onInspect: onInspectProp,
@@ -302,6 +303,7 @@ export function Conversation({
   positions: Map<string, ExchangePosition>;
   revealInputId: string | null;
   revealFollow?: boolean;
+  revealNonce?: number;
   sourceJump?: { messageId: string; token: string };
   onSourceJump?: (token: string) => void;
   onInspect?: (inputId: string) => void;
@@ -705,6 +707,7 @@ export function Conversation({
     positions,
     revealInputId,
     revealFollow,
+    revealNonce,
   });
   const {
     scroller,

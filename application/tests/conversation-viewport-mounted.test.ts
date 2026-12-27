@@ -50,7 +50,7 @@ window.ResizeObserver=class { constructor(callback){this.callback=callback;this.
 function deferred(kind,label,id){let accept,reject;const promise=new Promise((a,b)=>{accept=a;reject=b;});requests.push({kind,label,id,accept,reject,settled:false});events.push([kind,label,id]);return promise;}
 function readEarlier(label,immediate){if(!immediate)return deferred('earlier',label,null);requests.push({kind:'earlier',label,id:null,settled:true});events.push(['earlier',label,null]);return Promise.resolve();}
 function Fixture({initial}) {
- const [config,setConfig]=useState({scope:'conversation-A',focus:null,reveal:null,revealFollow:undefined,quote:null,earlier:false,immediateEarlier:false,composer:'focus',epoch:0,readEpoch:0,...initial});
+ const [config,setConfig]=useState({scope:'conversation-A',focus:null,reveal:null,revealFollow:undefined,revealNonce:0,quote:null,earlier:false,immediateEarlier:false,composer:'focus',epoch:0,readEpoch:0,...initial});
  const [messages,setMessages]=useState(initial.empty?[]:viewportMessages()),[mounted,setMounted]=useState(true),[toolbar,setToolbar]=useState(null),[tick,setTick]=useState(0);
  const state=initialWorkspace(viewportTime); state.inputs=initial.empty?[]:[viewportInput('input-A'),viewportInput('input-B','object-B')];
  const runtime={...disconnectedRuntime,messages};
@@ -60,7 +60,7 @@ function Fixture({initial}) {
  const onRead=useCallback(receipts=>events.push(['read',receipts]),[config.readEpoch]);
  const onFocusComposer=()=>{events.push(['composer',label]);if(config.composer==='focus')document.getElementById('composer').focus({preventScroll:true});};
  api={config,messages,run(action,value){if(action==='config')setConfig(c=>({...c,...value}));else if(action==='append')setMessages(m=>[...m,{...viewportReply(value.id,value.text,value.inputId),createdAt:'2026-10-04T01:00:00.000Z',...(value.streaming?{streaming:true}:{})}]);else if(action==='prepend')setMessages(m=>[{...viewportReply(value.id,value.text,value.inputId),createdAt:'2026-10-03T23:00:00.000Z'},...m]);else if(action==='mount')setMounted(value);else if(action==='tick')setTick(t=>t+1);else throw Error('unknown fixture action '+action);}};
- return <article data-tick={tick}><header ref={setToolbar}/><input id="composer" aria-label="Fixture composer" defaultValue="Unsent draft"/><button id="outside" type="button">Outside control</button><dialog id="modal"><button type="button">Modal control</button></dialog>{mounted&&<Component inputs={state.inputs} state={state} runtime={runtime} messages={messages} streamConnected={false} seenReplies={{}} onRead={onRead} conversationId={config.scope} onRetry={()=>{throw Error('unexpected retry');}} client={client} onOpen={()=>{throw Error('unexpected object open');}} positions={positions} revealInputId={config.reveal} revealFollow={config.revealFollow} focusedArtifactId={config.focus??undefined} toolbarTarget={toolbar} onFocusComposer={config.composer==='absent'?undefined:onFocusComposer} quoteReveal={config.quote} onQuoteUnavailable={reason=>events.push(['unavailable',label,reason??null])} hasEarlierHistory={config.earlier} onLoadEarlierHistory={()=>readEarlier(label,config.immediateEarlier)}/>}</article>;
+ return <article data-tick={tick}><header ref={setToolbar}/><input id="composer" aria-label="Fixture composer" defaultValue="Unsent draft"/><button id="outside" type="button">Outside control</button><dialog id="modal"><button type="button">Modal control</button></dialog>{mounted&&<Component inputs={state.inputs} state={state} runtime={runtime} messages={messages} streamConnected={false} seenReplies={{}} onRead={onRead} conversationId={config.scope} onRetry={()=>{throw Error('unexpected retry');}} client={client} onOpen={()=>{throw Error('unexpected object open');}} positions={positions} revealInputId={config.reveal} revealFollow={config.revealFollow} revealNonce={config.revealNonce} focusedArtifactId={config.focus??undefined} toolbarTarget={toolbar} onFocusComposer={config.composer==='absent'?undefined:onFocusComposer} quoteReveal={config.quote} onQuoteUnavailable={reason=>events.push(['unavailable',label,reason??null])} hasEarlierHistory={config.earlier} onLoadEarlierHistory={()=>readEarlier(label,config.immediateEarlier)}/>}</article>;
 }
 function reset(initial={}) {
  holdNativeScroll=false;nativeScrollQueue=[];
@@ -1339,6 +1339,90 @@ test(
             value = await settle(page);
             assert.equal(position(value).following, true);
             assert.equal(value.away, false);
+          },
+        );
+      if (lane === "current")
+        await context.test(
+          lane +
+            ": revealNonce jumps immediately when sending without changing revealInputId, and respects revealFollow=false",
+          async () => {
+            phase = "reveal-nonce";
+            let value = await reset();
+            value = await call(page, "scroll", 120);
+            assert.equal(position(value).following, false);
+            assert.equal(value.away, true);
+            // Increment revealNonce while revealInputId remains null.
+            value = await run("config", { revealNonce: 1, revealFollow: true });
+            assert.equal(position(value).following, true);
+            assert.equal(value.away, false);
+            assert.equal(position(value).revealed, null);
+            near(
+              value.top!,
+              value.height! - value.clientHeight!,
+              "revealNonce=1 jumps to bottom immediately",
+            );
+            // Scroll up and send with revealFollow=false: must stay put.
+            value = await call(page, "scroll", 140);
+            assert.equal(position(value).following, false);
+            value = await run("config", { revealNonce: 2, revealFollow: false });
+            assert.equal(position(value).following, false);
+            assert.equal(value.away, true);
+            assert.equal(value.top, 140);
+            assert.equal(position(value).revealed, null);
+            // Send again with same revealInputId='input-A' already revealed.
+            value = await run("config", {
+              reveal: "input-A",
+              revealFollow: true,
+              revealNonce: 3,
+            });
+            assert.equal(position(value).following, true);
+            assert.equal(position(value).revealed, "input-A");
+            value = await call(page, "scroll", 160);
+            assert.equal(position(value).following, false);
+            value = await run("config", { revealNonce: 4, revealFollow: true });
+            assert.equal(position(value).following, true);
+            assert.equal(value.away, false);
+            assert.equal(position(value).revealed, "input-A");
+            near(
+              value.top!,
+              value.height! - value.clientHeight!,
+              "revealNonce=4 jumps to bottom even when revealInputId did not change",
+            );
+          },
+        );
+      if (lane === "current")
+        await context.test(
+          lane +
+            ": composer shrink (viewport growth) + same-frame reply growth before native scroll event stays pinned",
+          async () => {
+            phase = "viewport-growth-clamp-race";
+            let value = await reset();
+            assert.equal(position(value).following, true);
+            await call(page, "holdNativeScroll");
+            // Simulate a multi-line composer shrinking on send: clientHeight expands 240 -> 300,
+            // clamping scrollTop down and queueing a native scroll event before ResizeObserver settles.
+            await call(page, "height", 300);
+            await run("append", {
+              id: "race-growth-reply",
+              text: "Tall streaming reply arriving before native scroll event. ".repeat(
+                40,
+              ),
+              inputId: "input-A",
+              streaming: true,
+            });
+            // Flush the queued native scroll event now (simulating Chromium firing scroll late).
+            value = await call(page, "flushNativeScroll");
+            assert.equal(
+              position(value).following,
+              true,
+              "viewport expansion clamp + content growth must not unpin following",
+            );
+            assert.equal(value.away, false);
+            near(
+              value.top!,
+              value.height! - value.clientHeight!,
+              "stays pinned to new bottom after race settles",
+            );
           },
         );
       assert.deepEqual(errors, [], lane + " browser errors");

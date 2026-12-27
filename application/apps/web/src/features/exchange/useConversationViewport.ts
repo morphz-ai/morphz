@@ -33,6 +33,14 @@ type ReadingAnchor = {
 type ProgrammaticScroll = {
   top: number;
   following: boolean;
+  clientHeight: number;
+  scrollHeight: number;
+};
+
+type GeometrySnapshot = {
+  clientHeight: number;
+  scrollHeight: number;
+  scrollTop: number;
 };
 
 function captureReadingAnchor(
@@ -99,6 +107,7 @@ type ConversationViewportStateOptions = {
   positions: Map<string, ExchangePosition>;
   revealInputId: string | null;
   revealFollow?: boolean;
+  revealNonce?: number;
 };
 
 /** Register the reading state before the renderer builds its timeline. */
@@ -111,6 +120,7 @@ export function useConversationViewportState({
   positions,
   revealInputId,
   revealFollow = true,
+  revealNonce = 0,
 }: ConversationViewportStateOptions) {
   const scroller = useRef<HTMLElement>(null);
   const prependPosition = useRef<{
@@ -136,7 +146,9 @@ export function useConversationViewportState({
   const following = useRef(saved?.following ?? true);
   const initialized = useRef(false);
   const revealed = useRef(saved?.revealed ?? revealInputId);
+  const previousRevealNonce = useRef(revealNonce);
   const programmaticScroll = useRef<ProgrammaticScroll | null>(null);
+  const lastGeometry = useRef<GeometrySnapshot | null>(null);
   const readingAnchor = useRef<ReadingAnchor | null>(null);
   const [awayFromLatest, setAwayFromLatest] = useState(!following.current);
   return {
@@ -150,6 +162,7 @@ export function useConversationViewportState({
       positions,
       revealInputId,
       revealFollow,
+      revealNonce,
       prependPosition,
       revealedQuote,
       loadingQuote,
@@ -157,7 +170,9 @@ export function useConversationViewportState({
       following,
       initialized,
       revealed,
+      previousRevealNonce,
       programmaticScroll,
+      lastGeometry,
       readingAnchor,
       positionKey,
       saved,
@@ -215,6 +230,7 @@ export function useConversationViewportCommit(
     positions,
     revealInputId,
     revealFollow,
+    revealNonce,
     prependPosition,
     revealedQuote,
     loadingQuote,
@@ -222,7 +238,9 @@ export function useConversationViewportCommit(
     following,
     initialized,
     revealed,
+    previousRevealNonce,
     programmaticScroll,
+    lastGeometry,
     readingAnchor,
     positionKey,
     saved,
@@ -302,10 +320,22 @@ export function useConversationViewportCommit(
   const followBottom = (el: HTMLElement) => {
     readingAnchor.current = null;
     const beforeTop = el.scrollTop;
-    el.scrollTop = el.scrollHeight;
+    const scrollHeight = el.scrollHeight;
+    const clientHeight = el.clientHeight;
+    el.scrollTop = scrollHeight;
     const afterTop = el.scrollTop;
+    lastGeometry.current = {
+      clientHeight,
+      scrollHeight,
+      scrollTop: afterTop,
+    };
     if (afterTop !== beforeTop) {
-      programmaticScroll.current = { top: afterTop, following: true };
+      programmaticScroll.current = {
+        top: afterTop,
+        following: true,
+        clientHeight,
+        scrollHeight,
+      };
     }
     return afterTop;
   };
@@ -342,7 +372,12 @@ export function useConversationViewportCommit(
     el.scrollTop = requestedTop;
     const afterTop = el.scrollTop;
     if (afterTop !== beforeTop) {
-      programmaticScroll.current = { top: afterTop, following: false };
+      programmaticScroll.current = {
+        top: afterTop,
+        following: false,
+        clientHeight: el.clientHeight,
+        scrollHeight: el.scrollHeight,
+      };
     }
     if (Math.abs(afterTop - requestedTop) > 1) {
       anchor.offsetInScroller = target.getBoundingClientRect().top - elTop;
@@ -361,7 +396,9 @@ export function useConversationViewportCommit(
       initialized.current = false;
       following.current = saved?.following ?? true;
       revealed.current = saved?.revealed ?? revealInputId;
+      previousRevealNonce.current = revealNonce;
       programmaticScroll.current = null;
+      lastGeometry.current = null;
       readingAnchor.current = null;
       previousPositionKey.current = positionKey;
     }
@@ -369,10 +406,14 @@ export function useConversationViewportCommit(
     // stream growth follows in ResizeObserver, after the browser lays it out;
     // reading scrollHeight here forces the whole message DOM to lay out during
     // each React commit, including the nested read-receipt commit.
-    const revealChanged = !!revealInputId && revealed.current !== revealInputId;
+    const revealInputChanged =
+      !!revealInputId && revealed.current !== revealInputId;
+    const revealNonceChanged = revealNonce !== previousRevealNonce.current;
+    const revealChanged = revealInputChanged || revealNonceChanged;
     const commitPosition = !initialized.current || revealChanged;
     if (!initialized.current && saved) {
       programmaticScroll.current = null;
+      lastGeometry.current = null;
       el.scrollTop = saved.top;
       if (!following.current) {
         readingAnchor.current = captureReadingAnchor(el);
@@ -388,6 +429,7 @@ export function useConversationViewportCommit(
       reconcileReadingAnchor(el);
     }
     revealed.current = revealInputId;
+    previousRevealNonce.current = revealNonce;
     initialized.current = true;
     updateLatestIndicator();
     if (commitPosition)
@@ -401,6 +443,7 @@ export function useConversationViewportCommit(
     readVersion,
     revealInputId,
     revealFollow,
+    revealNonce,
     positionKey,
     onRead,
   ]);
@@ -410,6 +453,7 @@ export function useConversationViewportCommit(
     if (!el || !old || old.key !== positionKey || loadingEarlier) return;
     following.current = false;
     programmaticScroll.current = null;
+    lastGeometry.current = null;
     el.scrollTop = old.top + el.scrollHeight - old.height;
     readingAnchor.current = captureReadingAnchor(el);
     positions.set(positionKey, {
@@ -521,6 +565,7 @@ export function useConversationViewportCommit(
     // A source jump is explicit navigation, not a request to follow new output.
     following.current = false;
     programmaticScroll.current = null;
+    lastGeometry.current = null;
     el!.scrollTop +=
       message.getBoundingClientRect().top -
       el!.getBoundingClientRect().top -
@@ -550,25 +595,82 @@ export function useConversationViewportCommit(
   const onScroll = () => {
     const el = scroller.current;
     if (!el) return;
+    const curTop = el.scrollTop;
+    const curClientHeight = el.clientHeight;
+    const curScrollHeight = el.scrollHeight;
     const expected = programmaticScroll.current;
     if (expected !== null) {
       programmaticScroll.current = null;
+      const clientHeightGrowth = Math.max(
+        0,
+        curClientHeight - expected.clientHeight,
+      );
+      const matchesExpectedTop = Math.abs(curTop - expected.top) <= 1.5;
+      const matchesViewportGrowthClamp =
+        expected.following &&
+        following.current &&
+        clientHeightGrowth > 0 &&
+        curTop <= expected.top + 1.5 &&
+        curTop >= expected.top - clientHeightGrowth - 1.5;
       // Ignore the async scroll event queued by our own followBottom or anchor write so
-      // subsequent stream growth before the event fires does not falsely alter mode or anchor.
+      // subsequent stream growth or viewport expansion before the event fires does not falsely alter mode or anchor.
       if (
         expected.following === following.current &&
-        Math.abs(el.scrollTop - expected.top) <= 1.5
+        (matchesExpectedTop || matchesViewportGrowthClamp)
       ) {
+        if (
+          following.current &&
+          curScrollHeight - curClientHeight - curTop > 1.5
+        ) {
+          const top = followBottom(el);
+          positions.set(positionKey, {
+            top,
+            following: true,
+            revealed: revealed.current,
+          });
+          return;
+        }
         if (!following.current && !readingAnchor.current) {
           readingAnchor.current = captureReadingAnchor(el);
         }
+        lastGeometry.current = following.current
+          ? {
+              clientHeight: curClientHeight,
+              scrollHeight: curScrollHeight,
+              scrollTop: curTop,
+            }
+          : null;
         positions.set(positionKey, {
-          top: el.scrollTop,
+          top: curTop,
           following: following.current,
           revealed: revealed.current,
         });
         return;
       }
+    }
+    const last = lastGeometry.current;
+    if (
+      following.current &&
+      last &&
+      curClientHeight > last.clientHeight &&
+      curTop <= last.scrollTop + 1.5 &&
+      curTop >= last.scrollTop - (curClientHeight - last.clientHeight) - 1.5
+    ) {
+      const top =
+        curScrollHeight - curClientHeight - curTop > 1.5
+          ? followBottom(el)
+          : curTop;
+      lastGeometry.current = {
+        clientHeight: curClientHeight,
+        scrollHeight: curScrollHeight,
+        scrollTop: top,
+      };
+      positions.set(positionKey, {
+        top,
+        following: true,
+        revealed: revealed.current,
+      });
+      return;
     }
     const previousTop = positions.get(positionKey)?.top;
     const bottomPadding = Math.max(
@@ -576,20 +678,25 @@ export function useConversationViewportCommit(
       parseFloat(getComputedStyle(el).paddingBottom) || 0,
     );
     const atBottom = shouldFollow(
-      el.scrollHeight - el.clientHeight - el.scrollTop - bottomPadding,
+      curScrollHeight - curClientHeight - curTop - bottomPadding,
     );
     following.current =
-      following.current ||
-      previousTop === undefined ||
-      el.scrollTop > previousTop
+      following.current || previousTop === undefined || curTop > previousTop
         ? atBottom
         : false;
+    lastGeometry.current = following.current
+      ? {
+          clientHeight: curClientHeight,
+          scrollHeight: curScrollHeight,
+          scrollTop: curTop,
+        }
+      : null;
     readingAnchor.current = following.current
       ? null
       : captureReadingAnchor(el);
     updateLatestIndicator();
     positions.set(positionKey, {
-      top: el.scrollTop,
+      top: curTop,
       following: following.current,
       revealed: revealed.current,
     });
@@ -598,8 +705,8 @@ export function useConversationViewportCommit(
     if (
       hasEarlierHistory &&
       previousTop !== undefined &&
-      el.scrollTop < previousTop &&
-      el.scrollTop < 80
+      curTop < previousTop &&
+      curTop < 80
     )
       void loadEarlier();
   };
@@ -655,6 +762,7 @@ export function useConversationMessageReveal(
     positionKey,
     revealed,
     programmaticScroll,
+    lastGeometry,
     readingAnchor,
     setAwayFromLatest,
   } = messageViewport[viewportRegistration];
@@ -684,6 +792,7 @@ export function useConversationMessageReveal(
         loading.current = request.token;
         following.current = false;
         programmaticScroll.current = null;
+        lastGeometry.current = null;
         readingAnchor.current = null;
         setAwayFromLatest(true);
         const current = () =>
@@ -716,6 +825,7 @@ export function useConversationMessageReveal(
     complete.current = request.token;
     following.current = false;
     programmaticScroll.current = null;
+    lastGeometry.current = null;
     el.scrollTop +=
       target.getBoundingClientRect().top - el.getBoundingClientRect().top - 24;
     readingAnchor.current = captureReadingAnchor(el, target);

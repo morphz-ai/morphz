@@ -432,6 +432,16 @@ export function CodeView({
   const [paging, setPaging] = useState(false);
   const [pageError, setPageError] = useState(false);
   const [following, setFollowing] = useState(true);
+  const lastFollowSignal = useRef(stream?.followSignal ?? 0);
+  useLayoutEffect(() => {
+    const signal = stream?.followSignal ?? 0;
+    if (signal > 0 && signal !== lastFollowSignal.current) {
+      lastFollowSignal.current = signal;
+      setFollowing(true);
+      const node = viewport.current;
+      if (node) node.scrollTop = node.scrollHeight;
+    }
+  }, [stream?.followSignal]);
   const [narrowPane, setNarrowPane] = useState(false);
   const [undoingRewind, setUndoingRewind] = useState(false);
   const [selectedVerifyIdx, setSelectedVerifyIdx] = useState(0);

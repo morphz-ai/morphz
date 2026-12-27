@@ -808,6 +808,12 @@ export function CommentDiscussionPanel({
     return () => document.removeEventListener("pointerdown", outside, true);
   }, [controller, view?.id, view?.draft, view?.sending]);
   if (!view) return null;
+  const submitDiscussion = () => {
+    following.current = true;
+    const node = thread.current;
+    if (node) node.scrollTop = node.scrollHeight;
+    void controller.send();
+  };
   // A restored pending request has no in-memory error. Its frozen envelope
   // still owns the disabled composer and must remain explicitly retryable.
   const retrySend = !!view.pending && view.sourceReady && !view.sending;
@@ -1056,7 +1062,7 @@ export function CommentDiscussionPanel({
             size="xs"
             disabled={view.sending || view.loading}
             onClick={() =>
-              retrySend ? void controller.send() : controller.retryRead()
+              retrySend ? submitDiscussion() : controller.retryRead()
             }
           >
             {t("common.discussions.retry")}
@@ -1067,7 +1073,7 @@ export function CommentDiscussionPanel({
         className="discussion-compose"
         onSubmit={(event) => {
           event.preventDefault();
-          void controller.send();
+          submitDiscussion();
         }}
       >
         <Textarea
@@ -1088,7 +1094,7 @@ export function CommentDiscussionPanel({
           onKeyDown={(event) => {
             if (shouldSubmitInput(event.nativeEvent, sendShortcut)) {
               event.preventDefault();
-              void controller.send();
+              submitDiscussion();
             }
           }}
         />
