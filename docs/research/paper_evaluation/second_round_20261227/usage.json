@@ -627,18 +627,18 @@
    "plan": 50,
    "valid": 22,
    "all": {
-    "tasks": 22,
+    "tasks": 23,
     "passed": 12,
-    "hit": 0.9330900102679649,
-    "per_success": 1057903.7416666667,
-    "requests": 1034,
-    "input": 93081736,
-    "cached": 86853638,
-    "output": 424813,
-    "reasoning": 176464,
-    "weighted": 12694844.9
+    "hit": 0.9306319671866106,
+    "per_success": 1191225.3791666667,
+    "requests": 1115,
+    "input": 103942691,
+    "cached": 96732391,
+    "output": 449557,
+    "reasoning": 184306,
+    "weighted": 14294704.55
    },
-   "elapsed_sum": 34720.505
+   "elapsed_sum": 36821.103
   },
   {
    "phase": "p1",
@@ -647,18 +647,18 @@
    "plan": 50,
    "valid": 22,
    "all": {
-    "tasks": 22,
+    "tasks": 23,
     "passed": 12,
-    "hit": 0.9673656109404353,
-    "per_success": 397167.9791666667,
-    "requests": 759,
-    "input": 40187944,
-    "cached": 38876435,
-    "output": 302137,
-    "reasoning": 88056,
-    "weighted": 4766015.75
+    "hit": 0.9709381807207054,
+    "per_success": 464391.89999999997,
+    "requests": 857,
+    "input": 50575533,
+    "cached": 49105716,
+    "output": 329520,
+    "reasoning": 94643,
+    "weighted": 5572702.8
    },
-   "elapsed_sum": 29596.126
+   "elapsed_sum": 31994.444
   }
  ],
  "cloud": {
@@ -687,14 +687,14 @@
     "cpu": 8,
     "hourly": 2.616945,
     "start": 1798314851,
-    "end": 1798339266.9087698,
-    "closed": false,
-    "seconds": 24415.908769845963,
-    "tx_bytes": 1188085901,
-    "cny": 17.748636215473482
+    "end": 1798341977,
+    "closed": true,
+    "seconds": 27126,
+    "tx_bytes": 1287406512,
+    "cny": 19.718680574999997
    }
   ],
-  "estimate": 26.547208368251262,
-  "tx_gib": 2.1247253082692623
+  "estimate": 28.517252727777773,
+  "tx_gib": 2.2172248354181647
  }
 }
