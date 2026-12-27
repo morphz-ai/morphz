@@ -124,10 +124,13 @@ def inspect(rows, events, prefix, transactions, revisits, shapes=None):
 
 
 def compare(root, m, docs, ranks):
-    followup = read(root/"plan.json").get("variant") == "3104"
-    lock = read(root/"diagnostic-3104.lock.json") if followup else read(docs/"diagnostic-eaa2.lock.json")
+    variant = read(root/"plan.json").get("variant")
+    locks = {None: (docs/"diagnostic-eaa2.lock.json", RANKS),
+             "3104": (root/"diagnostic-3104.lock.json", RANKS[:3]),
+             "13bb": (root/"diagnostic-13bb.lock.json", (18,))}
+    lock_file, allowed = locks[variant]
+    lock = read(lock_file)
     assert fingerprint(docs/"terminal-pause.json") == lock["historical_fixture_sha256"]
-    allowed = RANKS[:3] if followup else RANKS
     assert tuple(lock["ranks"]) == allowed and tuple(ranks) == allowed[:len(ranks)]
     cp = read(docs/"terminal-pause.json")["tasks"]
     history = read(root/"historical.json")
@@ -250,7 +253,8 @@ def join_actions(root, m, docs, comparison):
 
 if __name__ == "__main__":
     root, m, docs = map(Path,sys.argv[1:4])
-    ranks = list(map(int,sys.argv[4:])) or list(RANKS)
+    ranks = list(map(int,sys.argv[4:])) or [n for n in RANKS if (root/f"result-{n}.json").is_file()]
+    assert ranks, "no completed trials"
     comparison = compare(root,m,docs,ranks)
     if 18 in ranks and (root/"actions-18-base.json").exists():
         save(root/"actions-18.json",join_actions(root,m,docs,comparison))

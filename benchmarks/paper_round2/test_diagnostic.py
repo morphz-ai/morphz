@@ -180,3 +180,89 @@ class DiagnosticReceiptTests(unittest.TestCase):
             save(root/"evidence-11.json",data)
             with self.assertRaises(AssertionError):
                 verify(root,root,11)
+
+
+class DiagnosticWorkTests(unittest.TestCase):
+    def test_distinguish_pending_command_probe_and_completed_suite(self):
+        from .diagnostic_work import execution
+        pending = execution(json.dumps({"command":"python - <<'PY'\nassert True\nPY"}),
+                            dict(task_status="running",completion_pending=True))
+        self.assertTrue(pending["pending"])
+        self.assertIn("assertion",pending["flags"])
+        self.assertNotIn("suite",pending["flags"])
+        done = execution(json.dumps({"command":"python -m unittest tests"}),
+                         dict(output="Ran 4 tests in 0.12s\nOK",exit_code=0))
+        self.assertFalse(done["pending"])
+        self.assertEqual((done["suite_size"],done["suite_status"]),(4,"ok"))
+
+    def test_only_confirmed_mutations_count_as_file_receipts(self):
+        from .diagnostic_work import receipts
+        sha = "a"*64
+        edit = f"File edit succeeded: path=a b replacements=1 bytes=20 sha256={sha}\n..."
+        self.assertEqual(receipts("edit",edit),[("a b",sha,"edit")])
+        write = f"File write succeeded: operation=overwrite path=a b bytes=40 sha256={sha}\n..."
+        self.assertEqual(receipts("write",write),[("a b",sha,"overwrite")])
+        patch = dict(dry_run=True,files=[dict(path="a b",op="update",sha256=sha)])
+        self.assertEqual(receipts("edit",json.dumps(patch)),[])
+        patch["dry_run"]=False
+        self.assertEqual(receipts("edit",json.dumps(patch)),[("a b",sha,"update")])
+
+    def test_read_before_write_and_test_are_separate_requests(self):
+        from .diagnostic_work_result import summarize
+        steps = [[dict(tool="read")],
+                 [dict(tool="edit", ok=True,conflict=False,args_truncated=True,
+                       files=[dict(op="edit",test=False)],expected=[])],
+                 [dict(tool="exec",flags=["suite"],pending=False,args_truncated=False,
+                       suite_size=2,suite_status="failed",exit_code=1)]]
+        rows = [dict(ordinal=i,selected=[t["tool"] for t in s],input=4,cached=2,output=1)
+                for i,s in enumerate(steps,1)]
+        out=summarize(rows,dict(requests=[dict(ordinal=i,calls=s) for i,s in enumerate(steps,1)],
+                                pending=0,unmatched_completions=0))
+        self.assertEqual(out["groups"]["direct_test"]["ordinals"],[2])
+        self.assertEqual(out["cas"]["args_truncated"],1)
+        self.assertNotIn("expected_visible",out["cas"])
+        self.assertEqual(out["suites"][0]["status"],"failed")
+
+    def test_dependency_is_boolean_and_skip_is_an_observation(self):
+        from .diagnostic_work import barrier
+        self.assertEqual(barrier('{"after_edits":true}',""),(True,None))
+        self.assertEqual(barrier('{"after_edits":false}',""),(False,None))
+        self.assertEqual(barrier('{}',""),("absent",None))
+        self.assertEqual(barrier('{"after_edits":"true"}',"exec.after_edits must be a boolean"),
+                         ("invalid","invalid_flag"))
+        self.assertEqual(barrier('{"after_edits":true}',"An edit was a dry run. No check ran against the preview."),
+                         (True,"preview"))
+
+
+class ContinuationPresenceTests(unittest.TestCase):
+    def test_pages_count_assistant_turns_not_reasoning_items(self):
+        import sqlite3
+        from contextlib import closing
+        from .diagnostic_continuation import assistant_counts
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.executescript("CREATE TABLE events(topic TEXT, payload TEXT);"
+                             "CREATE INDEX idx_events_topic ON events(topic);")
+            for i in range(35):
+                row = {"tool_calls":[{}] if i != 0 else []}
+                if i%2==0:
+                    item = {"encrypted_content":"PRIVATE_TEST" if i==34 else ""}
+                    row["provider_continuation"] = dict(protocol="openai-responses",reasoning_items=[item,item])
+                db.execute("INSERT INTO events VALUES (?,?)",("chat/assistant_call",json.dumps(row)))
+            result = assistant_counts(db)
+        self.assertEqual(result,dict(tool_responses=34,provider_continuation=17,
+                                    responses_reasoning_items=17,with_nonempty_encrypted_content=1))
+
+    def test_adjacent_excludes_first_and_other_trials(self):
+        from pathlib import Path
+        import tempfile
+        from .diagnostic_continuation import wire_counts
+        rows = [dict(trial="d-18-morphz",items=[["",0,"function_call"]]),
+                dict(trial="d-11-morphz",items=[["",0,"function_call"]]),
+                dict(trial="d-18-morphz",items=[["",0,"reasoning"],["",0,"reasoning"]]),
+                dict(trial="d-18-morphz",items=[],route={"previous_response_id":["",1]})]
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d)/"test.jsonl"
+            path.write_text("".join(json.dumps(r)+"\n" for r in rows))
+            counts=wire_counts(path)
+        self.assertEqual(counts,dict(adjacent=2,reasoning=1,function_call=0,function_call_output=0,
+                                     previous_response_id_present=1))

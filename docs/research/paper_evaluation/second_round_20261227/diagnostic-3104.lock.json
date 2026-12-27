@@ -1,0 +1,139 @@
+{
+ "build_paths": [
+  ".cargo/config.toml",
+  "Cargo.toml",
+  "Cargo.lock",
+  "rust-toolchain.toml",
+  "application/harnesses",
+  "benchmarks/__init__.py",
+  "benchmarks/harbor",
+  "dashboard/dist",
+  "executor",
+  "experiments/morphz-cognitive-coordination",
+  "extensions/morphz-memory-vector",
+  "morphz",
+  "morphz-evals",
+  "third_party",
+  "tools/morphz-cli-docs",
+  "yao"
+ ],
+ "build_scope": "cargo build --locked --release -p morphz --bin morphz via original runtime.Dockerfile, default features, isolated git archive",
+ "first_request_observed_tools": [
+  "context_tx",
+  "delegate",
+  "deliver_message",
+  "edit",
+  "exec",
+  "list_skills",
+  "read",
+  "recall",
+  "search",
+  "write",
+  "no_reply"
+ ],
+ "historical_fixture_sha256": "2d9a29b852f39d246c663f1d56312fd6be20c40841795f54d7e58a4c858a63e1",
+ "phase": "diagnostic-sequential",
+ "commit": "3104c2c202d5993b948b0750b1072ed20761597e",
+ "tree": "f1d044e99b09dc95c5e93c5a61b53d9a4182ea7d",
+ "source": "abe21df320166a09087334f4e24ee5232b9cc9cfd22704cd3819662ca48c75d3",
+ "paired_lock": "e943afbfa71263b4f5cebce41fa55417a4789416b45ce44485bd68a6128de8e5",
+ "model": "gpt-6.3-astra",
+ "effort": "high",
+ "window": 262144,
+ "ranks": [
+  11,
+  18
+ ],
+ "first_three": null,
+ "historical_morphz": "35985f3ae5437c3440ca33c2b47466e063532300",
+ "historical_codex": "0.180.0",
+ "attempts_per_rank": 1,
+ "live_arms": [
+  "morphz"
+ ],
+ "prewarm": false,
+ "permissions": "full_access",
+ "variant": "3104",
+ "cases": [
+  {
+   "agent_limit_s": 28800,
+   "instruction": "da697f045069fb32324c900816e2a5b4a993b37184de521031765056afe66eb3",
+   "rank": 11,
+   "task": "vpp-loss-divergence",
+   "task_checksum": "7fc671e8afae072b408742acfedda7ff08f6bbdbebfe7bffc9ee667b69db4ddc",
+   "task_package": "sha256:8c4071ec1b7ff23009b572515d7eb4f10216d3b5c8b9c3c955f9274413b16109",
+   "verifier_limit_s": 900,
+   "status": "verified",
+   "config_sha256": "a8d7780b1e9221eecdb81b83a5baf744a1893fc57cc516280eb57cc3fe77699a",
+   "receipts_sha256": "a1ec654f74a7a7034c10364230239ca92b0e6e7621011d0749857bcf3583ce61"
+  },
+  {
+   "agent_limit_s": 28800,
+   "instruction": "25fb0975b5a5270ac57f9d38119657adca2e1616bb6a2e2c7c827004486568db",
+   "rank": 18,
+   "task": "vllm-deepseek-streaming",
+   "task_checksum": "3694bdcca205d0fbac1945a75506d8e599ba891673137ce8a4e8651ac4656a6c",
+   "task_package": "sha256:5b64c30e3d43e6b138351df02858d09f795f6af4cc48f80d25113fe46f7c499b",
+   "verifier_limit_s": 300,
+   "status": "verified",
+   "config_sha256": "5652be7a64a71299e908c9499ce762bbc4217e4ba4f1f91d3e2ab0b6efb13584",
+   "receipts_sha256": "bba914ae6329e5d34d0272768b63f37d12040eb46cc5ec9b5b59d025866b847f"
+  }
+ ],
+ "previous": "eaa2e001633159c79c7850cf6031241cea90a716",
+ "experiment": "ME-08 3104c2c20, rank 11 then rank 18, one each. Rank 13 staged only. Rank 17 excluded.",
+ "diagnostic": {
+  "source.tar.gz": "abe21df320166a09087334f4e24ee5232b9cc9cfd22704cd3819662ca48c75d3",
+  "build": "09bff398719f62be3d20b2be448fd45c57eb4ffe616cee5c69fd878cb06e1274",
+  "inputs.sha256": "43612af3a6683c308d5fd3f8813469f8067055c49d663a1f31aa9abfb44163c6",
+  "paired.lock.json": "e943afbfa71263b4f5cebce41fa55417a4789416b45ce44485bd68a6128de8e5",
+  "diagnostic.sh": "8bb06c315d7239c70ea771e250e5faa53441ff41cd945054d939c1201b992652",
+  "diagnostic_agent.py": "a3dccf3796ab95e9c049c78ca7ad32b5f5ed5999e8311632da99109b0215ea8d",
+  "run-one": "07f5db1ecb499955914195e1508fcd42428574af75f1d6f00f8ec014088af73e",
+  "resource_meter.py": "21725577a8ca30f59f8ab732e4db46e442f09ccab8aa0a490e163c08c0c9c0a7",
+  "watcher-v2/morphz-harbor-wait": "915d6de36478f936995eb7fe5e0573406e3736573929b3de5506f89cd7161a73",
+  "src/benchmarks/harbor/runtime.Dockerfile": "27472f70e1087cb2fcee76dc3c06756833328e7b204984ff78958a6f39e4e1eb",
+  "src/benchmarks/harbor/run_morphz_harbor.sh": "3a47c3360c6f0907a4b49448f87d3d382187cd5c5738a340da04331ff56b84a1",
+  "src/benchmarks/harbor/benchmark_integrity.py": "bbd683e052b00fa68093442e25e323664f0dfa15d93a25d19d224fd24792f449"
+ },
+ "observer": {
+  "obs/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "obs/diagnostic_actions.py": "2ea8f9ed6ac021062729c1e393758051d67728050f641ec83c55a1e5e7017c70",
+  "obs/diagnostic_export.py": "f69f9a9faceb62433f9f803957bb2c3a473ba345e84c13e4e574e1489736ef27",
+  "obs/diagnostic_finish.py": "f1683fb6f012348e217ed05d7cab4ba3a85fc20312ab045977ac5d918ca6b76f",
+  "obs/diagnostic_maintenance.py": "507f9eb97cb9741875557bfd2a207a32f0b82ff7c82a34c1f3f478aea53018cf",
+  "obs/diagnostic_prefix.py": "880f6ff0b90ed7390de6e4581b760f9928cbe955a251532722b920af9d7392f9",
+  "obs/diagnostic_revisits.py": "6de90fe9306a3bf0c2dc450f16169bca421323f06239161f70bbcaa0909bc249",
+  "obs/ecs_export.py": "4903d5e7652642abae9f4fdd22dc485b2a45c19eb7d2f0316eb33959d157a1e6",
+  "obs/prefix-initial.py": "28d0d9bf327ba88a92ae336d571f75608578ad311baf3213b75354b64c3b32da",
+  "obs/tool_inventory.py": "cd6bcd7b2f318b8db5926c984a9f232721234f7bb24846459db1c7b1da1cd315",
+  "obs/trace_overlap.py": "096d6c5edbeebb40584f6885cf49089b4af771a36cb193c003ab2978ed284276",
+  "obs/usage_events.py": "f9fa321b5e4d4df8c3becdf11dad4611c6fb122b2c15cfde06010dd8de8bc81c"
+ },
+ "local": {
+  "build": "09bff398719f62be3d20b2be448fd45c57eb4ffe616cee5c69fd878cb06e1274",
+  "diagnostic.sh": "8bb06c315d7239c70ea771e250e5faa53441ff41cd945054d939c1201b992652",
+  "diagnostic_agent.py": "a3dccf3796ab95e9c049c78ca7ad32b5f5ed5999e8311632da99109b0215ea8d",
+  "diagnostic_meter.py": "8b75c7c150377757ff12ce2f92de96482fe58abf5cf67b4f194b4c2a2f76bdcf",
+  "forward.py": "7b46d21f11b4a0e4b690e5ff40ce9b4f565c7ee393c2e270dfd4f5b3acc597f0",
+  "round2_meter.py": "78a6cf00fbf5479ef1acc17263e84d0e2696f7899b405591a0c4ee89c6c392cc",
+  "source.tar.gz": "abe21df320166a09087334f4e24ee5232b9cc9cfd22704cd3819662ca48c75d3"
+ },
+ "bin": {
+  "bin/morphz": "32492506f65cd5df98bcb4954d8fb0dd7fad7b20f6e4df1204f487b0f61d81cc",
+  "bin/morphz-harbor-wait": "908ea453a5c20d57c37c6a1abcbce9f5f66d51212aa4f536c6aebf3f5f9854b3"
+ },
+ "first_request_tools_sha256": "26941a7f281181bb6dafb5be744cd664c1af7e96d534f24eab108ede765134a7",
+ "archived": {
+  "wire.jsonl": "f7d4f21f606a6df25e027e94c4ef7654f87f662b6034c7a978df00cf534afcc9",
+  "messages.jsonl": "0e84392999fd0da8654fa7370cdb3866949906a022b518a487e1d5d1ca1a226a",
+  "resources.jsonl": "8354d63c9da6ca854b4e7f45418e10c1aab18f65fcf3d95c85865d0a92cbdf14",
+  "comparison.json": "577258f5a85df95bf8d3e9157fd986fc4bd1c46569700488b0d19159f14283f9",
+  "work-comparison-11.json": "841ee6c3ef481e63073a3d224e15de89de71aa9a866243cc2c692994e67b6634",
+  "work-comparison-18.json": "7247364179afda2ccc80dac370bf2e6fa3cb57957afa8c1d4ef7aff749b75bb2",
+  "work-new-11.json": "9848dfbb2ceae7f2e1673675d63817e69bf0358994e63ca8b47a0f36cdc2a6f3",
+  "work-new-18.json": "f78e6f4554a3a3d363d83176de5b1eaaf65c5651f66205d6ae4196bf19712f54",
+  "continuation-counts.json": "adadbbdcd1dc6f843944d29d5b3768c283048e42d147b2c96fcba627cddfc561",
+  "diagnostic_work.py": "92aa27ac3baef3b4d294f3126143595b252276c02acf8853d903c1bf3e6ea0c3"
+ }
+}
