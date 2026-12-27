@@ -149,6 +149,63 @@ def check_exec_receipts(db, bodies, tools):
             "model preview replaced recallable evidence")
 
 
+def change_fixture_nodes(db, request):
+    """Change only the isolated CLI's node records, after its first local read."""
+    if not 2 <= request <= 6:
+        return
+    with closing(sqlite3.connect(db)) as conn, conn:
+        if request == 2:
+            cursor = conn.execute("""
+                INSERT INTO execution_targets
+                  (id,owner_principal_id,kind,name,status,platform,capabilities_json,
+                   policy_digest,created_at,updated_at)
+                SELECT 'mobile-ios-fixture','principal-default','edge_node','phone','online',
+                       'ios','["edit","list_files","mobile_compute","mobile_sensors","read","search","transfer","write"]',
+                       policy_digest,created_at,updated_at
+                FROM execution_targets WHERE id='target-default'""")
+        elif request in (3, 4):
+            cursor = conn.execute(
+                "UPDATE execution_targets SET status=?,revision=revision+1 WHERE id='mobile-ios-fixture'",
+                ("offline" if request == 3 else "online",))
+        elif request == 5:
+            cursor = conn.execute("""
+                INSERT INTO execution_target_authorizations
+                    (id,target_id,owner_principal_id,scope,scope_id,status,created_at,updated_at,revoked_at)
+                SELECT 'permission-fixture',id,owner_principal_id,'context','tool-profile-test',
+                       'revoked',created_at,updated_at,updated_at
+                FROM execution_targets WHERE id='mobile-ios-fixture'""")
+        else:
+            cursor = conn.execute(
+                "UPDATE execution_targets SET platform='fixture-updated',revision=revision+1 "
+                "WHERE id='target-default'")
+        require(cursor.rowcount == 1, f"missing fixture node on request {request}")
+
+
+def check_fixture_nodes(db, requests, bodies, keep_directory):
+    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
+        def events(topic):
+            return [json.loads(row[0]) for row in conn.execute(
+                "SELECT payload FROM events INDEXED BY idx_events_topic WHERE topic=? "
+                "ORDER BY rowid LIMIT ?", (topic, len(requests) + 1))]
+        views = [v["context_shadow"]["view"] for v in events("runtime/model_usage")]
+        outputs = events("chat/tool_output")
+    require(len(outputs) == 6 and all(o["target_id"] == "target-default"
+            and o["tool_status"] == "success" for o in outputs), "phone changed the route")
+    require(len(views) == 7 and views[0]["new_seed"] and views[-1]["new_seed"]
+            and "fixture-updated" in bodies[-1], "active node change was hidden")
+    if keep_directory:
+        require(all("mobile-ios-fixture" in b for b in bodies[2:5])
+                and "mobile-ios-fixture" not in bodies[5]
+                and all(v["new_seed"] for v in views[2:6]), "lost the selectable node directory")
+    else:
+        require(all("mobile-ios-fixture" not in b for b in bodies)
+                and all(v["delta_reason"] == "reuse" and not v["new_seed"] for v in views[1:6]),
+                "unrelated device changed a bound thread's seed")
+        for previous, current in zip(requests, requests[1:6]):
+            prefix = previous["input"]
+            require(current["input"][:len(prefix)] == prefix, "device churn rewrote history")
+
+
 def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT):
     with tempfile.TemporaryDirectory() as temp, http.server.ThreadingHTTPServer(
         ("127.0.0.1", 0), Meter
@@ -229,6 +286,18 @@ def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT):
             plans[scenario] = read_budget_fixture(work)
         if scenario == "exec-receipt":
             plans[scenario] = exec_receipt_fixture(work)
+        node_test = scenario in ("device-churn", "device-directory")
+        if node_test:
+            plans[scenario] = [("read", {"path": "one.txt"})] * 6
+        if scenario == "device-restart":
+            plans[scenario] = [("read", {"path": "one.txt"}), ANSWER,
+                               ("read", {"path": "one.txt"})]
+        if scenario == "device-resource":
+            plans[scenario] = [
+                ("read", {"path": "one.txt"}),
+                ("read", {"ref": {"source": "workspace:mobile-ios-fixture", "id": "/workspace/out.txt"}}),
+                ("read", {"path": "one.txt"}),
+            ]
         server.plan = list(plans.get(scenario, [])) + [ANSWER]
         server.offline_gemini = False
         server.model, server.token = MODEL, "offline"
@@ -238,23 +307,36 @@ def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT):
 
         def capture(handler, req, meta):
             requests.append(req)
+            if node_test:
+                change_fixture_nodes(base / "trial.db", len(requests))
+            if scenario == "device-restart" and len(requests) == 2:
+                change_fixture_nodes(base / "trial.db", 2)
+            if scenario == "device-resource":
+                db = base / "trial.db"
+                if len(requests) == 1:
+                    change_fixture_nodes(db, 2)
+                    with closing(sqlite3.connect(db)) as conn, conn:
+                        conn.execute("UPDATE execution_targets SET status='disabled' "
+                                     "WHERE id='mobile-ios-fixture'")
+                elif len(requests) == 3:
+                    change_fixture_nodes(db, 5)
             respond(handler, req, meta)
 
         server.script = capture
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            result = subprocess.run(
-                [binary, "--config-file", cfg, "--plain"], cwd=work,
-                env=env, input="/multi\nCheck the project\n/send\n", timeout=35,
-                capture_output=True, text=True,
-            )
+            for _ in range(2 if scenario == "device-restart" else 1):
+                result = subprocess.run(
+                    [binary, "--config-file", cfg, "--plain"], cwd=work,
+                    env=env, input="/multi\nCheck the project\n/send\n", timeout=35,
+                    capture_output=True, text=True,
+                )
+                require(result.returncode == 0 and requests and ANSWER in result.stdout,
+                        f"{scenario} received {len(requests)} requests: {(result.stdout + result.stderr)[-1100:]}")
         finally:
             server.shutdown()
             thread.join()
-        log = result.stdout + result.stderr
-        require(result.returncode == 0 and requests and ANSWER in result.stdout,
-                f"{scenario} received {len(requests)} requests: {log[-1100:]}")
         tools = requests[0]["tools"]
         names = [t["name"] for t in tools]
         bodies = [json.dumps(q["input"]) for q in requests]
@@ -266,7 +348,27 @@ def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT):
             require(BODY in bodies[1], "legacy explicit read failed")
         else:
             work_tools = EVALUATION if evaluation else MINI
-            if scenario == "core":
+            if node_test:
+                check_fixture_nodes(base / "trial.db", requests, bodies,
+                                    keep_directory=scenario == "device-directory")
+            if scenario == "device-restart":
+                require("mobile-ios-fixture" not in bodies[-1], "restart injected an unrelated phone")
+                for previous, current in zip(requests, requests[1:]):
+                    prefix = previous["input"]
+                    require(current["input"][:len(prefix)] == prefix, "restart changed the directory")
+            if scenario == "device-resource":
+                entry = "(target (id mobile-ios-fixture) "
+                require(entry not in bodies[1] and entry + "(status disabled)" in bodies[2]
+                        and "(tool-status rejected)" in bodies[2] and entry not in bodies[3],
+                        "workspace read lost its node, changed route or retained a revoked grant")
+                with closing(sqlite3.connect((base / "trial.db").as_uri() + "?mode=ro", uri=True)) as conn:
+                    routes = conn.execute(
+                        "SELECT json_extract(payload,'$.target_id'),json_extract(payload,'$.tool_status') "
+                        "FROM events INDEXED BY idx_events_topic WHERE topic='chat/tool_output' "
+                        "ORDER BY rowid LIMIT 4").fetchall()
+                require(routes == [("target-default", "success"), ("mobile-ios-fixture", "rejected"),
+                                   ("target-default", "success")], "cross-node read silently changed routes")
+            if scenario in ("core", "device-directory"):
                 work_tools = CORE
             elif scenario == "scoped":
                 work_tools = (CORE - {"delegate"}) | {"list_secrets", "request_secret", "browser_use", "run_program"}
@@ -390,6 +492,11 @@ def main():
     fixture(binary, scenario="read-batch")
     fixture(binary, scenario="first-batch")
     fixture(binary, scenario="first-reads")
+    fixture(binary, scenario="device-churn")
+    fixture(binary, scenario="device-churn", settings='[tools]\nprofile="mini"\n', evaluation=False)
+    fixture(binary, scenario="device-directory", settings='[tools]\nprofile="core"\n', evaluation=False)
+    fixture(binary, scenario="device-restart")
+    fixture(binary, scenario="device-resource")
     fixture(binary, scenario="scoped",
             settings='[tools]\nprofile="core"\ninclude=["browser","secrets"]\nexclude=["delegate"]\n')
     fixture(binary, scenario="core", settings='[tools]\nprofile="core"\n', evaluation=False)

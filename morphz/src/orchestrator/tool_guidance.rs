@@ -22,6 +22,21 @@ impl ToolGuidance {
         self.names.contains(name)
     }
 
+    /// Mini has no device directory or scheduling tools. Explicit workspace
+    /// reads are handled separately. Preserve the catalog for all extensions
+    /// except delegation (inherits its caller's node) and interactive input.
+    pub(crate) fn can_omit_mobile_directory(&self, capabilities: &[String]) -> bool {
+        self.names.iter().all(|name| match name.as_str() {
+            // A cloud host that only serves attachments is not a substitute
+            // for an actual workspace. Preserve other available candidates.
+            "read" | "write" | "search" | "edit" | "exec" | "list_skills" => {
+                capabilities.contains(name)
+            }
+            "context_tx" | "recall" | "delegate" | crate::user_input::TOOL_NAME => true,
+            _ => false,
+        })
+    }
+
     pub(crate) fn work_prompt(&self, template: &str) -> &str {
         self.work.get_or_init(|| {
             let mut root = crate::sexpr::parse(template).expect("validated semantic Work prompt");
@@ -127,6 +142,37 @@ impl ToolGuidance {
                 _ => {}
             }
         }
+    }
+}
+
+#[test]
+fn mobile_directory_keeps_cloud_only_hosts_and_cross_node_tools_conservative() {
+    let mut tools = ToolGuidance::new(
+        crate::config::MINI_TOOLS
+            .iter()
+            .map(|name| (*name).to_string())
+            .collect(),
+    );
+    let local: Vec<_> = ["read", "edit", "search", "write", "exec", "list_skills"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+    assert!(tools.can_omit_mobile_directory(&local));
+    assert!(!tools.can_omit_mobile_directory(&["read_resource".into(), "read_url".into()]));
+    for name in ["delegate", crate::user_input::TOOL_NAME] {
+        tools.names.insert(name.into());
+        assert!(tools.can_omit_mobile_directory(&local));
+    }
+    for name in [
+        "schedule_tx",
+        "transfer",
+        "host_morphz",
+        "mobile_sensors",
+        "extension",
+    ] {
+        tools.names.insert(name.into());
+        assert!(!tools.can_omit_mobile_directory(&local), "{name}");
+        tools.names.remove(name);
     }
 }
 

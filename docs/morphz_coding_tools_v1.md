@@ -46,6 +46,16 @@ cargo build --locked -p morphz --bin morphz
 python3 morphz-evals/tools/tool_profiles_wire.py "${CARGO_TARGET_DIR:-target}/debug/morphz"
 ```
 
+| 用例 | 检查内容 |
+|---|---|
+| `first-reads`、`first-batch`、`read-batch` | 第一次就合批、混入前台命令、单项失败后继续。核对上一笔的全部输入项与下一笔前缀，失败当步须保留显式求值 |
+| `device-churn` | 在测试库中模拟手机注册、离线、恢复及撤权。Mini 与评测策略持续复用，当前执行节点变化仍触发重建 |
+| `device-directory` | Core 保留调度所需的节点信息，包括离线状态。撤权后目录不再展示该节点 |
+| `device-restart` | 手机在线时重新启动隔离 CLI，确认下一轮用户输入和后续本机读取沿用已有前缀 |
+| `device-resource` | 指向已停用手机的工作区读取必须被拒绝。核对实际执行回执的节点 ID、撤权后的目录及后续本机读取 |
+
+这些用例只验证 Runtime、实际出站消息和本地记录。远端模型是否命中及全程费用由独立的[成本回归](architecture/work_cost_regression.md)记录。
+
 ## 2. Read 与版本前提
 
 文本文件的 `read` 结果包含：
