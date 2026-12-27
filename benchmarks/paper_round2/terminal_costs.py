@@ -6,7 +6,8 @@ from statistics import median
 import sys
 
 from .ecs_resume import REVISION
-from .reconcile_live import read, lines, save
+from .reconcile_live import read, lines, save, total
+from .paired_statistics import ledger_by_task, wire_signature
 from .terminal_results import ARMS, label
 
 
@@ -30,6 +31,38 @@ def components(m, c):
     assert round(sum(delta.values()), 2) == gap
     return dict(gap=gap, components=delta,
                 fractions={k: v/gap if gap else None for k,v in delta.items()})
+
+
+def phases(m, doc, trials):
+    wire = ledger_by_task(m)
+    grouped = defaultdict(list)
+    tool_counts = defaultdict(Counter)
+    gaps = []
+    for task in doc["tasks"]:
+        starts = []
+        for arm in ARMS:
+            k = label(task["rank"], arm)
+            events = sorted(wire[k], key=lambda r: (r["started"], r["ordinal"]))
+            assert wire_signature(events) == trials[k]["wire_signature"]
+            archived = m/"analysis"/"harbor-evidence"/"receipts"/(k+".jsonl")
+            tools = {r["id"]:len(r["tools"]) for r in lines(archived)}
+            assert len(tools) == len(events)
+            tool_counts[arm].update(tools[r["id"]] for r in events)
+            grouped["first",arm].append(events[0])
+            grouped["later",arm].extend(events[1:])
+            starts.append(events[0]["input"])
+        gaps.append(starts[0]-starts[1])
+        task["first_input"] = starts
+    result = dict(first_difference_range=[min(gaps), max(gaps)],
+                  first_longer=sum(g>0 for g in gaps), top_level_tool_counts=tool_counts)
+    for stage in ("first", "later"):
+        scores = [pool([total(grouped[stage,arm])]) for arm in ARMS]
+        gap = components(*scores)["gap"]
+        result[stage] = dict(zip(ARMS,scores), gap=gap,
+                             share=gap/doc["all"]["gap"] if doc["all"]["gap"] else None)
+    for arm in ARMS:
+        assert round(sum(result[s][arm]["weighted"] for s in ("first","later")),2) == doc["all"][arm]["weighted"]
+    return result
 
 
 def calculate(a, plan, ranks):
@@ -79,6 +112,7 @@ def calculate(a, plan, ranks):
     return dict(commit=REVISION, tasks=details, all=summarize(details),
                 median_ratio=median(r["ratio"] for r in details),
                 more=sum(r["gap"] > 0 for r in details),
+                valid_only=summarize([r for r in details if None not in r["scores"]]),
                 both_pass=summarize([r for r in details if r["scores"] == [1, 1]]),
                 without_staging_error=summarize([r for r in details if r["rank"] != 61]),
                 top_three=[r["rank"] for r in ordered[:3]], without_top_three=summarize(ordered[3:]),
@@ -104,18 +138,36 @@ def render(doc, name, stamp):
         fmt = ".2%" if k == "hit" else ",.2f" if k == "weighted" else ",.0f"
         times = f"{m[k]/c[k]:.2f}" if k != "hit" and c[k] else "—"
         rows.append(f"| {caption} | {m[k]:{fmt}} | {c[k]:{fmt}} | {times} |")
+    p=doc["phases"]
+    low, high=p["first_difference_range"]
+    rows += ["", "## 首次输入和后续输入", "",
+             f'按每题各端的请求开始时间排序。{p["first_longer"]} 题的 Morphz 首次输入更长，'
+             f'逐题首次输入差为 {low:,} 至 {high:,} tokens。', "",
+             "| 阶段 | 系统 | 请求数 | 平均输入 | 未命中输入合计 | 加权单位 |",
+             "|---|---|---:|---:|---:|---:|"]
+    for k, title in (("first", "每题首笔"), ("later", "后续")):
+        for arm in ARMS:
+            r=p[k][arm]
+            rows.append(f'| {title} | {arm} | {r["requests"]:,} | {r["input_per_request"]:,.1f} | '
+                        f'{r["uncached"]:,} | {r["weighted"]:,.2f} |')
+    if p["first"]["share"] is not None:
+        rows+=["",f'首笔加权差额 {p["first"]["gap"]:,.2f}，占总差额 {p["first"]["share"]:.2%}。'
+               '首笔中的固定内容可能在后续请求中反复出现，不能据此估算删掉这些内容能节省多少。']
+    if set(p["top_level_tool_counts"]["morphz"]) == {47} and set(p["top_level_tool_counts"]["codex"]) == {0}:
+        rows+=["","记录中的请求顶层 `tools` 数组，Morphz 每次有 47 项，Codex 为空或缺省。"
+               "两套原生客户端都能操作执行环境。数组长度不代表可用工具总数，也无法据此拆出工具说明的 token 数。"]
     rows += ["", "## 差额从哪里来", "", "| 组成 | 加权差额 | 占差额 |", "|---|---:|---:|"]
     for key, txt in [("uncached","未命中输入"), ("cached","命中输入"), ("output","输出")]:
         pct = all_pairs["fractions"][key]
         share = f"{pct:.1%}" if pct is not None else "—"
         rows.append(f'| {txt} | {all_pairs["components"][key]:,.2f} | {share} |')
     rows += ["", "### 换一个题集再看", ""]
-    for key, txt in [("both_pass","只看两边均通过的题"), ("without_staging_error","去掉第 61 题的评分权限异常"),
+    for key, txt in [("valid_only","只看双侧均有有效分的题"), ("both_pass","只看两边均通过的题"), ("without_staging_error","去掉第 61 题的评分权限异常"),
                      ("without_top_three", "去掉差额最大的三题（第 " + "、".join(map(str,doc["top_three"])) + " 题）")]:
         z = doc[key]
         if z:
             rows.append(f'- {txt}，余 {z["pairs"]} 对，合计倍数为 {z["ratio"]:.2f}。')
-    rows += ["","这些是事后描述，不能用于选择主结果。", "", "### Morphz 上下文回执", "",
+    rows += ["","合计用量保留每次正式作答的消耗，缺分不补零。这些分组是事后描述，不能用于选择主结果。", "", "### Morphz 上下文回执", "",
              "用量核对按每题请求数、输入、命中、输出及推理量进行。请求摘要的逐笔核验见[投影统计](projection-coverage.json)。"
              " `reuse` 表示 Runtime 延用了上下文。未命中输入也包含新加入的内容，不能一概归为缓存失效。", "",
              "| 原因 | 请求数 | 未命中输入 | 其中单次未命中超过 8,192 的请求数 | 这些请求的未命中输入 |",
@@ -146,6 +198,7 @@ def build(m, d, *, morning=False):
              and all(trials.get(label(j["rank"], arm), {}).get("finished") for arm in ARMS)]
     assert len(ranks) == (22 if morning else 50)
     doc = calculate(a, plan, ranks)
+    doc["phases"] = phases(m, doc, trials)
     doc["as_of"] = read(a/"snapshot.json")["at"]
     stamp = datetime.fromisoformat(doc["as_of"]).astimezone(timezone(timedelta(hours=8)))
     save(d/(name+".json"),doc)

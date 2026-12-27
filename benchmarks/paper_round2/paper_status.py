@@ -118,7 +118,8 @@ def build(m,d):
         v=ecs["trials"].get(tag)
         if v is None:return '待跑'
         if not v["finished"]:return '进行中'
-        if v["error"] or not v["valid"] or v["reward"] not in (0,1):return '待核验'
+        if v["error"]=="VerifierTimeoutError":return "评分超时"
+        if v["error"] or not v["valid"] or v["reward"] not in (0,1):return '无有效分'
         return int(v["reward"])
     pairs=[]
     skill_plan=read(d/"skills.lock.json") if (d/"skills.lock.json").exists() else None
@@ -141,7 +142,7 @@ def build(m,d):
             pairs.append([n,job["task"],"—","—",reason])
             continue
         x,y=[get(tag+k) for k in ("morphz","codex")]
-        if type(x)==type(y)==int:
+        if all(z not in ("待跑", "进行中") for z in (x,y)):
             l,r=[ecs["trials"][tag+k] for k in ("morphz","codex")]
             assert l["task_checksum"] and l["task_checksum"]==r["task_checksum"]
             assert l["evidence"]["agent/instruction.md"]==r["evidence"]["agent/instruction.md"]
@@ -154,6 +155,8 @@ def build(m,d):
                       +(" · 与第 17 题并发（"+"、".join(parallel)+"）" if parallel else "")])
     completed=[(x,y)for _,_,x,y,_ in pairs if type(x)==type(y)==int]
     scored=sum(type(i)==int for r in pairs for i in r[2:4])
+    missing_scores=[(r[0],arm,v) for r in pairs for arm,v in zip(("Morphz","Codex"),r[2:4])
+                    if v in ("评分超时","无有效分")]
     audit=stats(m,pairs,ecs)
     if ecs.get("continuation"):
         assert fingerprint(d/"continuation.lock.json")==ecs["continuation"]
@@ -167,7 +170,7 @@ def build(m,d):
     t=['# Morphz 第二轮实测进度','',title,'',
        f'- ME-06 长任务通过 37/37 轮，出现 2 次维护提示。三项目小样本对照两组各通过 3/3。',
        f'- ME-07 已启动 {st["started"]}/600 个独立留出测试，已完成 {st["ended"]} 个。协议评分通过 {st["raw_passed"]}/{st["scored"]}，其中全程计量核验组通过 {st["passed"]}/{st["valid"]}。',
-       f'- ME-08 正式批次有 {scored}/102 个单侧评分，{len(completed)}/51 个完整配对。CPU 数据集共 63 题，另有 3 道只做过预试，9 道范围外。GPU 版增加的 3 道 H100 题未纳入 CPU 分母。',
+       f'- ME-08 正式批次已结束 {scored+len(missing_scores)}/102 次作答，有 {scored} 个有效单侧评分，{len(completed)}/51 对有双侧有效分。CPU 数据集共 63 题，另有 3 道只做过预试，9 道范围外。GPU 版增加的 3 道 H100 题未纳入 CPU 分母。',
        '- ME-09 独立与共享各通过 83/83 条指令。按相同进度累计，共享组加权用量为独立组的 2.57 倍。','',
        '本页汇总本轮独立实验。[方法与证据边界](README.md)说明协议、缺项、口径和已知限制。','',
        '## ME-07 经验量消融','',
@@ -207,6 +210,9 @@ def build(m,d):
     if skill_plan:
         t+=["","第 15 题首次调度时 Harbor 在 Agent 启动前拒绝了两侧的技能适配器。两次均无模型请求和得分。"
             "原始失败保留在[技能修订记录](skills.lock.json)中。以两侧首次真正启动的正式作答为准。"]
+    if missing_scores:
+        t+=["","以下已结束的作答缺少有效分数。保留时间和用量，缺分不补零。配对检验只使用双侧均有有效分数的题。",""]
+        t.extend(f"- 第 {n} 题，{arm} {why}。" for n,arm,why in missing_scores)
     cloud=costs["cloud"]
     if cloud:
         t+=["",f'东京机按配置报价与运行时段估算约 {cloud["estimate"]:.2f} 元。主机累计发送约 {cloud["tx_gib"]:.2f} GiB，'

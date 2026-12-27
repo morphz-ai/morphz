@@ -97,14 +97,23 @@ def matched_state(jobs):
     return result
 
 
+def final_contrast(pairs, *, staged=False):
+    # Require every planned execution to be terminal. Only complete observed
+    # pairs enter the test. A timeout is never treated as a binary failure.
+    executed = {n:(x,y) for n,_,x,y,_ in pairs if n!=53 and not (staged and n==61)
+                and all(type(v)==int or v in ("评分超时", "无有效分") for v in (x,y))}
+    assert not set(executed).intersection(PILOTS)
+    if len(executed) != (49 if staged else 50):
+        return None
+    return compare(*({n:v[i] for n,v in executed.items() if type(v[i])==int} for i in (0,1)))
+
+
 def stats(m,pairs,ecs):
     both={n:(x,y)for n,_,x,y,_ in pairs if type(x)==type(y)==int}
     checks=evidence(m,ecs)
     assert not set(both).intersection(PILOTS)
-    recent={n:v for n,v in both.items() if n!=53}
-    staged={n:v for n,v in recent.items() if n!=61}
-    fixed=compare({n:v[0]for n,v in staged.items()},{n:v[1]for n,v in staged.items()}) if len(staged)==49 else None
-    q=compare({n:v[0]for n,v in recent.items()},{n:v[1]for n,v in recent.items()}) if len(recent)==50 else None
+    fixed=final_contrast(pairs,staged=True)
+    q=final_contrast(pairs)
     jobs=list(lines(m/"analysis/state.jobs.jsonl"))
     o=dict(seed=SEED,replicates=RESAMPLES,cpu_complete_pairs=len(both),cpu_eligible=51,
            cpu_estimate=q,cpu_staged_estimate=fixed,verified=checks,

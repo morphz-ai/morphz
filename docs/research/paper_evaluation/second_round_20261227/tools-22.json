@@ -1,0 +1,306 @@
+{
+ "registry": [
+  "apply_patch",
+  "browser_use",
+  "check_task_after",
+  "computer_use",
+  "context_tx",
+  "deliver_message",
+  "dev_server",
+  "diagnostics",
+  "edit",
+  "eval",
+  "exec",
+  "git_diff",
+  "git_log",
+  "git_status",
+  "harness_list",
+  "harness_select",
+  "inspect_target",
+  "kill_task",
+  "list_files",
+  "list_secrets",
+  "list_targets",
+  "list_tasks",
+  "mobile_capture",
+  "mobile_compute",
+  "mobile_sensors",
+  "mobile_system",
+  "objective_amend",
+  "objective_create",
+  "objective_update",
+  "principal",
+  "read",
+  "recall",
+  "request_secret",
+  "resolve_target",
+  "run_program",
+  "schedule_tx",
+  "search",
+  "send_message",
+  "session_signal",
+  "steer",
+  "task_status",
+  "terminal",
+  "thread_control",
+  "transfer",
+  "write"
+ ],
+ "requests": 1034,
+ "tasks": {
+  "4": {
+   "full_view": 12,
+   "wire_47": 12,
+   "selected": {
+    "apply_patch": 2,
+    "exec": 5,
+    "git_status": 1,
+    "list_files": 1,
+    "read": 17
+   }
+  },
+  "5": {
+   "full_view": 23,
+   "wire_47": 23,
+   "selected": {
+    "apply_patch": 2,
+    "edit": 2,
+    "exec": 11,
+    "git_status": 1,
+    "list_files": 1,
+    "read": 12,
+    "write": 1
+   }
+  },
+  "6": {
+   "full_view": 8,
+   "wire_47": 8,
+   "selected": {
+    "edit": 4,
+    "exec": 3,
+    "git_status": 1,
+    "list_files": 1,
+    "read": 12
+   }
+  },
+  "8": {
+   "full_view": 22,
+   "wire_47": 22,
+   "selected": {
+    "exec": 17,
+    "list_files": 1,
+    "read": 3,
+    "recall": 1,
+    "write": 1
+   }
+  },
+  "9": {
+   "full_view": 50,
+   "wire_47": 50,
+   "selected": {
+    "edit": 2,
+    "exec": 44,
+    "read": 1,
+    "write": 2
+   }
+  },
+  "10": {
+   "full_view": 15,
+   "wire_47": 15,
+   "selected": {
+    "apply_patch": 1,
+    "edit": 1,
+    "exec": 5,
+    "git_status": 1,
+    "list_files": 2,
+    "read": 15,
+    "write": 1
+   }
+  },
+  "11": {
+   "full_view": 30,
+   "wire_47": 30,
+   "selected": {
+    "edit": 1,
+    "exec": 23,
+    "read": 8
+   }
+  },
+  "12": {
+   "full_view": 9,
+   "wire_47": 9,
+   "selected": {
+    "exec": 7,
+    "read": 1,
+    "write": 1
+   }
+  },
+  "13": {
+   "full_view": 150,
+   "wire_47": 150,
+   "selected": {
+    "context_tx": 2,
+    "exec": 147
+   }
+  },
+  "14": {
+   "full_view": 47,
+   "wire_47": 47,
+   "selected": {
+    "apply_patch": 5,
+    "edit": 1,
+    "exec": 21,
+    "read": 8,
+    "write": 11
+   }
+  },
+  "17": {
+   "full_view": 167,
+   "wire_47": 167,
+   "selected": {
+    "edit": 4,
+    "exec": 145,
+    "read": 1,
+    "write": 5
+   }
+  },
+  "18": {
+   "full_view": 176,
+   "wire_47": 176,
+   "selected": {
+    "apply_patch": 1,
+    "context_tx": 2,
+    "edit": 12,
+    "exec": 50,
+    "list_files": 4,
+    "read": 127,
+    "search": 22,
+    "write": 6
+   }
+  },
+  "22": {
+   "full_view": 29,
+   "wire_47": 29,
+   "selected": {
+    "apply_patch": 5,
+    "edit": 1,
+    "exec": 12,
+    "read": 10
+   }
+  },
+  "25": {
+   "full_view": 29,
+   "wire_47": 29,
+   "selected": {
+    "edit": 1,
+    "exec": 19,
+    "list_files": 1,
+    "read": 15,
+    "recall": 1,
+    "write": 2
+   }
+  },
+  "26": {
+   "full_view": 32,
+   "wire_47": 32,
+   "selected": {
+    "edit": 1,
+    "exec": 21,
+    "list_files": 1,
+    "read": 8,
+    "recall": 1,
+    "write": 3
+   }
+  },
+  "27": {
+   "full_view": 31,
+   "wire_47": 31,
+   "selected": {
+    "apply_patch": 2,
+    "edit": 3,
+    "exec": 9,
+    "list_files": 1,
+    "read": 31,
+    "write": 5
+   }
+  },
+  "28": {
+   "full_view": 36,
+   "wire_47": 36,
+   "selected": {
+    "edit": 1,
+    "exec": 27,
+    "list_files": 1,
+    "read": 3,
+    "recall": 3,
+    "write": 1
+   }
+  },
+  "29": {
+   "full_view": 66,
+   "wire_47": 66,
+   "selected": {
+    "edit": 6,
+    "exec": 45,
+    "list_files": 1,
+    "read": 2,
+    "write": 11
+   }
+  },
+  "31": {
+   "full_view": 17,
+   "wire_47": 17,
+   "selected": {
+    "exec": 10,
+    "list_files": 1,
+    "read": 1,
+    "recall": 4,
+    "write": 1
+   }
+  },
+  "37": {
+   "full_view": 5,
+   "wire_47": 5,
+   "selected": {
+    "exec": 4,
+    "list_files": 1,
+    "read": 2
+   }
+  },
+  "42": {
+   "full_view": 23,
+   "wire_47": 23,
+   "selected": {
+    "edit": 1,
+    "exec": 18,
+    "list_files": 1,
+    "read": 3,
+    "write": 2
+   }
+  },
+  "61": {
+   "full_view": 57,
+   "wire_47": 57,
+   "selected": {
+    "edit": 4,
+    "exec": 34,
+    "list_files": 1,
+    "read": 18,
+    "recall": 1,
+    "write": 3
+   }
+  }
+ },
+ "selected": {
+  "apply_patch": 18,
+  "context_tx": 4,
+  "edit": 45,
+  "exec": 677,
+  "git_status": 4,
+  "list_files": 19,
+  "read": 298,
+  "recall": 11,
+  "search": 22,
+  "write": 56
+ }
+}

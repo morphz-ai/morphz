@@ -39,7 +39,7 @@ def cohort(rows, ranks):
     return dict(commit=selected[0]["commit"], ranks=ranks, metrics=metrics, estimate=compare(*scores))
 
 
-def build(m, d, *, partial=False):
+def build(m, d, *, partial=False, checkpoint=False):
     a = m / "analysis"
     raw = a / "harbor-evidence"
     index = read(raw / "manifest.json")["sha256"]
@@ -70,7 +70,7 @@ def build(m, d, *, partial=False):
     expected = {label(n, arm) for n in jobs for arm in ARMS}
     actual = {k for k in ecs["trials"] if k.startswith(("p0-", "p1-"))} - before.keys()
     assert actual <= expected and set(verified) <= expected
-    if not partial:
+    if not partial and not checkpoint:
         assert actual == set(verified) == expected
     rows = {}
     for n, job in jobs.items():
@@ -109,6 +109,21 @@ def build(m, d, *, partial=False):
     if partial:
         print("Checked complete pairs, including pilots", len(rows))
         return
+    if checkpoint:
+        # Keep incomplete batches descriptive. Retain all attempts and leave
+        # any unscored arm out of a matched contrast.
+        assert actual == set(verified) == {label(n, arm) for n in rows for arm in ARMS}
+        assert all(verified[k]["physical"] for k in actual)
+        assert set(PILOTS) <= rows.keys()
+        pending = sorted(jobs.keys() - rows.keys())
+        assert len(pending) == 27 and pending[0] == 19
+        for n in pending:
+            assert all(label(n, arm) not in usage for arm in ARMS)
+        save(d / "terminal-pause.json", dict(model=plan["model"], effort=plan["effort"],
+             codex=more["same_codex"], as_of=ecs["epoch"], pre_agent=before,
+             pending=[dict(rank=n, task=jobs[n]["task"], order=jobs[n]["order"]) for n in pending],
+             next_rank=pending[0], tasks=rows))
+        return
     recent = jobs.keys() - set(PILOTS) - {53}
     assert len(recent) == 50
     groups = dict(pilot=cohort(rows, PILOTS), initial=cohort(rows, [53]),
@@ -123,4 +138,6 @@ def build(m, d, *, partial=False):
 
 
 if __name__ == "__main__":
-    build(Path(sys.argv[1]), Path(sys.argv[2]), partial=sys.argv[3:] == ["--partial"])
+    flags=sys.argv[3:]
+    assert flags in ([], ["--partial"], ["--checkpoint"])
+    build(Path(sys.argv[1]), Path(sys.argv[2]), partial=flags==["--partial"], checkpoint=flags==["--checkpoint"])

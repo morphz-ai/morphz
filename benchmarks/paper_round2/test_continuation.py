@@ -5,14 +5,36 @@ import sqlite3
 from unittest import TestCase
 
 from .ecs_resume import pending_scope, PARENT, REVISION, replace_once
-from .paired_statistics import matched_state
+from .paired_statistics import final_contrast, matched_state
 from .round2_costs import aggregate, break_even, harbor_costs, infrastructure
 from .terminal_results import cohort, label
 from .terminal_costs import components, pool
+from .tool_inventory import indexed
 from .usage_events import QUERY, check, records, signature
 
 
 class ContinuationTests(TestCase):
+    def test_tool_inventory_counts_follow_topic_cursor(self):
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.executescript("CREATE TABLE events(topic TEXT,payload TEXT); CREATE INDEX idx_events_topic ON events(topic);")
+            db.executemany("INSERT INTO events VALUES (?,?)",
+                           [(str(n % 2), str(n)) for n in range(67)])
+            self.assertEqual([x for (x,) in indexed(db, "0", "CAST(payload AS INTEGER)")],
+                             list(range(0,67,2)))
+
+    def test_scoring_timeout_is_neither_a_zero_nor_an_unstarted_task(self):
+        plan = Path(__file__).resolve().parents[2]/"docs/research/paper_evaluation/second_round_20261227/paired.lock.json"
+        pairs = [[j["rank"], j["task"], 1, 1, ""] for j in json.loads(plan.read_text())["jobs"]
+                 if not j["missing"] and j["rank"] not in (1,3,7)]
+        pairs[0][2] = "进行中"
+        self.assertIsNone(final_contrast(pairs))
+        pairs[0][2] = "评分超时"
+        complete = final_contrast(pairs)
+        self.assertEqual(complete["pairs"], 49)
+        self.assertEqual(complete["right_available"], 50)
+        self.assertEqual(complete["passed"], [49,49])
+        self.assertEqual(final_contrast(pairs, staged=True)["pairs"], 48)
+
     def test_input_gap_components_use_tokens_and_never_add_reasoning_twice(self):
         x = dict(requests=1, input=200, cached=100, output=10, reasoning=7, weighted=155)
         y = dict(requests=1, input=100, cached=20, output=5, reasoning=3, weighted=106)
