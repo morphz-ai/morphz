@@ -129,9 +129,9 @@ test("当前 Host 模型工具契约保持稳定：已批准的阅读器操作�
     [
       {
         name: "host_morphz",
-        // Exact SHA-256 of merged host_morphz definition (Eric B1-A + main content.tags/channels.attach-reply + fb67b5ea6 collaborator wakeup).
+        // Exact SHA-256 of merged host_morphz definition (Eric B1-A + main content.tags/channels.attach-reply + fb67b5ea6 collaborator wakeup + cognitive.describe optional operationId).
         sha256:
-          "be4644752b809d806a323f38fab881941a27e9265dfe3c86968afd40d0b74ac9",
+          "455efdefb4cc734f031ac8d6a38e93e00e6db9f180500b6487e18ea4402c6945",
       },
     ],
   );

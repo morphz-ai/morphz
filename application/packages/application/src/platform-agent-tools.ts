@@ -111,7 +111,11 @@ import {
   submitScriptReviewBatch,
   submitScriptResults,
 } from "./script-production-service.js";
-import { parseCognitiveAppToolRequest } from "../../core/src/cognitive-app-tool.js";
+import {
+  parseCognitiveAppToolRequest,
+  projectCognitiveCatalogForAgent,
+  projectCognitiveDescriptionForAgent,
+} from "../../core/src/cognitive-app-tool.js";
 import {
   CognitiveAppServiceError,
   type CognitiveAppService,
@@ -1083,7 +1087,7 @@ export class PlatformAgentTools {
       const request = parseCognitiveAppToolRequest(args.cognitive);
       try {
         const service = this.domain.cognitiveApps;
-        const result = await (() => {
+        const result = await (async () => {
           if (request.action === "invoke") {
             const { action: _action, mode, ...fields } = request;
             return service.invoke(actor, {
@@ -1092,10 +1096,28 @@ export class PlatformAgentTools {
               commandId: mode === "command" ? this.commandId(route) : null,
             });
           }
+          if (request.action === "list") {
+            const { action: _action, ...fields } = request;
+            return projectCognitiveCatalogForAgent(
+              await service.list(actor, fields),
+            );
+          }
+          if (request.action === "describe") {
+            const { action: _action, operationId, ...fields } = request;
+            const described = await service.describe(actor, {
+              ...fields,
+              projectId,
+            });
+            if ("mode" in described)
+              throw new CognitiveAppServiceError("contract");
+            const projected = projectCognitiveDescriptionForAgent(
+              described,
+              operationId,
+            );
+            if (!projected) throw new CognitiveAppServiceError("not_found");
+            return projected;
+          }
           const { action, ...fields } = request;
-          if (action === "list") return service.list(actor, fields);
-          if (action === "describe")
-            return service.describe(actor, { ...fields, projectId });
           if (action === "status")
             return service.commandStatus(actor, { ...fields, projectId });
           return service.recover(actor, { ...fields, projectId });

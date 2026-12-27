@@ -17,7 +17,6 @@ import { localAccess, morphzAgentAccess } from "../packages/core/src/model.js";
 import { objectToolName } from "../packages/core/src/application-names.js";
 import {
   parseCognitiveAppCatalog,
-  parseCognitiveAppDescription,
   parseCognitiveAppCommandResult,
   parseCognitiveAppReadResult,
 } from "../packages/core/src/cognitive-app-api.js";
@@ -288,14 +287,43 @@ test(
         await tool("ACTUAL_COGNITIVE_DISCOVERY", { action: "list", limit: 50 }),
       );
       assert.equal(catalog.versions[0]?.appId, definition.id);
-      const described = parseCognitiveAppDescription(
-        await tool("ACTUAL_COGNITIVE_DESCRIPTION", {
-          action: "describe",
-          appId: definition.id,
-          version: definition.version,
-        }),
+      const described = (await tool("ACTUAL_COGNITIVE_DESCRIPTION", {
+        action: "describe",
+        appId: definition.id,
+        version: definition.version,
+      })) as {
+        disclosure: string;
+        definition: {
+          id: string;
+          operations: Array<Record<string, unknown>>;
+        };
+      };
+      assert.equal(described.disclosure, "summary");
+      assert.equal(described.definition.id, definition.id);
+      assert.equal(
+        described.definition.operations.length,
+        definition.operations.length,
       );
-      assert.deepEqual(described.definition, definition);
+      for (const op of described.definition.operations) {
+        assert.equal("inputSchema" in op, false);
+        assert.equal("outputSchema" in op, false);
+      }
+      const createDetail = (await tool("ACTUAL_COGNITIVE_OPERATION_DETAIL", {
+        action: "describe",
+        appId: definition.id,
+        version: definition.version,
+        operationId: "notes.create",
+      })) as {
+        disclosure: string;
+        operation: { id: string; inputSchema: unknown };
+      };
+      assert.equal(createDetail.disclosure, "operation");
+      assert.equal(createDetail.operation.id, "notes.create");
+      assert.deepEqual(
+        createDetail.operation.inputSchema,
+        definition.operations.find((op) => op.id === "notes.create")!
+          .inputSchema,
+      );
       const created = parseCognitiveAppCommandResult(
         await tool("ACTUAL_COGNITIVE_CREATE", {
           action: "invoke",
