@@ -16,6 +16,7 @@ from contextlib import closing
 from pathlib import Path
 
 from work_cost import Meter, clean_env, require
+from work_cost_media import chart, image_items
 from work_cost_wire import respond
 
 MODEL = "gpt-6.3-astra"
@@ -70,6 +71,24 @@ shell_environment_policy="remove_sensitive"
 def size(tools):
     raw = json.dumps(tools, ensure_ascii=False, separators=(",", ":"))
     return len(raw.encode())
+
+
+def check_image_order(db, requests):
+    # A repeat puts A after B in Full but at its first visible location
+    # in Delta. Follow with a batch whose completion order may also differ.
+    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
+        reasons = [row[0] for row in conn.execute(
+            "SELECT json_extract(payload, '$.context_shadow.view.delta_reason') "
+            "FROM events INDEXED BY idx_events_topic WHERE topic='runtime/model_usage' "
+            "ORDER BY rowid LIMIT 8"
+        )]
+    require(reasons == ["initial"] + ["reuse"] * 6, f"image placement broke Delta: {reasons}")
+    images = [[url for _, url in image_items(q)] for q in requests]
+    require([len(row) for row in images] == [0, 1, 2, 2, 4, 4, 4]
+            and len(set(images[-1])) == 4, "lost or duplicated visible images")
+    for prev, curr in zip(requests, requests[1:]):
+        require(curr["input"][:len(prev["input"])] == prev["input"],
+                "image placement changed the previously sent input")
 
 
 def read_budget_fixture(work):
@@ -378,6 +397,13 @@ def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT):
         }
         if scenario == "read-budget":
             plans[scenario] = read_budget_fixture(work)
+        if scenario == "image-order":
+            for i, name in enumerate("ABCD", 1):
+                (work / f"{name}.png").write_bytes(chart("RBGY", height=96 * i))
+            plans[scenario] = [
+                ("read", {"path": f"{name}.png"}) for name in "ABA"
+            ] + [[("read", {"path": "C.png"}), ("read", {"path": "D.png"})],
+                 ("read", {"path": "one.txt"}), ("read", {"path": "src/discovery-proof.rs"})]
         if scenario == "exec-receipt":
             plans[scenario] = exec_receipt_fixture(work)
         maintenance = scenario in ("after-retirement", "long-retirement")
@@ -519,6 +545,8 @@ def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT):
                         "file search must explain the required paths on the first request")
                 require("search --help" in bodies[1] and "discovery-proof.rs" in bodies[2],
                         "search help or explicitly scoped workspace search failed")
+            elif scenario == "image-order":
+                check_image_order(base / "trial.db", requests)
             elif scenario == "read-budget":
                 check_read_budget(base / "trial.db", bodies)
                 require(requests[3]["input"][:len(requests[2]["input"])] == requests[2]["input"],
@@ -595,6 +623,7 @@ def main():
     fixture(binary, scenario="exec-receipt")
     fixture(binary, scenario="search")
     fixture(binary, scenario="read-budget")
+    fixture(binary, scenario="image-order")
     fixture(binary, scenario="read-batch")
     fixture(binary, scenario="first-batch")
     fixture(binary, scenario="first-reads")
