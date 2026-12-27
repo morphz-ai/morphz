@@ -9,10 +9,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 const MAX_REDIRECTS: usize = 10;
-const MAX_DNS_ADDRESSES: usize = 16;
+const MAX_DNS_ADDRESSES: usize = 128;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(90);
-const RETRY_BACKOFF: Duration = Duration::from_millis(150);
+const RETRY_BACKOFFS: [Duration; 2] = [Duration::from_millis(200), Duration::from_millis(600)];
 const POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 const PUBLIC_ONLY: WebReadError = WebReadError::new(
     "WEB_READ_PUBLIC_ONLY",
@@ -249,16 +249,35 @@ pub(super) fn client() -> Result<Client, WebReadError> {
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ContentEncoding {
+    Identity,
+    Gzip,
+    Deflate,
+}
+
+fn is_retryable_status(status: StatusCode) -> bool {
+    matches!(status.as_u16(), 500 | 502 | 503 | 504)
+}
+
 async fn send_with_retry(
     build: impl Fn() -> RequestBuilder,
 ) -> Result<reqwest::Response, WebReadError> {
-    match build().send().await {
-        Ok(response) => Ok(response),
-        Err(error) if should_retry_transport(&error) => {
-            tokio::time::sleep(RETRY_BACKOFF).await;
-            build().send().await.map_err(transport_error)
+    let mut attempt = 0;
+    loop {
+        match build().send().await {
+            Ok(response) if is_retryable_status(response.status()) && attempt < RETRY_BACKOFFS.len() => {
+                drop(response);
+                tokio::time::sleep(RETRY_BACKOFFS[attempt]).await;
+                attempt += 1;
+            }
+            Ok(response) => return Ok(response),
+            Err(error) if should_retry_transport(&error) && attempt < RETRY_BACKOFFS.len() => {
+                tokio::time::sleep(RETRY_BACKOFFS[attempt]).await;
+                attempt += 1;
+            }
+            Err(error) => return Err(transport_error(error)),
         }
-        Err(error) => Err(transport_error(error)),
     }
 }
 
@@ -267,7 +286,7 @@ pub(super) struct Fetched {
     pub media: mime::Mime,
     pub final_url: Url,
     pub observed_at: DateTime<Utc>,
-    pub gzip: bool,
+    pub encoding: ContentEncoding,
 }
 
 pub(super) async fn fetch(
@@ -284,7 +303,7 @@ pub(super) async fn fetch(
                     header::ACCEPT,
                     "text/html, application/xhtml+xml, text/plain;q=0.9, text/markdown;q=0.9, application/pdf;q=0.8, */*;q=0.5",
                 )
-                .header(header::ACCEPT_ENCODING, "gzip, identity")
+                .header(header::ACCEPT_ENCODING, "gzip, deflate, identity")
         })
         .await?;
         let status = response.status();
@@ -621,10 +640,17 @@ async fn read_response(
     let budget = body_budget(media.essence_str());
     let encoding = response.headers().get_all(header::CONTENT_ENCODING);
     let mut encodings = encoding.iter();
-    let gzip = match (encodings.next(), encodings.next()) {
-        (None, None) => false,
-        (Some(value), None) if value.as_bytes().eq_ignore_ascii_case(b"identity") => false,
-        (Some(value), None) if value.as_bytes().eq_ignore_ascii_case(b"gzip") => true,
+    let content_encoding = match (encodings.next(), encodings.next()) {
+        (None, None) => ContentEncoding::Identity,
+        (Some(value), None) if value.as_bytes().eq_ignore_ascii_case(b"identity") => {
+            ContentEncoding::Identity
+        }
+        (Some(value), None) if value.as_bytes().eq_ignore_ascii_case(b"gzip") => {
+            ContentEncoding::Gzip
+        }
+        (Some(value), None) if value.as_bytes().eq_ignore_ascii_case(b"deflate") => {
+            ContentEncoding::Deflate
+        }
         _ => {
             return Err(WebReadError::new(
                 "WEB_READ_UNSUPPORTED_ENCODING",
@@ -650,14 +676,26 @@ async fn read_response(
         media,
         final_url: url,
         observed_at: Utc::now(),
-        gzip,
+        encoding: content_encoding,
     })
 }
 
 pub(super) fn web_text(value: &str) -> bool {
     matches!(
         value,
-        "text/html" | "application/xhtml+xml" | "text/plain" | "text/markdown"
+        "text/html"
+            | "application/xhtml+xml"
+            | "text/plain"
+            | "text/markdown"
+            | "application/xml"
+            | "text/xml"
+            | "application/rss+xml"
+            | "application/atom+xml"
+            | "text/yaml"
+            | "application/yaml"
+            | "application/x-yaml"
+            | "application/ld+json"
+            | "application/problem+json"
     )
 }
 

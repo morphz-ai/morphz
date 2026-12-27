@@ -363,53 +363,67 @@ export function createWebSearch(
           : { authorization: `Bearer ${apiKey}` }),
       };
       async function post(message: Record<string, unknown>) {
-        const response = await fetcher(endpoints[provider], {
-          method: "POST",
-          headers,
-          body: JSON.stringify(message),
-          signal,
-          redirect: "error",
-          credentials: "omit",
-        });
-        if (response.ok) return response;
-        await response.body?.cancel().catch(() => {});
-        if (response.status === 429) {
-          const value = response.headers.get("retry-after");
-          const seconds =
-            value && /^\d+$/.test(value)
-              ? Number(value)
-              : value
-                ? Math.ceil((Date.parse(value) - now()) / 1000)
-                : NaN;
-          const delay =
-            Number.isSafeInteger(seconds) && seconds >= 0
-              ? Math.min(seconds, 86_400)
-              : undefined;
-          throw new UpstreamFailure("rate_limited", delay, "http_429");
+        let attempt = 0;
+        while (true) {
+          const response = await fetcher(endpoints[provider], {
+            method: "POST",
+            headers,
+            body: JSON.stringify(message),
+            signal,
+            redirect: "error",
+            credentials: "omit",
+          });
+          if (response.ok) return response;
+          await response.body?.cancel().catch(() => {});
+          if (
+            attempt === 0 &&
+            (response.status === 500 ||
+              response.status === 502 ||
+              response.status === 503 ||
+              response.status === 504)
+          ) {
+            attempt++;
+            await new Promise((resolve) => setTimeout(resolve, 300));
+            continue;
+          }
+          if (response.status === 429) {
+            const value = response.headers.get("retry-after");
+            const seconds =
+              value && /^\d+$/.test(value)
+                ? Number(value)
+                : value
+                  ? Math.ceil((Date.parse(value) - now()) / 1000)
+                  : NaN;
+            const delay =
+              Number.isSafeInteger(seconds) && seconds >= 0
+                ? Math.min(seconds, 86_400)
+                : undefined;
+            throw new UpstreamFailure("rate_limited", delay, "http_429");
+          }
+          if (response.status === 400 || response.status === 422)
+            throw new UpstreamFailure(
+              "invalid_query",
+              undefined,
+              `http_${response.status}`,
+            );
+          if (response.status === 401 || response.status === 403)
+            throw new UpstreamFailure(
+              "auth_failed",
+              undefined,
+              `http_${response.status}`,
+            );
+          if (response.status === 402)
+            throw new UpstreamFailure(
+              "insufficient_credits",
+              undefined,
+              `http_${response.status}`,
+            );
+          throw new UpstreamFailure(
+            "unavailable",
+            undefined,
+            `http_${response.status}`,
+          );
         }
-        if (response.status === 400 || response.status === 422)
-          throw new UpstreamFailure(
-            "invalid_query",
-            undefined,
-            `http_${response.status}`,
-          );
-        if (response.status === 401 || response.status === 403)
-          throw new UpstreamFailure(
-            "auth_failed",
-            undefined,
-            `http_${response.status}`,
-          );
-        if (response.status === 402)
-          throw new UpstreamFailure(
-            "insufficient_credits",
-            undefined,
-            `http_${response.status}`,
-          );
-        throw new UpstreamFailure(
-          "unavailable",
-          undefined,
-          `http_${response.status}`,
-        );
       }
       const request =
         provider === "firecrawl"
