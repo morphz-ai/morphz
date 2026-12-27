@@ -6119,6 +6119,40 @@ fn delta_execution_appends_results_and_keeps_decision_changes_explicit() {
             };
             let accepted =
                 "(execution t) (generation 3) (accepted-by-source @e10 execution.progress intent)";
+            // A previous failed result cannot authorize a trailing annotation.
+            // Without annotations the same result is just a historical fact.
+            let mut with_failure = history.clone();
+            with_failure[0].source_sequence = 9;
+            with_failure[0].observation_id = "obs9".into();
+            with_failure[0].text = with_failure[0]
+                .text
+                .replace("@e10", "@e8")
+                .replace("@e11", "@e9")
+                .replace("tool-status success", "tool-status failed");
+            with_failure[1].source_sequence = 9;
+            with_failure[1].observation_id = "turn-entry:root:x0".into();
+            with_failure[1].text = body.replace("x1", "x0").replace("@e11", "@e9");
+            with_failure.extend_from_slice(&annotated);
+            assert_eq!(
+                encode(&with_failure, &patch).name.as_deref(),
+                Some(crate::llm::MODEL_APPEND_DELTA_NAME)
+            );
+            let tail = ModelTextPart {
+                text: format!("\n(current-response-annotations {accepted})"),
+                cache_boundary_after: false,
+                cache_boundary_candidate_after: false,
+            };
+            let explicit = split_state_delta_message(
+                &seed,
+                &with_failure,
+                Some(&tail),
+                "scope",
+                Some(&enabled),
+            )
+            .unwrap();
+            assert!(
+                append_execution_message(&explicit, &with_failure, SessionPosture::Work).is_none()
+            );
             let compact = project(accepted);
             assert_eq!(
                 compact.name.as_deref(),

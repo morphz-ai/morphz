@@ -2487,7 +2487,7 @@ impl Orchestrator {
                 append_execution &= patch.as_ref().is_some_and(|p| p.stable_schedule);
                 if append_execution {
                     if let Some(event) = trigger_event.as_ref() {
-                        bind_read_batch(&mut structured.structured_deltas, event);
+                        bind_settled_batch(&mut structured.structured_deltas, event);
                     }
                 }
                 let seed = structured

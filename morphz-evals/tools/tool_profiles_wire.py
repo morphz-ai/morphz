@@ -208,6 +208,21 @@ def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT):
                  ("read", {"path": "one.txt"})],
                 ("read", {"path": "src"}),
                 [("read", {"path": "one.txt"}), ("read", {"path": "unavailable.txt"})],
+                ("read", {"path": "one.txt"}),
+                ("read", {"path": "src"}),
+            ],
+            "first-batch": [
+                [("read", {"path": "one.txt"}), ("read", {"path": "src"}),
+                 ("read", {"path": "src/discovery-proof.rs"}), ("exec", {"command": "cat one.txt"})],
+                ("exec", {"command": "cat one.txt"}),
+                ("exec", {"command": "cat one.txt"}),
+                [("read", {"path": "one.txt"}), ("exec", {"command": "exit 1"})],
+                ("read", {"path": "src"}),
+                ("exec", {"command": "cat one.txt"}),
+            ],
+            "first-reads": [
+                [("read", {"path": "one.txt"}), ("read", {"path": "src"})],
+                ("read", {"path": "src/discovery-proof.rs"}),
             ],
         }
         if scenario == "read-budget":
@@ -311,6 +326,24 @@ def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT):
                         "successful batches need durable, append-only steps")
                 require("(operation set-active-evaluation)" in bodies[5]
                         and "unavailable.txt" in bodies[5], "a failed batch lost its live state")
+                require("(operation set-active-evaluation)" not in bodies[6]
+                        and "unavailable.txt" in bodies[6]
+                        and requests[7]["input"][:len(requests[6]["input"])] == requests[6]["input"],
+                        "a past failure prevented subsequent append-only steps")
+            elif scenario in ("first-batch", "first-reads"):
+                require("(tick same-as-seed)" in bodies[1]
+                        and "(tool-step (settled-outputs " in bodies[1],
+                        "first settled batch did not inherit the seed clock")
+                for i, (previous, current) in enumerate(zip(requests, requests[1:])):
+                    if i == 4:
+                        require("(operation set-active-evaluation)" in bodies[i]
+                                and "(operation set-active-evaluation)" not in bodies[i+1],
+                                "nonzero process exit needs one explicit evaluation")
+                        continue
+                    prefix = previous["input"]
+                    require(current["input"][:len(prefix)] == prefix, f"{scenario}: changed step {i}")
+                require("(operation set-active-evaluation)" not in bodies[-1],
+                        "normal work did not recover after a mixed batch")
             expected = work_tools | {"no_reply", "deliver_message"}
             if not evaluation:
                 expected.add("request_user_input")
@@ -355,6 +388,8 @@ def main():
     fixture(binary, scenario="search")
     fixture(binary, scenario="read-budget")
     fixture(binary, scenario="read-batch")
+    fixture(binary, scenario="first-batch")
+    fixture(binary, scenario="first-reads")
     fixture(binary, scenario="scoped",
             settings='[tools]\nprofile="core"\ninclude=["browser","secrets"]\nexclude=["delegate"]\n')
     fixture(binary, scenario="core", settings='[tools]\nprofile="core"\n', evaluation=False)

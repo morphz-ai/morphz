@@ -189,11 +189,43 @@ fn one_thread(kernel: &SExpr, patch: bool) -> Option<(&SExpr, bool)> {
     Some((row, scheduled))
 }
 
+fn settled_member(obs: &SExpr) -> Option<()> {
+    match atom(obs, &["tool"])? {
+        "read" | "search" => Some(()),
+        "exec" => {
+            // Transport success alone also covers running jobs and nonzero
+            // exits. Check only the executor's typed envelope, never stdout.
+            if atom(obs, &["actor"])? != "System-Executor"
+                || atom(obs, &["topic"])? != "chat/tool_output"
+                || atom(obs, &["kind"])? != crate::event::TYPE_TOOL_OUTPUT
+                || atom(obs, &["content", "representation"])? != "full"
+            {
+                return None;
+            }
+            #[derive(serde::Deserialize)]
+            struct Receipt<'a> {
+                kind: &'a str,
+                execution: &'a str,
+                process_status: &'a str,
+                exit_code: i64,
+            }
+            let receipt: Receipt<'_> =
+                serde_json::from_str(atom(obs, &["content", "text"])?).ok()?;
+            (receipt.kind == "exec_result"
+                && receipt.execution == "completed"
+                && receipt.process_status == "succeeded"
+                && receipt.exit_code == 0)
+                .then_some(())
+        }
+        _ => None,
+    }
+}
+
 // The scheduler wakes a batch once, with a control event that has no Inbox
-// reference. Bind it to the complete, visible set of successful reads before
+// reference. Bind it to the complete, visible set of successful results before
 // projecting the step. Record the proof on the canonical wake so replay and
 // subsequent appends do not need the old scheduler event again.
-pub(in crate::orchestrator::orchestrator) fn bind_read_batch(
+pub(in crate::orchestrator::orchestrator) fn bind_settled_batch(
     history: &mut [PromptCacheStructuredDelta],
     event: &Event,
 ) -> Option<()> {
@@ -250,8 +282,7 @@ pub(in crate::orchestrator::orchestrator) fn bind_read_batch(
         let id = atom(source, &["tool-call", "id"])?;
         let name = atom(source, &["tool-call", "name"])?;
         let reference = format!("@e{previous}");
-        if !matches!(name, "read" | "search")
-            || atom(source, &["attempt"])? != attempt
+        if atom(source, &["attempt"])? != attempt
             || atom(obs, &["tool"])? != name
             || atom(obs, &["tool-status"])? != "success"
             || atom(obs, &["session"])? != field("session_id")?
@@ -262,6 +293,7 @@ pub(in crate::orchestrator::orchestrator) fn bind_read_batch(
         {
             return None;
         }
+        settled_member(obs)?;
         refs.push(delta_atom(reference));
     }
     let SExpr::List(wake) = form.get_path_mut(&["kernel", "wake"])? else {
@@ -428,16 +460,21 @@ fn describe(
             binding.push(turn_start(control, patch)?);
         }
     }
+    // A scheduler-only wake need not advance the clock. The canonical
+    // kernel and its compact patch both omit fields equal to the seed.
+    // Never infer a tick from the previous step or a malformed clock.
+    let tick = match named_form(kernel, "cognitive-clock") {
+        Some(clock) => atom(clock, &["tick"])?,
+        None if batch.is_some() => "same-as-seed",
+        None => return None,
+    };
     let fields = vec![
         batch.cloned().unwrap_or_else(|| delta_atom(event)),
         delta_atom(atom(
             form,
             &["evaluation-environment", "local-time", "current"],
         )?),
-        delta_pair(
-            "tick",
-            delta_atom(atom(kernel, &["cognitive-clock", "tick"])?),
-        ),
+        delta_pair("tick", delta_atom(tick)),
     ];
     Some(Step {
         scheduled,
@@ -834,7 +871,7 @@ fn verify_current(
     let wake = named_form(kernel, "wake")?;
     if named_form(wake, "settled-outputs").is_some() {
         // A scheduler wake has no individual tool name. The complete set of
-        // results is checked below, including every previous step's receipts.
+        // results is checked below, including any prior annotation receipts.
         only(
             wake,
             &["cause", "visible-in-inbox", "event", "settled-outputs"],
@@ -900,12 +937,14 @@ fn verify_current(
             let reference = format!("@e{}", result.source_sequence);
             if result.kind != PromptCacheDeltaKind::ToolOutput
                 || group.is_some_and(|refs| refs[i] != delta_atom(&reference))
-                || (group.is_some() && !matches!(atom(obs, &["tool"])?, "read" | "search"))
                 || atom(obs, &["tool-status"])? != "success"
                 || atom(obs, &["ref"])? != reference
                 || atom(obs, &["tool"])? == "context_tx"
             {
                 return None;
+            }
+            if group.is_some() {
+                settled_member(obs)?;
             }
             if annotations {
                 let src = named_form(&output, "source")?;
@@ -915,6 +954,12 @@ fn verify_current(
                     return None;
                 }
             }
+        }
+        // Only the final step replaces evaluate. Earlier steps carry no
+        // authority unless the current response accepts their annotations.
+        // A previous failure still has its own immutable observation.
+        if !annotations {
+            break;
         }
     }
     (refs.is_empty() && receipts.is_empty()).then_some(())
@@ -961,7 +1006,7 @@ mod inheritance_tests {
         );
         let original = [output(6), output(8), entry];
         let mut valid = original.clone();
-        bind_read_batch(&mut valid, &event).unwrap();
+        bind_settled_batch(&mut valid, &event).unwrap();
         assert!(valid[2].text.contains("(settled-outputs @e6 @e8)"));
         for (key, value) in [
             ("member_count", serde_json::json!(3)),
@@ -974,7 +1019,7 @@ mod inheritance_tests {
             let mut changed = event.clone();
             changed.payload.insert(key.into(), value);
             let mut history = original.clone();
-            assert!(bind_read_batch(&mut history, &changed).is_none());
+            assert!(bind_settled_batch(&mut history, &changed).is_none());
             assert_eq!(history, original);
         }
         for (old, new) in [
@@ -987,12 +1032,12 @@ mod inheritance_tests {
         ] {
             let mut history = original.clone();
             history[0].text = history[0].text.replace(old, new);
-            assert!(bind_read_batch(&mut history, &event).is_none());
+            assert!(bind_settled_batch(&mut history, &event).is_none());
             assert_eq!(history[2], original[2]);
         }
         let mut out_of_order = original.clone();
         out_of_order.swap(0, 1);
-        assert!(bind_read_batch(&mut out_of_order, &event).is_none());
+        assert!(bind_settled_batch(&mut out_of_order, &event).is_none());
     }
 
     fn row(peer: &str) -> SExpr {
