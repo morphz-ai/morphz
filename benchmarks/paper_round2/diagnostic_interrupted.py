@@ -1,16 +1,17 @@
-"""Read the frozen, interrupted rank 17. Never create a terminal score or synthesize completion."""
+"""Read a frozen interrupted run. Never create a terminal score or synthesize completion."""
 from pathlib import Path
 import hashlib
 import json
 import sys
 
 
-def snapshot():
+def snapshot(n=17):
     from .diagnostic_export import trial
     from .diagnostic_prefix import export
     from .diagnostic_maintenance import audit
     from .diagnostic_revisits import collect
-    tag = "d-17-morphz"
+    assert n in (17,18)
+    tag = f"d-{n}-morphz"
     root = Path(".")
     assert (root/"forensic"/(tag+".jsonl")).exists()
     assert not (root/"trials"/tag/"result.json").exists()
@@ -27,8 +28,25 @@ def snapshot():
                             usage=bool(r.get("usage")), response=bool(r.get("id")),
                             model_matches=r["model"]=="gpt-6.3-astra", high=r["effort"]=="high",
                             tool_count=len(r["tools"])) for r in rows]
-    info.update(events=trial(17),prefix=export(root,tag),transactions=audit(root,tag),
+    info.update(events=trial(n),prefix=export(root,tag),transactions=audit(root,tag),
                 revisits=collect(root,tag))
+    if n==18:
+        from contextlib import closing
+        import sqlite3
+        from .diagnostic_work import analyze
+        from .diagnostic_continuation import assistant_counts
+        forwarded = [r for r in rows if r.get("usage")]
+        with (root/"receipts"/(tag+".jsonl")).open() as f:
+            assert forwarded==sorted(map(json.loads,f),key=lambda r:r["t"])
+        for r,record in zip(rows,info["attempts"]):
+            u = r.get("usage")
+            if u:
+                record.update(input=u["input_tokens"],cached=u["input_tokens_details"]["cached_tokens"],
+                              output=u["output_tokens"],reasoning=u["output_tokens_details"]["reasoning_tokens"])
+        db_path = root/"trials"/tag/"agent/morphz.db"
+        with closing(sqlite3.connect(db_path.resolve().as_uri()+"?mode=ro",uri=True)) as db:
+            db.execute("PRAGMA query_only=1")
+            info.update(work=analyze(db,forwarded),continuation=assistant_counts(db))
     return info
 
 

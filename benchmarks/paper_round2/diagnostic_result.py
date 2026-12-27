@@ -19,6 +19,9 @@ def verify(root, docs, n):
     tag = f"d-{n}-morphz"
     data = read(root / f"evidence-{n}.json")
     plan = read(root/"plan.json")
+    arm = plan.get("arm")
+    if arm is not None:
+        assert arm in ("B","C") and n==18 and plan["phase"]=="transport-only"
     old = read(docs/"terminal-pause.json")["tasks"][str(n)]
     assert data["trial_name"] == tag
     assert data["task_checksum"] == old["task_checksum"]
@@ -34,7 +37,14 @@ def verify(root, docs, n):
     measurements = ("input", "cached", "output", "reasoning")
     for j, (r, req, meta) in enumerate(zip(data["receipts"], starts, shape), 1):
         w = ends[req["request"]]
-        assert r["sha"] == req["digest"] == meta["digest"] == w["digest"]
+        assert req["digest"] == meta["digest"] == w["digest"]
+        if arm is None:
+            assert r["sha"] == w["digest"]
+        else:
+            assert r["sha"] == req["runtime_digest"] == w["runtime_digest"]
+            assert req["native18"]["arm"] == w["native18"]["arm"] == arm
+            if w["native18"]["mode"] != "native":
+                assert w["digest"] == r["sha"]
         assert r["status"] == w["http"] and r["tool_count"] == meta["tool_count"]
         assert all(r[k] == w.get(k) for k in measurements)
         assert r["model"] == w.get("model") and r["effort"] == plan["effort"]
@@ -43,6 +53,8 @@ def verify(root, docs, n):
                       **{k:r[k] for k in measurements}, tool_count=r["tool_count"],
                       retained=meta["retained"], previous_count=meta["previous_count"],
                       full_previous=meta["full_previous"], changed_at=meta["first_changed_index"]))
+        if arm is not None:
+            records[-1].update(outbound_digest=w["digest"],native18=w["native18"])
     complete = [r for r in records if all(r.get(k) is not None for k in measurements[:3])]
     info = dict(rank=n, task=old["task"], trial=tag, commit=plan["commit"], historical=False,
                 attempts=len(records), missing_usage=len(records)-len(complete),
@@ -53,6 +65,8 @@ def verify(root, docs, n):
                 tools=shape[0]["known_tools"], profile_match_count=sum(r["expected_profile"] for r in shape),
                 retained_all=sum(r["full_previous"] is True for r in records),
                 adjacent=len(records)-1, events_verified=False)
+    if arm is not None:
+        info["arm"] = arm
     if len(complete)==len(records):
         assert all(w.get("model")==plan["model"] and w.get("effort")==plan["effort"] for w in ends.values())
         for kind, field in (("input","n_input_tokens"),("cached","n_cache_tokens"),("output","n_output_tokens")):

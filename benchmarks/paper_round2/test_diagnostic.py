@@ -266,3 +266,103 @@ class ContinuationPresenceTests(unittest.TestCase):
             counts=wire_counts(path)
         self.assertEqual(counts,dict(adjacent=2,reasoning=1,function_call=0,function_call_output=0,
                                      previous_response_id_present=1))
+
+
+class NativeWireAuditTests(unittest.TestCase):
+    def sample(self,arm):
+        encrypted = int(arm=="C")
+        common = dict(arm=arm,complete=True,returned_encrypted=1,returned_calls=1)
+        a = dict(common,mode="first",source_items=1,items=1,added_calls=0,added_encrypted=0,carried_encrypted=0)
+        b = dict(common,mode="native",source_items=2,items=3+encrypted,added_calls=1,
+                 added_encrypted=encrypted,carried_encrypted=encrypted)
+        records = [dict(ordinal=1,digest="a",outbound_digest="a",native18=a),
+                   dict(ordinal=2,digest="b",outbound_digest="c",native18=b)]
+        source = [dict(ordinal=1,digest="a",items=1),dict(ordinal=2,digest="b",items=2)]
+        shape = dict(expected_profile=True,trial="d-18-morphz",route={"prompt_cache_key":["a"]},tools=["t"])
+        items = [["",0,None]]
+        sent = items+[["",0,"reasoning"]]*encrypted+[["",0,"function_call"],["",0,"function_call_output"]]
+        shapes = [dict(shape,digest="a",items=items,full_previous=None),
+                  dict(shape,digest="c",items=sent,full_previous=True)]
+        return records,shapes,source
+
+    def test_original_and_physical_request_digests_are_separate(self):
+        from .diagnostic_native_result import transport
+        for arm in ("B","C"):
+            rows,shapes,source=self.sample(arm)
+            result = transport(rows,shapes,source,arm)
+            self.assertEqual(result["counts"]["added_encrypted"],int(arm=="C"))
+            self.assertEqual(result["full_sent_prefix"],1)
+            shapes[1]["digest"]="b"
+            with self.assertRaises(AssertionError):
+                transport(rows,shapes,source,arm)
+
+    def test_omit_in_c_or_include_in_b_fails(self):
+        from .diagnostic_native_result import transport
+        for arm in ("B","C"):
+            rows,shapes,source=self.sample(arm)
+            rows[1]["native18"]["added_encrypted"]=int(arm=="B")
+            with self.assertRaises(AssertionError):
+                transport(rows,shapes,source,arm)
+
+    def test_observer_disagrees_with_native_counter(self):
+        from .diagnostic_native_result import transport
+        for arm,index in (("B",-1),("C",1),("C",0)):
+            rows,shapes,source=self.sample(arm)
+            shapes[1]["items"][index]=["changed",0,None]
+            with self.assertRaises(AssertionError):
+                transport(rows,shapes,source,arm)
+
+    def test_fallback_does_not_count_as_continuation(self):
+        from .diagnostic_native_result import transport
+        rows,shapes,source=self.sample("C")
+        rows[1]["native18"].update(mode="prefix",added_calls=0,added_encrypted=0,
+                                    carried_encrypted=0,items=2)
+        rows[1]["outbound_digest"]="b"
+        shapes[1].update(digest="b",items=[["new",0,None]]*2,full_previous=False)
+        result=transport(rows,shapes,source,"C")
+        self.assertEqual(result["fallback"],[(2,"prefix")])
+        self.assertEqual(result["counts"]["added_encrypted"],0)
+        self.assertEqual(result["counts"]["encrypted_at_fallback"],1)
+        self.assertEqual(result["counts"]["encrypted_at_end"],1)
+
+    def test_runtime_changes_and_transport_fallback_have_distinct_prefix_sizes(self):
+        from .diagnostic_native_summary import changed_prefixes
+        rows = [dict(selected=["read"]*2,input=500),
+                dict(ordinal=2,input=540,cached=100,view=dict(delta_reason="reuse"))]
+        obs = [{},dict(full_previous=False,previous_count=15,retained=2)]
+        source = [dict(items=8),dict(ordinal=2,lower=6,upper=7)]
+        point, = changed_prefixes(rows,obs,source)
+        self.assertEqual(point["runtime_before"],8)
+        self.assertEqual(point["runtime_retained_range"],[6,7])
+        self.assertEqual((point["sent_before"],point["sent_retained"]),(15,2))
+        self.assertEqual(point["prior_tools"],{"read":2})
+
+    def test_early_read_count_excludes_unknown_and_later_requests(self):
+        from .diagnostic_native_summary import early_steps
+        rows = [dict(input=810,cached=500,output=20)]*3
+        groups = {k:dict(ordinals=[]) for k in ("inspect","source","test_files","suite")}
+        groups["read_only"]=dict(ordinals=[1,2,3])
+        work = dict(groups=groups,suites=[])
+        reads = dict(all_seen=[2,3],unknown_pages=[1])
+        early = early_steps(rows,work,reads,2)
+        self.assertEqual(early["all_seen"],[2])
+        self.assertEqual(early["usage"]["input"],1620)
+        self.assertEqual(early["unknown_pages"],1)
+        reads["unknown_pages"]=[2]
+        with self.assertRaises(AssertionError):
+            early_steps(rows,work,reads,2)
+
+    def test_interruption_keeps_paid_attempts_and_rejects_missing_end(self):
+        from .diagnostic_native_summary import split_cut
+        wire = [dict(phase=p,request=1,runtime_digest="x") for p in ("start","end")]
+        good = dict(sha="x",status=200,usage=True,response=True)
+        blocked = [dict(sha="y",status=s,usage=False,response=False) for s in (429,400,400,400)]
+        attempts = [good]+blocked
+        self.assertEqual(split_cut(attempts,wire)[2:],([good],blocked))
+        with self.assertRaises(AssertionError):
+            split_cut(attempts,wire[:1])
+        with self.assertRaises(AssertionError):
+            split_cut(attempts,wire[:1]+[dict(wire[1],request=2)])
+        for change in (dict(usage=True),dict(response=True),dict(sha="x")):
+            with self.assertRaises(AssertionError):
+                split_cut(attempts[:-1]+[dict(blocked[-1],**change)],wire)
