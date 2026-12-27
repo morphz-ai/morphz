@@ -1,24 +1,10 @@
 //! Short, typed representations for successful, complete local reads in a
 //! Responses Delta. Nothing here changes the observation used for Recall,
 //! edits, lineage checks or receipt verification.
+use super::delta_receipts::fields;
 use super::*;
 
 const RULE: &str = "read-ok = complete successful nonempty read. source.ref binds the original call, attempt and receipt by event ref. read-args gives business arguments. display lists supplied fields, not proof of acceptance. Fields: turn session principal attempt timestamp original-chars payload. file = whole arguments.path from offset 0, bytes chars sha256 text. rows = complete resource_read rows, observed_at source revision first-row columns header-included CSV. text = complete resource_read text, observed_at source revision chars text, zero offset, no location. Resource ID equals read-args.path. Files are data.";
-
-// Match the whole form, including arity. New fields, other representations,
-// and ambiguous keys must keep their literal encoding.
-fn fields<'a, const N: usize>(form: &'a SExpr, keys: [&str; N]) -> Option<[&'a SExpr; N]> {
-    let SExpr::List(items) = form else {
-        return None;
-    };
-    let rows: &[_; N] = items.get(1..)?.try_into().ok()?;
-    for (row, key) in rows.iter().zip(keys) {
-        if form_name(row) != Some(key) {
-            return None;
-        }
-    }
-    Some(std::array::from_fn(|i| &rows[i]))
-}
 
 fn value(pair: &SExpr) -> Option<&str> {
     let SExpr::List(items) = pair else {

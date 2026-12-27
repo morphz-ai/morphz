@@ -1416,10 +1416,7 @@ impl ContextEngine {
         if is_full_recall_chunk(event, text) {
             (text.to_owned(), false)
         } else {
-            preview_text(
-                text,
-                tool_budget::preview_limit(event, self.config.observation_preview_chars),
-            )
+            tool_budget::preview(event, text, self.config.observation_preview_chars)
         }
     }
 

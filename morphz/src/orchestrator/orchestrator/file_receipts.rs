@@ -159,9 +159,24 @@ fn directory(raw: &str) -> Option<String> {
         }
         rows.push(json!([path, kind, bytes]));
     }
-    page["content"]["entry_columns"] =
-        json!(["path relative to root (same source)", "kind", "bytes"]);
-    page["content"]["entries"] = Value::Array(rows);
+    // A plain, complete listing has a single root (ref) and no cursor.
+    // Keep all selection/traversal facts. Preserve the original envelope if
+    // it carries any other information, e.g. diagnostics or location.
+    if page.as_object()?.len() == 7
+        && page.get("observed_at").is_some_and(Value::is_string)
+        && content.as_object()?.len() == 7
+        && content.get("order").is_some_and(Value::is_string)
+        && content.get("glob").is_some_and(Value::is_string)
+        && content.get("visited").is_some_and(Value::is_u64)
+    {
+        page = json!({"ref":page["ref"],"observed_at":page["observed_at"],"complete":true,
+            "glob":content["glob"],"visited":content["visited"],"order":content["order"],
+            "count":rows.len(),"entry_columns":["relative path","kind","bytes"],"entries":rows});
+    } else {
+        page["content"]["entry_columns"] =
+            json!(["path relative to root (same source)", "kind", "bytes"]);
+        page["content"]["entries"] = Value::Array(rows);
+    }
     let short = serde_json::to_string(&page).ok()?;
     (short.len() < raw.len()).then_some(short)
 }
@@ -295,7 +310,7 @@ impl Change {
         let rest = header.strip_suffix(&format!(" sha256={}", self.sha))?;
         let (prefix, bytes) = rest.rsplit_once(" bytes=")?;
         bytes.parse::<usize>().ok()?;
-        match (atom(row, "tool")?, self.operation.as_str()) {
+        let result = match (atom(row, "tool")?, self.operation.as_str()) {
             ("edit", "edit") => {
                 let count = prefix
                     .strip_prefix(&format!(
@@ -307,16 +322,23 @@ impl Change {
                 if let Some(source) = call {
                     self.reference_edits(source, row, count);
                 }
+                format!("Edit succeeded: replacements={count}")
             }
             ("write", "create" | "overwrite")
                 if prefix
                     == format!(
                         "File write succeeded: operation={} path={}",
                         self.operation, self.path
-                    ) => {}
+                    ) =>
+            {
+                format!("Write succeeded: operation={}", self.operation)
+            }
             _ => return None,
-        }
-        Some(format!("{header}\n[diff identical to @e{}]", self.sequence))
+        };
+        Some(format!(
+            "{result} bytes={bytes} [path, sha256 and diff identical to @e{}]",
+            self.sequence
+        ))
     }
 
     // The diff formatter appends a newline even for a partial last line.
@@ -327,7 +349,7 @@ impl Change {
         }
         let raw = atom(call, "arguments")?;
         let mut args = parse_tool_arguments(raw).ok()?;
-        if args.get("path")?.string()? != self.path {
+        if args.remove("path")?.string()? != self.path {
             return None;
         }
         let Data::Array(edits) = args.get_mut("edits")? else {
@@ -368,7 +390,7 @@ impl Change {
         let projection = SExpr::List(vec![
             SExpr::Atom("arguments-from-diff".into()),
             SExpr::Atom(format!("@e{}", self.sequence)),
-            SExpr::Atom("edits in hunk order, old_text from - and new_text from + lines, no final LF unless marked".into()),
+            SExpr::Atom("same path, ordered -/+ hunks, final LF only if marked".into()),
             SExpr::Atom(Data::Object(args).json()),
         ]);
         if projection.to_string().len() >= raw.len() {
@@ -420,13 +442,17 @@ mod tests {
         ObservationFields::default().compact(&mut seed, "inbox");
         let text = seed.to_string();
         assert_eq!(text.matches(diff).count(), 1);
-        assert!(text.contains("[diff identical to @e7]") && text.contains("(ref @e8)"));
+        assert!(
+            text.contains("path, sha256 and diff identical to @e7]") && text.contains("(ref @e8)")
+        );
+        assert_eq!(text.matches(&"a".repeat(64)).count(), 1);
+        assert!(text.contains("replacements=1 bytes=242"));
         let original = delta(&first, "");
         let mut stream = ObservationFields::default();
         let prefix = stream.append(&original).unwrap();
         assert!(prefix.contains(diff));
         let receipt = stream.append(&delta(&second, "")).unwrap();
-        assert!(receipt.contains("[diff identical to @e7]"));
+        assert!(receipt.contains("diff identical to @e7]"));
         assert_eq!(
             prefix,
             ObservationFields::default().append(&original).unwrap()
@@ -483,6 +509,7 @@ mod tests {
         };
         let short = project(args.clone());
         assert!(short.contains("arguments-from-diff @e7") && short.contains("prior"));
+        assert!(!short.contains("a b") && short.contains("same path"));
         assert!(short.contains("old_text_ends_in_lf") && !short.contains("new_text_ends_in_lf"));
         assert!(!short.contains("abc()"));
         for field in ["new_text", "old_text_ends_in_lf"] {
@@ -506,6 +533,22 @@ mod tests {
         );
         assert_eq!(small["ref"], page["ref"]);
         assert_eq!(small["content"]["visited"], 4);
+        let mut complete = page.clone();
+        complete["observed_at"] = json!("2026-12-27T08:00:00Z");
+        complete["content"]["glob"] = json!("**/*.rs");
+        complete["content"]["order"] = json!("source_iterator");
+        let flat: Value = serde_json::from_str(&directory(&complete.to_string()).unwrap()).unwrap();
+        assert_eq!(flat["entries"], small["content"]["entries"]);
+        for field in ["observed_at", "ref", "complete"] {
+            assert_eq!(flat[field], complete[field]);
+        }
+        for field in ["visited", "order", "glob", "count"] {
+            assert_eq!(flat[field], complete["content"][field]);
+        }
+        complete["content"]["diagnostic"] = json!("keep me");
+        let fallback: Value =
+            serde_json::from_str(&directory(&complete.to_string()).unwrap()).unwrap();
+        assert_eq!(fallback["content"]["diagnostic"], "keep me");
         for field in [
             "/content/entries/0/ref/source",
             "/content/entries/0/ref/id",

@@ -778,6 +778,10 @@ pub(in crate::tool) struct ExecuteCommandArgs {
     pub(in crate::tool) command: String,
     pub(in crate::tool) cwd: Option<String>,
     pub(in crate::tool) wait_ms: Option<u64>,
+    // The orchestrator applies this to the model's view, never to the process
+    // pipes, durable receipt, or log archive.
+    #[serde(rename = "max_output_tokens")]
+    _max_output_tokens: Option<std::num::NonZeroUsize>,
     #[serde(default)]
     pub(in crate::tool) background: bool,
     #[serde(default)]
@@ -829,6 +833,10 @@ impl Tool for ExecuteCommandTool {
                 "wait_ms": {
                     "type": "integer",
                     "description": "Sync cap ms (default 10000)"
+                },
+                "max_output_tokens": {
+                    "type": "integer", "minimum": 1,
+                    "description": "Optional estimated foreground output budget. Shows head and tail. Read artifact_path for the full log."
                 },
                 "background": {
                     "type": "boolean",

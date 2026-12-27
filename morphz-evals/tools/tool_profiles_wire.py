@@ -110,6 +110,45 @@ def check_read_budget(db, bodies):
     require("original text has" not in bodies[-1], "second preview silently cut a page")
 
 
+def exec_receipt_fixture(work):
+    stack = "  stack in file.py\n" + ("evidence-7934: expected B, got A\n" * 9) + "\n"
+    (work / "errors.txt").write_text("".join(
+        f"failed case {n}\n{stack}" for n in range(5)) + "5 failures\n")
+    (work / "long.txt").write_text("LOG-HEAD\n" + "中文\n" * 500 + "HIDDEN-257\n"
+                                   + "a" * 1600 + "LOG-TAIL\n")
+    return [
+        ("exec", {"command": "cat errors.txt; exit 1"}),
+        ("exec", {"command": "cat long.txt; exit 7", "max_output_tokens": 100}),
+        ("exec", {"command": "cat long.txt"}),
+    ]
+
+
+def check_exec_receipts(db, bodies, tools):
+    params = next(t["parameters"] for t in tools if t["name"] == "exec")
+    require(params["properties"]["max_output_tokens"]["minimum"] == 1
+            and "max_output_tokens" not in params["required"], "missing optional output budget")
+    require("repeat_part_1based" in bodies[1] and bodies[1].count("evidence-7934") == 9
+            and all(f"failed case {n}" in bodies[1] for n in range(5))
+            and "5 failures" in bodies[1], "repeated log lost case details")
+    require("LOG-HEAD" in bodies[2] and "LOG-TAIL" in bodies[2]
+            and "output preview" in bodies[2] and "HIDDEN-257" not in bodies[2],
+            "per-command output was not bounded at both ends")
+    require("HIDDEN-257" in bodies[3], "a per-command budget leaked into a later call")
+    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
+        events = [json.loads(v[0]) for v in conn.execute(
+            "SELECT payload FROM events INDEXED BY idx_events_topic "
+            "WHERE topic='chat/tool_output' ORDER BY rowid LIMIT 4")]
+    require([e.get("exec_preview_tokens") for e in events] == [None, 100, None],
+            "budget missing from command evidence")
+    for index, (event, code) in enumerate(zip(events, [1, 7, 0]), 1):
+        raw = json.loads(event["text"])
+        require(raw["exit_code"] == code and raw["artifact_path"] in bodies[index]
+                and Path(raw["artifact_path"]).read_text() == raw["output"],
+                "receipt or original log was changed")
+    require(events[0]["text"].count("evidence-7934") == 45 and "HIDDEN-257" in events[1]["text"],
+            "model preview replaced recallable evidence")
+
+
 def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT):
     with tempfile.TemporaryDirectory() as temp, http.server.ThreadingHTTPServer(
         ("127.0.0.1", 0), Meter
@@ -173,6 +212,8 @@ def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT):
         }
         if scenario == "read-budget":
             plans[scenario] = read_budget_fixture(work)
+        if scenario == "exec-receipt":
+            plans[scenario] = exec_receipt_fixture(work)
         server.plan = list(plans.get(scenario, [])) + [ANSWER]
         server.offline_gemini = False
         server.model, server.token = MODEL, "offline"
@@ -224,7 +265,8 @@ def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT):
                 require((work / "one.txt").read_text() == replacement, "wrong committed bytes")
                 require(bodies[1].count(replacement) == 1 and "arguments-from-diff" in bodies[1]
                         and "diff identical to @e" in bodies[1]
-                        and hashlib.sha256(replacement.encode()).hexdigest() in bodies[1],
+                        and bodies[1].count(hashlib.sha256(replacement.encode()).hexdigest()) == 1
+                        and "(tool-output (original-chars " in bodies[1],
                         "edit must retain exactly one diff and the committed version")
                 prefix = requests[1]["input"]
                 require(requests[2]["input"][:len(prefix)] == prefix, "edit prefix changed")
@@ -241,6 +283,11 @@ def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT):
                         ).fetchone()
                         require(event and replacement in json.loads(event[0])["text"],
                                 f"missing full original diff in {topic}")
+            elif scenario == "exec-receipt":
+                check_exec_receipts(base / "trial.db", bodies, tools)
+                for previous, current in zip(requests, requests[1:]):
+                    prefix = previous["input"]
+                    require(current["input"][:len(prefix)] == prefix, "command prefix changed")
             elif scenario == "search":
                 params = next(t["parameters"] for t in tools if t["name"] == "search")
                 paths = params["properties"]["paths"]
@@ -304,6 +351,7 @@ def main():
     fixture(binary, scenario="delegate")
     fixture(binary, scenario="directory")
     fixture(binary, scenario="edit-receipt")
+    fixture(binary, scenario="exec-receipt")
     fixture(binary, scenario="search")
     fixture(binary, scenario="read-budget")
     fixture(binary, scenario="read-batch")

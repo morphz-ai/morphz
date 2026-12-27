@@ -3878,6 +3878,9 @@ impl Orchestrator {
                                                             payload.insert("result_preview_chars".into(), json!(limit));
                                                         }
                                                         if call.func_name == "exec" {
+                                                            if let Some(tokens) = crate::orchestrator::context::tool_budget::exec_tokens(&call.arguments) {
+                                                                payload.insert("exec_preview_tokens".into(), json!(tokens));
+                                                            }
                                                             extend_exec_output_facts(
                                                                 &mut payload,
                                                                 &output_text,

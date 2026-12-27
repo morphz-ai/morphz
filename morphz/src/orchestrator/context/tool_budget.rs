@@ -37,6 +37,28 @@ pub(crate) fn per_call(total: usize, calls: usize, configured: usize) -> usize {
     }
 }
 
+/// A preference from the selecting call can only narrow its own result.
+/// Keep it outside the command output, including on remote executions.
+pub(crate) fn exec_tokens(arguments: &str) -> Option<usize> {
+    let args: serde_json::Value = serde_json::from_str(arguments).ok()?;
+    usize::try_from(args.get("max_output_tokens")?.as_u64()?)
+        .ok()
+        .filter(|&n| n > 0)
+}
+
+pub(super) fn preview(event: &Event, text: &str, fallback: usize) -> (String, bool) {
+    preview_at(event, text, preview_limit(event, fallback))
+}
+
+/// A historical proof gives an exact character count, even if that count
+/// happens to equal the configuration's automatic-budget sentinel.
+pub(super) fn preview_at(event: &Event, text: &str, chars: usize) -> (String, bool) {
+    if let Some(short) = super::exec_receipt::requested_preview(event, text) {
+        return (super::preview_text(&short, chars).0, true);
+    }
+    super::preview_text(text, chars)
+}
+
 /// Only the executor can grant the extra space. Old receipts and other
 /// tools retain their original projection. Do not inspect a tool's JSON
 /// body for this metadata.

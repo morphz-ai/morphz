@@ -18,6 +18,24 @@ struct Call {
     id: String,
 }
 
+// Match the whole form, including arity. New fields, other representations,
+// and ambiguous keys must keep their literal encoding.
+pub(super) fn fields<'a, const N: usize>(
+    form: &'a SExpr,
+    keys: [&str; N],
+) -> Option<[&'a SExpr; N]> {
+    let SExpr::List(items) = form else {
+        return None;
+    };
+    let rows: &[_; N] = items.get(1..)?.try_into().ok()?;
+    for (row, key) in rows.iter().zip(keys) {
+        if form_name(row) != Some(key) {
+            return None;
+        }
+    }
+    Some(std::array::from_fn(|i| &rows[i]))
+}
+
 fn atom<'a>(row: &'a SExpr, key: &str) -> Option<&'a str> {
     unique(row, key)?;
     match row.get_path(&[key])? {
@@ -34,7 +52,7 @@ fn unique<'a>(row: &'a SExpr, name: &str) -> Option<&'a SExpr> {
     found.next().is_none().then_some(field)
 }
 
-fn reference_result(tree: &mut SExpr, sequence: u64) -> Option<()> {
+fn verified_result(tree: &SExpr, sequence: u64) -> Option<std::ops::Range<usize>> {
     let source = unique(tree, "source")?;
     let call = unique(source, "tool-call")?;
     let output = unique(tree, "inbox-append")?;
@@ -59,15 +77,101 @@ fn reference_result(tree: &mut SExpr, sequence: u64) -> Option<()> {
     {
         return None;
     }
-    let SExpr::List(fields) = tree.get_path_mut(&["inbox-append", "observation"])? else {
+    let SExpr::List(fields) = row else {
         return None;
     };
     let start = fields.windows(metadata.len()).position(|w| w == metadata)?;
+    Some(start..start + metadata.len())
+}
+
+fn reference_result(tree: &mut SExpr, sequence: u64) -> Option<()> {
+    let range = verified_result(tree, sequence)?;
+    let SExpr::List(fields) = tree.get_path_mut(&["inbox-append", "observation"])? else {
+        return None;
+    };
     fields.splice(
-        start..start + metadata.len(),
+        range,
         [delta_pair("result-of", delta_atom("source.tool-call"))],
     );
     Some(())
+}
+
+// The CLI may have no annotation source ref. In that case the canonical
+// output ID and covered call must independently prove the same association.
+// Keep both the event ref and the actual tool-call ID, including for batches.
+fn inline_result(delta: &PromptCacheStructuredDelta, tree: &SExpr) -> Option<SExpr> {
+    verified_result(tree, delta.source_sequence)?;
+    let [op, source, inbox] = fields(tree, ["operation", "source", "inbox-append"])?;
+    let [_, assistant, call] = fields(source, ["attempt", "assistant-text", "tool-call"])?;
+    let [row] = fields(inbox, ["observation"])?;
+    let [reference, _, turn, session, principal, attempt, _, _, _, _, actor, timestamp, content, status, _] =
+        fields(
+            row,
+            [
+                "ref",
+                "seq",
+                "turn",
+                "session",
+                "principal",
+                "attempt",
+                "caused-by",
+                "tool",
+                "kind",
+                "topic",
+                "actor",
+                "timestamp",
+                "content",
+                "tool-status",
+                "output-empty",
+            ],
+        )?;
+    let [_, _, text] = fields(content, ["representation", "total-chars", "text"])?;
+    let work = atom(source, "attempt")?;
+    let id = atom(call, "id")?;
+    let name = atom(call, "name")?;
+    if delta.source_observation_id.is_some()
+        || !work.starts_with("work_")
+        || delta
+            .covered_assistant_call_id
+            .as_deref()?
+            .strip_prefix("call_")?
+            != work
+        || delta.observation_id != format!("output_{work}_{id}")
+        || !matches!(assistant, SExpr::List(p) if matches!(p.as_slice(), [_, SExpr::Atom(s)] if s.is_empty()))
+        || !matches!(name, "read" | "search" | "edit" | "write" | "exec")
+        || (fields(call, ["id", "name", "arguments"]).is_none()
+            && !(name == "edit" && fields(call, ["id", "name", "arguments-from-diff"]).is_some()))
+        || atom(row, "seq")? != delta.source_sequence.to_string()
+    {
+        return None;
+    }
+    let total = atom(content, "total-chars")?.parse::<usize>().ok()?;
+    atom(content, "text")?;
+    let row = delta_list(
+        "observation",
+        vec![
+            reference.clone(),
+            turn.clone(),
+            session.clone(),
+            principal.clone(),
+            attempt.clone(),
+            timestamp.clone(),
+            actor.clone(),
+            call.clone(),
+            status.clone(),
+            delta_list(
+                "tool-output",
+                vec![
+                    delta_pair("original-chars", delta_atom(total)),
+                    text.clone(),
+                ],
+            ),
+        ],
+    );
+    Some(delta_list(
+        "context-delta",
+        vec![op.clone(), delta_pair("inbox-append", row)],
+    ))
 }
 
 impl Sources {
@@ -75,8 +179,13 @@ impl Sources {
         if delta.kind != PromptCacheDeltaKind::ToolOutput {
             return false;
         }
-        // Protocol-off blocks have no source reference. Keep them literal
-        // rather than charging for a receipt rule they cannot use.
+        if tree.get_path(&["source", "ref"]).is_none() {
+            let Some(short) = inline_result(delta, tree) else {
+                return false;
+            };
+            *tree = short;
+            return true;
+        }
         if !self.observe(delta, tree) || reference_result(tree, delta.source_sequence).is_none() {
             return false;
         }
@@ -387,6 +496,53 @@ mod tests {
             }
             assert_eq!(tree, crate::sexpr::parse(full[i].text.trim()).unwrap());
         }
+    }
+
+    #[test]
+    fn unannotated_output_pairs_only_with_its_own_call_and_never_with_user_prose() {
+        let mut d = delta(1);
+        d.source_observation_id = None;
+        d.observation_id = "output_work_1_id_1".into();
+        d.text=r#"(context-delta (operation append-inbox-observation)
+            (source (attempt work_1) (assistant-text "") (tool-call (id id_1) (name exec) (arguments "{}")))
+            (inbox-append (observation (ref @e2) (seq 2) (turn 1) (session s) (principal p) (attempt 1)
+             (caused-by id_1) (tool exec) (kind tool_output) (topic chat/tool_output) (actor System-Executor)
+             (timestamp now) (content (representation full) (total-chars 32) (text "(tool-status error)"))
+             (tool-status success) (output-empty false))))"#.into();
+        let original = crate::sexpr::parse(&d.text).unwrap();
+        let mut tree = original.clone();
+        let mut index = Sources::default();
+        assert!(index.project(&d, &mut tree));
+        let wire = tree.to_string();
+        assert_eq!(wire.matches("id_1").count(), 1);
+        assert!(
+            wire.contains("(ref @e2)")
+                && wire.contains("(timestamp now)")
+                && wire.contains("(tool-status error)")
+        );
+        assert!(index.by_ref.is_empty());
+        for (from, to) in [
+            ("(assistant-text \"\")", "(assistant-text summary)"),
+            ("(seq 2)", "(seq 99)"),
+            ("(name exec)", "(name exec) (name edit)"),
+            ("(principal p)", "(principal p) (more info)"),
+            ("(tool exec)", "(tool edit)"),
+            ("caused-by id_1", "caused-by id_2"),
+            ("System-Executor", "Human"),
+            ("representation full", "representation preview"),
+            ("tool-status success", "tool-status rejected"),
+            ("output-empty false", "output-empty true"),
+        ] {
+            let raw = crate::sexpr::parse(&d.text.replace(from, to)).unwrap();
+            let mut tree = raw.clone();
+            assert!(!index.project(&d, &mut tree), "{from}");
+            assert_eq!(tree, raw);
+        }
+        d.observation_id.push('x');
+        assert!(inline_result(&d, &original).is_none());
+        d.observation_id.pop();
+        d.covered_assistant_call_id = None;
+        assert!(inline_result(&d, &original).is_none());
     }
 
     #[test]
