@@ -468,6 +468,12 @@ def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT):
         }
         if scenario == "read-budget":
             plans[scenario] = read_budget_fixture(work)
+        if scenario == "work-budget":
+            plans[scenario] = []
+            for i in range(12):
+                name = f"step-{i}.txt"
+                (work / name).write_text(f"receipt-{i}")
+                plans[scenario].append(("read", {"path": name}))
         if scenario == "image-order":
             for i, name in enumerate("ABCD", 1):
                 (work / f"{name}.png").write_bytes(chart("RBGY", height=96 * i))
@@ -510,6 +516,12 @@ def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT):
 
         def capture(handler, req, meta):
             requests.append(req)
+            if scenario == "work-budget" and len(requests) <= 12:
+                # Synthetic usage only. The prior input already counts its
+                # history. Adding all past outputs again would evict step 10.
+                usage = {"input_tokens": 146000 + (len(requests) - 1) * 4700,
+                         "output_tokens": 4600, "output_tokens_details": {"reasoning_tokens": 4500}}
+                return respond(handler, req, meta, opaque=True, fixture_usage=usage)
             if scenario == "background-steps" and len(requests) == 4:
                 settle_command(work, base / "trial.db", req)
             if node_test:
@@ -637,6 +649,14 @@ def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT):
                         "search help or explicitly scoped workspace search failed")
             elif scenario == "image-order":
                 check_image_order(base / "trial.db", requests)
+            elif scenario == "work-budget":
+                for i, (prev, curr) in enumerate(zip(requests, requests[1:]), 1):
+                    sent = curr["input"]
+                    require(sent[:len(prev["input"])] == prev["input"],
+                            f"step {i} dropped calibrated history")
+                    for kind in ("reasoning", "function_call", "function_call_output"):
+                        require(sum(item.get("type") == kind for item in sent) == i,
+                                f"step {i} has incorrect count for {kind}")
             elif scenario == "read-budget":
                 check_read_budget(base / "trial.db", bodies)
                 require(requests[3]["input"][:len(requests[2]["input"])] == requests[2]["input"],
@@ -712,6 +732,7 @@ def main():
     fixture(binary, scenario="search")
     fixture(binary, scenario="read-budget")
     fixture(binary, scenario="image-order")
+    fixture(binary, scenario="work-budget")
     fixture(binary, scenario="read-batch")
     fixture(binary, scenario="first-batch")
     fixture(binary, scenario="first-reads")

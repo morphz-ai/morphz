@@ -1012,7 +1012,10 @@ impl ProtocolClient {
         streaming_body = self.finalize_request_body(streaming_body)?;
         let work = binding
             .filter(|_| protocol == ModelProtocol::OpenaiResponses)
-            .and_then(|binding| self.responses_work.prepare(binding, &mut streaming_body));
+            .and_then(|binding| {
+                self.responses_work
+                    .prepare(binding, &mut streaming_body, measurement)
+            });
         let prompt_cache_wire_audit = self.record_prompt_cache_wire_audit(model, &streaming_body);
 
         // Retrying is safe until a successful response is accepted and stream
@@ -1184,15 +1187,16 @@ impl ProtocolClient {
         let actual_usage = accumulator.usage.clone();
         let output = accumulator.work_output.take();
         let response = accumulator.finish(stream)?;
+        let usage = measurement
+            .zip(actual_prompt_tokens)
+            .and_then(|(count, tokens)| {
+                self.observe_completion_usage(protocol, model, body, count, tokens)
+            });
         if let (Some(work), Some(output)) = (work, output) {
-            self.responses_work.complete(work, output, &response);
+            self.responses_work.complete(work, output, &response, usage);
         }
         if let Some(audit) = prompt_cache_wire_audit.as_ref() {
             self.log_prompt_cache_wire_outcome(model, audit, &actual_usage);
-        }
-        if let (Some(measurement), Some(actual_prompt_tokens)) = (measurement, actual_prompt_tokens)
-        {
-            self.observe_completion_usage(protocol, model, body, measurement, actual_prompt_tokens);
         }
         Ok(response)
     }
@@ -1253,29 +1257,28 @@ impl ProtocolClient {
         body: &Value,
         measurement: &PromptTokenCount,
         actual_prompt_tokens: u64,
-    ) {
+    ) -> Option<responses_work::WorkUsage> {
         let (Some(calibration_key), Some(calibration_shape)) =
             (measurement.calibration_key, measurement.calibration_shape)
         else {
-            return;
+            return None;
         };
         if measurement.accuracy == PromptTokenAccuracy::Exact || actual_prompt_tokens == 0 {
-            return;
+            return None;
         }
         let (base_estimate_tokens, actual_shape) = estimate_and_shape(protocol, model, body);
         if calibration_shape != actual_shape {
-            return;
+            return None;
         }
         let actual_prompt_tokens = usize::try_from(actual_prompt_tokens).unwrap_or(usize::MAX);
-        if let Ok(mut anchors) = self.usage_anchors.lock() {
-            anchors.insert(
-                calibration_key,
-                PromptUsageAnchor {
-                    base_estimate_tokens,
-                    actual_prompt_tokens,
-                },
-            );
-        }
+        let anchor = PromptUsageAnchor {
+            base_estimate_tokens,
+            actual_prompt_tokens,
+        };
+        self.usage_anchors
+            .lock()
+            .ok()?
+            .insert(calibration_key, anchor);
         tracing::info!(
             protocol = protocol.as_str(),
             model,
@@ -1286,6 +1289,11 @@ impl ProtocolClient {
             event_code = "provider.prompt_calibration.usage_recorded",
             "Recorded completion usage in the Prompt-token calibrator"
         );
+        Some(responses_work::WorkUsage {
+            key: calibration_key,
+            shape: calibration_shape,
+            anchor,
+        })
     }
 
     pub(in crate::provider) fn antigravity_catalog_base_urls(&self) -> Vec<String> {
