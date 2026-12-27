@@ -333,11 +333,11 @@ def check(binary, view, model="gpt-6.3-astra", *, registered=False):
             "discovery changed tools or routing",
         )
         # The switch includes the native morph call/result after the Work
-        # seed. Subsequent requests keep that seed and every appended
-        # observation. Only the final evaluation patch is replaceable.
+        # seed. After the first lookup this single-thread Responses fixture
+        # must preserve the entire prior input, including its evaluation.
         require(
             wire[2]["matched"] == 2
-            and wire[3]["matched"] == wire[3]["prior"] - 1
+            and wire[3]["matched"] == wire[3]["prior"]
             and wire[3]["matched"] > 2,
             "seed or observation changed after lookup",
         )
