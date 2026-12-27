@@ -151,6 +151,17 @@ def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT):
             "scoped": [("git_status", {})],
             "directory": [("read", {"path": ".", "view":"entries",
                                     "select": {"recursive":True, "glob":"**/*.rs"}})],
+            "search": [("search", {"help": True}),
+                       ("search", {"query": "proof", "paths": ["."], "glob": "**/*.rs"})],
+            "read-batch": [
+                ("read", {"path": "."}),
+                [("read", {"path": "one.txt"}),
+                 ("search", {"query": "proof", "paths": ["src"]})],
+                [("read", {"path": "src/discovery-proof.rs"}),
+                 ("read", {"path": "one.txt"})],
+                ("read", {"path": "src"}),
+                [("read", {"path": "one.txt"}), ("read", {"path": "unavailable.txt"})],
+            ],
         }
         if scenario == "read-budget":
             plans[scenario] = read_budget_fixture(work)
@@ -200,8 +211,29 @@ def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT):
             elif scenario == "directory":
                 require("discovery-proof.rs" in bodies[1] and ".hidden.rs" not in bodies[1],
                         "recursive directory selection failed")
+            elif scenario == "search":
+                params = next(t["parameters"] for t in tools if t["name"] == "search")
+                paths = params["properties"]["paths"]
+                require("paths" not in params.get("required", []) and paths["minItems"] == 1,
+                        "search must allow help alone and require nonempty file scopes")
+                hint = paths.get("description", "")
+                require("requires query and paths" in hint and '["."]' in hint,
+                        "file search must explain the required paths on the first request")
+                require("search --help" in bodies[1] and "discovery-proof.rs" in bodies[2],
+                        "search help or explicitly scoped workspace search failed")
             elif scenario == "read-budget":
                 check_read_budget(base / "trial.db", bodies)
+                require(requests[3]["input"][:len(requests[2]["input"])] == requests[2]["input"],
+                        "bounded batch changed the next command's prefix")
+            elif scenario == "read-batch":
+                for previous, current in zip(requests, requests[1:5]):
+                    prefix = previous["input"]
+                    require(current["input"][:len(prefix)] == prefix, "lost an immutable item")
+                require(bodies[4].count("(tool-step (settled-outputs ") == 2
+                        and "(operation set-active-evaluation)" not in bodies[4],
+                        "successful batches need durable, append-only steps")
+                require("(operation set-active-evaluation)" in bodies[5]
+                        and "unavailable.txt" in bodies[5], "a failed batch lost its live state")
             expected = work_tools | {"no_reply", "deliver_message"}
             if not evaluation:
                 expected.add("request_user_input")
@@ -239,7 +271,9 @@ def main():
     fixture(binary, scenario="interactive", evaluation=False)
     fixture(binary, scenario="delegate")
     fixture(binary, scenario="directory")
+    fixture(binary, scenario="search")
     fixture(binary, scenario="read-budget")
+    fixture(binary, scenario="read-batch")
     fixture(binary, scenario="scoped",
             settings='[tools]\nprofile="core"\ninclude=["browser","secrets"]\nexclude=["delegate"]\n')
     fixture(binary, scenario="core", settings='[tools]\nprofile="core"\n', evaluation=False)

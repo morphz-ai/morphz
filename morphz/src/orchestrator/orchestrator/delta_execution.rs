@@ -189,9 +189,92 @@ fn one_thread(kernel: &SExpr, patch: bool) -> Option<(&SExpr, bool)> {
     Some((row, scheduled))
 }
 
+// The scheduler wakes a batch once, with a control event that has no Inbox
+// reference. Bind it to the complete, visible set of successful reads before
+// projecting the step. Record the proof on the canonical wake so replay and
+// subsequent appends do not need the old scheduler event again.
+pub(in crate::orchestrator::orchestrator) fn bind_read_batch(
+    history: &mut [PromptCacheStructuredDelta],
+    event: &Event,
+) -> Option<()> {
+    if event.topic != "runtime/action_group_settled"
+        || event.actor != "Runtime-ActionScheduler"
+        || event.event_type != "runtime_control"
+    {
+        return None;
+    }
+    let field = |key: &str| event.payload.get(key)?.as_str();
+    let attempt = field("attempt_id")?;
+    let count = usize::try_from(event.payload.get("member_count")?.as_u64()?).ok()?;
+    let (entry, prior) = history.split_last_mut()?;
+    if count < 2
+        || entry.kind != PromptCacheDeltaKind::TurnEntry
+        || field("wake_policy")? != "direct_signal"
+        || field("action_group_id")? != format!("action_group_{attempt}")
+        || event.id != format!("action_group_settled_{}", field("action_group_id")?)
+    {
+        return None;
+    }
+    let (before, members) = prior.split_at(prior.len().checked_sub(count)?);
+    let call = members.first()?.covered_assistant_call_id.as_deref()?;
+    if before
+        .last()
+        .is_some_and(|d| d.covered_assistant_call_id.as_deref() == Some(call))
+    {
+        return None;
+    }
+    let mut form = crate::sexpr::parse(&entry.text).ok()?;
+    let active = named_form(named_form(&form, "kernel")?, "current-activation")?;
+    if atom(active, &["trigger", "event"])? != event.id
+        || atom(active, &["session"])? != field("session_id")?
+        || atom(active, &["principal", "id"])? != field("principal_id")?
+        || atom(active, &["root-turn", "id"])? != field("root_turn_id")?
+        || atom(&form, &["evaluate", "thread", "id"])? != field("thread_id")?
+    {
+        return None;
+    }
+    let mut refs = Vec::with_capacity(count);
+    let mut calls = HashSet::new();
+    let mut previous = 0;
+    for member in members {
+        if member.kind != PromptCacheDeltaKind::ToolOutput
+            || member.covered_assistant_call_id.as_deref() != Some(call)
+            || member.source_sequence <= previous
+        {
+            return None;
+        }
+        previous = member.source_sequence;
+        let output = crate::sexpr::parse(&member.text).ok()?;
+        let source = named_form(&output, "source")?;
+        let obs = output.get_path(&["inbox-append", "observation"])?;
+        let id = atom(source, &["tool-call", "id"])?;
+        let name = atom(source, &["tool-call", "name"])?;
+        let reference = format!("@e{previous}");
+        if !matches!(name, "read" | "search")
+            || atom(source, &["attempt"])? != attempt
+            || atom(obs, &["tool"])? != name
+            || atom(obs, &["tool-status"])? != "success"
+            || atom(obs, &["session"])? != field("session_id")?
+            || atom(obs, &["principal"])? != field("principal_id")?
+            || atom(obs, &["caused-by"])? != id
+            || atom(obs, &["ref"])? != reference
+            || !calls.insert(id.to_owned())
+        {
+            return None;
+        }
+        refs.push(delta_atom(reference));
+    }
+    let SExpr::List(wake) = form.get_path_mut(&["kernel", "wake"])? else {
+        return None;
+    };
+    wake.push(delta_list("settled-outputs", refs));
+    entry.text = form.to_string();
+    Some(())
+}
+
 // Derive from the immutable, already visibility-checked event and the
 // adjacent canonical TurnEntry. No lookup of old thread state or guessing
-// from the last message. A batch, deferred wake or foreign root cannot bind.
+// from the last message. An unproved batch, deferred wake or foreign root cannot bind.
 fn step(fact: &PromptCacheStructuredDelta, entry: &PromptCacheStructuredDelta) -> Option<Step> {
     if entry.kind != PromptCacheDeltaKind::TurnEntry {
         return None;
@@ -237,7 +320,7 @@ fn describe(
     let id = atom(thread, &["id"])?;
     let root = atom(thread, &[if tool { "origin-turn" } else { "turn" }])?;
     let input = atom(scope, &["root-input", "observation-ref"])?;
-    let event = format!("@e{}", fact.source_sequence);
+    let reference = format!("@e{}", fact.source_sequence);
     let active = named_form(
         kernel,
         if original.is_some() {
@@ -249,19 +332,34 @@ fn describe(
     let [signal] = children(named_form(active, "signal-batch")?)? else {
         return None;
     };
-    let kind = if tool {
-        "chat/tool_output"
+    let batch = named_form(named_form(kernel, "wake")?, "settled-outputs");
+    let (kind, event, visible, observed) = if let Some(group) = batch {
+        let refs = children(group)?;
+        if !tool || refs.len() < 2 || refs.last()? != &delta_atom(&reference) {
+            return None;
+        }
+        (
+            "runtime/action_group_settled",
+            atom(signal, &["event"])?,
+            "false",
+            "none",
+        )
     } else {
-        "chat/user_message"
+        let kind = if tool {
+            "chat/tool_output"
+        } else {
+            "chat/user_message"
+        };
+        (kind, reference.as_str(), "true", reference.as_str())
     };
     if entry.observation_id != format!("turn-entry:{root}:{}", atom(active, &["id"])?)
         || atom(active, &["id"])? != atom(scope, &["activation", "id"])?
         || atom(active, &["trigger", "event"])? != event
         || atom(active, &["trigger", "kind"])? != kind
-        || atom(signal, &["observation-ref"])? != event
+        || atom(signal, &["observation-ref"])? != observed
         || atom(signal, &["kind"])? != kind
         || atom(kernel, &["wake", "event"])? != event
-        || atom(kernel, &["wake", "visible-in-inbox"])? != "true"
+        || atom(kernel, &["wake", "visible-in-inbox"])? != visible
         || atom(kernel, &["wake", "cause"])? != if tool { "tool-output" } else { "user-message" }
         || atom(thread, &["kind"])? != if tool { "execution" } else { "dialogue-turn" }
         || (!tool && (input != event || fact.observation_id != root))
@@ -331,7 +429,7 @@ fn describe(
         }
     }
     let fields = vec![
-        delta_atom(event),
+        batch.cloned().unwrap_or_else(|| delta_atom(event)),
         delta_atom(atom(
             form,
             &["evaluation-environment", "local-time", "current"],
@@ -733,12 +831,22 @@ fn verify_current(
             && atom(thread, &["turn"])? == root)
             .then_some(());
     }
+    let wake = named_form(kernel, "wake")?;
+    if named_form(wake, "settled-outputs").is_some() {
+        // A scheduler wake has no individual tool name. The complete set of
+        // results is checked below, including every previous step's receipts.
+        only(
+            wake,
+            &["cause", "visible-in-inbox", "event", "settled-outputs"],
+        )?;
+    } else if atom(wake, &["tool"])? == "context_tx" {
+        return None;
+    }
     let control = named_form(kernel, "patch-turn-control")?;
     if atom(control, &["phase"])? != "work"
         || atom(control, &["checkpoint-due"])? != "false"
         || atom(control, &["context-tx-available"])? != "true"
         || atom(control, &["context-transactions-used"])? != "0"
-        || atom(kernel, &["wake", "tool"])? == "context_tx"
         || annotations != receipt.is_some()
     {
         return None;
@@ -765,8 +873,8 @@ fn verify_current(
             }
         }
     }
-    for pair in history.rchunks_exact(2) {
-        let [result, entry] = pair else { return None };
+    let mut remaining = history;
+    while let [.., result, entry] = remaining {
         if result.kind != PromptCacheDeltaKind::ToolOutput
             || entry.kind != PromptCacheDeltaKind::TurnEntry
             || !entry
@@ -775,24 +883,37 @@ fn verify_current(
         {
             break;
         }
-        if &step(result, entry)?.binding != binding {
+        let stamp = step(result, entry)?;
+        if &stamp.binding != binding {
             return None;
         }
-        let output = crate::sexpr::parse(&result.text).ok()?;
-        let obs = output.get_path(&["inbox-append", "observation"])?;
-        let reference = format!("@e{}", result.source_sequence);
-        if atom(obs, &["tool-status"])? != "success"
-            || atom(obs, &["ref"])? != reference
-            || atom(obs, &["tool"])? == "context_tx"
-        {
-            return None;
-        }
-        if annotations {
-            let src = named_form(&output, "source")?;
-            if !refs.remove(reference.as_str())
-                || receipts.remove(atom(src, &["ref"])?)? != &submitted_fields(src)?
+        // A TurnEntry may follow several outputs. Consume them together so
+        // the previous step and all receipt checks remain aligned.
+        let group = named_form(&stamp.event, "settled-outputs").and_then(children);
+        let (_, outputs) = remaining.split_last()?;
+        let width = group.map_or(1, |refs| refs.len());
+        let (prior, facts) = outputs.split_at(outputs.len().checked_sub(width)?);
+        remaining = prior;
+        for (i, result) in facts.iter().enumerate() {
+            let output = crate::sexpr::parse(&result.text).ok()?;
+            let obs = output.get_path(&["inbox-append", "observation"])?;
+            let reference = format!("@e{}", result.source_sequence);
+            if result.kind != PromptCacheDeltaKind::ToolOutput
+                || group.is_some_and(|refs| refs[i] != delta_atom(&reference))
+                || (group.is_some() && !matches!(atom(obs, &["tool"])?, "read" | "search"))
+                || atom(obs, &["tool-status"])? != "success"
+                || atom(obs, &["ref"])? != reference
+                || atom(obs, &["tool"])? == "context_tx"
             {
                 return None;
+            }
+            if annotations {
+                let src = named_form(&output, "source")?;
+                if !refs.remove(reference.as_str())
+                    || receipts.remove(atom(src, &["ref"])?)? != &submitted_fields(src)?
+                {
+                    return None;
+                }
             }
         }
     }
@@ -802,6 +923,78 @@ fn verify_current(
 #[cfg(test)]
 mod inheritance_tests {
     use super::*;
+
+    #[test]
+    fn settled_reads_require_a_complete_ordered_batch_on_the_bound_route() {
+        let event = Event::new(
+            "action_group_settled_action_group_a".into(),
+            "Runtime-ActionScheduler".into(),
+            "runtime_control".into(),
+            "runtime/action_group_settled".into(),
+            serde_json::json!({
+                "session_id":"s","principal_id":"p","thread_id":"t","root_turn_id":"root",
+                "attempt_id":"a","action_group_id":"action_group_a","member_count":2,
+                "wake_policy":"direct_signal"
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+        let output = |n| PromptCacheStructuredDelta {
+            kind: PromptCacheDeltaKind::ToolOutput,
+            observation_id: format!("o{n}"),
+            source_sequence: n,
+            source_observation_id: None,
+            covered_assistant_call_id: Some("call_a".into()),
+            text: format!(
+                "(context-delta (source (attempt a) (tool-call (id c{n}) (name read)))
+                (inbox-append (observation (session s) (principal p) (ref @e{n})
+                (caused-by c{n}) (tool read) (tool-status success))))"
+            ),
+        };
+        let mut entry = prompt_cache_turn_entry_delta("root", "next", 8, vec![]);
+        entry.text = format!(
+            "(context-delta (kernel (current-activation
+            (trigger (event {})) (session s) (principal (id p)) (root-turn (id root)))
+            (wake (cause tool-output))) (evaluate (thread (id t))))",
+            event.id
+        );
+        let original = [output(6), output(8), entry];
+        let mut valid = original.clone();
+        bind_read_batch(&mut valid, &event).unwrap();
+        assert!(valid[2].text.contains("(settled-outputs @e6 @e8)"));
+        for (key, value) in [
+            ("member_count", serde_json::json!(3)),
+            ("wake_policy", serde_json::json!("none")),
+            ("thread_id", serde_json::json!("other")),
+            ("principal_id", serde_json::json!("other")),
+            ("session_id", serde_json::json!("other")),
+            ("root_turn_id", serde_json::json!("other")),
+        ] {
+            let mut changed = event.clone();
+            changed.payload.insert(key.into(), value);
+            let mut history = original.clone();
+            assert!(bind_read_batch(&mut history, &changed).is_none());
+            assert_eq!(history, original);
+        }
+        for (old, new) in [
+            ("success", "failed"),
+            ("read", "edit"),
+            ("attempt a", "attempt b"),
+            ("c6", "c8"),
+            ("@e6", "@e8"),
+            ("principal p", "principal other"),
+        ] {
+            let mut history = original.clone();
+            history[0].text = history[0].text.replace(old, new);
+            assert!(bind_read_batch(&mut history, &event).is_none());
+            assert_eq!(history[2], original[2]);
+        }
+        let mut out_of_order = original.clone();
+        out_of_order.swap(0, 1);
+        assert!(bind_read_batch(&mut out_of_order, &event).is_none());
+    }
+
     fn row(peer: &str) -> SExpr {
         crate::sexpr::parse(&format!(
             "(context (kernel (active-session me))

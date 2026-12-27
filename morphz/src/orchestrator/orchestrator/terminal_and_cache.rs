@@ -21,7 +21,7 @@ mod delta_state;
 
 #[path = "delta_execution.rs"]
 mod delta_execution;
-pub(super) use delta_execution::{append_execution_message, IdleActivity};
+pub(super) use delta_execution::{append_execution_message, bind_read_batch, IdleActivity};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::orchestrator::orchestrator) enum TerminalDecision {

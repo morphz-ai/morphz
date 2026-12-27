@@ -2483,8 +2483,13 @@ impl Orchestrator {
                     None
                 }
             };
-            if let Some((structured, mut patch)) = candidate {
+            if let Some((mut structured, mut patch)) = candidate {
                 append_execution &= patch.as_ref().is_some_and(|p| p.stable_schedule);
+                if append_execution {
+                    if let Some(event) = trigger_event.as_ref() {
+                        bind_read_batch(&mut structured.structured_deltas, event);
+                    }
+                }
                 let seed = structured
                     .prompt_cache_transport_seed
                     .as_ref()

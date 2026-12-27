@@ -1487,7 +1487,10 @@ impl Tool for SearchTool {
                 "properties": {
                     "help": { "type": "boolean", "description": "Usage and registered sources; call with help alone" },
                     "query": { "type": "string", "minLength": 1, "description": "Literal workspace text (not regex)" },
-                    "paths": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+                    "paths": {
+                        "type": "array", "minItems": 1, "items": { "type": "string" },
+                        "description": "File search requires query and paths. Use [\".\"] for the workspace."
+                    },
                     "glob": { "type": "string", "default": "**/*" },
                     "max_matches": { "type": "integer", "minimum": 1, "maximum": 1000, "default": 100 },
                     "context_lines": { "type": "integer", "minimum": 0, "maximum": 20, "default": 2 },
