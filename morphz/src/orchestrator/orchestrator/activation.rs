@@ -2457,7 +2457,7 @@ impl Orchestrator {
             mut forms,
             visibility,
             mut mind,
-            patch,
+            mut patch,
             late,
             ..
         } = evaluation;
@@ -2866,6 +2866,18 @@ impl Orchestrator {
         // to a step rather than the seed itself.
         if req.split_state && matches!(req.pressure_level, "normal" | "notice") {
             acknowledge_pressure_recovery(&mut forms, &deltas[..persisted_delta_count]);
+            // A mid-execution Seed already has the active row. Preserve
+            // the proof in the logical TurnEntry for ordinary tool steps,
+            // without resending an unchanged scheduler on other transports.
+            if req.media.is_empty()
+                && deltas
+                    .last()
+                    .is_some_and(|d| d.kind == PromptCacheDeltaKind::ToolOutput)
+            {
+                if let Some(patch) = &mut patch {
+                    patch.preserve_execution(&mut forms);
+                }
+            }
         }
         let anchor_sequence = req
             .context_observations

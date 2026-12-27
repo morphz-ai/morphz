@@ -137,7 +137,7 @@ System Message 只包含长期稳定的内容：
 
 System Message 不再承载：
 
-- `soft-checkpoint`、`critical-maintenance`、`final-reply` 等阶段指令；
+- `critical-maintenance`、`final-reply` 等阶段指令。常规求值次数不会引发阶段切换。
 - `context_tx` cooldown；
 - 当前 Objective / Evaluation ID；
 - 当前 Harness binding；

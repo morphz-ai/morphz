@@ -357,10 +357,6 @@ fn render_has_kernel_mind_and_inbox_without_fixed_cognitive_schema() {
     };
     let mut budget = TurnBudget {
         attempt: 1,
-        checkpoint_interval: 90,
-        next_checkpoint_at: 90,
-        attempts_until_checkpoint: 89,
-        checkpoint_due: false,
         context_transactions_used: 0,
         context_transactions_limit: 6,
         context_tx_available: true,
@@ -998,10 +994,6 @@ fn render_context_exposes_session_and_active_model_route_distinct_from_runtime_d
     };
     let budget = TurnBudget {
         attempt: 1,
-        checkpoint_interval: 90,
-        next_checkpoint_at: 90,
-        attempts_until_checkpoint: 89,
-        checkpoint_due: false,
         context_transactions_used: 0,
         context_transactions_limit: 6,
         context_tx_available: true,
@@ -1522,7 +1514,7 @@ fn first_seen_principal_is_rendered_as_a_distinct_authenticated_arrival() {
 }
 
 #[test]
-fn turn_control_emits_a_non_terminal_periodic_soft_checkpoint() {
+fn turn_control_counts_attempts_without_periodic_prompt_or_phase_changes() {
     let user = Event::new(
         "user:1".to_string(),
         "User".to_string(),
@@ -1545,29 +1537,18 @@ fn turn_control_emits_a_non_terminal_periodic_soft_checkpoint() {
         ..Default::default()
     };
     let events = vec![call("old"), user, call("new-1"), call("new-2")];
-    let checkpoint = turn_budget_for(&events, &config);
-    assert_eq!(checkpoint.attempt, 3);
-    assert_eq!(checkpoint.checkpoint_interval, 3);
-    assert_eq!(checkpoint.next_checkpoint_at, 3);
-    assert_eq!(checkpoint.attempts_until_checkpoint, 0);
-    assert!(checkpoint.checkpoint_due);
-    assert_eq!(checkpoint.phase, "soft-checkpoint");
-
-    let continued = turn_budget_for(
-        &[
-            call("old"),
-            events[1].clone(),
-            call("new-1"),
-            call("new-2"),
-            call("new-3"),
-        ],
-        &config,
-    );
-    assert_eq!(continued.attempt, 4);
-    assert_eq!(continued.phase, "work");
-    assert!(!continued.checkpoint_due);
-    assert_eq!(continued.next_checkpoint_at, 6);
-    assert_eq!(continued.attempts_until_checkpoint, 2);
+    assert_eq!(turn_budget_for(&events, &config).attempt, 3);
+    for n in [1, 2, 3, 4, 89, 90, 91, 180, 181, usize::MAX] {
+        let budget =
+            crate::orchestrator::context::render::turn_budget_from_counts(n - 1, 1, &config);
+        assert_eq!(budget.attempt, n);
+        assert_eq!(budget.phase, "work");
+        assert!(budget.context_tx_available);
+        let rendered =
+            crate::orchestrator::context::render::render_turn_control(&budget).to_string();
+        assert!(!rendered.contains("checkpoint"));
+        assert!(rendered.contains("(context-transactions-used 1)"));
+    }
 }
 
 #[test]
@@ -1665,11 +1646,9 @@ fn context_only_calls_use_an_independent_budget() {
         &config,
     );
     assert_eq!(budget.attempt, 4);
-    assert!(budget.checkpoint_due);
-    assert_eq!(budget.attempts_until_checkpoint, 0);
     assert_eq!(budget.context_transactions_used, 2);
     assert!(!budget.context_tx_available);
-    assert_eq!(budget.phase, "soft-checkpoint");
+    assert_eq!(budget.phase, "work");
 }
 
 #[test]

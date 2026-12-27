@@ -42,53 +42,43 @@ struct Step {
     // Part of the proof, never part of the model-visible step. The patch
     // may reference a queue only if the canonical entry actually had one.
     scheduled: bool,
+    // Cross-check the live attempt before dropping the tail. The attempt
+    // changes every step and is not part of the reusable binding.
+    attempt: Option<usize>,
 }
 
-// When the seed was created by a maintenance/tool continuation it carries
-// that old root's nonzero counters. Input steps must actively reset them,
-// but only for a proven first attempt with an unchanged checkpoint policy.
-fn turn_start(control: &SExpr, patch: bool) -> Option<SExpr> {
-    let mut keys = vec![
+// A patch inherits the configured limit only after seed_field_patch has
+// verified it. Both representations must agree on the live work budget.
+fn work_budget(control: &SExpr, patch: bool) -> Option<(usize, usize)> {
+    const FIELDS: &[&str] = &[
         "attempt",
-        "attempts-until-checkpoint",
-        "checkpoint-due",
-        "context-transactions-used",
-        "context-tx-available",
         "phase",
+        "context-tx-available",
+        "context-transactions-used",
+        "context-transactions-limit",
     ];
-    if !patch {
-        keys.extend([
-            "checkpoint-interval",
-            "next-checkpoint-at",
-            "context-transactions-limit",
-        ]);
-    }
-    only(control, &keys)?;
-    let left = atom(control, &["attempts-until-checkpoint"])?
-        .parse::<u64>()
+    only(control, if patch { &FIELDS[..4] } else { FIELDS })?;
+    let attempt = atom(control, &["attempt"])?.parse::<usize>().ok()?;
+    let used = atom(control, &["context-transactions-used"])?
+        .parse::<usize>()
         .ok()?;
-    if left == 0
-        || atom(control, &["attempt"])? != "1"
-        || atom(control, &["checkpoint-due"])? != "false"
-        || atom(control, &["context-transactions-used"])? != "0"
-        || atom(control, &["context-tx-available"])? != "true"
+    if attempt == 0
         || atom(control, &["phase"])? != "work"
+        || atom(control, &["context-tx-available"])? != "true"
+        || (!patch
+            && used
+                >= atom(control, &["context-transactions-limit"])?
+                    .parse::<usize>()
+                    .ok()?)
     {
         return None;
     }
-    if !patch {
-        let next = left.checked_add(1)?.to_string();
-        if atom(control, &["checkpoint-interval"])? != next
-            || atom(control, &["next-checkpoint-at"])? != next
-            || atom(control, &["context-transactions-limit"])?
-                .parse::<u64>()
-                .ok()?
-                == 0
-        {
-            return None;
-        }
-    }
-    Some(delta_pair("turn-start", delta_atom(left)))
+    Some((attempt, used))
+}
+
+// A new root must reset a previous execution's transaction count.
+fn turn_start(control: &SExpr, patch: bool) -> Option<SExpr> {
+    (work_budget(control, patch)? == (1, 0)).then(|| delta_pair("turn-start", delta_atom(1)))
 }
 
 // Compare complete authorized rows before encoding any seed references.
@@ -187,6 +177,31 @@ fn one_thread(kernel: &SExpr, patch: bool) -> Option<(&SExpr, bool)> {
         return None;
     }
     Some((row, scheduled))
+}
+
+// A seed made mid-execution (e.g. following retirement) already contains
+// the physical execution row. Keep the identical, single authorized binding
+// in the canonical proof; an omitted scheduler cannot prove a tool wake.
+pub(super) fn unchanged_execution(base: &SExpr, view: &SExpr) -> Option<SExpr> {
+    let kernel = named_form(view, "kernel")?;
+    let scheduler = named_form(kernel, "thread-scheduler")?;
+    if named_form(named_form(base, "kernel")?, "thread-scheduler")? != scheduler
+        || named_form(kernel, "context-pressure").is_some()
+        || named_form(kernel, "concurrent-activations").is_some()
+        || named_form(kernel, "background-tasks").is_some()
+        || atom(kernel, &["wake", "cause"])? != "tool-output"
+    {
+        return None;
+    }
+    work_budget(named_form(kernel, "turn-control")?, false)?;
+    let (row, false) = one_thread(kernel, false)? else {
+        return None;
+    };
+    (atom(row, &["kind"])? == "execution"
+        && atom(row, &["delivery"])? == "none"
+        && atom(row, &["id"])? == atom(view, &["evaluate", "thread", "id"])?
+        && named_form(row, "execution-target").is_some())
+    .then(|| scheduler.clone())
 }
 
 fn settled_member(obs: &SExpr) -> Option<()> {
@@ -447,19 +462,30 @@ fn describe(
             return None;
         }
     }
-    if !tool {
-        let patch = original.is_some();
-        if let Some(control) = named_form(
-            kernel,
-            if patch {
-                "patch-turn-control"
-            } else {
-                "turn-control"
-            },
-        ) {
+    let patch = original.is_some();
+    let control = named_form(
+        kernel,
+        if patch {
+            "patch-turn-control"
+        } else {
+            "turn-control"
+        },
+    );
+    let attempt = if tool {
+        // A nonzero count is not an ongoing maintenance request. The first
+        // step after cooldown must explicitly restore availability.
+        let (attempt, used) = work_budget(control?, patch)?;
+        if used > 0 {
+            binding.push(delta_pair("context-transactions-used", delta_atom(used)));
+            binding.push(delta_pair("context-tx-available", delta_atom("true")));
+        }
+        Some(attempt)
+    } else {
+        if let Some(control) = control {
             binding.push(turn_start(control, patch)?);
         }
-    }
+        None
+    };
     // A scheduler-only wake need not advance the clock. The canonical
     // kernel and its compact patch both omit fields equal to the seed.
     // Never infer a tick from the previous step or a malformed clock.
@@ -477,6 +503,7 @@ fn describe(
         delta_pair("tick", delta_atom(tick)),
     ];
     Some(Step {
+        attempt,
         scheduled,
         binding: delta_list(
             if tool {
@@ -694,7 +721,7 @@ pub(super) fn project_steps(
             explained = true;
         }
         if !explained_start && named_form(&s.binding, "turn-start").is_some() {
-            part.text.push_str("\n(turn-start-rule \"On the final input-step, (turn-start N) sets turn-control to work attempt 1, checkpoint not due, N attempts remaining until checkpoint, 0 context transactions used, context-tx available. Keep seed limits.\")");
+            part.text.push_str("\n(turn-start-rule \"On the final input-step, (turn-start 1) sets turn-control to work attempt 1, 0 context transactions used, context-tx available. Keep seed limits.\")");
             explained_start = true;
         }
         if prior.as_ref() != Some(&s.binding) {
@@ -879,13 +906,7 @@ fn verify_current(
     } else if atom(wake, &["tool"])? == "context_tx" {
         return None;
     }
-    let control = named_form(kernel, "patch-turn-control")?;
-    if atom(control, &["phase"])? != "work"
-        || atom(control, &["checkpoint-due"])? != "false"
-        || atom(control, &["context-tx-available"])? != "true"
-        || atom(control, &["context-transactions-used"])? != "0"
-        || annotations != receipt.is_some()
-    {
+    if annotations != receipt.is_some() {
         return None;
     }
     let mut receipts: HashMap<&str, &SExpr> = HashMap::new();
@@ -1137,33 +1158,24 @@ mod inheritance_tests {
 
     #[test]
     fn fresh_turn_is_proved_against_the_full_entry_and_live_patch() {
-        let base = "(turn-control (attempt 1) (checkpoint-interval 23) (next-checkpoint-at 23) (attempts-until-checkpoint 22) (checkpoint-due false) (context-transactions-used 0) (context-transactions-limit 2) (context-tx-available true) (phase work))";
+        let base = "(turn-control (attempt 1) (context-transactions-used 0) (context-transactions-limit 2) (context-tx-available true) (phase work))";
         let parse = |s: &str| crate::sexpr::parse(s).unwrap();
         let start = turn_start(&parse(base), false).unwrap();
-        let patch="(patch-turn-control (attempt 1) (attempts-until-checkpoint 22) (checkpoint-due false) (context-transactions-used 0) (context-tx-available true) (phase work))";
+        let patch="(patch-turn-control (attempt 1) (context-transactions-used 0) (context-tx-available true) (phase work))";
         assert_eq!(turn_start(&parse(patch), true), Some(start.clone()));
         for (field, value) in [
             ("attempt 1", "attempt 2"),
-            ("checkpoint-due false", "checkpoint-due true"),
-            ("phase work", "phase soft-checkpoint"),
+            ("phase work", "phase critical-maintenance"),
             ("phase work", "phase work) (unknown 1"),
             ("context-transactions-used 0", "context-transactions-used 1"),
             ("context-tx-available true", "context-tx-available false"),
-            (
-                "attempts-until-checkpoint 22",
-                "attempts-until-checkpoint 0",
-            ),
         ] {
             assert!(turn_start(&parse(&patch.replace(field, value)), true).is_none());
         }
         assert!(turn_start(
-            &parse(&base.replace("next-checkpoint-at 23", "next-checkpoint-at 46")),
+            &parse(&base.replace("transactions-limit 2", "transactions-limit 0")),
             false
         )
         .is_none());
-        assert_ne!(
-            turn_start(&parse(&patch.replace("22", "10")), true),
-            Some(start)
-        );
     }
 }

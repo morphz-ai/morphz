@@ -972,26 +972,6 @@ pub(in crate::orchestrator::context) fn render_turn_control(turn_budget: &TurnBu
         vec![
             pair("attempt", atom(turn_budget.attempt.to_string())),
             pair(
-                "checkpoint-interval",
-                atom(turn_budget.checkpoint_interval.to_string()),
-            ),
-            pair(
-                "next-checkpoint-at",
-                atom(turn_budget.next_checkpoint_at.to_string()),
-            ),
-            pair(
-                "attempts-until-checkpoint",
-                atom(turn_budget.attempts_until_checkpoint.to_string()),
-            ),
-            pair(
-                "checkpoint-due",
-                atom(if turn_budget.checkpoint_due {
-                    "true"
-                } else {
-                    "false"
-                }),
-            ),
-            pair(
                 "context-transactions-used",
                 atom(turn_budget.context_transactions_used.to_string()),
             ),
@@ -3012,9 +2992,7 @@ pub(in crate::orchestrator::context) fn turn_budget_for(
         })
         .count();
     // An Attempt counts model evaluations in the current user turn or Objective continuation cycle,
-    // not tool calls. Multiple tools launched in parallel by one response still count once. A
-    // checkpoint appears only on exact evaluation multiples; the next evaluation automatically
-    // returns to `work`, so no extra state transition is required to clear a hard gate.
+    // not tool calls. Counting progress must never change the evaluation contract.
     turn_budget_from_counts(assistant_calls.len(), context_transactions_used, config)
 }
 
@@ -3023,34 +3001,15 @@ pub(super) fn turn_budget_from_counts(
     context_transactions_used: usize,
     config: &OrchestratorConfig,
 ) -> TurnBudget {
-    let checkpoint_interval = config.attempt_soft_checkpoint_interval.max(1);
     let context_transactions_limit = config.max_context_transactions_per_turn.max(1);
     let attempt = prior_attempts.saturating_add(1);
-    let checkpoint_due = attempt.is_multiple_of(checkpoint_interval);
-    let next_checkpoint_at = if checkpoint_due {
-        attempt
-    } else {
-        attempt
-            .saturating_div(checkpoint_interval)
-            .saturating_add(1)
-            .saturating_mul(checkpoint_interval)
-    };
-    let phase = if checkpoint_due {
-        "soft-checkpoint"
-    } else {
-        "work"
-    };
     TurnBudget {
         attempt,
-        checkpoint_interval,
-        next_checkpoint_at,
-        attempts_until_checkpoint: next_checkpoint_at.saturating_sub(attempt),
-        checkpoint_due,
         context_transactions_used,
         context_transactions_limit,
         context_tx_available: config.context_transactions_enabled
             && context_transactions_used < context_transactions_limit,
-        phase: phase.to_string(),
+        phase: "work".to_string(),
     }
 }
 

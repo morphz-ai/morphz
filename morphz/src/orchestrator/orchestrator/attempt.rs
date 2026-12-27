@@ -1655,10 +1655,7 @@ impl Orchestrator {
         let measurement_directive = if safety_refusal_recovery_active {
             Some(("safety-refusal-recovery", SAFETY_REFUSAL_RECOVERY_PROMPT))
         } else {
-            match context.turn_budget.phase.as_str() {
-                "soft-checkpoint" => Some(("soft-checkpoint", SOFT_CHECKPOINT_PROMPT)),
-                _ => None,
-            }
+            None
         };
         let measurement_overlay = EvaluationContextOverlay {
             return_binding: Some(&return_binding),
@@ -1847,7 +1844,6 @@ impl Orchestrator {
                 "critical-maintenance" => {
                     Some((effective_phase.as_str(), CRITICAL_MAINTENANCE_PROMPT))
                 }
-                "soft-checkpoint" => Some((effective_phase.as_str(), SOFT_CHECKPOINT_PROMPT)),
                 _ => None,
             }
         };
@@ -1906,23 +1902,16 @@ impl Orchestrator {
                 objective_amend_available,
             );
         } else {
-            if effective_phase == "soft-checkpoint" {
+            // Configured progress reporting is local. Do not create a signal,
+            // change the prompt cache scope, or request an extra evaluation.
+            let interval = self.orchestrator_config.attempt_soft_checkpoint_interval;
+            if interval != 0 && context.turn_budget.attempt.is_multiple_of(interval) {
                 tracing::info!(
                     session_id,
                     attempt = context.turn_budget.attempt,
-                    interval = context.turn_budget.checkpoint_interval,
-                    event_code = "orchestrator.turn.soft_checkpoint_reached",
-                    "Reached a Turn soft checkpoint; retaining full tool capability and continuing"
+                    event_code = "orchestrator.turn.progress",
+                    "Continuing turn"
                 );
-                self.publish_progress(
-                    session_id,
-                    &attempt_id,
-                    format!(
-                        "Completed {} model-evaluation soft checkpoints; reviewing progress without stopping the task.",
-                        context.turn_budget.attempt
-                    ),
-                )
-                .await?;
             }
             if context.pressure.level == "critical" {
                 tracing::warn!(

@@ -1522,7 +1522,7 @@ pub(in crate::orchestrator::orchestrator) fn should_force_final_for_maintenance(
     pressure: &str,
     context_tx_available: bool,
 ) -> bool {
-    matches!(phase, "work" | "soft-checkpoint") && pressure == "critical" && !context_tx_available
+    phase == "work" && pressure == "critical" && !context_tx_available
 }
 
 pub(in crate::orchestrator::orchestrator) fn critical_maintenance_transaction_available(

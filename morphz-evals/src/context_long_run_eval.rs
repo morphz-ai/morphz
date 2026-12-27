@@ -103,7 +103,8 @@ pub struct ContextLongRunEvalReport {
     pub context_failures: usize,
     pub physical_tool_outputs: usize,
     pub assistant_calls: usize,
-    pub turns_reaching_soft_checkpoint: usize,
+    #[serde(default)]
+    pub peak_assistant_calls_per_turn: usize,
     pub replies: usize,
     pub capacity_success: bool,
     pub fidelity_success: bool,
@@ -337,10 +338,7 @@ pub async fn inspect_context_long_run_eval(
         .iter()
         .filter(|event| event.topic == "chat/assistant_call")
         .count();
-    let turns_reaching_soft_checkpoint = turns_reaching_soft_checkpoint(
-        &events,
-        OrchestratorConfig::default().attempt_soft_checkpoint_interval,
-    );
+    let peak_assistant_calls_per_turn = peak_assistant_calls_per_turn(&events);
     let maximum_estimated_tokens = trace
         .snapshots
         .iter()
@@ -406,7 +404,7 @@ pub async fn inspect_context_long_run_eval(
         context_failures,
         physical_tool_outputs,
         assistant_calls,
-        turns_reaching_soft_checkpoint,
+        peak_assistant_calls_per_turn,
         replies,
         capacity_success,
         fidelity_success,
@@ -634,25 +632,20 @@ fn physical_tool_output_count(events: &[Event]) -> usize {
         .count()
 }
 
-fn turns_reaching_soft_checkpoint(events: &[Event], interval: usize) -> usize {
-    let mut turns = 0;
-    let mut calls = 0;
-    let mut in_turn = false;
+fn peak_assistant_calls_per_turn(events: &[Event]) -> usize {
+    let mut peak = 0;
+    let mut calls = None;
     for event in events {
         if event.event_type == TYPE_USER_MESSAGE {
-            if in_turn && calls >= interval {
-                turns += 1;
+            calls = Some(0);
+        } else if event.topic == "chat/assistant_call" {
+            if let Some(n) = &mut calls {
+                *n += 1;
+                peak = peak.max(*n);
             }
-            in_turn = true;
-            calls = 0;
-        } else if in_turn && event.topic == "chat/assistant_call" {
-            calls += 1;
         }
     }
-    if in_turn && calls >= interval {
-        turns += 1;
-    }
-    turns
+    peak
 }
 
 fn has_explicit_obsolete_status(text: &str, marker: &str) -> bool {
@@ -749,6 +742,25 @@ fn set_private_directory_permissions(_path: &Path) -> Result<(), DynError> {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn reports_peak_without_a_checkpoint_threshold() {
+        let event = |id: &str, kind: &str, topic: &str| {
+            Event::new(
+                id.into(),
+                "fixture".into(),
+                kind.into(),
+                topic.into(),
+                Default::default(),
+            )
+        };
+        let call = |id| event(id, "agent_call", "chat/assistant_call");
+        let user = |id| event(id, TYPE_USER_MESSAGE, "chat/user_message");
+        let mut events = vec![call("before"), user("first"), call("one"), call("two")];
+        assert_eq!(peak_assistant_calls_per_turn(&events), 2);
+        events.extend([user("second"), call("three")]);
+        assert_eq!(peak_assistant_calls_per_turn(&events), 2);
+    }
 
     #[tokio::test]
     async fn grows_through_pressure_levels_without_crossing_hard_limit() {

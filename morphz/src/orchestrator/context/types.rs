@@ -639,14 +639,10 @@ pub(in crate::orchestrator::context) fn default_context_token_scope() -> String 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TurnBudget {
     pub attempt: usize,
-    pub checkpoint_interval: usize,
-    pub next_checkpoint_at: usize,
-    pub attempts_until_checkpoint: usize,
-    pub checkpoint_due: bool,
     pub context_transactions_used: usize,
     pub context_transactions_limit: usize,
     pub context_tx_available: bool,
-    /// `work` or `soft-checkpoint`. A checkpoint neither restricts tools nor forces task termination.
+    /// Ordinary turn phase. Pressure and delivery overrides are evaluated separately.
     pub phase: String,
 }
 

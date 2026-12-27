@@ -407,8 +407,8 @@ pub struct OrchestratorConfig {
     /// text in the Runtime uses the Context token budget. Explicit Session IO
     /// limits and immutable Event bodies are independent of this setting.
     pub observation_preview_chars: usize,
-    /// Soft model-evaluation checkpoint interval for one user message. It prompts reflection but
-    /// does not stop the task.
+    /// Optional local progress log interval. Zero disables logging. This existing
+    /// setting never changes the model's phase, prompt or tool availability.
     pub attempt_soft_checkpoint_interval: usize,
     /// Maximum Context transactions per user turn; does not limit physical tools or replies.
     pub max_context_transactions_per_turn: usize,
@@ -468,7 +468,7 @@ impl Default for OrchestratorConfig {
             context_hard_token_limit: 262_144,
             context_maintenance_reserve_tokens: 32_768,
             observation_preview_chars: DEFAULT_OBSERVATION_PREVIEW_CHARS,
-            attempt_soft_checkpoint_interval: 90,
+            attempt_soft_checkpoint_interval: 0,
             max_context_transactions_per_turn: 6,
             context_transactions_enabled: true,
             context_state_cache_capacity: 64,
@@ -5110,7 +5110,7 @@ mod tests {
         assert_eq!(cfg.orchestrator.reply_wait_notice_secs, 120);
         assert_eq!(cfg.orchestrator.activation_lease_secs, 30);
         assert_eq!(cfg.orchestrator.objective_evaluation_lease_secs, 90);
-        assert_eq!(cfg.orchestrator.attempt_soft_checkpoint_interval, 90);
+        assert_eq!(cfg.orchestrator.attempt_soft_checkpoint_interval, 0);
         assert_eq!(
             cfg.orchestrator
                 .scheduler

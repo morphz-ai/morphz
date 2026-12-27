@@ -206,6 +206,53 @@ def check_fixture_nodes(db, requests, bodies, keep_directory):
             require(current["input"][:len(prefix)] == prefix, "device churn rewrote history")
 
 
+def maintenance_steps(db, first, ordinary, before):
+    """Retire one actual observation, then request that exact evidence again."""
+    def first_output():
+        with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
+            row = conn.execute("SELECT rowid FROM events INDEXED BY idx_events_topic "
+                               "WHERE topic='chat/tool_output' ORDER BY rowid LIMIT 1").fetchone()
+            require(row is not None, "missing first tool output")
+            return f"@e{row[0]}"
+
+    def retire():
+        tx = f"(context-tx (base-version 0) (reason tidy) (retire {first_output()}))"
+        return "context_tx", {"transaction": tx}
+
+    def recall():
+        return "recall", {"event_id": first_output()}
+
+    return [first] + [ordinary] * (before - 1) + [retire, ordinary, ordinary, recall,
+                                               ordinary, ordinary, ordinary]
+
+
+def check_maintenance(requests, bodies, before):
+    # The transaction is selected on request before+1. Only the request
+    # immediately after that retirement may replace the old input.
+    rebuilt = before + 1
+    changes = []
+    for i, (old, new) in enumerate(zip(requests, requests[1:]), start=1):
+        prefix = old["input"]
+        if new["input"][:len(prefix)] != prefix:
+            changes.append(i)
+    require(changes == [rebuilt], f"unexpected prefix changes at requests {[i+1 for i in changes]}")
+    require(len({q.get("prompt_cache_key") for q in requests}) == 1 and
+            requests[0].get("prompt_cache_key"), "unstable or missing cache key")
+    require(all("soft-checkpoint" not in body and "attempts-until-checkpoint" not in body
+                for body in bodies), "periodic work directive leaked")
+    require(BODY in bodies[1] and BODY not in bodies[rebuilt]
+            and BODY not in bodies[rebuilt + 2] and BODY in bodies[rebuilt + 3],
+            "retired evidence should only return on explicit recall")
+    require("(context-tx-available false)" in bodies[rebuilt], "missing transaction cooldown")
+    for i, req in enumerate(requests[rebuilt + 1:], start=rebuilt + 1):
+        suffix = json.dumps(req["input"][len(requests[i-1]["input"]):])
+        require("(tool-step " in suffix and "(operation set-active-evaluation)" not in suffix,
+                f"ordinary step {i+1} after retirement did not resume appending")
+        if i == rebuilt + 1:
+            require("(context-transactions-used 1) (context-tx-available true)" in suffix,
+                    "first step did not restore availability with the actual budget")
+
+
 def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT):
     with tempfile.TemporaryDirectory() as temp, http.server.ThreadingHTTPServer(
         ("127.0.0.1", 0), Meter
@@ -286,6 +333,11 @@ def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT):
             plans[scenario] = read_budget_fixture(work)
         if scenario == "exec-receipt":
             plans[scenario] = exec_receipt_fixture(work)
+        maintenance = scenario in ("after-retirement", "long-retirement")
+        if maintenance:
+            before = 90 if scenario == "long-retirement" else 2
+            plans[scenario] = maintenance_steps(base / "trial.db", read,
+                                                ("read", {"path": "one.txt"}), before)
         node_test = scenario in ("device-churn", "device-directory")
         if node_test:
             plans[scenario] = [("read", {"path": "one.txt"})] * 6
@@ -329,7 +381,8 @@ def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT):
             for _ in range(2 if scenario == "device-restart" else 1):
                 result = subprocess.run(
                     [binary, "--config-file", cfg, "--plain"], cwd=work,
-                    env=env, input="/multi\nCheck the project\n/send\n", timeout=35,
+                    env=env, input="/multi\nCheck the project\n/send\n",
+                    timeout=300 if scenario == "long-retirement" else 35,
                     capture_output=True, text=True,
                 )
                 require(result.returncode == 0 and requests and ANSWER in result.stdout,
@@ -348,6 +401,8 @@ def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT):
             require(BODY in bodies[1], "legacy explicit read failed")
         else:
             work_tools = EVALUATION if evaluation else MINI
+            if maintenance:
+                check_maintenance(requests, bodies, before)
             if node_test:
                 check_fixture_nodes(base / "trial.db", requests, bodies,
                                     keep_directory=scenario == "device-directory")
@@ -473,6 +528,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--baseline", type=Path)
+    parser.add_argument("--long", action="store_true", help="also cross the former 90-attempt boundary")
     args = parser.parse_args()
     binary = args.binary.resolve()
     if args.baseline:
@@ -492,6 +548,9 @@ def main():
     fixture(binary, scenario="read-batch")
     fixture(binary, scenario="first-batch")
     fixture(binary, scenario="first-reads")
+    fixture(binary, scenario="after-retirement")
+    if args.long:
+        fixture(binary, scenario="long-retirement")
     fixture(binary, scenario="device-churn")
     fixture(binary, scenario="device-churn", settings='[tools]\nprofile="mini"\n', evaluation=False)
     fixture(binary, scenario="device-directory", settings='[tools]\nprofile="core"\n', evaluation=False)

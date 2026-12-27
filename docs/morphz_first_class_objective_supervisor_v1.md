@@ -272,7 +272,7 @@ Objective 是 First-Class 后，Context Encoding 的稳定 protocol 应说明：
 - `objective_update` 的状态权限和完成纪律；
 - active Objective 在无等待条件时会自动续跑；
 - 等待外部事件时必须提交明确 wait condition，禁止轮询；
-- Context 维护、预算压力和软检查点不能伪装成目标完成。
+- Context 维护、预算压力和进度日志都不能作为目标完成的依据。
 
 动态 kernel 只提供紧凑的客观状态：
 
@@ -320,7 +320,7 @@ Supervisor 的 continuation 指令应强调：
 4. 如果 Context 已物理不可求值，则 Objective 转为 `paused` 或 `failed`，并记录准确原因；
 5. 单次 LLM 请求超时、暂时网络错误或工具失败默认只结束/重试当前 Evaluation，不直接完成或永久取消 Objective。
 
-软检查点仍只用于复盘，不限制模型请求或工具数量。Objective 的预算状态与每次 Evaluation 的 Attempt 计数必须分离。
+Objective 的预算状态与每次 Evaluation 的 Attempt 计数分离。单纯的计数增长不触发模型复盘，也不限制请求或工具数量。
 
 ## 12. 并发、共享 Context 与恢复
 
@@ -403,7 +403,7 @@ v1 必须实现：
 6. timer、后台 task、Delegation、permission 与 user input 等待条件；
 7. Runtime 重启后的自动恢复；
 8. Context Encoding 自描述与 SExpr continuation 指令；
-9. 软检查点、Context critical 和单次错误不误完成 Objective；
+9. 进度日志、Context critical 和单次错误不误完成 Objective；
 10. CLI/TUI 可观察进度、状态和暂停/恢复。
 
 v1 明确不实现：
@@ -429,7 +429,7 @@ v1 明确不实现：
 
 1. active Objective 在一次进度 reply 后自动开始下一 Evaluation；
 2. `objective_update(completed)` 后的最终 reply 不再触发续跑；
-3. 90 次软检查点不停止任务，超过 100 次模型求值仍可继续；
+3. 跨过第 90 次求值时不切换阶段或追加指令，超过 100 次模型求值仍可继续；
 4. critical Context 收口只结束当前 Evaluation，不误完成 Objective；
 5. 单次模型超时和可重试工具错误不会永久丢失 Objective。
 

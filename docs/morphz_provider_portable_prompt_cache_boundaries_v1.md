@@ -916,7 +916,7 @@ ME-08 已报告的 Token 和缓存数据是当时完整系统与当时请求封�
 - ChatGPT Codex OAuth 与 Platform API 是独立能力边界，不能只按模型名合并判断。
 - Runtime 默认使用 Delta，直连、登录和代理使用相同的选择规则。
 - 模型配置可显式选择 Full。Delta 使用一个逻辑 User 上下文、闭合快照和有序增量块。
-- 普通 work/soft-checkpoint 内 Provider 可见的 tools 集合、schema 和顺序必须稳定，动态权限由
+- 普通 work 内 Provider 可见的 tools 集合、schema 和顺序必须稳定，动态权限由
   Runtime admission 拒绝；critical-maintenance、final-reply 等真实协议边界继续物理裁剪 tools；
 - Delta 不重复携带同一工具的原生回执；快照或增量的来源退休时重建，不追加 tombstone。
 

@@ -37,8 +37,6 @@ impl LiveFields {
                 "patch-turn-control",
                 &[
                     "attempt",
-                    "attempts-until-checkpoint",
-                    "checkpoint-due",
                     "context-transactions-used",
                     "context-tx-available",
                     "phase",

@@ -5698,8 +5698,7 @@ fn delta_live_fields_round_trip_from_the_seed_without_an_earlier_tail() {
                 (supervision (generation 1)) (supervisor router))) (thread-groups) (queue))
             (context-pressure (level normal) (estimated-tokens 700) (token-accuracy heuristic)
                 (soft-limit 800) (hard-limit 1000) (active-frames 1) (active-observations 1))
-            (turn-control (attempt 1) (checkpoint-interval 2) (attempts-until-checkpoint 1)
-                (checkpoint-due false) (context-transactions-used 0) (context-transactions-limit 2)
+            (turn-control (attempt 1) (context-transactions-used 0) (context-transactions-limit 2)
                 (context-tx-available true) (phase work)))
         (evaluation-environment (local-time (current then))
             (session-io-return (carrier native_v3) (delivery_id old)
@@ -5728,8 +5727,7 @@ fn delta_live_fields_round_trip_from_the_seed_without_an_earlier_tail() {
         .replace("heuristic", "actual")
         .replace("active-observations 1", "active-observations 2")
         .replace("attempt 1", "attempt 2")
-        .replace("until-checkpoint 1", "until-checkpoint 0")
-        .replace("checkpoint-due false", "checkpoint-due true");
+        .replace("context-transactions-used 0", "context-transactions-used 1");
     let message = |text: &str| Message {
         role: "user".into(),
         name: None,
@@ -5763,7 +5761,7 @@ fn delta_live_fields_round_trip_from_the_seed_without_an_earlier_tail() {
         "(execution-target mac)",
         "(root-turn next)",
         "(level warning)",
-        "(checkpoint-due true)",
+        "(context-transactions-used 1)",
     ] {
         assert!(wire.contains(v), "{v}");
     }
@@ -5815,8 +5813,8 @@ fn delta_live_fields_round_trip_from_the_seed_without_an_earlier_tail() {
             "patch-context-pressure",
         ),
         (
-            "(checkpoint-interval 2)",
-            "(checkpoint-interval 3)",
+            "(context-transactions-limit 2)",
+            "(context-transactions-limit 3)",
             "patch-turn-control",
         ),
         (
@@ -6004,7 +6002,7 @@ fn delta_execution_appends_results_and_keeps_decision_changes_explicit() {
               (current-activation (id x{i}) (trigger (event @e{result}) (kind chat/tool_output)) (signal-batch (signal (kind chat/tool_output) (observation-ref @e{result}))))
               (wake (event @e{result}) (tool read) (visible-in-inbox true) (cause tool-output))
               (thread-scheduler (threads (thread (id t) (root-turn root) (kind execution) (lifecycle open) (phase running) (revision 3) (executor self) (delivery none) (supervisor dialogue-router) (supervision (generation 3)) (execution-target mac))) (thread-groups) (queue))
-              (turn-control (phase work) (checkpoint-due false) (context-tx-available true) (context-transactions-used 0)))
+              (turn-control (phase work) (attempt 2) (context-tx-available true) (context-transactions-used 0) (context-transactions-limit 6)))
             (evaluation-environment (model-selection same-as-seed) (local-time (current 2026-12-15T10:20:0{i}+08:00))
               (session-io-return (carrier native_v3) (delivery_id binding{i}) (caller_format (id morphz.chat)) (body_value_schema same-as-seed) (annotations_enabled false) (annotation_observation_refs)))
             (evaluate (activation (id x{i}) (principal p)) (thread (kind execution) (origin-turn root) (id t)) (root-input (observation-ref @e1))))");
@@ -6015,6 +6013,7 @@ fn delta_execution_appends_results_and_keeps_decision_changes_explicit() {
         patch.text = body
             .replace("(current-activation ", "(patch-current-activation ")
             .replace("(turn-control ", "(patch-turn-control ")
+            .replace(" (context-transactions-limit 6)", "")
             .replace("(evaluate ", "(patch-evaluate ")
             .replace("(thread (id t)", "(patch-thread (id t)");
         let encode = |chain: &[PromptCacheStructuredDelta], step: &PromptCacheStructuredDelta| {
@@ -6176,10 +6175,39 @@ fn delta_execution_appends_results_and_keeps_decision_changes_explicit() {
                 fallback(expanded);
             }
         }
+        if i == 1 {
+            let mut spent = history.clone();
+            let mut restored = patch.clone();
+            for entry in [spent.last_mut().unwrap(), &mut restored] {
+                entry.text = entry
+                    .text
+                    .replace("transactions-used 0", "transactions-used 1");
+            }
+            let resumed = encode(&spent, &restored);
+            assert_eq!(
+                resumed.name.as_deref(),
+                Some(crate::llm::MODEL_APPEND_DELTA_NAME)
+            );
+            assert!(model_visible_message_text(&resumed)
+                .contains("(context-transactions-used 1) (context-tx-available true)"));
+            // A different live count or an exhausted canonical budget cannot
+            // silently enable context_tx by inheriting an older binding.
+            fallback(encode(&spent, &patch));
+            let last = spent.last_mut().unwrap();
+            last.text = last
+                .text
+                .replace("transactions-limit 6", "transactions-limit 1");
+            fallback(encode(&spent, &restored));
+        }
         for (old, new) in [
             ("(kernel ", "(kernel (context-pressure (level warning)) "),
             ("(kernel ", "(kernel (concurrent-activations peer) "),
-            ("(checkpoint-due false)", "(checkpoint-due true)"),
+            ("(attempt 2)", "(attempt invalid)"),
+            ("(attempt 2)", "(attempt 3)"),
+            (
+                "(context-transactions-used 0)",
+                "(context-transactions-used 1)",
+            ),
             ("(phase work)", "(phase finalizing)"),
             (
                 "(context-tx-available true)",
