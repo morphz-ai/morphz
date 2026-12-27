@@ -278,9 +278,7 @@ const APPROVAL_FILE_TOOL_LABELS: Record<string, string> = {
   write_file: "写入文件",
   edit: "编辑文件",
   edit_file: "编辑文件",
-  list_files: "查看目录",
   search: "搜索文件",
-  apply_patch: "修改文件",
 };
 
 function canonicalJsonValue(value: unknown): unknown {

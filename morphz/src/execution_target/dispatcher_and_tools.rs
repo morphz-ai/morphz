@@ -92,11 +92,9 @@ impl ExecutionTargetDispatcher {
             tool,
             "read"
                 | "write"
-                | "list_files"
                 | "search"
                 | "edit"
                 | "exec"
-                | "apply_patch"
                 | "git_status"
                 | "git_diff"
                 | "git_log"
@@ -1205,7 +1203,6 @@ pub(super) fn runtime_managed_ssh_registration_for_host(
             "read".to_string(),
             "write".to_string(),
             "edit".to_string(),
-            "list_files".to_string(),
             "search".to_string(),
             "list_skills".to_string(),
             crate::artifact::ARTIFACT_TRANSFER_TOOL_NAME.to_string(),

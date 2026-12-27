@@ -456,6 +456,7 @@ pub(super) fn validate(
     }
     let mut pending_jobs = HashSet::new();
     let mut direct_jobs = HashSet::new();
+    let mut awaiting_edit = false;
     for approval in approvals {
         let job = jobs
             .iter()
@@ -472,12 +473,25 @@ pub(super) fn validate(
         {
             return Err("Approval checkpoint contains changed, claimed or unrelated work".into());
         }
-        if let Some(name) = remaining.get(job.tool_call_id.as_str()) {
-            if *name != job.tool_name {
+        if let Some(&name) = remaining.get(job.tool_call_id.as_str()) {
+            if name != job.tool_name {
                 return Err("Approval checkpoint direct Job tool differs from its batch".into());
             }
             remaining.remove(job.tool_call_id.as_str());
             direct_jobs.insert(job.id.clone());
+            if crate::orchestrator::edit_barrier::is_edit(name) {
+                awaiting_edit |= groups.iter().any(|group| {
+                    group.activation_id == activation.id
+                        && group.thread_id == thread.id
+                        && group.assistant_call_event_id == call.id
+                        && group.status == ActionGroupStatus::Running
+                        && job
+                            .request
+                            .get("_morphz_action_group_id")
+                            .and_then(JsonValue::as_str)
+                            == Some(group.id.as_str())
+                });
+            }
         }
         if approval.status != ApprovalStatus::PendingHuman
             || job.status != ExecutionJobStatus::WaitingApproval
@@ -498,6 +512,19 @@ pub(super) fn validate(
             return Err(
                 "Approval checkpoint contains an unrelated or duplicate tool result".into(),
             );
+        }
+    }
+    // Only a still-unstarted check in this exact batch may wait behind
+    // a direct writer. A pending approval for an unrelated Job, including
+    // a nested Plan, cannot account for a missing sibling.
+    if awaiting_edit {
+        for check in &calls {
+            if check.function.name == "exec"
+                && crate::orchestrator::edit_barrier::declared(&check.function.arguments)
+                && !jobs.iter().any(|job| job.tool_call_id == check.id)
+            {
+                remaining.remove(check.id.as_str());
+            }
         }
     }
     let frontier = plan_graph::validate(

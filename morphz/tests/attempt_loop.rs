@@ -1478,7 +1478,7 @@ impl Client for BudgetProbeClient {
             .map_err(|_| "budget probe mutex poisoned")?
             .push(tools.len());
         if call >= self.reply_after {
-            return Ok(text_reply_response("soft checkpoint continued"));
+            return Ok(text_reply_response("work continued"));
         }
         Ok(Response {
             content: String::new(),
@@ -6559,7 +6559,7 @@ async fn test_context_budget_exhaustion_preserves_physical_work_budget() {
         .unwrap();
     assert_eq!(context.state.version, 1);
     assert_eq!(context.turn_budget.attempt, 4);
-    assert_eq!(context.turn_budget.phase, "soft-checkpoint");
+    assert_eq!(context.turn_budget.phase, "work");
     assert_eq!(context.turn_budget.context_transactions_used, 2);
     assert!(!context.turn_budget.context_tx_available);
     assert!(context
@@ -6689,7 +6689,7 @@ async fn test_attempt_loop_parallel_tool_barrier_single_reply() {
 }
 
 #[tokio::test]
-async fn test_turn_soft_checkpoint_preserves_tools_and_continues() {
+async fn test_turn_progress_reporting_preserves_tools_and_continues() {
     let session_id = "attempt_budget";
     let tmp = TempDir::new().unwrap();
     let db_path = tmp.path().join("attempt-budget.db");
@@ -6742,12 +6742,12 @@ async fn test_turn_soft_checkpoint_preserves_tools_and_continues() {
             .payload
             .get("text")
             .and_then(|value| value.as_str()),
-        Some("soft checkpoint continued")
+        Some("work continued")
     );
 }
 
 #[tokio::test]
-async fn test_soft_checkpoint_allows_context_maintenance_without_forcing_final_reply() {
+async fn test_progress_logging_allows_context_maintenance_without_forcing_final_reply() {
     let session_id = "attempt_context_closure";
     let tmp = TempDir::new().unwrap();
     let db_path = tmp.path().join("context-closure.db");
@@ -6848,7 +6848,7 @@ async fn test_soft_checkpoint_allows_context_maintenance_without_forcing_final_r
             .payload
             .get("phase")
             .and_then(|value| value.as_str()),
-        Some("soft-checkpoint")
+        Some("work")
     );
     let context = orchestrator
         .get_current_context_view(session_id)
@@ -6861,7 +6861,7 @@ async fn test_soft_checkpoint_allows_context_maintenance_without_forcing_final_r
 }
 
 #[tokio::test]
-async fn test_failed_context_tx_at_soft_checkpoint_does_not_force_final_reply() {
+async fn test_failed_context_tx_at_progress_interval_does_not_force_final_reply() {
     let session_id = "attempt_failed_context_closure";
     let tmp = TempDir::new().unwrap();
     let db_path = tmp.path().join("failed-context-closure.db");
@@ -6934,7 +6934,7 @@ async fn test_failed_context_tx_at_soft_checkpoint_does_not_force_final_reply() 
         .await
         .unwrap();
     assert_eq!(context.state.version, 0);
-    assert_eq!(context.turn_budget.phase, "soft-checkpoint");
+    assert_eq!(context.turn_budget.phase, "work");
 }
 
 #[tokio::test]

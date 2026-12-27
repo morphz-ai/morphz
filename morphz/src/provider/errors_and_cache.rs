@@ -23,6 +23,8 @@ pub(crate) struct ProtocolClient {
     /// losing it on restart causes only a cold cache write, never a semantic
     /// change or an Event Store mutation.
     pub(in crate::provider) prompt_cache_lineages: Mutex<PromptCacheLineageStore>,
+    /// Private, credential-bound Responses output, never persisted in the audit.
+    pub(in crate::provider) responses_work: super::responses_work::Store,
     /// Privacy-preserving fingerprints of the exact OpenAI Responses wire
     /// items sent for each cache cohort. This lets production evidence prove
     /// whether an earlier eligible message boundary is still a byte-identical

@@ -1,7 +1,5 @@
 use super::*;
-use crate::tool::core::{
-    mark_physical_side_effect, Tool, ToolExecutionClass, ToolExecutionRouting,
-};
+use crate::tool::core::{mark_physical_side_effect, Tool};
 use std::collections::HashSet;
 
 const MAX_PATCH_OPERATIONS: usize = 64;
@@ -9,48 +7,16 @@ const MAX_PATCH_FILE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_PATCH_TOTAL_BYTES: usize = 8 * 1024 * 1024;
 const MAX_PATCH_DIFF_CHARS: usize = 16_000;
 
-/// Applies structured multi-file create/update/delete/rename operations atomically
-/// with pre-flight permission aggregation, SHA-256 optimistic concurrency,
-/// symlink rejection, and best-effort rollback on partial failure.
-pub struct ApplyPatchTool {
-    pub(in crate::tool) permissions: Arc<PermissionBroker>,
-    pub(in crate::tool) bus: Option<Arc<crate::event::InMemoryEventBus>>,
-}
-
 type ResolvedPatchTargets = (HashMap<String, PathBuf>, Option<ApprovalRequirement>);
 
-impl ApplyPatchTool {
-    pub fn new(config: Arc<PermissionConfig>) -> Self {
-        Self {
-            permissions: broker_from_config(config),
-            bus: None,
-        }
-    }
-
-    pub fn new_with_permissions(permissions: Arc<PermissionBroker>) -> Self {
-        Self {
-            permissions,
-            bus: None,
-        }
-    }
-
-    pub fn new_with_runtime(
-        permissions: Arc<PermissionBroker>,
-        bus: Arc<crate::event::InMemoryEventBus>,
-    ) -> Self {
-        Self {
-            permissions,
-            bus: Some(bus),
-        }
-    }
-
+impl EditFileTool {
     fn plan_permissions(
         &self,
         args: &ApplyPatchArgs,
     ) -> Result<ResolvedPatchTargets, Box<dyn std::error::Error + Send + Sync>> {
         if args.operations.is_empty() || args.operations.len() > MAX_PATCH_OPERATIONS {
             return Err(format!(
-                "apply_patch.operations requires between 1 and {MAX_PATCH_OPERATIONS} items"
+                "edit.operations requires between 1 and {MAX_PATCH_OPERATIONS} items"
             )
             .into());
         }
@@ -73,13 +39,13 @@ impl ApplyPatchTool {
         let mut outside_targets = Vec::new();
         for input in raw_paths {
             if input.trim().is_empty() {
-                return Err("apply_patch path must not be empty".into());
+                return Err("edit operations path must not be empty".into());
             }
             let (candidate, requirement) = self.permissions.approval_requirement_for_path(
                 input,
                 FilesystemAccess::Write,
                 self.name(),
-                "apply_patch",
+                "edit",
             )?;
             resolved.entry(input.to_string()).or_insert(candidate);
             if let Some(requirement) = requirement {
@@ -103,12 +69,12 @@ impl ApplyPatchTool {
         let mut requirement = self.permissions.approval_requirement_for_delta(
             ApprovalAction::ToolOperation {
                 tool: self.name().to_string(),
-                operation: "apply_patch".to_string(),
+                operation: "edit".to_string(),
                 target: None,
             },
             requested,
             format!(
-                "apply_patch requires write access outside its boundary: {}",
+                "edit operations require write access outside its boundary: {}",
                 outside_targets.join(", ")
             ),
         )?;
@@ -321,73 +287,40 @@ fn apply_hunks_to_text(
     Ok((updated, replacement_diff(path, &diff_hunks), added, removed))
 }
 
-#[async_trait::async_trait]
-impl Tool for ApplyPatchTool {
-    fn name(&self) -> &str {
-        "apply_patch"
-    }
-
-    fn definition(&self) -> ToolDefinition {
-        ToolDefinition {
-            name: "apply_patch".to_string(),
-            description: "Atomically apply structured multi-file create, update, delete, and rename patch operations with pre-flight validation and rollback protection.".to_string(),
-            parameters: serde_json::json!({
+impl EditFileTool {
+    pub(super) fn patch_schema() -> serde_json::Value {
+        serde_json::json!({
+            "type": "array",
+            "minItems": 1,
+            "maxItems": MAX_PATCH_OPERATIONS,
+            "items": {
                 "type": "object",
                 "properties": {
-                    "operations": {
+                    "op": { "type": "string", "enum": ["create", "update", "delete", "rename"] },
+                    "path": { "type": "string" },
+                    "from": { "type": "string" },
+                    "to": { "type": "string" },
+                    "content": { "type": "string" },
+                    "expected_sha256": { "type": "string" },
+                    "hunks": {
                         "type": "array",
-                        "minItems": 1,
-                        "maxItems": MAX_PATCH_OPERATIONS,
                         "items": {
                             "type": "object",
                             "properties": {
-                                "op": { "type": "string", "enum": ["create", "update", "delete", "rename"] },
-                                "path": { "type": "string" },
-                                "from": { "type": "string" },
-                                "to": { "type": "string" },
-                                "content": { "type": "string" },
-                                "expected_sha256": { "type": "string" },
-                                "hunks": {
-                                    "type": "array",
-                                    "items": {
-                                        "type": "object",
-                                        "properties": {
-                                            "old_text": { "type": "string", "minLength": 1 },
-                                            "new_text": { "type": "string" },
-                                            "replace_all": { "type": "boolean", "default": false }
-                                        },
-                                        "required": ["old_text", "new_text"]
-                                    }
-                                }
+                                "old_text": { "type": "string", "minLength": 1 },
+                                "new_text": { "type": "string" },
+                                "replace_all": { "type": "boolean", "default": false }
                             },
-                            "required": ["op"]
+                            "required": ["old_text", "new_text"]
                         }
-                    },
-                    "dry_run": { "type": "boolean", "default": false },
-                    "approval_scope": {
-                        "type": "string",
-                        "enum": ["once", "thread", "objective", "session"],
-                        "default": "thread"
                     }
                 },
-                "required": ["operations"]
-            }),
-        }
+                "required": ["op"]
+            }
+        })
     }
 
-    fn execution_class(&self) -> ToolExecutionClass {
-        ToolExecutionClass::PhysicalJob
-    }
-
-    fn execution_routing(&self) -> ToolExecutionRouting {
-        ToolExecutionRouting::ThreadTarget
-    }
-
-    fn retry_safety(&self) -> ExecutionRetrySafety {
-        ExecutionRetrySafety::AtMostOnce
-    }
-
-    fn approval_requirement(
+    pub(super) fn patch_approval_requirement(
         &self,
         arguments: &str,
     ) -> Result<Option<ApprovalRequirement>, Box<dyn std::error::Error + Send + Sync>> {
@@ -396,7 +329,7 @@ impl Tool for ApplyPatchTool {
         Ok(requirement)
     }
 
-    async fn execute(
+    pub(super) async fn execute_patch(
         &self,
         arguments: &str,
     ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
@@ -426,7 +359,9 @@ impl Tool for ApplyPatchTool {
                         .cloned()
                         .ok_or_else(|| format!("unresolved path '{path}'"))?;
                     if !touched_abs.insert(abs.clone()) {
-                        return Err(format!("duplicate target path '{path}' in apply_patch").into());
+                        return Err(
+                            format!("duplicate target path '{path}' in edit.operations").into()
+                        );
                     }
                     if content.len() > MAX_PATCH_FILE_BYTES {
                         return Err(format!(
@@ -437,7 +372,7 @@ impl Tool for ApplyPatchTool {
                     total_payload_bytes = total_payload_bytes.saturating_add(content.len());
                     if total_payload_bytes > MAX_PATCH_TOTAL_BYTES {
                         return Err(format!(
-                            "total apply_patch payload exceeds {MAX_PATCH_TOTAL_BYTES} bytes"
+                            "total edit operations payload exceeds {MAX_PATCH_TOTAL_BYTES} bytes"
                         )
                         .into());
                     }
@@ -468,7 +403,9 @@ impl Tool for ApplyPatchTool {
                         .cloned()
                         .ok_or_else(|| format!("unresolved path '{path}'"))?;
                     if !touched_abs.insert(abs.clone()) {
-                        return Err(format!("duplicate target path '{path}' in apply_patch").into());
+                        return Err(
+                            format!("duplicate target path '{path}' in edit.operations").into()
+                        );
                     }
                     let snapshot = read_text_snapshot(&abs)?;
                     if let Some(expected) = expected_sha256.as_deref() {
@@ -491,7 +428,7 @@ impl Tool for ApplyPatchTool {
                     total_payload_bytes = total_payload_bytes.saturating_add(after_content.len());
                     if total_payload_bytes > MAX_PATCH_TOTAL_BYTES {
                         return Err(format!(
-                            "total apply_patch payload exceeds {MAX_PATCH_TOTAL_BYTES} bytes"
+                            "total edit operations payload exceeds {MAX_PATCH_TOTAL_BYTES} bytes"
                         )
                         .into());
                     }
@@ -519,7 +456,9 @@ impl Tool for ApplyPatchTool {
                         .cloned()
                         .ok_or_else(|| format!("unresolved path '{path}'"))?;
                     if !touched_abs.insert(abs.clone()) {
-                        return Err(format!("duplicate target path '{path}' in apply_patch").into());
+                        return Err(
+                            format!("duplicate target path '{path}' in edit.operations").into()
+                        );
                     }
                     let snapshot = read_text_snapshot(&abs)?;
                     if let Some(expected) = expected_sha256.as_deref() {
@@ -568,10 +507,10 @@ impl Tool for ApplyPatchTool {
                         .into());
                     }
                     if !touched_abs.insert(abs_from.clone()) {
-                        return Err(format!("duplicate path '{from}' in apply_patch").into());
+                        return Err(format!("duplicate path '{from}' in edit.operations").into());
                     }
                     if !touched_abs.insert(abs_to.clone()) {
-                        return Err(format!("duplicate path '{to}' in apply_patch").into());
+                        return Err(format!("duplicate path '{to}' in edit.operations").into());
                     }
                     if std::fs::symlink_metadata(&abs_to).is_ok() {
                         return Err(format!(
@@ -616,7 +555,7 @@ impl Tool for ApplyPatchTool {
                     total_payload_bytes = total_payload_bytes.saturating_add(after_content.len());
                     if total_payload_bytes > MAX_PATCH_TOTAL_BYTES {
                         return Err(format!(
-                            "total apply_patch payload exceeds {MAX_PATCH_TOTAL_BYTES} bytes"
+                            "total edit operations payload exceeds {MAX_PATCH_TOTAL_BYTES} bytes"
                         )
                         .into());
                     }
@@ -764,7 +703,7 @@ impl Tool for ApplyPatchTool {
                     }
                 }
             }
-            return Err(format!("apply_patch rolled back after failure: {error}").into());
+            return Err(format!("edit operations rolled back after failure: {error}").into());
         }
 
         for action in &prepared {
@@ -988,6 +927,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn edit_rejects_mixed_single_and_multi_file_arguments_before_writing() {
+        let dir = TempDir::new().unwrap();
+        let tool = EditFileTool::new_with_permissions(test_broker(dir.path()));
+        let mixed = serde_json::json!({
+            "path": "a", "edits": [], "operations":[{"op":"create","path":"b","content":"ok"}]
+        })
+        .to_string();
+        assert!(tool.approval_requirement(&mixed).is_err());
+        assert!(tool.execute(&mixed).await.is_err());
+        assert!(!dir.path().join("b").exists());
+    }
+
+    #[tokio::test]
     async fn apply_patch_supports_create_update_rename_delete_and_dry_run() {
         let dir = TempDir::new().unwrap();
         std::fs::write(dir.path().join("a.txt"), "hello\nworld\n").unwrap();
@@ -995,7 +947,7 @@ mod tests {
         std::fs::write(dir.path().join("obsolete.txt"), "bye\n").unwrap();
         let a_sha = sha256_hex(b"hello\nworld\n");
 
-        let tool = ApplyPatchTool::new_with_permissions(test_broker(dir.path()));
+        let tool = EditFileTool::new_with_permissions(test_broker(dir.path()));
         let args = serde_json::json!({
             "dry_run": true,
             "operations": [
@@ -1051,7 +1003,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         std::fs::write(dir.path().join("first.txt"), "one\n").unwrap();
         std::fs::write(dir.path().join("second.txt"), "two\n").unwrap();
-        let tool = ApplyPatchTool::new_with_permissions(test_broker(dir.path()));
+        let tool = EditFileTool::new_with_permissions(test_broker(dir.path()));
 
         let err = tool
             .execute(
@@ -1087,7 +1039,7 @@ mod tests {
         std::fs::create_dir_all(outside.path().join("sub")).unwrap();
         std::fs::write(&outside_b, "y").unwrap();
 
-        let tool = ApplyPatchTool::new_with_permissions(test_broker(dir.path()));
+        let tool = EditFileTool::new_with_permissions(test_broker(dir.path()));
 
         let protected_err = tool
             .approval_requirement(
@@ -1120,7 +1072,7 @@ mod tests {
         assert_eq!(req.requested.write_roots.len(), 2);
         assert!(matches!(
             req.action,
-            ApprovalAction::ToolOperation { ref tool, target: None, .. } if tool == "apply_patch"
+            ApprovalAction::ToolOperation { ref tool, target: None, .. } if tool == "edit"
         ));
     }
 }

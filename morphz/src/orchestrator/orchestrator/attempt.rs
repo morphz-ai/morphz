@@ -1502,7 +1502,9 @@ impl Orchestrator {
         }
         restrict_tools_to_scope(&mut stable_work_tools, plan_infer_tools.as_ref());
         restrict_tools_to_scope(&mut stable_work_tools, model_harness_tool_scope.as_ref());
-        if thread.executor_kind == "self" && thread_kind != "delivery"
+        let tool_guide = self.context_engine.tool_guidance.get();
+        if tool_guide.is_none_or(|g| g.has(crate::user_input::TOOL_NAME))
+            && thread.executor_kind == "self" && thread_kind != "delivery"
             && thread.initiating_principal_id.is_some() && plan_infer_tools.is_none()
             && model_harness_tool_scope.as_ref().is_none_or(|scope| scope.contains(crate::user_input::TOOL_NAME)) {
             // Preserve the sorted work prefix and the existing no_reply tail
@@ -1513,6 +1515,9 @@ impl Orchestrator {
         }
         if thread.executor_kind != "plan_infer" {
             stable_work_tools.push(no_reply_tool_definition());
+        }
+        if let Some(guide) = tool_guide {
+            guide.project_definitions(&mut stable_work_tools);
         }
         let native_return_mode = return_binding.is_native();
         if native_return_mode {
@@ -1537,6 +1542,7 @@ impl Orchestrator {
                 projected = true;
             }
         }
+        crate::orchestrator::edit_barrier::project(&mut stable_work_tools);
         if native_return_mode {
             stable_work_tools = crate::session_io::native::model_tools(&stable_work_tools)?;
         }
@@ -1640,7 +1646,7 @@ impl Orchestrator {
             .await;
         }
         let stable_system_prompt =
-            format_posture_system_prompt(prompt_mode, active_posture, custom_rule)?;
+            format_posture_system_prompt(prompt_mode, active_posture, custom_rule, tool_guide)?;
         let omit_language_card = harness_context.is_none()
             && activation.trigger_kind != "chat/infer_request"
             && thread.executor_kind != "plan_infer";
@@ -1650,10 +1656,7 @@ impl Orchestrator {
         let measurement_directive = if safety_refusal_recovery_active {
             Some(("safety-refusal-recovery", SAFETY_REFUSAL_RECOVERY_PROMPT))
         } else {
-            match context.turn_budget.phase.as_str() {
-                "soft-checkpoint" => Some(("soft-checkpoint", SOFT_CHECKPOINT_PROMPT)),
-                _ => None,
-            }
+            None
         };
         let measurement_overlay = EvaluationContextOverlay {
             return_binding: Some(&return_binding),
@@ -1842,7 +1845,6 @@ impl Orchestrator {
                 "critical-maintenance" => {
                     Some((effective_phase.as_str(), CRITICAL_MAINTENANCE_PROMPT))
                 }
-                "soft-checkpoint" => Some((effective_phase.as_str(), SOFT_CHECKPOINT_PROMPT)),
                 _ => None,
             }
         };
@@ -1901,23 +1903,16 @@ impl Orchestrator {
                 objective_amend_available,
             );
         } else {
-            if effective_phase == "soft-checkpoint" {
+            // Configured progress reporting is local. Do not create a signal,
+            // change the prompt cache scope, or request an extra evaluation.
+            let interval = self.orchestrator_config.attempt_soft_checkpoint_interval;
+            if interval != 0 && context.turn_budget.attempt.is_multiple_of(interval) {
                 tracing::info!(
                     session_id,
                     attempt = context.turn_budget.attempt,
-                    interval = context.turn_budget.checkpoint_interval,
-                    event_code = "orchestrator.turn.soft_checkpoint_reached",
-                    "Reached a Turn soft checkpoint; retaining full tool capability and continuing"
+                    event_code = "orchestrator.turn.progress",
+                    "Continuing turn"
                 );
-                self.publish_progress(
-                    session_id,
-                    &attempt_id,
-                    format!(
-                        "Completed {} model-evaluation soft checkpoints; reviewing progress without stopping the task.",
-                        context.turn_budget.attempt
-                    ),
-                )
-                .await?;
             }
             if context.pressure.level == "critical" {
                 tracing::warn!(
@@ -2100,6 +2095,7 @@ impl Orchestrator {
                     response,
                     "required-coordination",
                     ToolExecutionOptions {
+                        result_budget_chars: None,
                         response_annotation_bundle: None,
                         context_tx_allowed: false,
                         context_tx_cooldown: false,
@@ -2477,8 +2473,13 @@ impl Orchestrator {
                     None
                 }
             };
-            if let Some((structured, mut patch)) = candidate {
+            if let Some((mut structured, mut patch)) = candidate {
                 append_execution &= patch.as_ref().is_some_and(|p| p.stable_schedule);
+                if append_execution {
+                    if let Some(event) = trigger_event.as_ref() {
+                        bind_settled_batch(&mut structured.structured_deltas, event);
+                    }
+                }
                 let seed = structured
                     .prompt_cache_transport_seed
                     .as_ref()
@@ -2867,6 +2868,7 @@ impl Orchestrator {
             terminal_model_attempt_id,
             terminal_provider_continuation,
             terminal_context_view_manifest,
+            terminal_result_budget_chars,
             terminal_response_annotations,
         ) = loop {
             if self
@@ -3309,7 +3311,41 @@ impl Orchestrator {
             if let Some(mut route) = self.activation_routes.get_mut(&attempt_id) {
                 route.native_calls_allowed = !allowed_tool_names.is_empty();
             }
-            let completion = self
+            // Only the final admitted Delta may certify a result. Full and
+            // recovery requests keep their existing native continuation.
+            let work = (split_state
+                && active_posture == SessionPosture::Work
+                && (full_fallback.is_some() || prompt_cache_transport_seed_to_persist.is_some())
+                && effective_phase != "critical-maintenance")
+                .then(|| {
+                    let single = context.concurrent_activations.is_empty()
+                        && context.background_tasks.is_empty();
+                    let results = continuation.structured_deltas.iter().filter_map(|d| {
+                        if !d.kind.is_tool_output() {
+                            return None;
+                        }
+                        Some((
+                            d.observation_id.clone(),
+                            (d.covered_assistant_call_id.clone()?, d.source_sequence),
+                        ))
+                    });
+                    // Late Session IO rebinding updates the durable step. Its
+                    // final form must win over the pre-binding working copy.
+                    let turns = continuation.structured_deltas.iter()
+                        .chain(prompt_cache_lineage_step_to_persist.iter()
+                            .flat_map(|step| step.appended_deltas.iter()))
+                        .filter(|d| single && d.kind == PromptCacheDeltaKind::TurnEntry)
+                        .map(|d| (d.observation_id.as_str(), d.text.as_str()));
+                    let headroom = request_prompt_measurement.as_ref().map_or(0, |count| {
+                        (context.pressure.hard_limit as u64)
+                            .saturating_sub(context.pressure.maintenance_reserve as u64)
+                            .saturating_sub(count.tokens as u64)
+                    });
+                    crate::provider::responses_work::Work::new(
+                        activation, &thread.id, &model_attempt_id, results, turns, headroom,
+                    )
+                });
+            let request = self
                 .request_model_completion_with_policy(
                     session_id,
                     &model_attempt_id,
@@ -3354,8 +3390,11 @@ impl Orchestrator {
                         internal_return: None,
                     },
                     &request_policy,
-                )
-                .await;
+                );
+            let completion = match work {
+                Some(work) => work.run(request).await,
+                None => request.await,
+            };
             if let Err(error) = &completion {
                 // A resumable Provider boundary may have already streamed
                 // public text even though it did not return a full Response.
@@ -3376,9 +3415,15 @@ impl Orchestrator {
                     }
                 }
             }
+            let result_budget_chars = crate::orchestrator::context::tool_budget::batch_chars(
+                &context.pressure,
+                request_prompt_measurement.as_ref().map(|count| count.tokens),
+                completion.as_ref().ok().map(|c| c.reported_tokens).unwrap_or_default(),
+            );
             let (mut response, provider_continuation, mut annotation_bundle, restored_public_prefix) =
                 match completion {
                 Ok(ModelCompletion {
+                    reported_tokens: _,
                     mut response,
                     provider_continuation,
                     native_response,
@@ -4173,7 +4218,7 @@ impl Orchestrator {
                 }
                 if !execute_directly {
                     stable_system_prompt =
-                        format_posture_system_prompt(prompt_mode, SessionPosture::Work, custom_rule)?;
+                        format_posture_system_prompt(prompt_mode, SessionPosture::Work, custom_rule, self.context_engine.tool_guidance.get())?;
                     let work_context_msg = {
                         let work_overlay = EvaluationContextOverlay {
                             return_binding: Some(&return_binding),
@@ -4483,6 +4528,7 @@ impl Orchestrator {
                         response,
                         &effective_phase,
                         ToolExecutionOptions {
+                            result_budget_chars: Some(result_budget_chars),
                             response_annotation_bundle: annotation_bundle.clone(),
                             context_tx_allowed: false,
                             context_tx_cooldown: false,
@@ -4637,6 +4683,7 @@ impl Orchestrator {
                         model_attempt_id,
                         provider_continuation,
                         request_context_view_manifest,
+                        result_budget_chars,
                         annotation_bundle,
                     );
                 }
@@ -4647,6 +4694,7 @@ impl Orchestrator {
                         model_attempt_id,
                         provider_continuation,
                         request_context_view_manifest,
+                        result_budget_chars,
                         annotation_bundle,
                     )
                 }
@@ -4958,6 +5006,7 @@ impl Orchestrator {
             prompt_cache_transport_seed_to_persist,
             prompt_cache_lineage_step_to_persist,
             terminal_context_view_manifest,
+            terminal_result_budget_chars,
             harness_function_sources,
             harness_type_sources,
         ))))
@@ -4985,6 +5034,7 @@ impl Orchestrator {
             prompt_cache_transport_seed_to_persist,
             prompt_cache_lineage_step_to_persist,
             terminal_context_view_manifest,
+            terminal_result_budget_chars,
             harness_function_sources,
             harness_type_sources,
         ) = *phase3;
@@ -5057,6 +5107,7 @@ impl Orchestrator {
                     response,
                     &effective_phase,
                     ToolExecutionOptions {
+                        result_budget_chars: Some(terminal_result_budget_chars),
                         response_annotation_bundle: terminal_response_annotations.clone(),
                         context_tx_allowed: context_tx_available,
                         context_tx_cooldown,

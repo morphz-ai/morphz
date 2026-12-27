@@ -214,6 +214,7 @@ pub(in crate::orchestrator::orchestrator) struct ModelReasoningSummaryAccumulato
 
 #[derive(Debug)]
 pub(in crate::orchestrator::orchestrator) struct ModelCompletion {
+    pub(super) reported_tokens: (Option<u64>, Option<u64>),
     pub(in crate::orchestrator::orchestrator) response: crate::llm::Response,
     pub(in crate::orchestrator::orchestrator) provider_continuation: Option<ProviderContinuation>,
     pub(in crate::orchestrator::orchestrator) native_response:

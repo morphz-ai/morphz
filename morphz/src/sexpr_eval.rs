@@ -3130,15 +3130,8 @@ tokio::task_local! {
 /// its statically referenced `call` effects, intersected with this gate. A
 /// model-owned top-level `(infer ...)` Harness likewise narrows the ordinary
 /// Function Calling surface and never executes through `EvalTool`.
-pub const DEFAULT_CALLABLE_TOOLS: [&str; 8] = [
-    "read",
-    "write",
-    "edit",
-    "list_files",
-    "search",
-    "exec",
-    "transfer",
-    "terminal",
+pub const DEFAULT_CALLABLE_TOOLS: [&str; 7] = [
+    "read", "write", "edit", "search", "exec", "transfer", "terminal",
 ];
 
 /// Resolves one deployment allow-list against the live Registry and the Yao
@@ -3383,7 +3376,7 @@ mod tests {
     }
 
     fn gate() -> AllowList {
-        AllowList::new(["list_files", "read", "search"])
+        AllowList::new(["fixture_paths", "read", "search"])
     }
 
     /// Answers every `infer` with a fixed string and records the request, so a
@@ -3459,10 +3452,10 @@ mod tests {
         // the model writes the program, so it cannot unroll this itself.
         let (outcome, calls) = run(
             r#"(seq
-                 (bind files (call list_files (path "src")))
+                 (bind files (call fixture_paths (path "src")))
                  (map $files entry (call read (path $entry))))"#,
             &[
-                ("list_files", serde_json::json!(["a.rs", "b.rs"])),
+                ("fixture_paths", serde_json::json!(["a.rs", "b.rs"])),
                 ("read", serde_json::json!({"text": "ok"})),
             ],
         )
@@ -3585,9 +3578,9 @@ mod tests {
             .map(|index| index.to_string())
             .collect::<Vec<_>>();
         let (outcome, _) = run(
-            r#"(seq (bind files (call list_files (path "src"))) (map $files e (call read (path $e))))"#,
+            r#"(seq (bind files (call fixture_paths (path "src"))) (map $files e (call read (path $e))))"#,
             &[
-                ("list_files", serde_json::json!(oversized)),
+                ("fixture_paths", serde_json::json!(oversized)),
                 ("read", JsonValue::Null),
             ],
         )
@@ -3624,14 +3617,18 @@ mod tests {
 
     #[tokio::test]
     async fn declared_tools_are_reported_for_capability_settlement() {
-        let registry = fixture(&[("list_files", JsonValue::Null), ("read", JsonValue::Null)]).0;
+        let registry = fixture(&[
+            ("fixture_paths", JsonValue::Null),
+            ("read", JsonValue::Null),
+        ])
+        .0;
         let program = validate_legacy_source(
-            r#"(eval (seq (bind f (call list_files (path "src"))) (map $f e (call read (path $e)))))"#,
+            r#"(eval (seq (bind f (call fixture_paths (path "src"))) (map $f e (call read (path $e)))))"#,
             &registry,
             &gate(),
         )
         .unwrap();
-        assert_eq!(program.tools(), ["list_files", "read"]);
+        assert_eq!(program.tools(), ["fixture_paths", "read"]);
     }
 
     #[tokio::test]
@@ -3954,13 +3951,13 @@ mod tests {
         let items = (0..MAX_PROGRAM_INFERS + 1)
             .map(|index| index.to_string())
             .collect::<Vec<_>>();
-        let (registry, _) = fixture(&[("list_files", serde_json::json!(items))]);
+        let (registry, _) = fixture(&[("fixture_paths", serde_json::json!(items))]);
         let (inference, requests) = host(r#""ok""#);
         let program = validate(
             r#"(eval
-                 (requires (tools list_files))
+                 (requires (tools fixture_paths))
                  (seq
-                   (bind raw (call list_files (path "src")))
+                   (bind raw (call fixture_paths (path "src")))
                    (bind files (decode (List String) raw))
                    (map files e
                      (infer
@@ -3984,12 +3981,14 @@ mod tests {
         use crate::tool::Tool;
 
         let (registry, calls) = fixture(&[
-            ("list_files", serde_json::json!(["a.rs", "b.rs"])),
+            ("fixture_paths", serde_json::json!(["a.rs", "b.rs"])),
             ("read", serde_json::json!("body")),
         ]);
-        let tool = EvalTool::with_default_tools(Arc::clone(&registry));
+        // The synthetic fixture returns a flat string list. A real directory
+        // read is a paginated resource and has a different result shape.
+        let tool = EvalTool::new(registry, vec!["fixture_paths".into(), "read".into()]);
         let arguments = serde_json::json!({
-            "program": r#"(eval (seq (bind raw (call list_files (path "src"))) (bind f (decode (List String) raw)) (map f e (call read (path e)))))"#
+            "program": r#"(eval (seq (bind raw (call fixture_paths (path "src"))) (bind f (decode (List String) raw)) (map f e (call read (path e)))))"#
         })
         .to_string();
         let output = CURRENT_INFERENCE
@@ -4393,9 +4392,9 @@ mod tests {
     #[tokio::test]
     async fn legacy_migration_fixture_preserves_undeclared_plan_ir_semantics() {
         let (outcome, calls) = run(
-            r#"(seq (bind f (call list_files (path "src"))) (map $f e (call read (path $e))))"#,
+            r#"(seq (bind f (call fixture_paths (path "src"))) (map $f e (call read (path $e))))"#,
             &[
-                ("list_files", serde_json::json!(["a.rs"])),
+                ("fixture_paths", serde_json::json!(["a.rs"])),
                 ("read", serde_json::json!("body")),
             ],
         )
@@ -4494,14 +4493,14 @@ mod tests {
     #[test]
     fn plan_machine_replays_the_same_pending_effect_after_serialization() {
         let registry = fixture(&[
-            ("list_files", serde_json::json!(["a.rs", "b.rs"])),
+            ("fixture_paths", serde_json::json!(["a.rs", "b.rs"])),
             ("read", serde_json::json!("unused")),
         ])
         .0;
         let program = validate(
             r#"(eval
                  (seq
-                   (bind raw (call list_files (path "src")))
+                   (bind raw (call fixture_paths (path "src")))
                    (bind files (decode (List String) raw))
                    (map files file (call read (path file)))))"#,
             &registry,
@@ -4519,7 +4518,7 @@ mod tests {
                 sequence: 1,
                 tool,
                 arguments,
-            } if tool == "list_files" && arguments["path"] == "src"
+            } if tool == "fixture_paths" && arguments["path"] == "src"
         ));
 
         let encoded = serde_json::to_string(&machine).unwrap();

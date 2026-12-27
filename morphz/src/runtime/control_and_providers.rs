@@ -3198,7 +3198,15 @@ impl MorphzRuntime {
         } else {
             delegated_grant
         };
-        crate::permission::CURRENT_EDGE_PERMISSION_OVERRIDE
+        // The calling Runtime, not the tool arguments, sets the available
+        // result space. Older routes keep the bounded standalone default.
+        let read_budget = command
+            .route
+            .get(crate::execution_target::EDGE_READ_BUDGET_KEY)
+            .filter(|_| command.tool_name == "read")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|n| usize::try_from(n).ok());
+        let execution = crate::permission::CURRENT_EDGE_PERMISSION_OVERRIDE
             .scope(permission_override, async move {
                 crate::tool::CURRENT_TOOL_OUTPUT_SINK
                     .scope(output_sink, async move {
@@ -3257,7 +3265,9 @@ impl MorphzRuntime {
                             .await
                     })
                     .await
-            })
+            });
+        crate::tool::CURRENT_RESULT_CHARS
+            .scope(read_budget, execution)
             .await
     }
 

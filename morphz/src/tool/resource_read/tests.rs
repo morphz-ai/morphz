@@ -140,6 +140,96 @@ async fn large_utf8_and_binary_reads_seek_without_whole_file_digest_and_reject_o
 }
 
 #[tokio::test]
+async fn structured_read_budget_keeps_escaped_text_and_byte_continuations_intact() {
+    let root = tempfile::tempdir().unwrap();
+    let reader = tool(root.path());
+    let body = "文🦀\"\\\t\n".repeat(65_536);
+    std::fs::write(root.path().join("big.txt"), &body).unwrap();
+    let mut request = json!({"path":"big.txt", "view":"text"});
+    let mut consumed = 0;
+    for budget in [1_024, 4_096, 32_768] {
+        let receipt = crate::tool::CURRENT_RESULT_CHARS
+            .scope(Some(budget), reader.execute_result(&request.to_string()))
+            .await
+            .unwrap();
+        assert!(receipt.text.chars().count() <= budget);
+        let page: Value = serde_json::from_str(&receipt.text).unwrap();
+        let part = page["content"]["text"].as_str().unwrap();
+        assert!(!part.is_empty() && body[consumed..].starts_with(part));
+        assert_eq!(page["content"]["start_byte"], consumed);
+        consumed += part.len();
+        request = page["next"].clone();
+        assert_eq!(request["select"]["byte_offset"], consumed);
+        assert!(request["select"].get("limit").is_none());
+    }
+    // Never expose a valid-looking page with a missing or broken next cursor.
+    assert!(crate::tool::CURRENT_RESULT_CHARS
+        .scope(Some(10), reader.execute_result(&request.to_string()))
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("READ_OUTPUT_LIMIT"));
+}
+
+#[tokio::test]
+async fn directory_recursive_selection_is_bound_to_cursor_and_references_are_readable() {
+    let root = tempfile::tempdir().unwrap();
+    let tool = tool(root.path());
+    for path in ["src", "src/.inner", ".hidden"] {
+        std::fs::create_dir(root.path().join(path)).unwrap();
+    }
+    for path in [
+        "src/lib.rs",
+        "test.rs",
+        "src/.inner/skipped.rs",
+        ".hidden/skipped.rs",
+        "test.md",
+    ] {
+        std::fs::write(root.path().join(path), "readable").unwrap();
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(root.path().join("src"), root.path().join("shortcut")).unwrap();
+    let mut page = observation(
+        &tool,
+        json!({"path":".","select":{"recursive":true,"glob":"**/*.rs","limit":1}}),
+    )
+    .await;
+    let mut wrong = page["next"].clone();
+    wrong["select"]["include_hidden"] = json!(true);
+    assert!(tool
+        .execute_result(&wrong.to_string())
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("READ_STALE_CURSOR"));
+    let mut paths = Vec::new();
+    for _ in 0..5 {
+        for entry in page["content"]["entries"].as_array().unwrap() {
+            paths.push(entry["path"].as_str().unwrap().to_owned());
+            assert_eq!(entry["bytes"], 8);
+            let text = tool
+                .execute(&json!({"ref":entry["ref"],"view":"text"}).to_string())
+                .await
+                .unwrap();
+            assert!(text.contains("readable"));
+        }
+        if page["complete"] == true {
+            break;
+        }
+        page = observation(&tool, page["next"].clone()).await;
+    }
+    paths.sort();
+    assert_eq!(paths, ["src/lib.rs", "test.rs"]);
+    let all = observation(&tool, json!({"path":".","select":{"recursive":true,"include_hidden":true,"include_directories":true}})).await;
+    assert!(all["content"]["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|x| x["kind"] == "directory" && x["path"] == ".hidden"));
+    assert!(all.to_string().contains("src/.inner/skipped.rs"));
+}
+
+#[tokio::test]
 async fn directory_cursor_uses_one_handle_filters_protected_children_and_is_principal_bound() {
     let root = tempfile::tempdir().unwrap();
     for i in 0..300 {

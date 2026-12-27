@@ -21,7 +21,7 @@ mod delta_state;
 
 #[path = "delta_execution.rs"]
 mod delta_execution;
-pub(super) use delta_execution::{append_execution_message, IdleActivity};
+pub(super) use delta_execution::{append_execution_message, bind_settled_batch, IdleActivity};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::orchestrator::orchestrator) enum TerminalDecision {
@@ -1869,11 +1869,24 @@ pub(super) fn split_state_with_activity(
 pub(super) struct EvaluationPatch {
     pub(super) peers: Option<IdleActivity>,
     pub(super) stable_schedule: bool,
+    unchanged_execution: Option<SExpr>,
     activity: Option<SExpr>,
     evaluation: SExpr,
     activation: Option<SExpr>,
     same_model_selection: bool,
     live: delta_state::LiveFields,
+}
+
+impl EvaluationPatch {
+    pub(super) fn preserve_execution(&mut self, forms: &mut [SExpr]) {
+        let Some(scheduler) = self.unchanged_execution.take() else {
+            return;
+        };
+        if let Some(SExpr::List(kernel)) = forms.iter_mut().find(|f| form_name(f) == Some("kernel"))
+        {
+            kernel.push(scheduler);
+        }
+    }
 }
 
 fn activity_patch(base: &SExpr, view: &SExpr) -> Option<SExpr> {
@@ -1965,6 +1978,7 @@ fn evaluation_patch(
     let same_model_selection = selection(base).is_some_and(|old| selection(view) == Some(old));
     Some(EvaluationPatch {
         stable_schedule: delta_execution::stable_schedule(base, view),
+        unchanged_execution: delta_execution::unchanged_execution(base, view),
         peers: if refreshed_directory {
             IdleActivity::between(base, view)
         } else {

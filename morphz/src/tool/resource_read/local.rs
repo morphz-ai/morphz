@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-const LEGACY_BUDGET: u64 = 512 * 1024;
+const LEGACY_BUDGET: u64 = SMALL_TEXT_SOURCE_BYTES as u64;
 const MAX_DIRECTORY_STATES: usize = 16;
 const DIR_TTL: Duration = Duration::from_secs(180);
 const DIR_INSPECTIONS: usize = 256;
@@ -23,7 +23,7 @@ pub(in crate::tool) struct LocalReader {
 }
 
 #[derive(Clone, PartialEq, Eq)]
-struct ReadScope {
+pub(in crate::tool) struct ReadScope {
     principal: Option<String>,
     context: String,
     session: String,
@@ -32,7 +32,7 @@ struct ReadScope {
 }
 
 impl ReadScope {
-    fn current(policy: String) -> Self {
+    pub(in crate::tool) fn current(policy: String) -> Self {
         let context = approval_context();
         Self {
             principal: CURRENT_PRINCIPAL_ID
@@ -48,7 +48,7 @@ impl ReadScope {
     }
 }
 
-fn file_stamp(meta: &Metadata) -> (u64, String) {
+pub(in crate::tool) fn file_stamp(meta: &Metadata) -> (u64, String) {
     use std::time::UNIX_EPOCH;
     let mtime = meta
         .modified()
@@ -128,7 +128,7 @@ fn open_verified(path: &Path) -> Result<File, ReadError> {
     Ok(file)
 }
 
-fn token() -> Result<String, ReadError> {
+pub(in crate::tool) fn token() -> Result<String, ReadError> {
     let mut bytes = [0; 24];
     getrandom::fill(&mut bytes)
         .map_err(|_| "READ_UNAVAILABLE: cannot create a directory cursor")?;
@@ -140,9 +140,15 @@ struct DirectoryScan {
     scope: ReadScope,
     reference: ResourceRef,
     canonical: PathBuf,
-    entries: DirectoryEntries,
+    stack: Vec<DirectoryLevel>,
     cursor: String,
-    limit: usize,
+    selection: Value,
+}
+
+struct DirectoryLevel {
+    relative: PathBuf,
+    entries: DirectoryEntries,
+    revision: String,
 }
 
 #[cfg(unix)]
@@ -307,14 +313,31 @@ impl LocalReader {
                 "READ_INVALID: use the directory's entries cursor, not file selectors".into(),
             );
         }
-        request.select.only(&["limit"])?;
-        let limit = request.select.limit(25, 50);
-        let mut scans = self
-            .dirs
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        scans.retain(|scan| scan.created.elapsed() < DIR_TTL);
+        let select = &request.select;
+        select.only(&[
+            "limit",
+            "recursive",
+            "glob",
+            "include_hidden",
+            "include_directories",
+        ])?;
+        let recursive = select.recursive.unwrap_or(false);
+        let discovery = recursive || select.glob.is_some();
+        let include_dirs = select.include_directories.unwrap_or(!discovery);
+        let hidden = select.include_hidden.unwrap_or(!discovery);
+        let glob = select.glob.as_deref().unwrap_or("**/*");
+        let pattern = glob::Pattern::new(glob)
+            .map_err(|e| format!("READ_INVALID_SELECTION: invalid glob: {e}"))?;
+        let limit = select.limit(if discovery { 500 } else { 25 }, 2000);
+        let selection = serde_json::to_value(select)?;
+        // Bind the entire query, authorization and revision to a single-use
+        // cursor. A page resumes at its iterator, without replaying the tree.
         let mut scan = if let Some(cursor) = &request.cursor {
+            let mut scans = self
+                .dirs
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            scans.retain(|scan| scan.created.elapsed() < DIR_TTL);
             let index = scans
                 .iter()
                 .position(|scan| {
@@ -322,51 +345,52 @@ impl LocalReader {
                         && scan.scope == scope
                         && scan.reference == *reference
                         && scan.canonical == canonical
-                        && scan.limit == limit
+                        && scan.selection == selection
                         && request.reference().revision.is_some()
                 })
                 .ok_or("READ_STALE_CURSOR: restart from the first directory page")?;
-            scans
-                .remove(index)
-                .expect("cursor index refers to a live scan")
+            scans.remove(index).expect("cursor refers to a live scan")
         } else {
             DirectoryScan {
                 created: Instant::now(),
                 scope: scope.clone(),
                 reference: reference.clone(),
                 canonical: canonical.to_owned(),
-                entries: DirectoryEntries::new(file, canonical)?,
+                stack: vec![DirectoryLevel {
+                    entries: DirectoryEntries::new(file, canonical)?,
+                    relative: PathBuf::new(),
+                    revision: file_stamp(&file.metadata()?).1,
+                }],
                 cursor: String::new(),
-                limit,
+                selection,
             }
         };
-        let mut entries = Vec::with_capacity(limit);
+        for level in scan.stack.iter().skip(1) {
+            let reopened = open_verified(&canonical.join(&level.relative))?;
+            if file_stamp(&reopened.metadata()?).1 != level.revision {
+                return Err("READ_STALE_CURSOR: a traversed directory changed".into());
+            }
+        }
+        let mut entries = Vec::new();
         let mut content_bytes = 0;
-        let mut exhausted = false;
+        let mut visited = 0;
         for _ in 0..DIR_INSPECTIONS {
-            let Some((name, kind)) = scan.entries.next()? else {
-                exhausted = true;
+            let Some(level) = scan.stack.last_mut() else {
                 break;
             };
-            let Some(name) = name
-                .to_str()
-                .filter(|s| !matches!(*s, "." | "..") && !s.chars().any(char::is_control))
-            else {
+            let Some((name, _)) = level.entries.next()? else {
+                scan.stack.pop();
                 continue;
             };
-            let child = canonical.join(name);
-            let directory = match kind {
-                Some(directory) => directory,
-                None => {
-                    let Ok(meta) = std::fs::symlink_metadata(&child) else {
-                        continue;
-                    };
-                    if !meta.is_dir() && !meta.is_file() {
-                        continue;
-                    }
-                    meta.is_dir()
-                }
+            let Some(name) = name.to_str().filter(|s| {
+                !matches!(*s, "." | "..")
+                    && (hidden || !s.starts_with('.'))
+                    && !s.chars().any(char::is_control)
+            }) else {
+                continue;
             };
+            let relative = level.relative.join(name);
+            let child = canonical.join(&relative);
             if !child.to_str().is_some_and(|path| {
                 matches!(
                     profile.inspect_path(path, FilesystemAccess::Read),
@@ -375,20 +399,52 @@ impl LocalReader {
             }) {
                 continue;
             }
-            let child_id = Path::new(&reference.id).join(name);
-            let entry = json!({"name":name, "kind":if directory {"directory"} else {"file"},
-                "ref":ResourceRef::new(&reference.source, child_id.to_string_lossy())});
+            let meta = std::fs::symlink_metadata(&child)?;
+            if !meta.is_dir() && !meta.is_file() {
+                continue;
+            }
+            visited += 1;
+            if recursive && meta.is_dir() {
+                if scan.stack.len() >= 128 {
+                    return Err(
+                        "READ_INPUT_LIMIT: directory nesting exceeds traversal budget".into(),
+                    );
+                }
+                let subdir = open_verified(&child)?;
+                scan.stack.push(DirectoryLevel {
+                    relative: relative.clone(),
+                    revision: file_stamp(&subdir.metadata()?).1,
+                    entries: DirectoryEntries::new(&subdir, &child)?,
+                });
+            }
+            let rel = relative
+                .to_string_lossy()
+                .replace(std::path::MAIN_SEPARATOR, "/");
+            if (meta.is_dir() && !include_dirs)
+                || !crate::tool::filesystem::matches_glob(&pattern, glob, &rel)
+            {
+                continue;
+            }
+            let child_id = Path::new(&reference.id).join(&relative);
+            let entry = json!({"name":name, "path":rel,"kind":if meta.is_dir() {"directory"} else {"file"},
+                "bytes":meta.len(), "ref":ResourceRef::new(&reference.source, child_id.to_string_lossy())});
             content_bytes += serde_json::to_vec(&entry)?.len();
             entries.push(entry);
-            if entries.len() == limit || content_bytes > PAGE_BUDGET / 2 {
+            if entries.len() >= limit || content_bytes >= PAGE_BUDGET / 2 {
                 break;
             }
         }
-        let next = if exhausted {
+        let next = if scan.stack.is_empty() {
             None
         } else {
             scan.cursor = token()?;
-            let next = json!({"ref":reference,"view":"entries","select":{"limit":limit},"cursor":scan.cursor});
+            scan.created = Instant::now();
+            let next =
+                json!({"ref":reference,"view":"entries","select":select,"cursor":scan.cursor});
+            let mut scans = self
+                .dirs
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if scans.len() >= MAX_DIRECTORY_STATES {
                 scans.pop_front();
             }
@@ -398,7 +454,8 @@ impl LocalReader {
         result(observation(
             reference,
             "entries",
-            json!({"entries":entries,"order":"source_iterator"}),
+            json!({"root":reference.id,"glob":glob,"count":entries.len(),"visited":visited,
+                "truncated":next.is_some(),"entries":entries,"order":"source_iterator"}),
             next,
         ))
     }
@@ -540,28 +597,20 @@ fn regular(
                 &request.select,
                 "text",
                 Value::Null,
+                request.result_chars,
             );
         }
         let start = request.select.byte_offset.unwrap_or(0);
         if start > size {
             return Err("READ_RANGE: text byte offset outside the file".into());
         }
-        let limit = request.select.limit(8000, 12000);
         let bytes = read_span(file, start, PAGE_BUDGET + 4)?;
         let decoded = match std::str::from_utf8(&bytes) {
             Ok(whole)=>whole,
             Err(e) if e.error_len().is_none() && start+(bytes.len() as u64)<size => std::str::from_utf8(&bytes[..e.valid_up_to()])?,
             Err(_)=>return Err("READ_UNSUPPORTED_TYPE: the selected range is not aligned valid UTF-8; use the returned next or byte view".into()),
         };
-        let (body, _, _) = window(decoded, 0, limit)?;
-        let end = start + body.len() as u64;
-        return result(observation(
-            reference,
-            "text",
-            json!({"text":body,"start_byte":start,"end_byte":end,"size_bytes":size}),
-            (end < size)
-                .then(|| continuation(reference, "text", json!({"byte_offset":end,"limit":limit}))),
-        ));
+        return seekable_text_page(reference, request, decoded, size);
     }
     if kind == Format::Pdf {
         if size > super::pdf::LOCAL_PDF_INPUT_BUDGET as u64 {

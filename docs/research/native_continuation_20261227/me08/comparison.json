@@ -1,0 +1,425 @@
+{
+  "A": {
+    "passed": 3,
+    "total": 7,
+    "subscores": [
+      "failed",
+      "failed",
+      "failed",
+      "failed",
+      "passed",
+      "passed",
+      "passed"
+    ],
+    "reward": 0.0,
+    "reward_valid": true,
+    "exception": null,
+    "rc": 0,
+    "full": {
+      "count": 184,
+      "input": 25528697,
+      "cached": 24802049,
+      "misses": 726648,
+      "output": 67833,
+      "reasoning": 38453,
+      "hit_pct": 97.1536,
+      "weighted": 2305915.45
+    },
+    "ex_first": {
+      "count": 183,
+      "input": 25520183,
+      "cached": 24797313,
+      "misses": 722870,
+      "output": 67752,
+      "reasoning": 38453,
+      "hit_pct": 97.1675,
+      "weighted": 2301495.65
+    },
+    "repeated": {
+      "count": 30,
+      "input": 4070121,
+      "cached": 4047038,
+      "misses": 23083,
+      "output": 7157,
+      "reasoning": 5973,
+      "hit_pct": 99.4329,
+      "weighted": 261219.9
+    },
+    "repeated_before_first_tx_or_reset": 16,
+    "repeated_retired_only": 1,
+    "repeat_with_encrypted": 0,
+    "read_counts": {
+      "only_read": 96,
+      "reads": 167,
+      "chars": 491180,
+      "seen_chars": 142537,
+      "empty": 3,
+      "retired_only_chars": 18116
+    },
+    "unknown_pages": 5,
+    "exec80": 2,
+    "read_only_rounds": 99,
+    "repeat_indices": [
+      16,
+      17,
+      23,
+      27,
+      29,
+      30,
+      33,
+      36,
+      41,
+      44,
+      46,
+      49,
+      65,
+      82,
+      88,
+      101,
+      120,
+      121,
+      134,
+      137,
+      139,
+      140,
+      141,
+      142,
+      143,
+      152,
+      157,
+      158,
+      174,
+      175
+    ],
+    "before_reset_indices": [
+      16,
+      17,
+      23,
+      27,
+      29,
+      30,
+      33,
+      36,
+      41,
+      44,
+      46,
+      49,
+      65,
+      82,
+      88,
+      101
+    ],
+    "resets": [],
+    "first_suite": 64,
+    "dependencies": 0,
+    "upstream": {
+      "tool_responses": 183,
+      "provider_continuation": 173,
+      "responses_reasoning_items": 173,
+      "with_nonempty_encrypted_content": 173,
+      "adjacent": 183,
+      "reasoning": 0,
+      "function_call": 0,
+      "function_call_output": 0,
+      "previous_response_id_present": 0
+    },
+    "tool_counts": {
+      "exec": 46,
+      "read": 172,
+      "search": 20,
+      "edit": 11,
+      "write": 4,
+      "context_tx": 3,
+      "recall": 3
+    },
+    "first_edit": 24,
+    "seeds": [
+      [
+        105,
+        "retired"
+      ],
+      [
+        129,
+        "retired"
+      ],
+      [
+        167,
+        "retired"
+      ]
+    ],
+    "tx_requests": [
+      104,
+      128,
+      166
+    ],
+    "retries": [],
+    "full_previous": 180,
+    "zero": 0,
+    "modes": {},
+    "context": {},
+    "continuation": {},
+    "actions": {
+      "exec": 46,
+      "other_read": 69,
+      "search": 17,
+      "all_seen": 30,
+      "write_or_edit": 15,
+      "maintenance_or_recall": 6,
+      "other": 1
+    },
+    "first56": {
+      "count": 56,
+      "input": 4266761,
+      "cached": 4154696,
+      "misses": 112065,
+      "output": 18613,
+      "reasoning": 8026,
+      "hit_pct": 97.3735,
+      "weighted": 412864.8
+    },
+    "after56": {
+      "count": 128,
+      "input": 21261936,
+      "cached": 20647353,
+      "misses": 614583,
+      "output": 49220,
+      "reasoning": 30427,
+      "hit_pct": 97.1095,
+      "weighted": 1893050.65
+    },
+    "first45": {
+      "count": 45,
+      "input": 3096074,
+      "cached": 3000743,
+      "misses": 95331,
+      "output": 11860,
+      "reasoning": 4643,
+      "hit_pct": 96.9209,
+      "weighted": 304668.15,
+      "repeat": 10
+    }
+  },
+  "B": {
+    "truncated": true,
+    "observed": {
+      "count": 103,
+      "input": 11039280,
+      "cached": 10757589,
+      "misses": 281691,
+      "output": 38587,
+      "reasoning": 21237,
+      "hit_pct": 97.4483,
+      "weighted": 1012505.45
+    },
+    "first56": {
+      "count": 56,
+      "input": 4188221,
+      "cached": 3947677,
+      "misses": 240544,
+      "output": 21987,
+      "reasoning": 9689,
+      "hit_pct": 94.2567,
+      "weighted": 547862.85
+    },
+    "attempts_without_usage": 4,
+    "all_seen": 18,
+    "upstream": {
+      "tool_responses": 103,
+      "provider_continuation": 96,
+      "responses_reasoning_items": 96,
+      "with_nonempty_encrypted_content": 96
+    },
+    "modes": {
+      "first": 1,
+      "native": 101,
+      "prefix": 1
+    }
+  },
+  "C": {
+    "passed": 3,
+    "total": 7,
+    "subscores": [
+      "failed",
+      "failed",
+      "failed",
+      "failed",
+      "passed",
+      "passed",
+      "passed"
+    ],
+    "reward": 0.0,
+    "reward_valid": true,
+    "exception": null,
+    "rc": 0,
+    "full": {
+      "count": 56,
+      "input": 4396602,
+      "cached": 4248784,
+      "misses": 147818,
+      "output": 25349,
+      "reasoning": 8082,
+      "hit_pct": 96.6379,
+      "weighted": 487002.2
+    },
+    "ex_first": {
+      "count": 55,
+      "input": 4388099,
+      "cached": 4248784,
+      "misses": 139315,
+      "output": 25273,
+      "reasoning": 8082,
+      "hit_pct": 96.8252,
+      "weighted": 478119.2
+    },
+    "repeated": {
+      "count": 2,
+      "input": 137444,
+      "cached": 132372,
+      "misses": 5072,
+      "output": 502,
+      "reasoning": 422,
+      "hit_pct": 96.3098,
+      "weighted": 14200.6
+    },
+    "repeated_before_first_tx_or_reset": 2,
+    "repeated_retired_only": 0,
+    "repeat_with_encrypted": 2,
+    "read_counts": {
+      "only_read": 17,
+      "reads": 51,
+      "chars": 169570,
+      "seen_chars": 8291,
+      "empty": 1
+    },
+    "unknown_pages": 2,
+    "exec80": 1,
+    "read_only_rounds": 18,
+    "repeat_indices": [
+      19,
+      26
+    ],
+    "before_reset_indices": [
+      19,
+      26
+    ],
+    "resets": [
+      [
+        7,
+        "prefix",
+        25114
+      ]
+    ],
+    "first_suite": 25,
+    "dependencies": 0,
+    "upstream": {
+      "tool_responses": 55,
+      "provider_continuation": 47,
+      "responses_reasoning_items": 47,
+      "with_nonempty_encrypted_content": 47,
+      "adjacent": 55,
+      "reasoning": 48,
+      "function_call": 54,
+      "function_call_output": 54,
+      "previous_response_id_present": 0
+    },
+    "tool_counts": {
+      "exec": 15,
+      "read": 53,
+      "search": 13,
+      "edit": 10,
+      "write": 2
+    },
+    "first_edit": 18,
+    "seeds": [],
+    "tx_requests": [],
+    "retries": [],
+    "full_previous": 54,
+    "zero": 1,
+    "modes": {
+      "first": 1,
+      "native": 54,
+      "prefix": 1
+    },
+    "context": {
+      "all_turns": 56
+    },
+    "continuation": {
+      "eligible_with_encrypted": 46,
+      "replayed_with_encrypted": 46,
+      "steps_with_encrypted": 48,
+      "paired_calls": 87,
+      "new_encrypted_items": 56
+    },
+    "actions": {
+      "exec": 15,
+      "other_read": 16,
+      "search": 10,
+      "write_or_edit": 12,
+      "all_seen": 2,
+      "other": 1
+    },
+    "first56": {
+      "count": 56,
+      "input": 4396602,
+      "cached": 4248784,
+      "misses": 147818,
+      "output": 25349,
+      "reasoning": 8082,
+      "hit_pct": 96.6379,
+      "weighted": 487002.2
+    },
+    "after56": {
+      "count": 0,
+      "input": 0,
+      "cached": 0,
+      "misses": 0,
+      "output": 0,
+      "reasoning": 0,
+      "hit_pct": null,
+      "weighted": 0.0
+    },
+    "first45": {
+      "count": 45,
+      "input": 3066789,
+      "cached": 2934505,
+      "misses": 132284,
+      "output": 18301,
+      "reasoning": 4738,
+      "hit_pct": 95.6866,
+      "weighted": 370514.25,
+      "repeat": 2
+    }
+  },
+  "Codex": {
+    "version": "codex-cli 0.180.0",
+    "full": {
+      "count": 60,
+      "input": 5214708,
+      "cached": 5079412,
+      "misses": 135296,
+      "output": 29724,
+      "reasoning": 14569,
+      "hit_pct": 97.4055,
+      "weighted": 537886.6
+    },
+    "ex_first": {
+      "count": 59,
+      "input": 5205925,
+      "cached": 5079412,
+      "misses": 126513,
+      "output": 29577,
+      "reasoning": 14569,
+      "hit_pct": 97.5698,
+      "weighted": 528368.6
+    },
+    "passed": 3,
+    "total": 7,
+    "reward": 0.0
+  },
+  "checks_compared": [
+    "A",
+    "C",
+    "Codex"
+  ],
+  "same_check_results": true
+}

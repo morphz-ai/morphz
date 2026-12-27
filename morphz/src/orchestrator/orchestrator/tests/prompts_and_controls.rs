@@ -425,7 +425,7 @@ fn semantic_prompt_marks_infer_harness_entry_as_model_owned_program() {
 
 #[test]
 fn harness_entry_tools_follow_explicit_eval_or_infer_owner() {
-    let runtime = vec!["list_files".to_string(), "read".to_string()];
+    let runtime = vec!["search".to_string(), "read".to_string()];
     let model = ["read", "write", "exec", "eval", "no_reply"]
         .into_iter()
         .map(|name| ToolDefinition {
@@ -499,10 +499,7 @@ fn runtime_harness_entry_only_dispatches_at_root_evaluation_boundary() {
         assert!(!should_dispatch_runtime_harness_entry("self", phase));
     }
     assert!(should_dispatch_runtime_harness_entry("self", "work"));
-    assert!(should_dispatch_runtime_harness_entry(
-        "objective",
-        "soft-checkpoint"
-    ));
+    assert!(should_dispatch_runtime_harness_entry("objective", "work"));
     assert!(!should_dispatch_runtime_harness_entry("plan_infer", "work"));
     assert!(!should_dispatch_runtime_harness_entry(
         "self",
@@ -2300,8 +2297,8 @@ fn critical_pressure_with_exhausted_maintenance_budget_forces_final_reply() {
     assert!(!should_force_final_for_maintenance(
         "work", "critical", true
     ));
-    assert!(should_force_final_for_maintenance(
-        "soft-checkpoint",
+    assert!(!should_force_final_for_maintenance(
+        "schedule-receipt",
         "critical",
         false
     ));

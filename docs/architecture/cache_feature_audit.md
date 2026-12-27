@@ -214,7 +214,7 @@ python3 -B morphz-evals/tools/work_cost_topology.py --bin target/release/morphz 
 | `WorkTools` | context_snapshot context_tx recall principal | 认知查询与修改、主体信息。核对事务回执和来源。 |
 | `WorkTools` | delegate schedule_tx session_signal steer thread_control objective_create objective_amend objective_update | 线程、目标和定向输入。检查交替、晚到、收尾和无指针事件。 |
 | `WorkTools` | deliver_message send_message request_user_input no_reply | 交付、等待和新唤醒。检查真实授权，绝不重复发送。 |
-| `WorkTools` | read write edit apply_patch list_files search git_diff git_log git_status transfer | 操作结果、路径、资源引用与裁剪。原图与读取者绑定。 |
+| `WorkTools` | read write edit search git_diff git_log git_status transfer | 核对 read 目录续页、edit 批量操作、路径、资源引用与裁剪。原图与读取者绑定。 |
 | `WorkTools` | exec terminal eval dev_server run_program check_task_after kill_task task_status list_tasks | 后台任务归属、启动、完成、超时和续接。 |
 | `WorkTools` | inspect_target list_targets resolve_target browser_use computer_use | 执行节点、控制授权及多模态输出。心跳与权限变化须区分。 |
 | `WorkTools` | mobile_compute mobile_capture mobile_sensors mobile_system | 移动执行节点的沙盒、采集、传感器和系统操作。核对工具定义与节点授权，采集结果按可见性和媒体顺序进入上下文。 |

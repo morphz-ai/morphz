@@ -261,11 +261,12 @@ test(
           switch (editStage++) {
             case 0:
               return {
-                name: "list_files",
+                name: "read",
                 arguments: {
                   target: workspaceTarget,
                   path: "/workspace",
-                  glob: "*.html",
+                  view: "entries",
+                  select: { glob: "*.html", recursive: true },
                 },
               };
             case 1:
@@ -928,7 +929,7 @@ test(
         status: string;
         output: string;
       }>(
-        "SELECT tool_name, status, output FROM edge_execution_commands WHERE provider_node_id = ? AND tool_name IN ('list_files', 'read', 'edit')",
+        "SELECT tool_name, status, output FROM edge_execution_commands WHERE provider_node_id = ? AND tool_name IN ('read', 'edit')",
         workspaceTarget,
       );
       assert.equal(fileOperations.length, 3);
@@ -938,7 +939,7 @@ test(
           .sort(),
         [
           ["edit", "succeeded"],
-          ["list_files", "succeeded"],
+          ["read", "succeeded"],
           ["read", "succeeded"],
         ],
       );
@@ -958,12 +959,11 @@ test(
       await follower.keyboard.press("Escape");
       await expect(reportDialog).toBeHidden();
       assert.deepEqual(
-        JSON.parse(
-          fileOperations.find(
-            (operation) => operation.tool_name === "list_files",
-          )!.output,
-        ).entries,
-        [{ path: outputPath, kind: "file" }],
+        fileOperations
+          .filter((operation) => operation.tool_name === "read" && operation.output.includes('"entries"'))
+          .flatMap((operation) => JSON.parse(operation.output).content.entries)
+          .map((entry) => entry.ref.id),
+        [outputPath],
       );
 
       await follower

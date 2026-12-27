@@ -3,6 +3,7 @@
 import argparse
 import copy
 import json
+import re
 import threading
 import time
 from pathlib import Path
@@ -32,7 +33,7 @@ def output_item(step, index):
     }
 
 
-def respond(handler, q, meta, *, step=None, index=None):
+def respond(handler, q, meta, *, step=None, index=None, opaque=False):
     state = handler.server
     if index is None:
         index = len(state.rows)
@@ -45,6 +46,9 @@ def respond(handler, q, meta, *, step=None, index=None):
         if isinstance(step, list)
         else [output_item(step, index)]
     )
+    if opaque and not isinstance(step, str):
+        items.insert(0, {"type": "reasoning", "id": f"rs_{index}",
+                         "encrypted_content": f"opaque-{index}", "summary": []})
     meta["typed"] = "morphz.application.input" in json.dumps(q["input"])
     response = {
         "id": f"resp_{index}",
@@ -329,11 +333,11 @@ def check(binary, view, model="gpt-6.3-astra", *, registered=False):
             "discovery changed tools or routing",
         )
         # The switch includes the native morph call/result after the Work
-        # seed. Subsequent requests keep that seed and every appended
-        # observation. Only the final evaluation patch is replaceable.
+        # seed. After the first lookup this single-thread Responses fixture
+        # must preserve the entire prior input, including its evaluation.
         require(
             wire[2]["matched"] == 2
-            and wire[3]["matched"] == wire[3]["prior"] - 1
+            and wire[3]["matched"] == wire[3]["prior"]
             and wire[3]["matched"] > 2,
             "seed or observation changed after lookup",
         )
@@ -643,6 +647,64 @@ def check_recall_promotion(binary, annotations):
         )
 
 
+def check_native_retirement(binary):
+    """A real Runtime and typed Desktop input. The upstream is scripted."""
+    previous = []
+    observed = []
+    reference = None
+
+    def capture(handler, q, meta):
+        nonlocal previous, reference
+        items = q["input"]
+        outputs = [i for i in items if i.get("type") == "function_call_output"]
+        native = [i["call_id"] for i in items if i.get("type") == "function_call"]
+        require(sorted(native) == sorted(o["call_id"] for o in outputs), "unpaired calls")
+        encrypted = [i["encrypted_content"] for i in items if i.get("type") == "reasoning"]
+        if len(observed) == 1:
+            # Resolve the address exactly as the model must, never via SQLite.
+            require(len(outputs) == 1, "expected first native tool result")
+            reference = re.search(r"\(observation \(ref (@e[0-9]+)\)", outputs[0]["output"])[1]
+        observed.append((items[:len(previous)] == previous, native, encrypted))
+        previous = items
+        respond(handler, q, meta, opaque=True)
+
+    with (
+        TemporaryDirectory() as temp,
+        environment(binary, "gpt-6.3-astra", "registered", Path(temp), capture) as env,
+    ):
+        meter, ipc, _, _, _ = env
+        work = (
+            "host_morphz",
+            {"action": "operations", "operations": {
+                "action": "invoke", "operationId": "work-tasks.list", "parameters": {}
+            }},
+        )
+
+        def retire():
+            require(reference, "no model-visible observation reference")
+            return ("context_tx", {
+                "transaction": f"(context-tx (base-version 0) (reason done) (retire {reference}))"
+            })
+
+        meter.plan = [work, work, retire, work, work, "done"]
+        msg = ipc({"id": "retire", "text": "read tasks", "posture": "work", "annotations": "on"})
+        events, replies, wire, state = run_turn(env, msg, timeout=60)
+        require(len(replies) == 1 and state["maintenance"] == 1 and len(wire) == 6, "retirement or delivery")
+        require(observed[2] == (True, ["call_1", "call_2"], ["opaque-1", "opaque-2"]), "lost the Desktop tail")
+        for _, calls, opaque in observed[3:]:
+            require("call_1" not in calls and "opaque-1" not in opaque, "retired result resurfaced")
+        require("opaque-5" in observed[-1][2], "native continuation never resumed")
+        require("opaque-" not in json.dumps(replies), "private state in delivery")
+        # Terminal replies have an assistant_call event with no tool calls.
+        issued = [c["id"] for k, body in events if k == "chat/assistant_call"
+                  for c in body["tool_calls"]]
+        require(issued == [f"call_{i}" for i in range(1, 6)], "unexpected tool batch")
+        results = env[2].execute(
+            "SELECT rowid FROM events WHERE topic='chat/tool_output' ORDER BY rowid LIMIT 6"
+        ).fetchall()
+        require(len(results) == 5, "missing or duplicate tool result")
+
+
 def check_maintenance(binary):
     """A retirement can settle Work only when a new user turn starts."""
     with (
@@ -749,6 +811,7 @@ if __name__ == "__main__":
         check_session_scope(binary, private)
         check_session_scope(binary, private, gateway=True)
     check_maintenance(binary)
+    check_native_retirement(binary)
     for annotations in ("on", "off"):
         check_recall_promotion(binary, annotations)
     full, lean = [check(binary, v) for v in ("full", "discovery")]

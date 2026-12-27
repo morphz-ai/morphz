@@ -350,7 +350,6 @@ fn runtime_managed_ssh_registration_publishes_core_tools_and_transfer() {
             "read",
             "write",
             "edit",
-            "list_files",
             "search",
             "list_skills",
             "transfer"
@@ -1712,9 +1711,9 @@ fn managed_ssh_file_tool_bootstrap_does_not_depend_on_the_login_shell() {
 
     let temp = tempfile::TempDir::new().unwrap();
     let request = serde_json::json!({
-        "operation": "list_files",
+        "operation": "read",
         "workspace_root": temp.path().display().to_string(),
-        "arguments": {"path": ".", "max_depth": 1}
+        "arguments": {"path": ".", "view": "entries"}
     });
     let mut child = std::process::Command::new("fish")
         .arg("-c")
@@ -1957,8 +1956,9 @@ async fn managed_ssh_read_uses_native_image_views_and_pins_the_source() {
         .contains("READ_INPUT_LIMIT"));
 }
 
-#[test]
-fn managed_ssh_protocol_supports_core_file_tools() {
+#[tokio::test]
+async fn managed_ssh_protocol_supports_core_file_tools() {
+    use serde_json::json;
     let python = std::process::Command::new("python3")
         .arg("--version")
         .output();
@@ -1992,24 +1992,35 @@ fn managed_ssh_protocol_supports_core_file_tools() {
     }));
     assert_eq!(written["ok"], true);
 
-    let read = invoke(serde_json::json!({
-        "operation": "read",
-        "workspace_root": &workspace,
-        "arguments": {"path": "src/lib.rs", "query": "generated"}
-    }));
-    assert_eq!(read["ok"], true);
-    assert!(read["output"].as_str().unwrap().contains("sha256="));
-    assert!(read["output"].as_str().unwrap().contains("generated"));
-
-    let digest = read["output"]
-        .as_str()
-        .unwrap()
+    let remote = |arguments: serde_json::Value| {
+        let (input, request) = super::managed_ssh_backend::file_request(
+            Some(&workspace),
+            Some("test-node"),
+            "read",
+            &arguments.to_string(),
+        )
+        .unwrap();
+        super::managed_ssh_backend::decode_file_response(
+            "read",
+            request,
+            Some("test-node"),
+            None,
+            invoke_ssh_helper(&input),
+        )
+    };
+    let read = remote(json!({"path":"src/lib.rs","query":"generated"}))
+        .await
+        .unwrap();
+    assert!(read.text.contains("generated"));
+    let digest = read
+        .text
         .split("sha256=")
         .nth(1)
         .unwrap()
         .split(']')
         .next()
         .unwrap();
+    assert_eq!(digest.len(), 64);
     let edited = invoke(serde_json::json!({
         "operation": "edit",
         "workspace_root": &workspace,
@@ -2022,13 +2033,14 @@ fn managed_ssh_protocol_supports_core_file_tools() {
     assert_eq!(edited["ok"], true);
 
     let listed = invoke(serde_json::json!({
-        "operation": "list_files",
+        "operation": "read",
         "workspace_root": &workspace,
-        "arguments": {"path": "src", "glob": "**/*.rs"}
+        "arguments": {"path": "src", "select":{"glob":"**/*.rs","recursive":true}}
     }));
     assert_eq!(listed["ok"], true);
     let listing: serde_json::Value =
         serde_json::from_str(listed["output"].as_str().unwrap()).unwrap();
+    let listing = &listing["content"];
     assert_eq!(listing["count"], 1);
     assert!(listing["visited"]
         .as_u64()
@@ -2052,30 +2064,48 @@ fn managed_ssh_protocol_supports_core_file_tools() {
         .is_some_and(|bytes| bytes > 0));
     assert_eq!(payload["matches"][0]["path"], "src/lib.rs");
 
-    let remote = |arguments| {
-        invoke(serde_json::json!({
-            "operation":"read","workspace_root":&workspace,"target_id":"test-node","arguments":arguments
-        }))
-    };
     let first = remote(
-        serde_json::json!({"ref":{"source":"workspace:test-node","id":"src/lib.rs"},"view":"text","select":{"limit":8}}),
-    );
-    assert_eq!(first["ok"], true, "{first}");
-    let first: serde_json::Value = serde_json::from_str(first["output"].as_str().unwrap()).unwrap();
+        json!({"ref":{"source":"workspace:test-node","id":"src/lib.rs"},
+        "view":"text","select":{"limit":8}}),
+    )
+    .await
+    .unwrap();
+    let first: serde_json::Value = serde_json::from_str(&first.text).unwrap();
     assert_eq!(first["content"]["text"], "pub fn r");
     let continuation = first["next"].clone();
-    let second = remote(continuation.clone());
-    assert_eq!(second["ok"], true, "{second}");
-    assert!(second["output"].as_str().unwrap().contains("emote_ge"));
-    std::fs::write(temp.path().join("src/lib.rs"), b"replacement text").unwrap();
-    assert!(remote(continuation)["error"]
-        .as_str()
-        .unwrap()
+    let second = remote(continuation.clone()).await.unwrap();
+    assert!(second.text.contains("emote_ge"));
+    let long = "abc🦀".repeat(6000);
+    std::fs::write(temp.path().join("src/lib.rs"), &long).unwrap();
+    assert!(remote(continuation)
+        .await
+        .unwrap_err()
+        .to_string()
         .contains("READ_VERSION_CHANGED"));
-    let wrong = remote(
-        serde_json::json!({"ref":{"source":"workspace:wrong-node","id":"src/lib.rs"},"view":"text"}),
-    );
-    assert!(wrong["error"].as_str().unwrap().contains("READ_FORBIDDEN"));
+    let wrong =
+        remote(json!({"ref":{"source":"workspace:wrong-node","id":"src/lib.rs"},"view":"text"}));
+    assert!(wrong
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("READ_FORBIDDEN"));
+    let stale = remote(json!({"path":"src/lib.rs","offset":4,"expected_sha256":digest}));
+    assert!(stale
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("version conflict"));
+    let small = remote(json!({"path":"src/lib.rs","offset":3,"select":{"limit":3}}))
+        .await
+        .unwrap();
+    assert!(small.text.contains("next_offset=6, complete=false"));
+    assert!(small.text.ends_with("🦀ab"));
+    let large = crate::tool::CURRENT_RESULT_CHARS
+        .scope(Some(30_000), async {
+            remote(json!({"path":"src/lib.rs"})).await.unwrap()
+        })
+        .await;
+    assert!(large.text.contains("complete=true") && large.text.ends_with(&long));
 }
 
 #[test]

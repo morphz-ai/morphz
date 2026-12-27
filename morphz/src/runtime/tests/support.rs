@@ -1065,30 +1065,22 @@ impl Client for PhysicalBatchClient {
             .push(messages.clone());
         let call = self.calls.fetch_add(1, Ordering::SeqCst);
         if call == 0 {
-            assert!(tools.iter().any(|tool| tool.name == "list_files"));
+            assert!(tools.iter().any(|tool| tool.name == "read"));
             return Ok(Response {
                 content: String::new(),
                 tool_calls: vec![
                     ToolCallRepr {
                         id: "probe-a".to_string(),
                         r#type: "function".to_string(),
-                        func_name: "list_files".to_string(),
-                        arguments: json!({
-                            "path": ".",
-                            "glob": "Cargo.toml",
-                            "max_results": 10
-                        })
+                        func_name: "read".to_string(),
+                        arguments: json!({"path": ".", "select":{"recursive":true,"glob":"Cargo.toml","limit":10}})
                         .to_string(),
                     },
                     ToolCallRepr {
                         id: "probe-b".to_string(),
                         r#type: "function".to_string(),
-                        func_name: "list_files".to_string(),
-                        arguments: json!({
-                            "path": ".",
-                            "glob": "morphz/Cargo.toml",
-                            "max_results": 10
-                        })
+                        func_name: "read".to_string(),
+                        arguments: json!({"path": ".", "select":{"recursive":true,"glob":"morphz/Cargo.toml","limit":10}})
                         .to_string(),
                     },
                 ],
@@ -1133,12 +1125,8 @@ impl Client for PhysicalBatchClient {
                 tool_calls: vec![ToolCallRepr {
                     id: "probe-c".to_string(),
                     r#type: "function".to_string(),
-                    func_name: "list_files".to_string(),
-                    arguments: json!({
-                        "path": ".",
-                        "glob": "README.md",
-                        "max_results": 10
-                    })
+                    func_name: "read".to_string(),
+                    arguments: json!({"path": ".", "select":{"recursive":true,"glob":"README.md","limit":10}})
                     .to_string(),
                 }],
             });

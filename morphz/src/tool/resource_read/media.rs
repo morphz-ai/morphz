@@ -311,7 +311,7 @@ pub(super) fn ocr(
         )?
         .stdout;
     let text = std::str::from_utf8(&text)?;
-    text_page(reference, text.trim(), select, "ocr", location)
+    text_page(reference, text.trim(), select, "ocr", location, None)
 }
 
 fn seconds(ms: u64) -> String {

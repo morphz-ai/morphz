@@ -155,6 +155,8 @@ pub(in crate::tool) fn executable_secret_aliases(
 tokio::task_local! {
     pub static CURRENT_SESSION_ID: String;
     pub static CURRENT_CONTEXT_ID: String;
+    /// Runtime-only share of the selecting request's tool result budget.
+    pub(crate) static CURRENT_RESULT_CHARS: Option<usize>;
     /// Exact model-visible Context residency for the physical request that
     /// selected this tool call. It is Runtime-injected and never accepted from
     /// model-authored Recall arguments.
@@ -211,6 +213,7 @@ pub use self::background_scheduler::BackgroundTaskScheduler;
 pub(crate) use self::background_tasks::{
     active_background_task_count, active_background_task_count_for_root, background_task_snapshot,
     cancel_edge_background_task, edge_background_task_snapshot, is_sensitive_environment_name,
+    prefix_lines,
 };
 pub use self::background_tasks::{get_tasks_map, BackgroundTask, BackgroundTaskStatus};
 pub(crate) use self::core::{
@@ -227,10 +230,9 @@ pub(crate) use self::exec::{
     edge_exec_secret_requirement, exec_requested_secret_env, managed_exec_background_request,
     terminate_process_tree, validate_secret_env_names, SandboxPermissionMode,
 };
-pub use self::filesystem::{EditFileTool, ListFilesTool, ReadFileTool, SearchTool, WriteFileTool};
+pub use self::filesystem::{EditFileTool, ReadFileTool, SearchTool, WriteFileTool};
 pub use self::git::{GitDiffTool, GitLogTool, GitStatusTool};
 pub use self::messaging::{SendMessageTool, SessionSignalTool};
-pub use self::patch::ApplyPatchTool;
 pub use self::schedule_tx::ScheduleTxTool;
 pub(crate) use self::schedule_tx::{model_thread_receipt, scheduled_occurrence_root};
 pub use self::tasks_and_discovery::{
@@ -256,7 +258,7 @@ pub(in crate::tool) use self::background_tasks::isolate_injected_secret_output;
 pub(in crate::tool) use self::background_tasks::{
     atomic_write_text, background_check_due_payload, background_check_due_payload_from_job,
     background_execution_snapshot, bounded_text, diff_line_count, drain_exec_output_monitors,
-    mark_background_task_terminal, monitor_pipe, prefix_lines, prune_background_task_history,
+    mark_background_task_terminal, monitor_pipe, prune_background_task_history,
     publish_file_change, read_text_snapshot, replacement_diff, sha256_hex,
     terminate_local_background_process, ExecutionBuffer, FileChangeRecord,
     EXEC_OUTPUT_DRAIN_TIMEOUT, MAX_TASK_WAIT_SECS,
@@ -275,9 +277,9 @@ pub(in crate::tool) use self::exec::requested_capability_delta;
 pub(in crate::tool) use self::exec::RequestedExecPermissions;
 #[cfg(test)]
 pub(in crate::tool) use self::filesystem::READ_TEXT_DEFAULT_CHARS;
-#[cfg(test)]
-pub(in crate::tool) use self::filesystem::READ_TEXT_MAX_CHARS;
-pub(crate) use self::filesystem::{format_read_bytes_result, parse_file_read_args, ReadFileArgs};
+pub(crate) use self::filesystem::{
+    format_read_bytes_result, parse_file_read_args, selected_text_result, ReadFileArgs,
+};
 pub mod resource_read;
 pub mod resource_search;
 pub(crate) mod web_read;

@@ -9,6 +9,10 @@ const mediaBudget = 6 * 1024 * 1024;
 const integer = z.number().int().nonnegative();
 const selectSchema = z
   .object({
+    recursive: z.boolean().optional(),
+    glob: z.string().min(1).max(200).optional(),
+    include_hidden: z.boolean().optional(),
+    include_directories: z.boolean().optional(),
     page: integer.min(1).max(100_000).optional(),
     offset: integer.optional(),
     byte_offset: integer.optional(),
@@ -175,6 +179,14 @@ function imageType(head: Uint8Array) {
     return "image/webp";
 }
 
+export function isBrowserDirectoryRoot(path: unknown): boolean {
+  return (
+    path === "." ||
+    path === "/workspace" ||
+    (typeof path === "string" && /^\/workspace\/local\/[^/]+$/u.test(path))
+  );
+}
+
 export async function readBrowserResource(
   workspace: BrowserWorkspace,
   args: Args,
@@ -189,7 +201,8 @@ export async function readBrowserResource(
     args.ref.source !== "workspace:" + target
   )
     throw new Error("READ_FORBIDDEN: 资源不在当前浏览器执行节点。");
-  const path = args.path ?? args.ref!.id;
+  const requested = args.path ?? args.ref!.id;
+  const path = requested === "." ? "/workspace" : requested;
   const ref: Reference = { source: "workspace:" + target, id: path };
   const select = { ...args.select };
   if (args.limit !== undefined) {
@@ -197,6 +210,8 @@ export async function readBrowserResource(
       throw new Error("READ_INVALID_SELECTION: limit 重复。");
     select.limit = args.limit;
   }
+  if (args.view === "entries" || isBrowserDirectoryRoot(path))
+    return directory(workspace, ref, args, select, signal);
   let file: File;
   try {
     file = await workspace.file(path);
@@ -370,7 +385,14 @@ async function directory(
   select: Selection,
   signal: AbortSignal,
 ) {
-  only(select, args.view === "metadata" ? [] : ["limit"]);
+  if (!["auto", "entries", "metadata"].includes(args.view))
+    throw new Error("READ_UNSUPPORTED_VIEW: 目录只支持 entries 或 metadata。");
+  only(
+    select,
+    args.view === "metadata"
+      ? []
+      : ["limit", "recursive", "glob", "include_hidden", "include_directories"],
+  );
   const page = await workspace.readDirectory(
     ref.id,
     Math.min(select.limit ?? 25, 50),
@@ -378,6 +400,7 @@ async function directory(
     args.ref?.revision,
     signal,
     args.view === "metadata",
+    select,
   );
   ref.revision = page.revision;
   if (args.view === "metadata")
@@ -389,10 +412,16 @@ async function directory(
     ref,
     "entries",
     {
-      entries: page.entries.map(({ name, kind }) => ({
-        name,
+      root: ref.id,
+      glob: select.glob ?? "**/*",
+      count: page.entries.length,
+      truncated: !!page.cursor,
+      entries: page.entries.map(({ path, kind, bytes }) => ({
+        name: path.split("/").at(-1),
+        path,
         kind,
-        ref: { source: ref.source, id: ref.id + "/" + name },
+        bytes,
+        ref: { source: ref.source, id: ref.id + "/" + path },
       })),
       order: "source_iterator",
     },

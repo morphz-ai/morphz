@@ -127,3 +127,5 @@ pub const EXECUTION_ROUTE_REQUEST_KEY: &str = "_morphz_execution_route";
 pub const ARTIFACT_TRANSFER_ROUTES_REQUEST_KEY: &str =
     crate::artifact::ARTIFACT_TRANSFER_ROUTES_REQUEST_KEY;
 pub const EDGE_EXECUTION_SCOPE_KEY: &str = "execution_scope";
+/// Runtime-only disclosure hint in the authenticated command route.
+pub(crate) const EDGE_READ_BUDGET_KEY: &str = "read_result_chars";

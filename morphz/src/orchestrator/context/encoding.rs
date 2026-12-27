@@ -1,5 +1,60 @@
 use super::*;
 
+// Resolve only the model's directory scope. The dispatcher still validates
+// the live route, capability and authorization for every operation. A new
+// input with a known default must use the same view as its first local read.
+fn non_mobile_route<'a>(
+    current: &ThreadActivationRecord,
+    thread: &'a ThreadRecord,
+    root: Option<&'a Event>,
+    session: Option<&'a SessionRecord>,
+) -> Option<&'a str> {
+    use crate::memory::{ThreadControlState, ThreadKind};
+    let principal = current.initiating_principal_id.as_deref()?;
+    if thread.kind == ThreadKind::Delivery
+        || thread.lifecycle.is_terminal()
+        || thread.control_state != ThreadControlState::Active
+        || thread.generation != current.generation
+        || thread.agent_id != current.agent_id
+        || thread.context_id != current.context_id
+        || thread.session_id != current.session_id
+        || thread.root_turn_id != current.root_turn_id
+        || thread.initiating_principal_id.as_deref()? != principal
+    {
+        return None;
+    }
+    let route = if let Some(id) = thread.target_id.as_deref() {
+        id
+    } else {
+        // Match resolve_unbound_session_physical_target only for an exact
+        // user input, never a synthetic wake, a guessed session or a peer.
+        let root = root?;
+        let session = session?;
+        if !crate::event::is_input_event(root)
+            || root.id != current.root_turn_id
+            || event_session(root)? != current.session_id
+            || event_principal(root)? != principal
+            || session.id != current.session_id
+            || session.agent_id != current.agent_id
+            || session.context_id != current.context_id
+        {
+            return None;
+        }
+        match root.payload.get("deferred_target_id") {
+            Some(id) => id.as_str()?.trim(),
+            None => session
+                .default_target_id
+                .as_deref()
+                .unwrap_or(crate::execution_target::DEFAULT_EXECUTION_TARGET_ID)
+                .trim(),
+        }
+    };
+    (!route.is_empty()
+        && !crate::mobile_sandbox::is_mobile_edge_target(route)
+        && !crate::browser_edge::is_browser_edge(route))
+    .then_some(route)
+}
+
 // Run only on the already authorized, unretired Inbox projection. A text
 // preview, URI, shared seed or chat attachment cannot grant access to pixels.
 fn owned_image_read<'a>(
@@ -23,17 +78,89 @@ fn owned_image_read<'a>(
     .then_some(items)
 }
 
-#[test]
-fn retained_read_requires_the_physical_owner_and_current_generation() {
-    use serde_json::json;
-    let current: ThreadActivationRecord = serde_json::from_value(json!({
+#[cfg(test)]
+fn active_test_thread() -> ThreadActivationRecord {
+    serde_json::from_value(serde_json::json!({
         "id":"active","revision":1,"generation":3,"agent_id":"agent",
         "context_id":"ctx","session_id":"session","root_turn_id":"root",
         "initiating_principal_id":"alice","trigger_event_id":"next",
         "trigger_sequence":12,"trigger_kind":"chat/tool_output","status":"running",
         "created_at":"2026-12-15T04:22:00Z","updated_at":"2026-12-15T04:22:00Z"
     }))
+    .unwrap()
+}
+
+#[test]
+fn mobile_directory_requires_a_proven_route_and_keeps_explicit_mobile_selections() {
+    use serde_json::json;
+    let current = active_test_thread();
+    let mut thread: ThreadRecord = serde_json::from_value(json!({
+        "id":"thread","revision":1,"generation":3,"agent_id":"agent",
+        "context_id":"ctx","session_id":"session","root_turn_id":"root",
+        "initiating_principal_id":"alice","kind":"execution","lifecycle":"open",
+        "control_state":"active","executor_kind":"self","delivery_status":"none",
+        "supervision":{"lifetime":"attached","supervisor_kind":"thread",
+                       "supervisor_id":"parent","generation":1,"parent_thread_id":"parent"},
+        "created_at":current.created_at,"updated_at":current.updated_at
+    }))
     .unwrap();
+    let mut session: SessionRecord = serde_json::from_value(json!({
+        "id":"session","agent_id":"agent","context_id":"ctx","status":"active","title":"test",
+        "created_at":current.created_at,"updated_at":current.updated_at,"last_activity_at":current.updated_at
+    })).unwrap();
+    let mut root = Event::new(
+        "root".into(),
+        "alice".into(),
+        crate::event::TYPE_USER_MESSAGE.into(),
+        "chat/user_message".into(),
+        serde_json::from_value(json!({
+            "session_id":"session","principal_id":"alice"
+        }))
+        .unwrap(),
+    );
+    assert_eq!(
+        non_mobile_route(&current, &thread, None, Some(&session)),
+        None
+    );
+    assert_eq!(non_mobile_route(&current, &thread, Some(&root), None), None);
+    let route = |t: &ThreadRecord, r: &Event, s: &SessionRecord| {
+        non_mobile_route(&current, t, Some(r), Some(s)).map(str::to_owned)
+    };
+    assert_eq!(
+        route(&thread, &root, &session).as_deref(),
+        Some("target-default")
+    );
+    session.default_target_id = Some("mobile-ios-work".into());
+    assert_eq!(route(&thread, &root, &session), None);
+    session.default_target_id = Some("mac".into());
+    root.payload
+        .insert("deferred_target_id".into(), json!("mobile-android-work"));
+    assert_eq!(route(&thread, &root, &session), None);
+    thread.target_id = Some("mobile-ios-work".into());
+    assert_eq!(non_mobile_route(&current, &thread, None, None), None);
+    thread.target_id = Some("mac".into());
+    assert_eq!(non_mobile_route(&current, &thread, None, None), Some("mac"));
+    for (key, value) in [
+        ("initiating_principal_id", json!("bob")),
+        ("session_id", json!("peer")),
+        ("agent_id", json!("another")),
+        ("context_id", json!("other")),
+        ("generation", json!(2)),
+        ("root_turn_id", json!("old")),
+        ("control_state", json!("paused")),
+        ("lifecycle", json!("completed")),
+    ] {
+        let mut changed = serde_json::to_value(&thread).unwrap();
+        changed[key] = value;
+        let peer = serde_json::from_value(changed).unwrap();
+        assert_eq!(non_mobile_route(&current, &peer, None, None), None, "{key}");
+    }
+}
+
+#[test]
+fn retained_read_requires_the_physical_owner_and_current_generation() {
+    use serde_json::json;
+    let current = active_test_thread();
     let output = Event::new(
         "receipt".into(),
         "tool".into(),
@@ -1329,10 +1456,12 @@ impl ContextEngine {
             )
             .await;
         let mut thread_read_images = Vec::new();
+        let mut visible_mobile_routes = HashSet::new();
         let activation_owner =
             activation_record.zip(activation.as_ref().and_then(|a| a.thread_id.as_deref()));
         let (observations, estimated_tokens) = loop {
             thread_read_images.clear();
+            visible_mobile_routes.clear();
             let full_set = sessions
                 .iter()
                 .filter(|entry| entry.projection == SessionProjection::Full)
@@ -1342,7 +1471,6 @@ impl ContextEngine {
                 .iter()
                 .filter(|event| is_observation(event))
                 .filter(|event| !state.retired.contains(&event.id))
-                .filter(|event| !excluded_observation_ids.contains(&event.id))
                 .filter(|event| match event_session(event) {
                     Some(session_id) => full_set.contains(session_id),
                     None => context_wide_observation_allowed(event),
@@ -1361,6 +1489,23 @@ impl ContextEngine {
                     };
                     event_visible_at_causal_frontier(event, activation, root_sequence)
                 })
+                .inspect(|&event| {
+                    // A read with a workspace:<node> reference can use a
+                    // different node without changing the Thread binding.
+                    // Native tool results omitted from Inbox to avoid double
+                    // transmission still depend on the same physical route.
+                    if event.event_type == TYPE_TOOL_OUTPUT {
+                        if let Some(id) = event
+                            .payload
+                            .get("target_id")
+                            .and_then(|v| v.as_str())
+                            .filter(|id| crate::mobile_sandbox::is_mobile_edge_target(id))
+                        {
+                            visible_mobile_routes.insert(id);
+                        }
+                    }
+                })
+                .filter(|event| !excluded_observation_ids.contains(&event.id))
                 .map(|event| {
                     if let Some(items) =
                         activation_owner.and_then(|(owner, id)| owned_image_read(event, owner, id))
@@ -1611,14 +1756,57 @@ impl ContextEngine {
                 )
             })
             .collect::<Vec<_>>();
-        if activation_record.is_some() {
-            let allowed = execution_target_access
+        if let Some(current) = activation_record {
+            let mut allowed = execution_target_access
                 .iter()
                 .filter(|access| access.authorization_mode != "scoped_denied")
                 .map(|access| access.target_id.clone())
                 .collect::<HashSet<_>>();
+            // Narrow only the already authorized model view. The kernel and
+            // Delta contract consume this exact pair of projections. Keep the
+            // original scope for tools that can choose another node and when
+            // the bounded resource snapshot cannot establish the live route.
+            let route = activation_thread
+                .as_ref()
+                .filter(|t| {
+                    Some(t.id.as_str()) == current_thread_id
+                        && t.session_id == active_session_id
+                        && t.context_id == context_id
+                        && activation_signals.iter().all(|s| s.thread_id == t.id)
+                })
+                .and_then(|t| {
+                    non_mobile_route(
+                        current,
+                        t,
+                        activation_root_event.as_ref(),
+                        sessions
+                            .iter()
+                            .find(|s| s.session.id == active_session_id)
+                            .map(|s| &s.session),
+                    )
+                });
+            let selected = route.filter(|id| allowed.contains(*id)).and_then(|id| {
+                execution_targets
+                    .iter()
+                    .find(|t| t.id == id && t.status.accepts_jobs())
+            });
+            if selected
+                .zip(self.tool_guidance.get())
+                .is_some_and(|(target, tools)| {
+                    tools.can_omit_mobile_directory(&target.capabilities)
+                })
+            {
+                for target in &execution_targets {
+                    if target.kind == crate::memory::ExecutionTargetKind::EdgeNode
+                        && crate::mobile_sandbox::is_mobile_edge_target(&target.id)
+                        && !visible_mobile_routes.contains(target.id.as_str())
+                    {
+                        allowed.remove(&target.id);
+                    }
+                }
+            }
             execution_targets.retain(|target| allowed.contains(target.id.as_str()));
-            execution_target_access.retain(|access| access.authorization_mode != "scoped_denied");
+            execution_target_access.retain(|access| allowed.contains(&access.target_id));
         }
         self.record_context_build_phase(
             activation_record,
@@ -1899,41 +2087,44 @@ impl ContextEngine {
         if view.sexpr.is_empty() {
             return Ok(());
         }
-        view.sexpr = render_context(ContextRenderInput {
-            local_clock: (self.capture_local_time)(),
-            custom: view.compiled_custom.as_ref(),
-            context_id: &view.context_id,
-            active_session_id: &view.active_session_id,
-            active_principal_id: view.active_principal_id.as_deref(),
-            parent_session_id: view.parent_session_id.as_deref(),
-            sessions: &view.sessions,
-            session_working_set: &view.session_working_set,
-            active_activations: &view.active_activations,
-            threads: &view.threads,
-            thread_groups: &view.thread_groups,
-            thread_group_members: &view.thread_group_members,
-            thread_outcomes: &view.thread_outcomes,
-            thread_signals: &view.thread_signals,
-            schedules: &view.schedules,
-            activation: view.activation.as_ref(),
-            concurrent_activations: &view.concurrent_activations,
-            background_tasks: &view.background_tasks,
-            objectives: &view.objectives,
-            work_assignments: &view.work_assignments,
-            execution_targets: &view.execution_targets,
-            execution_target_access: &view.execution_target_access,
-            evaluation_model_policy: &view.evaluation_model_policy,
-            capability_bindings: &view.capability_bindings,
-            cognitive_clock: &view.cognitive_clock,
-            frame_retirement_cooling_ticks: self.config.frame_retirement.cooling_ticks,
-            state: &view.state,
-            observations: &view.observations,
-            pressure: &view.pressure,
-            attribution: Some(&view.attribution),
-            turn_budget: &view.turn_budget,
-            wake: &view.wake,
-            references: &view.references,
-        });
+        view.sexpr = render_context_for_tools(
+            self.tool_guidance.get(),
+            ContextRenderInput {
+                local_clock: (self.capture_local_time)(),
+                custom: view.compiled_custom.as_ref(),
+                context_id: &view.context_id,
+                active_session_id: &view.active_session_id,
+                active_principal_id: view.active_principal_id.as_deref(),
+                parent_session_id: view.parent_session_id.as_deref(),
+                sessions: &view.sessions,
+                session_working_set: &view.session_working_set,
+                active_activations: &view.active_activations,
+                threads: &view.threads,
+                thread_groups: &view.thread_groups,
+                thread_group_members: &view.thread_group_members,
+                thread_outcomes: &view.thread_outcomes,
+                thread_signals: &view.thread_signals,
+                schedules: &view.schedules,
+                activation: view.activation.as_ref(),
+                concurrent_activations: &view.concurrent_activations,
+                background_tasks: &view.background_tasks,
+                objectives: &view.objectives,
+                work_assignments: &view.work_assignments,
+                execution_targets: &view.execution_targets,
+                execution_target_access: &view.execution_target_access,
+                evaluation_model_policy: &view.evaluation_model_policy,
+                capability_bindings: &view.capability_bindings,
+                cognitive_clock: &view.cognitive_clock,
+                frame_retirement_cooling_ticks: self.config.frame_retirement.cooling_ticks,
+                state: &view.state,
+                observations: &view.observations,
+                pressure: &view.pressure,
+                attribution: Some(&view.attribution),
+                turn_budget: &view.turn_budget,
+                wake: &view.wake,
+                references: &view.references,
+            },
+        );
         Ok(())
     }
 
@@ -2204,40 +2395,43 @@ impl ContextEngine {
     }
 
     pub(in crate::orchestrator) fn rerender_context_view(&self, view: &mut ContextView) {
-        view.sexpr = render_context(ContextRenderInput {
-            local_clock: (self.capture_local_time)(),
-            custom: view.compiled_custom.as_ref(),
-            context_id: &view.context_id,
-            active_session_id: &view.active_session_id,
-            active_principal_id: view.active_principal_id.as_deref(),
-            parent_session_id: view.parent_session_id.as_deref(),
-            sessions: &view.sessions,
-            session_working_set: &view.session_working_set,
-            active_activations: &view.active_activations,
-            threads: &view.threads,
-            thread_groups: &view.thread_groups,
-            thread_group_members: &view.thread_group_members,
-            thread_outcomes: &view.thread_outcomes,
-            thread_signals: &view.thread_signals,
-            schedules: &view.schedules,
-            activation: view.activation.as_ref(),
-            concurrent_activations: &view.concurrent_activations,
-            background_tasks: &view.background_tasks,
-            objectives: &view.objectives,
-            work_assignments: &view.work_assignments,
-            execution_targets: &view.execution_targets,
-            execution_target_access: &view.execution_target_access,
-            evaluation_model_policy: &view.evaluation_model_policy,
-            capability_bindings: &view.capability_bindings,
-            cognitive_clock: &view.cognitive_clock,
-            frame_retirement_cooling_ticks: self.config.frame_retirement.cooling_ticks,
-            state: &view.state,
-            observations: &view.observations,
-            pressure: &view.pressure,
-            attribution: Some(&view.attribution),
-            turn_budget: &view.turn_budget,
-            wake: &view.wake,
-            references: &view.references,
-        });
+        view.sexpr = render_context_for_tools(
+            self.tool_guidance.get(),
+            ContextRenderInput {
+                local_clock: (self.capture_local_time)(),
+                custom: view.compiled_custom.as_ref(),
+                context_id: &view.context_id,
+                active_session_id: &view.active_session_id,
+                active_principal_id: view.active_principal_id.as_deref(),
+                parent_session_id: view.parent_session_id.as_deref(),
+                sessions: &view.sessions,
+                session_working_set: &view.session_working_set,
+                active_activations: &view.active_activations,
+                threads: &view.threads,
+                thread_groups: &view.thread_groups,
+                thread_group_members: &view.thread_group_members,
+                thread_outcomes: &view.thread_outcomes,
+                thread_signals: &view.thread_signals,
+                schedules: &view.schedules,
+                activation: view.activation.as_ref(),
+                concurrent_activations: &view.concurrent_activations,
+                background_tasks: &view.background_tasks,
+                objectives: &view.objectives,
+                work_assignments: &view.work_assignments,
+                execution_targets: &view.execution_targets,
+                execution_target_access: &view.execution_target_access,
+                evaluation_model_policy: &view.evaluation_model_policy,
+                capability_bindings: &view.capability_bindings,
+                cognitive_clock: &view.cognitive_clock,
+                frame_retirement_cooling_ticks: self.config.frame_retirement.cooling_ticks,
+                state: &view.state,
+                observations: &view.observations,
+                pressure: &view.pressure,
+                attribution: Some(&view.attribution),
+                turn_budget: &view.turn_budget,
+                wake: &view.wake,
+                references: &view.references,
+            },
+        );
     }
 }

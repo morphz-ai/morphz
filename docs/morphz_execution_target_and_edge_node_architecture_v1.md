@@ -205,7 +205,7 @@ Tool Output 和审计事件需要同时记录：
 
 - 一等 `ExecutionTarget` Registry，单机启动时显式注册 `target-default`；
 - Execution Job 持久化权威 `target_id`，并冻结 Target revision、Provider Node、Backend、endpoint reference 与策略摘要组成的 Route Snapshot；
-- `exec/read/write/edit/search/list_files` 等所有物理工具统一经过 target-aware Dispatcher；纯认知工具不进入执行平面；
+- `exec/read/write/edit/search` 等所有物理工具统一经过 target-aware Dispatcher；纯认知工具不进入执行平面；
 - 本地 `InProcessLocal`、用户 `EdgeNode` 与一跳 `ManagedSsh` Backend；
 - Edge Node 的 Ed25519 设备身份、短期配对码、challenge、短期连接凭证、心跳和设备密钥轮换；
 - Node 主动出站轮询领取命令；持久化 claim、lease、heartbeat、fencing、输出分片、取消、终态提交、断线恢复和 side-effect uncertainty；

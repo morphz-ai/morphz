@@ -1,0 +1,615 @@
+"""Offline application-tool regression. Drive the real CLI and its tool executor.
+Only synthetic files are used. No external provider or billable usage.
+"""
+
+import argparse
+import hashlib
+import http.server
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import tempfile
+import threading
+from contextlib import closing
+from pathlib import Path
+
+from work_cost import Meter, clean_env, require
+from work_cost_wire import respond
+
+MODEL = "gpt-6.3-astra"
+MINI = {"read", "write", "search", "edit", "exec", "recall", "context_tx", "list_skills"}
+CORE = MINI | {"delegate", "schedule_tx", "thread_control"}
+EVALUATION = MINI | {"delegate"}
+BODY = "read-body-confirmation-65112"
+SKILL = "agent-browser"
+ROOT = ".agents/skills"
+HEADER = "---\nname: agent-browser\ndescription: short-description-95132\n---\n"
+ANSWER = "COMPLETED-923258"
+OLD = "one\n"
+GUARD = hashlib.sha256(OLD.encode()).hexdigest()
+
+
+def config(port):
+    return f"""[llm]
+model="{MODEL}"
+reasoning_effort="high"
+max_retries=0
+[services.evaluation]
+adapter="protocol-compatible"
+protocol="openai-responses"
+base_url="http://127.0.0.1:{port}/v1"
+accounts=["bench"]
+[services.evaluation.models."{MODEL}"]
+[accounts.bench]
+provider="evaluation"
+auth_adapter="credential"
+credential_ref="bench"
+[credentials.bench]
+source="env"
+name="MORPHZ_PROVIDER_API_KEY"
+[models."{MODEL}"]
+service="evaluation"
+physical_model="{MODEL}"
+account="bench"
+capabilities=["native-json-schema"]
+[orchestrator]
+context_hard_token_limit=262144
+[orchestrator.session_posture]
+enabled=false
+[storage]
+backend="sqlite"
+cognitive_store="context_db"
+[permissions]
+mode="full_access"
+shell_environment_policy="remove_sensitive"
+"""
+
+
+def size(tools):
+    raw = json.dumps(tools, ensure_ascii=False, separators=(",", ":"))
+    return len(raw.encode())
+
+
+def read_budget_fixture(work):
+    # Each file has unique line tags. A previous successful read cannot make
+    # the next assertion pass if the new result was cut in the middle.
+    for tag in ("LINE", "CROP", "TINY", "EXEC"):
+        (work / f"{tag}.py").write_text("".join(
+            f"#{tag}_{i:04} " + "a" * 49 + "\n" for i in range(1, 401)
+        ))
+    return [
+        ("read", {"path": "LINE.py"}),
+        [("read", {"path": "CROP.py", "start_line": 60, "end_line": 190}),
+         ("read", {"path": "TINY.py", "limit": 122})],
+        ("exec", {"command": "cat EXEC.py"}),
+    ]
+
+
+def check_read_budget(db, bodies):
+    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
+        events = [json.loads(row[0]) for row in conn.execute(
+            "SELECT payload FROM events INDEXED BY idx_events_topic "
+            "WHERE topic='chat/tool_output' ORDER BY rowid LIMIT 5"
+        )]
+    require(len(events) == 4 and all(e["tool_status"] == "success" for e in events),
+            "expected three reads and a command")
+    grants = [e["result_preview_chars"] for e in events]
+    require(grants[1] == grants[2] and 0 < grants[1] <= grants[0] // 2,
+            f"parallel readers did not share capacity: {grants}")
+    for tag, start, stop, first in (("LINE", 1, 401, 1), ("CROP", 60, 191, 2),
+                                    ("TINY", 1, 3, 2), ("EXEC", 1, 401, 3)):
+        for index, body in enumerate(bodies):
+            visible = set(map(int, re.findall(rf"#{tag}_(\d+)", body)))
+            expected = set(range(start, stop)) if index >= first else set()
+            require(visible == expected, f"{tag}, request {index}: {len(visible)} visible lines")
+    require("next_offset=122, complete=false" in bodies[2], "explicit page size lost")
+    require("lines=60..190, total-lines=400" in bodies[2] and "60 | #CROP" not in bodies[2]
+            and any("60 | #CROP" in e["text"] for e in events), "range projection lost its original page")
+    require("original text has" not in bodies[-1], "second preview silently cut a page")
+
+
+def exec_receipt_fixture(work):
+    stack = "  stack in file.py\n" + ("evidence-7934: expected B, got A\n" * 9) + "\n"
+    (work / "errors.txt").write_text("".join(
+        f"failed case {n}\n{stack}" for n in range(5)) + "5 failures\n")
+    (work / "long.txt").write_text("LOG-HEAD\n" + "中文\n" * 500 + "HIDDEN-257\n"
+                                   + "a" * 1600 + "LOG-TAIL\n")
+    return [
+        ("exec", {"command": "cat errors.txt; exit 1"}),
+        ("exec", {"command": "cat long.txt; exit 7", "max_output_tokens": 100}),
+        ("exec", {"command": "cat long.txt"}),
+    ]
+
+
+def check_ordered_edits(db, work, requests, tools):
+    schema = next(t["parameters"] for t in tools if t["name"] == "exec")
+    require(schema["properties"]["after_edits"]["type"] == "boolean"
+            and "after_edits" not in schema["required"], "missing optional edit dependency")
+    require((work / "verified").read_text() == "two\ncreatedok\n",
+            "command did not observe every committed change")
+    require(not (work / "unexpected").exists(), "unmet dependency executed a command")
+    require((work / "independent").read_text() == "ok", "independent command was blocked")
+    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
+        rows = [json.loads(x[0]) for x in conn.execute(
+            "SELECT payload FROM events INDEXED BY idx_events_topic "
+            "WHERE topic='chat/tool_output' ORDER BY rowid LIMIT 16")]
+        jobs = conn.execute("SELECT tool_name,request_json FROM execution_jobs ORDER BY rowid LIMIT 16").fetchall()
+    checks = [r for r in rows if r["tool_name"] == "exec"]
+    require(len(checks) == 6 and checks[0]["tool_status"] == "success"
+            and [r["tool_name"] for r in rows[:3]].count("exec") == 1
+            and rows[2] == checks[0], "exec must follow both file receipts")
+    skipped = [r for r in checks if r["tool_status"] == "skipped"]
+    require(len(skipped) == 4 and all(r["executed"] is False for r in skipped),
+            "failed edit, preview, missing edit or invalid flag not reported")
+    require(not (work / "preview.txt").exists()
+            and any("dry run" in r["text"] for r in skipped),
+            "a patch preview was treated as a committed change")
+    commands = [job for name, job in jobs if name == "exec"]
+    require(len(commands) == 2 and all("after_edits" not in job for job in commands),
+            "skipped command created a Job or schedule metadata leaked to execution")
+    for before, after in zip(requests[:2], requests[1:3]):
+        prefix = before["input"]
+        require(after["input"][:len(prefix)] == prefix, "ordered batch changed an earlier message")
+    successful = json.dumps(requests[1]["input"])
+    require("(settled-outputs " in successful and successful.count("(kind file_change)") == 3,
+            "missing diffs or unstable successful batch wake")
+    require("exec not run:" in json.dumps(requests[-1]["input"]), "missing skip explanation")
+
+
+def check_exec_receipts(db, bodies, tools):
+    params = next(t["parameters"] for t in tools if t["name"] == "exec")
+    require(params["properties"]["max_output_tokens"]["minimum"] == 1
+            and "max_output_tokens" not in params["required"], "missing optional output budget")
+    require("repeat_part_1based" in bodies[1] and bodies[1].count("evidence-7934") == 9
+            and all(f"failed case {n}" in bodies[1] for n in range(5))
+            and "5 failures" in bodies[1], "repeated log lost case details")
+    require("LOG-HEAD" in bodies[2] and "LOG-TAIL" in bodies[2]
+            and "output preview" in bodies[2] and "HIDDEN-257" not in bodies[2],
+            "per-command output was not bounded at both ends")
+    require("HIDDEN-257" in bodies[3], "a per-command budget leaked into a later call")
+    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
+        events = [json.loads(v[0]) for v in conn.execute(
+            "SELECT payload FROM events INDEXED BY idx_events_topic "
+            "WHERE topic='chat/tool_output' ORDER BY rowid LIMIT 4")]
+    require([e.get("exec_preview_tokens") for e in events] == [None, 100, None],
+            "budget missing from command evidence")
+    for index, (event, code) in enumerate(zip(events, [1, 7, 0]), 1):
+        raw = json.loads(event["text"])
+        require(raw["exit_code"] == code and raw["artifact_path"] in bodies[index]
+                and Path(raw["artifact_path"]).read_text() == raw["output"],
+                "receipt or original log was changed")
+    require(events[0]["text"].count("evidence-7934") == 45 and "HIDDEN-257" in events[1]["text"],
+            "model preview replaced recallable evidence")
+
+
+def change_fixture_nodes(db, request):
+    """Change only the isolated CLI's node records, after its first local read."""
+    if not 2 <= request <= 6:
+        return
+    with closing(sqlite3.connect(db)) as conn, conn:
+        if request == 2:
+            cursor = conn.execute("""
+                INSERT INTO execution_targets
+                  (id,owner_principal_id,kind,name,status,platform,capabilities_json,
+                   policy_digest,created_at,updated_at)
+                SELECT 'mobile-ios-fixture','principal-default','edge_node','phone','online',
+                       'ios','["edit","list_files","mobile_compute","mobile_sensors","read","search","transfer","write"]',
+                       policy_digest,created_at,updated_at
+                FROM execution_targets WHERE id='target-default'""")
+        elif request in (3, 4):
+            cursor = conn.execute(
+                "UPDATE execution_targets SET status=?,revision=revision+1 WHERE id='mobile-ios-fixture'",
+                ("offline" if request == 3 else "online",))
+        elif request == 5:
+            cursor = conn.execute("""
+                INSERT INTO execution_target_authorizations
+                    (id,target_id,owner_principal_id,scope,scope_id,status,created_at,updated_at,revoked_at)
+                SELECT 'permission-fixture',id,owner_principal_id,'context','tool-profile-test',
+                       'revoked',created_at,updated_at,updated_at
+                FROM execution_targets WHERE id='mobile-ios-fixture'""")
+        else:
+            cursor = conn.execute(
+                "UPDATE execution_targets SET platform='fixture-updated',revision=revision+1 "
+                "WHERE id='target-default'")
+        require(cursor.rowcount == 1, f"missing fixture node on request {request}")
+
+
+def check_fixture_nodes(db, requests, bodies, keep_directory):
+    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
+        def events(topic):
+            return [json.loads(row[0]) for row in conn.execute(
+                "SELECT payload FROM events INDEXED BY idx_events_topic WHERE topic=? "
+                "ORDER BY rowid LIMIT ?", (topic, len(requests) + 1))]
+        views = [v["context_shadow"]["view"] for v in events("runtime/model_usage")]
+        outputs = events("chat/tool_output")
+    require(len(outputs) == 6 and all(o["target_id"] == "target-default"
+            and o["tool_status"] == "success" for o in outputs), "phone changed the route")
+    require(len(views) == 7 and views[0]["new_seed"] and views[-1]["new_seed"]
+            and "fixture-updated" in bodies[-1], "active node change was hidden")
+    if keep_directory:
+        require(all("mobile-ios-fixture" in b for b in bodies[2:5])
+                and "mobile-ios-fixture" not in bodies[5]
+                and all(v["new_seed"] for v in views[2:6]), "lost the selectable node directory")
+    else:
+        require(all("mobile-ios-fixture" not in b for b in bodies)
+                and all(v["delta_reason"] == "reuse" and not v["new_seed"] for v in views[1:6]),
+                "unrelated device changed a bound thread's seed")
+        for previous, current in zip(requests, requests[1:6]):
+            prefix = previous["input"]
+            require(current["input"][:len(prefix)] == prefix, "device churn rewrote history")
+
+
+def maintenance_steps(db, first, ordinary, before):
+    """Retire one actual observation, then request that exact evidence again."""
+    def first_output():
+        with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
+            row = conn.execute("SELECT rowid FROM events INDEXED BY idx_events_topic "
+                               "WHERE topic='chat/tool_output' ORDER BY rowid LIMIT 1").fetchone()
+            require(row is not None, "missing first tool output")
+            return f"@e{row[0]}"
+
+    def retire():
+        tx = f"(context-tx (base-version 0) (reason tidy) (retire {first_output()}))"
+        return "context_tx", {"transaction": tx}
+
+    def recall():
+        return "recall", {"event_id": first_output()}
+
+    return [first] + [ordinary] * (before - 1) + [retire, ordinary, ordinary, recall,
+                                               ordinary, ordinary, ordinary]
+
+
+def check_maintenance(requests, bodies, before):
+    # The transaction is selected on request before+1. Only the request
+    # immediately after that retirement may replace the old input.
+    rebuilt = before + 1
+    changes = []
+    for i, (old, new) in enumerate(zip(requests, requests[1:]), start=1):
+        prefix = old["input"]
+        if new["input"][:len(prefix)] != prefix:
+            changes.append(i)
+    require(changes == [rebuilt], f"unexpected prefix changes at requests {[i+1 for i in changes]}")
+    require(len({q.get("prompt_cache_key") for q in requests}) == 1 and
+            requests[0].get("prompt_cache_key"), "unstable or missing cache key")
+    require(all("soft-checkpoint" not in body and "attempts-until-checkpoint" not in body
+                for body in bodies), "periodic work directive leaked")
+    require(BODY in bodies[1] and BODY not in bodies[rebuilt]
+            and BODY not in bodies[rebuilt + 2] and BODY in bodies[rebuilt + 3],
+            "retired evidence should only return on explicit recall")
+    require("(context-tx-available false)" in bodies[rebuilt], "missing transaction cooldown")
+    for i, req in enumerate(requests[rebuilt + 1:], start=rebuilt + 1):
+        suffix = json.dumps(req["input"][len(requests[i-1]["input"]):])
+        require("(tool-step " in suffix and "(operation set-active-evaluation)" not in suffix,
+                f"ordinary step {i+1} after retirement did not resume appending")
+        if i == rebuilt + 1:
+            require("(context-transactions-used 1) (context-tx-available true)" in suffix,
+                    "first step did not restore availability with the actual budget")
+
+
+def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT):
+    with tempfile.TemporaryDirectory() as temp, http.server.ThreadingHTTPServer(
+        ("127.0.0.1", 0), Meter
+    ) as server:
+        base = Path(temp).resolve()
+        work = base / "work"
+        home = base / "home"
+        skill = work / task_root / SKILL / "SKILL.md"
+        skill.parent.mkdir(parents=True)
+        skill.write_text(HEADER + BODY)
+        private = home / ROOT / "private" / "SKILL.md"
+        private.parent.mkdir(parents=True)
+        private.write_text("---\nname: HOST-PRIVATE-10029\n---\n")
+        (work / task_root / "escape").symlink_to(private.parent, target_is_directory=True)
+        (work / "one.txt").write_text(OLD)
+        (work / "src").mkdir()
+        (work / "src" / "discovery-proof.rs").write_text("proof")
+        (work / ".hidden.rs").write_text("private")
+        (base / "artifacts").mkdir()
+        cfg = base / "runtime.toml"
+        cfg.write_text(config(server.server_port) + settings)
+        env = dict(clean_env(), HOME=str(home), TMPDIR=str(base),
+                   MORPHZ_PROVIDER_API_KEY="offline", MORPHZ_SESSION_ID="test-session",
+                   MORPHZ_CONTEXT_ID="tool-profile-test", MORPHZ_WORKSPACE_ROOT=str(work),
+                   MORPHZ_STORAGE_SQLITE_PATH=str(base / "trial.db"),
+                   MORPHZ_ARTIFACT_DIR=str(base / "artifacts"),
+                   MORPHZ_BUNDLED_SKILLS_DIR=str(home / ROOT),
+                   MORPHZ_CODING_EVAL_MODE=str(evaluation).lower(),
+                   MORPHZ_PERMISSION_MODE="full_access")
+        edit = ("edit", {"operations": [
+            {"op": "update", "path": "one.txt", "expected_sha256": GUARD,
+             "hunks": [{"old_text": "one", "new_text": "two"}]},
+            {"op": "create", "path": "created.txt", "content": "created"},
+        ]})
+        read = ("read", {"path": str(skill)})
+        replacement = "preserve the exact committed bytes " * 12
+        plans = {
+            "legacy": [read],
+            "skill": [("list_skills", {}), read, edit],
+            "delegate": [("delegate", {"task": "Check one.txt", "mode": "attached",
+                                       "context_scope": "blank"}), "CHILD-OK-19043"],
+            "scoped": [("git_status", {})],
+            "directory": [("read", {"path": ".", "view":"entries",
+                                    "select": {"recursive":True, "glob":"**/*.rs"}})],
+            "edit-receipt": [
+                ("edit", {"path": "one.txt", "expected_sha256": GUARD,
+                          "edits": [{"old_text": OLD, "new_text": replacement}]}),
+                ("write", {"path": "new.txt", "mode": "create", "content": "written\n"}),
+            ],
+            "ordered-edits": [
+                [("exec", {"after_edits": True, "command": "cat one.txt created.txt extra.txt > verified"}),
+                 edit, ("write", {"path": "extra.txt", "mode": "create", "content": "ok\n"})],
+                ("read", {"path": "one.txt"}),
+                [edit, ("exec", {"after_edits": True, "command": "touch unexpected"}),
+                 ("exec", {"after_edits": False, "command": "printf ok > independent"})],
+                ("exec", {"after_edits": True, "command": "touch unexpected"}),
+                ("exec", {"after_edits": "true", "command": "touch unexpected"}),
+                [("edit", {"dry_run": True, "operations": [
+                    {"op": "create", "path": "preview.txt", "content": "proposed"}]}),
+                 ("exec", {"after_edits": True, "command": "touch unexpected"})],
+            ],
+            "search": [("search", {"help": True}),
+                       ("search", {"query": "proof", "paths": ["."], "glob": "**/*.rs"})],
+            "read-batch": [
+                ("read", {"path": "."}),
+                [("read", {"path": "one.txt"}),
+                 ("search", {"query": "proof", "paths": ["src"]})],
+                [("read", {"path": "src/discovery-proof.rs"}),
+                 ("read", {"path": "one.txt"})],
+                ("read", {"path": "src"}),
+                [("read", {"path": "one.txt"}), ("read", {"path": "unavailable.txt"})],
+                ("read", {"path": "one.txt"}),
+                ("read", {"path": "src"}),
+            ],
+            "first-batch": [
+                [("read", {"path": "one.txt"}), ("read", {"path": "src"}),
+                 ("read", {"path": "src/discovery-proof.rs"}), ("exec", {"command": "cat one.txt"})],
+                ("exec", {"command": "cat one.txt"}),
+                ("exec", {"command": "cat one.txt"}),
+                [("read", {"path": "one.txt"}), ("exec", {"command": "exit 1"})],
+                ("read", {"path": "src"}),
+                ("exec", {"command": "cat one.txt"}),
+            ],
+            "first-reads": [
+                [("read", {"path": "one.txt"}), ("read", {"path": "src"})],
+                ("read", {"path": "src/discovery-proof.rs"}),
+            ],
+        }
+        if scenario == "read-budget":
+            plans[scenario] = read_budget_fixture(work)
+        if scenario == "exec-receipt":
+            plans[scenario] = exec_receipt_fixture(work)
+        maintenance = scenario in ("after-retirement", "long-retirement")
+        if maintenance:
+            before = 90 if scenario == "long-retirement" else 2
+            plans[scenario] = maintenance_steps(base / "trial.db", read,
+                                                ("read", {"path": "one.txt"}), before)
+        node_test = scenario in ("device-churn", "device-directory")
+        if node_test:
+            plans[scenario] = [("read", {"path": "one.txt"})] * 6
+        if scenario == "device-restart":
+            plans[scenario] = [("read", {"path": "one.txt"}), ANSWER,
+                               ("read", {"path": "one.txt"})]
+        if scenario == "device-resource":
+            plans[scenario] = [
+                ("read", {"path": "one.txt"}),
+                ("read", {"ref": {"source": "workspace:mobile-ios-fixture", "id": "/workspace/out.txt"}}),
+                ("read", {"path": "one.txt"}),
+            ]
+        server.plan = list(plans.get(scenario, [])) + [ANSWER]
+        server.offline_gemini = False
+        server.model, server.token = MODEL, "offline"
+        server.rows, server.previous = [], []
+        server.max_requests = len(server.plan) + 1
+        requests = []
+
+        def capture(handler, req, meta):
+            requests.append(req)
+            if node_test:
+                change_fixture_nodes(base / "trial.db", len(requests))
+            if scenario == "device-restart" and len(requests) == 2:
+                change_fixture_nodes(base / "trial.db", 2)
+            if scenario == "device-resource":
+                db = base / "trial.db"
+                if len(requests) == 1:
+                    change_fixture_nodes(db, 2)
+                    with closing(sqlite3.connect(db)) as conn, conn:
+                        conn.execute("UPDATE execution_targets SET status='disabled' "
+                                     "WHERE id='mobile-ios-fixture'")
+                elif len(requests) == 3:
+                    change_fixture_nodes(db, 5)
+            respond(handler, req, meta)
+
+        server.script = capture
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            for _ in range(2 if scenario == "device-restart" else 1):
+                result = subprocess.run(
+                    [binary, "--config-file", cfg, "--plain"], cwd=work,
+                    env=env, input="/multi\nCheck the project\n/send\n",
+                    timeout=300 if scenario == "long-retirement" else 35,
+                    capture_output=True, text=True,
+                )
+                require(result.returncode == 0 and requests and ANSWER in result.stdout,
+                        f"{scenario} received {len(requests)} requests: {(result.stdout + result.stderr)[-1100:]}")
+        finally:
+            server.shutdown()
+            thread.join()
+        tools = requests[0]["tools"]
+        names = [t["name"] for t in tools]
+        bodies = [json.dumps(q["input"]) for q in requests]
+        require(all(t["tools"] == tools for t in requests), f"{scenario} unstable schemas")
+        require(not server.plan and len(requests) == server.max_requests - 1,
+                f"{scenario} unexpected continuation count: {len(requests)}")
+        if scenario == "legacy":
+            require("list_skills" not in names and "read" in names, "unexpected baseline")
+            require(BODY in bodies[1], "legacy explicit read failed")
+        else:
+            work_tools = EVALUATION if evaluation else MINI
+            if maintenance:
+                check_maintenance(requests, bodies, before)
+            if node_test:
+                check_fixture_nodes(base / "trial.db", requests, bodies,
+                                    keep_directory=scenario == "device-directory")
+            if scenario == "device-restart":
+                require("mobile-ios-fixture" not in bodies[-1], "restart injected an unrelated phone")
+                for previous, current in zip(requests, requests[1:]):
+                    prefix = previous["input"]
+                    require(current["input"][:len(prefix)] == prefix, "restart changed the directory")
+            if scenario == "device-resource":
+                entry = "(target (id mobile-ios-fixture) "
+                require(entry not in bodies[1] and entry + "(status disabled)" in bodies[2]
+                        and "(tool-status rejected)" in bodies[2] and entry not in bodies[3],
+                        "workspace read lost its node, changed route or retained a revoked grant")
+                with closing(sqlite3.connect((base / "trial.db").as_uri() + "?mode=ro", uri=True)) as conn:
+                    routes = conn.execute(
+                        "SELECT json_extract(payload,'$.target_id'),json_extract(payload,'$.tool_status') "
+                        "FROM events INDEXED BY idx_events_topic WHERE topic='chat/tool_output' "
+                        "ORDER BY rowid LIMIT 4").fetchall()
+                require(routes == [("target-default", "success"), ("mobile-ios-fixture", "rejected"),
+                                   ("target-default", "success")], "cross-node read silently changed routes")
+            if scenario in ("core", "device-directory"):
+                work_tools = CORE
+            elif scenario == "scoped":
+                work_tools = (CORE - {"delegate"}) | {"list_secrets", "request_secret", "browser_use", "run_program"}
+                require("git_status" in bodies[1] and "(tool-status rejected)" in bodies[1]
+                        and "System-ToolPolicy" in bodies[1], "disabled tool was not rejected")
+            elif scenario == "directory":
+                require("discovery-proof.rs" in bodies[1] and ".hidden.rs" not in bodies[1],
+                        "recursive directory selection failed")
+                require("entry_columns" in bodies[1], "directory repeated child metadata")
+            elif scenario == "edit-receipt":
+                require((work / "one.txt").read_text() == replacement, "wrong committed bytes")
+                require(bodies[1].count(replacement) == 1 and "arguments-from-diff" in bodies[1]
+                        and "diff identical to @e" in bodies[1]
+                        and bodies[1].count(hashlib.sha256(replacement.encode()).hexdigest()) == 1
+                        and "(tool-output (original-chars " in bodies[1],
+                        "edit must retain exactly one diff and the committed version")
+                prefix = requests[1]["input"]
+                require(requests[2]["input"][:len(prefix)] == prefix, "edit prefix changed")
+                require((work / "new.txt").read_text() == "written\n"
+                        and bodies[2].count("--- a/new.txt") == 1
+                        and bodies[2].count("diff identical to @e") == 2,
+                        "write must reference only its own preceding change")
+                db = base / "trial.db"
+                with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
+                    for topic in ("chat/file_change", "chat/tool_output"):
+                        event = conn.execute(
+                            "SELECT payload FROM events INDEXED BY idx_events_topic WHERE topic=? "
+                            "ORDER BY rowid LIMIT 1", (topic,),
+                        ).fetchone()
+                        require(event and replacement in json.loads(event[0])["text"],
+                                f"missing full original diff in {topic}")
+            elif scenario == "ordered-edits":
+                check_ordered_edits(base / "trial.db", work, requests, tools)
+            elif scenario == "exec-receipt":
+                check_exec_receipts(base / "trial.db", bodies, tools)
+                for previous, current in zip(requests, requests[1:]):
+                    prefix = previous["input"]
+                    require(current["input"][:len(prefix)] == prefix, "command prefix changed")
+            elif scenario == "search":
+                params = next(t["parameters"] for t in tools if t["name"] == "search")
+                paths = params["properties"]["paths"]
+                require("paths" not in params.get("required", []) and paths["minItems"] == 1,
+                        "search must allow help alone and require nonempty file scopes")
+                hint = paths.get("description", "")
+                require("requires query and paths" in hint and '["."]' in hint,
+                        "file search must explain the required paths on the first request")
+                require("search --help" in bodies[1] and "discovery-proof.rs" in bodies[2],
+                        "search help or explicitly scoped workspace search failed")
+            elif scenario == "read-budget":
+                check_read_budget(base / "trial.db", bodies)
+                require(requests[3]["input"][:len(requests[2]["input"])] == requests[2]["input"],
+                        "bounded batch changed the next command's prefix")
+            elif scenario == "read-batch":
+                for previous, current in zip(requests, requests[1:5]):
+                    prefix = previous["input"]
+                    require(current["input"][:len(prefix)] == prefix, "lost an immutable item")
+                require(bodies[4].count("(tool-step (settled-outputs ") == 2
+                        and "(operation set-active-evaluation)" not in bodies[4],
+                        "successful batches need durable, append-only steps")
+                require("(operation set-active-evaluation)" in bodies[5]
+                        and "unavailable.txt" in bodies[5], "a failed batch lost its live state")
+                require("(operation set-active-evaluation)" not in bodies[6]
+                        and "unavailable.txt" in bodies[6]
+                        and requests[7]["input"][:len(requests[6]["input"])] == requests[6]["input"],
+                        "a past failure prevented subsequent append-only steps")
+            elif scenario in ("first-batch", "first-reads"):
+                require("(tick same-as-seed)" in bodies[1]
+                        and "(tool-step (settled-outputs " in bodies[1],
+                        "first settled batch did not inherit the seed clock")
+                for i, (previous, current) in enumerate(zip(requests, requests[1:])):
+                    if i == 4:
+                        require("(operation set-active-evaluation)" in bodies[i]
+                                and "(operation set-active-evaluation)" not in bodies[i+1],
+                                "nonzero process exit needs one explicit evaluation")
+                        continue
+                    prefix = previous["input"]
+                    require(current["input"][:len(prefix)] == prefix, f"{scenario}: changed step {i}")
+                require("(operation set-active-evaluation)" not in bodies[-1],
+                        "normal work did not recover after a mixed batch")
+            expected = work_tools | {"no_reply", "deliver_message"}
+            if not evaluation:
+                expected.add("request_user_input")
+            for stale in ("list_files", "apply_patch", "git_status", "schedule_tx", "request_secret"):
+                if stale not in expected:
+                    require(stale not in bodies[0] + json.dumps(tools), f"{scenario}: stale {stale}")
+            require(set(names) == expected and len(names) == len(expected), str(names))
+            if "eval" not in names:
+                require("(language-card " not in bodies[0], "unexpected Yao Language Card in native profile")
+            if scenario == "skill":
+                require("short-description-95132" in bodies[1] and str(skill) in bodies[1],
+                        "missing directory entry")
+                require("HOST-PRIVATE-10029" not in bodies[1] and BODY not in bodies[1],
+                        "private or full Skill leaked in discovery")
+                require(BODY in bodies[2], "selected Skill body not delivered")
+                require((work / "one.txt").read_text() == "two\n"
+                        and (work / "created.txt").read_text() == "created", "edit failed")
+            if scenario == "delegate":
+                require("CHILD-OK-19043" in bodies[2], "child result not returned")
+        print(f"{scenario}: {len(tools)} functions, {size(tools)} compact JSON bytes")
+        return tools
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary", type=Path)
+    parser.add_argument("--baseline", type=Path)
+    parser.add_argument("--long", action="store_true", help="also cross the former 90-attempt boundary")
+    args = parser.parse_args()
+    binary = args.binary.resolve()
+    if args.baseline:
+        fixture(args.baseline.resolve(), scenario="legacy")
+    first = fixture(binary, scenario="skill")
+    nested = "barber-shop-site/.agents/skills"
+    second = fixture(binary, scenario="skill", task_root=nested,
+                     settings=f'[tools]\nprofile="mini"\ninclude=["delegate"]\ntask_skills_dir="{nested}"\n')
+    require(first == second, "task Skill installation changed stable tool definitions")
+    fixture(binary, scenario="interactive", evaluation=False)
+    fixture(binary, scenario="delegate")
+    fixture(binary, scenario="directory")
+    fixture(binary, scenario="edit-receipt")
+    fixture(binary, scenario="ordered-edits")
+    fixture(binary, scenario="exec-receipt")
+    fixture(binary, scenario="search")
+    fixture(binary, scenario="read-budget")
+    fixture(binary, scenario="read-batch")
+    fixture(binary, scenario="first-batch")
+    fixture(binary, scenario="first-reads")
+    fixture(binary, scenario="after-retirement")
+    if args.long:
+        fixture(binary, scenario="long-retirement")
+    fixture(binary, scenario="device-churn")
+    fixture(binary, scenario="device-churn", settings='[tools]\nprofile="mini"\n', evaluation=False)
+    fixture(binary, scenario="device-directory", settings='[tools]\nprofile="core"\n', evaluation=False)
+    fixture(binary, scenario="device-restart")
+    fixture(binary, scenario="device-resource")
+    fixture(binary, scenario="scoped",
+            settings='[tools]\nprofile="core"\ninclude=["browser","secrets"]\nexclude=["delegate"]\n')
+    fixture(binary, scenario="core", settings='[tools]\nprofile="core"\n', evaluation=False)
+
+
+if __name__ == "__main__":
+    main()

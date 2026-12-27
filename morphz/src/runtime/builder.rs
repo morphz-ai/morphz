@@ -606,6 +606,11 @@ impl MorphzRuntimeBuilder {
         );
         objective_supervisor.register_timer_handlers()?;
         let registry = Arc::new(Registry::new());
+        let mut catalog = ApplicationTools {
+            registry: &registry,
+            selection: &self.config.tools,
+            available: Default::default(),
+        };
         let thread_scheduler = Arc::new(ThreadScheduler::new(
             Arc::clone(&bus),
             Arc::clone(&store) as Arc<dyn SessionStore>,
@@ -663,16 +668,16 @@ impl MorphzRuntimeBuilder {
             self.config.orchestrator.eval_callable_tools.clone()
         };
         let thread_control = Arc::new(crate::thread_control::ThreadControlTool::default());
-        registry.register(thread_control.clone());
+        catalog.register(thread_control.clone());
         let computer = Arc::new(crate::computer_use::Computer::default());
         let terminals =
             crate::terminal::TerminalManager::new(Arc::clone(&store), Arc::clone(&permissions));
         if !self.tool_policy.context_only {
-            registry.register(Arc::new(crate::computer_use::ComputerTool {
+            catalog.register(Arc::new(crate::computer_use::ComputerTool {
                 manager: Arc::clone(&computer),
                 permissions: Arc::clone(&permissions),
             }));
-            registry.register(Arc::new(crate::terminal::TerminalTool::new(Arc::clone(
+            catalog.register(Arc::new(crate::terminal::TerminalTool::new(Arc::clone(
                 &terminals,
             ))));
         }
@@ -680,7 +685,7 @@ impl MorphzRuntimeBuilder {
         let search_sources = crate::tool::resource_search::Sources::new(self.search_sources)?;
         let registered_search = !search_sources.is_empty() && !self.tool_policy.context_only;
         register_default_tools(DefaultToolDependencies {
-            registry: &registry,
+            catalog: &mut catalog,
             context_engine: &context_engine,
             objective_supervisor: &objective_supervisor,
             objective_evaluations: &objective_evaluations,
@@ -705,7 +710,9 @@ impl MorphzRuntimeBuilder {
             policy: self.tool_policy,
             #[cfg(feature = "experimental-cognitive-coordination")]
             cognitive_coordination_network: cognitive_coordination_network.clone(),
-        });
+        })?;
+        // The frozen Session IO route owns delivery, independent of the
+        // application's workspace catalog.
         registry.register(Arc::new(
             crate::session_io::output::DeliverMessageTool::new(
                 Arc::clone(&store),
@@ -717,19 +724,19 @@ impl MorphzRuntimeBuilder {
         ));
         for tool in self.extra_tools {
             let tool = tool.bind_runtime_permissions(&permissions).unwrap_or(tool);
-            registry.register(tool);
+            catalog.register(tool);
         }
         // Register eval only after the complete default and extension Registry
         // exists. Registry snapshots Tool definitions at registration time, so
         // this keeps its advertised callable surface identical to admission.
-        registry.register(Arc::new(crate::sexpr_eval::EvalTool::registered(
+        catalog.register(Arc::new(crate::sexpr_eval::EvalTool::registered(
             &registry,
             eval_callable_tools,
         )));
-        registry.register(Arc::new(crate::execution_target::ListTargetsTool::new(
+        catalog.register(Arc::new(crate::execution_target::ListTargetsTool::new(
             Arc::clone(&store) as Arc<dyn ExecutionTargetStore>,
         )));
-        registry.register(Arc::new(crate::execution_target::InspectTargetTool::new(
+        catalog.register(Arc::new(crate::execution_target::InspectTargetTool::new(
             Arc::clone(&store) as Arc<dyn ExecutionTargetStore>,
         )));
         let runtime_managed_ssh_endpoints = Arc::new(std::sync::RwLock::new(HashMap::new()));
@@ -741,12 +748,30 @@ impl MorphzRuntimeBuilder {
                 self.identity.principal_id.clone(),
                 permissions.policy_digest(),
             );
-        registry.register(Arc::new(
+        catalog.register(Arc::new(
             crate::execution_target::ResolveTargetTool::new(
                 Arc::clone(&store) as Arc<dyn ExecutionTargetStore>
             )
             .with_runtime_managed_ssh(runtime_managed_ssh_provisioner.clone()),
         ));
+        self.config.tools.validate(&catalog.available)?;
+        if self.config.tools.profile.is_some()
+            || !self.config.tools.exclude.is_empty()
+            || self.tool_policy.coding_eval
+        {
+            let mut enabled = catalog.available;
+            enabled.retain(|name| registry.get(name).is_some());
+            if !self.tool_policy.coding_eval {
+                enabled.insert(crate::user_input::TOOL_NAME.to_string());
+            }
+            context_engine
+                .tool_guidance
+                .set(crate::orchestrator::tool_guidance::ToolGuidance::new(
+                    enabled,
+                ))
+                .map_err(|_| "Application tool guidance already bound")?;
+        }
+        let registered_search = registered_search && registry.get("search").is_some();
         let workspace_root = permissions
             .profile()
             .workspace_root
@@ -1192,8 +1217,25 @@ impl MorphzRuntimeBuilder {
     }
 }
 
-pub(in crate::runtime) struct DefaultToolDependencies<'a> {
-    pub(in crate::runtime) registry: &'a Arc<Registry>,
+/// Apply the same decision to registration, execution (including aliases),
+/// advertised node capabilities and the model's stable tool definitions.
+struct ApplicationTools<'a> {
+    registry: &'a Registry,
+    selection: &'a crate::config::ToolConfig,
+    available: std::collections::BTreeSet<String>,
+}
+
+impl ApplicationTools<'_> {
+    fn register(&mut self, tool: Arc<dyn Tool>) {
+        self.available.insert(tool.name().to_owned());
+        if self.selection.allows(tool.name()) {
+            self.registry.register(tool);
+        }
+    }
+}
+
+struct DefaultToolDependencies<'a, 'b> {
+    catalog: &'a mut ApplicationTools<'b>,
     pub(in crate::runtime) context_engine: &'a Arc<ContextEngine>,
     pub(in crate::runtime) objective_supervisor: &'a Arc<ObjectiveSupervisor>,
     pub(in crate::runtime) objective_evaluations: &'a Arc<ObjectiveEvaluationRegistry>,
@@ -1222,9 +1264,11 @@ pub(in crate::runtime) struct DefaultToolDependencies<'a> {
     >,
 }
 
-pub(in crate::runtime) fn register_default_tools(dependencies: DefaultToolDependencies<'_>) {
+fn register_default_tools(
+    dependencies: DefaultToolDependencies<'_, '_>,
+) -> Result<(), RuntimeError> {
     let DefaultToolDependencies {
-        registry,
+        catalog,
         context_engine,
         objective_supervisor,
         objective_evaluations,
@@ -1249,9 +1293,9 @@ pub(in crate::runtime) fn register_default_tools(dependencies: DefaultToolDepend
         cognitive_coordination_network,
     } = dependencies;
     if config.orchestrator.context_transactions_enabled {
-        registry.register(Arc::new(ContextTxTool::new(Arc::clone(context_engine))));
+        catalog.register(Arc::new(ContextTxTool::new(Arc::clone(context_engine))));
     }
-    registry.register(Arc::new(crate::steering::SteerTool {
+    catalog.register(Arc::new(crate::steering::SteerTool {
         context: Arc::clone(context_engine),
         bus: Arc::clone(bus),
     }));
@@ -1270,7 +1314,7 @@ pub(in crate::runtime) fn register_default_tools(dependencies: DefaultToolDepend
                 crate::experimental::cognitive_coordination_sdk::UnavailableCognitiveCoordinationBackend,
             ),
         };
-        registry.register(Arc::new(
+        catalog.register(Arc::new(
             crate::experimental::cognitive_coordination_sdk::CoordinateTool::new(
                 permit,
                 capability_binding_store,
@@ -1278,39 +1322,39 @@ pub(in crate::runtime) fn register_default_tools(dependencies: DefaultToolDepend
             ),
         ));
     }
-    registry.register(Arc::new(HarnessListTool::new(Arc::clone(harness_registry))));
-    registry.register(Arc::new(HarnessSelectTool::new(
+    catalog.register(Arc::new(HarnessListTool::new(Arc::clone(harness_registry))));
+    catalog.register(Arc::new(HarnessSelectTool::new(
         Arc::clone(harness_registry),
         Arc::clone(event_store),
         Arc::clone(objective_evaluations),
     )));
-    registry.register(Arc::new(ObjectiveCreateTool::new(
+    catalog.register(Arc::new(ObjectiveCreateTool::new(
         Arc::clone(objective_supervisor),
         Arc::clone(context_engine),
         Arc::clone(harness_registry),
     )));
-    registry.register(Arc::new(ObjectiveUpdateTool::new(
+    catalog.register(Arc::new(ObjectiveUpdateTool::new(
         Arc::clone(objective_supervisor),
         Arc::clone(context_engine),
     )));
-    registry.register(Arc::new(ObjectiveAmendTool::new(
+    catalog.register(Arc::new(ObjectiveAmendTool::new(
         Arc::clone(objective_supervisor),
         Arc::clone(context_engine),
     )));
-    registry.register(Arc::new(SendMessageTool::new(
+    catalog.register(Arc::new(SendMessageTool::new(
         Arc::clone(bus),
         context_engine
             .session_store()
             .expect("Runtime ContextEngine requires a SessionStore"),
     )));
-    registry.register(Arc::new(SessionSignalTool::new(
+    catalog.register(Arc::new(SessionSignalTool::new(
         Arc::clone(bus),
         Arc::clone(event_store),
         context_engine
             .session_store()
             .expect("Runtime ContextEngine requires a SessionStore"),
     )));
-    registry.register(Arc::new(
+    catalog.register(Arc::new(
         ScheduleTxTool::new(
             Arc::clone(thread_scheduler),
             context_engine
@@ -1325,12 +1369,12 @@ pub(in crate::runtime) fn register_default_tools(dependencies: DefaultToolDepend
         )
         .with_evaluation_model_policy(Arc::clone(context_engine)),
     ));
-    registry.register(Arc::new(PrincipalTool::new(
+    catalog.register(Arc::new(PrincipalTool::new(
         context_engine
             .session_store()
             .expect("Runtime ContextEngine requires a SessionStore"),
     )));
-    registry.register(Arc::new(
+    catalog.register(Arc::new(
         ListSecretsTool::new(Arc::clone(secret_store)).with_target_scope(
             context_engine
                 .session_store()
@@ -1341,9 +1385,9 @@ pub(in crate::runtime) fn register_default_tools(dependencies: DefaultToolDepend
         ),
     ));
     if policy.context_only {
-        return;
+        return Ok(());
     }
-    registry.register(Arc::new(
+    catalog.register(Arc::new(
         RequestSecretTool::new(Arc::clone(secret_store)).with_target_scope(
             context_engine
                 .session_store()
@@ -1353,11 +1397,11 @@ pub(in crate::runtime) fn register_default_tools(dependencies: DefaultToolDepend
             target_authorizations,
         ),
     ));
-    registry.register(Arc::new(WriteFileTool::new_with_runtime(
+    catalog.register(Arc::new(WriteFileTool::new_with_runtime(
         Arc::clone(permissions),
         Arc::clone(bus),
     )));
-    registry.register(Arc::new(
+    catalog.register(Arc::new(
         ReadFileTool::new_with_permissions_and_limit(
             Arc::clone(permissions),
             config.model_input.max_artifact_bytes,
@@ -1365,60 +1409,53 @@ pub(in crate::runtime) fn register_default_tools(dependencies: DefaultToolDepend
         .with_sources(read_sources)
         .with_decoders(read_decoders),
     ));
-    registry.register(Arc::new(crate::browser_edge::RunBrowserProgram::new(
+    catalog.register(Arc::new(crate::browser_edge::RunBrowserProgram::new(
         Arc::clone(permissions),
     )));
-    registry.register(Arc::new(crate::browser_use::BrowserTool(Arc::clone(
+    catalog.register(Arc::new(crate::browser_use::BrowserTool(Arc::clone(
         permissions,
     ))));
-    registry.register(Arc::new(crate::mobile_sandbox::MobileComputeTool::new(
-        Arc::clone(permissions),
-        config.model_input.max_artifact_bytes,
-    )));
-    registry.register(Arc::new(crate::mobile_sandbox::MobileCaptureTool::new(
+    catalog.register(Arc::new(crate::mobile_sandbox::MobileComputeTool::new(
         Arc::clone(permissions),
         config.model_input.max_artifact_bytes,
     )));
-    registry.register(Arc::new(crate::mobile_sandbox::MobileSensorsTool::new(
+    catalog.register(Arc::new(crate::mobile_sandbox::MobileCaptureTool::new(
+        Arc::clone(permissions),
+        config.model_input.max_artifact_bytes,
+    )));
+    catalog.register(Arc::new(crate::mobile_sandbox::MobileSensorsTool::new(
         Arc::clone(permissions),
     )));
-    registry.register(Arc::new(crate::mobile_sandbox::MobileSystemTool::new(
+    catalog.register(Arc::new(crate::mobile_sandbox::MobileSystemTool::new(
         Arc::clone(permissions),
     )));
-    registry.register(Arc::new(EditFileTool::new_with_runtime(
+    catalog.register(Arc::new(EditFileTool::new_with_runtime(
         Arc::clone(permissions),
         Arc::clone(bus),
     )));
-    registry.register(Arc::new(ApplyPatchTool::new_with_runtime(
-        Arc::clone(permissions),
-        Arc::clone(bus),
-    )));
-    registry.register(Arc::new(GitStatusTool::new_with_permissions(Arc::clone(
+    catalog.register(Arc::new(GitStatusTool::new_with_permissions(Arc::clone(
         permissions,
     ))));
-    registry.register(Arc::new(GitDiffTool::new_with_permissions(Arc::clone(
+    catalog.register(Arc::new(GitDiffTool::new_with_permissions(Arc::clone(
         permissions,
     ))));
-    registry.register(Arc::new(GitLogTool::new_with_permissions(Arc::clone(
+    catalog.register(Arc::new(GitLogTool::new_with_permissions(Arc::clone(
         permissions,
     ))));
-    registry.register(Arc::new(DiagnosticsTool::new_with_permissions(Arc::clone(
+    catalog.register(Arc::new(DiagnosticsTool::new_with_permissions(Arc::clone(
         permissions,
     ))));
-    registry.register(Arc::new(DevServerTool::new_with_permissions(Arc::clone(
+    catalog.register(Arc::new(DevServerTool::new_with_permissions(Arc::clone(
         permissions,
     ))));
-    registry.register(Arc::new(ListFilesTool::new_with_permissions(Arc::clone(
-        permissions,
-    ))));
-    registry.register(Arc::new(
+    catalog.register(Arc::new(
         SearchTool::new_with_permissions(Arc::clone(permissions)).with_sources(search_sources),
     ));
-    registry.register(Arc::new(crate::artifact::TransferTool::new(Arc::clone(
+    catalog.register(Arc::new(crate::artifact::TransferTool::new(Arc::clone(
         permissions,
     ))));
-    registry.register(Arc::new(RecallTool::new(Arc::clone(context_engine))));
-    registry.register(Arc::new(
+    catalog.register(Arc::new(RecallTool::new(Arc::clone(context_engine))));
+    catalog.register(Arc::new(
         ExecuteCommandTool::new_with_permissions_scheduler_and_secret_store(
             Arc::clone(bus),
             Arc::new(config.background_task.clone()),
@@ -1428,33 +1465,39 @@ pub(in crate::runtime) fn register_default_tools(dependencies: DefaultToolDepend
             Arc::clone(secret_store),
         ),
     ));
-    registry.register(Arc::new(ListTasksTool::new(Arc::clone(
+    catalog.register(Arc::new(ListTasksTool::new(Arc::clone(
         background_scheduler,
     ))));
-    registry.register(Arc::new(TaskStatusTool::new(Arc::clone(
+    catalog.register(Arc::new(TaskStatusTool::new(Arc::clone(
         background_scheduler,
     ))));
     let task_check: Arc<dyn crate::tool::Tool> = Arc::new(CheckTaskAfterTool::new(
         Arc::clone(background_scheduler),
         config.background_task.timeout_notify_secs,
     ));
-    registry.register(Arc::clone(&task_check));
-    registry.register_alias("wait_task", task_check);
-    registry.register(Arc::new(KillTaskTool::new(Arc::clone(
+    catalog.register(Arc::clone(&task_check));
+    if config.tools.allows(task_check.name()) {
+        catalog.registry.register_alias("wait_task", task_check);
+    }
+    catalog.register(Arc::new(KillTaskTool::new(Arc::clone(
         background_scheduler,
     ))));
     if !policy.coding_eval {
         if let Some(versions) = context_engine.versions.as_ref() {
-            registry.register(Arc::new(
+            catalog.register(Arc::new(
                 crate::orchestrator::context::cognitive_version::SnapshotTool(versions.clone()),
             ));
         }
-        registry.register(Arc::new(
-            DelegateTool::new(Arc::clone(bus))
-                .with_evaluation_model_policy(Arc::clone(context_engine)),
-        ));
-        registry.register(Arc::new(ListSkillsTool::new_with_permissions(Arc::clone(
-            permissions,
-        ))));
     }
+    catalog.register(Arc::new(
+        DelegateTool::new(Arc::clone(bus))
+            .with_snapshot_forks(!policy.coding_eval && config.tools.allows("context_snapshot"))
+            .with_evaluation_model_policy(Arc::clone(context_engine)),
+    ));
+    let mut skills = ListSkillsTool::new_with_permissions(Arc::clone(permissions));
+    if policy.coding_eval || config.tools.task_skills_dir.is_some() {
+        skills = skills.workspace_only(config.tools.task_skills_dir.as_deref())?;
+    }
+    catalog.register(Arc::new(skills));
+    Ok(())
 }

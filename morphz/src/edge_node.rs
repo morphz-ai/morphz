@@ -6837,6 +6837,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn e2e_edge_read_delivers_middle_and_tail_with_the_calling_context_budget() {
+        let harness = spawn_edge_e2e_harness(PermissionMode::FullAccess, false).await;
+        let session_id = "edge-read-context-budget";
+        let path = harness.edge_workspace.join("edge-large.txt");
+        let content = format!(
+            "{}MIDDLE_PROOF{}TAIL_PROOF",
+            "a".repeat(12_000),
+            "b".repeat(12_000)
+        );
+        std::fs::write(&path, &content).unwrap();
+        harness.planned_calls.lock().unwrap().insert(
+            session_id.to_string(),
+            vec![(
+                "read".to_string(),
+                serde_json::json!({"path":path}).to_string(),
+            )],
+        );
+        let session = create_e2e_session(
+            &harness.cloud_runtime,
+            session_id,
+            Some(PermissionMode::FullAccess),
+        )
+        .await;
+        let receipt = session
+            .send_as_principal_with_options(
+                "read edge file",
+                "Test-Human",
+                harness.cloud_runtime.identity().principal_id.clone(),
+                None,
+                crate::runtime::SessionMessageOptions {
+                    target_id: Some(harness.target_id.clone()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let reply = wait_reply_or_dump(
+            &harness.cloud_runtime,
+            session_id,
+            &receipt.event_id,
+            std::time::Duration::from_secs(15),
+        )
+        .await;
+        let text = reply.payload["text"].as_str().unwrap_or("");
+        assert!(
+            text.contains("complete=true") && text.contains(&content),
+            "expected a single intact tool page, received {} bytes, beginning {:.190}",
+            text.len(),
+            text
+        );
+    }
+
+    #[tokio::test]
     async fn heartbeat_sends_release_target_and_notifies_release_hint_watch() {
         let Some(expected_target) = crate::edge_update::current_edge_release_target() else {
             return;

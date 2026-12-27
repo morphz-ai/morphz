@@ -3,7 +3,7 @@
   (version "1.0.0")
   (title "Coding Procedure Adherence Probe")
   (capabilities
-    (tools list_files search read write edit exec context_tx)))
+    (tools search read write edit exec context_tx)))
 
 (contract
   (identity
@@ -39,6 +39,6 @@
 
 (infer
   (requires
-    (tools list_files search read write edit exec context_tx))
+    (tools search read write edit exec context_tx))
   (returns String)
   "自主推进当前 Objective。遵守 Contract 的正常编码纪律以及 procedure-probe 的精确顺序；根据现实证据完成修复、验证和如实交付。")

@@ -332,7 +332,9 @@ Runtime 只能要求“必须释放多少预算”，不能决定“删除哪一
 
 后续 Context Long-Run Eval 从 normal 开始连续运行六轮。模型在峰值 4,491/8,000 时仍未进入 warning/critical，三次在 notice 主动维护，退休全部 56 条原始历史，并在隐藏核验中保持六项事实和接口作废关系；容量与语义保真通过。但它提交 18 次事务、三个回合耗尽 Attempt，并把每个批次过程都创建为受保护 Frame，导致 Mind 结构线性增长。由此确认“避免物理溢出”和“形成可持续长期心智”是两个不同验收目标。当时 Runtime 实现的 protocol v2 将 sidecar 作为可选快速路径；后续多模型测试证明该路径会诱发进度文本被误标为最终回复，已被 protocol v6 取代。事务回执冷却、normal/notice 禁止容量压缩和低价值批次升格仍保留。frame consolidation 仍需继续验证。
 
-Context 自主必须有物理控制，但正常的长期工作不能被一个很小的工具轮次上限截断。Kernel 按用户回合公开 `turn-control`：`attempt` 统计模型求值次数，一次响应并行发起多个工具仍只计一次；默认每 90 次进入一次 `soft-checkpoint`。软检查点只要求模型复盘目标、证据、Mind 与下一步是否一致，完整工具集保持可用，下一次求值自动恢复 `work`，不会强制收口或回复。Context transaction 仍有独立的回合预算，防止连续 housekeeping 挤占执行；成功事务在脱离 critical 后触发一次 `context_tx` 冷却，失败事务保留修复机会。模型请求、单次工具和网络操作可以各自拥有物理超时；交互任务本身持续等待，直到明确 `reply`、错误熔断或用户主动中断。
+Kernel 按用户回合公开 `turn-control`。一次模型求值计为一个 `attempt`，同一响应含多个工具仍只计一次。计数增长不触发模型复盘，不改变提示词、缓存标识或工具权限。已有配置 `attempt_soft_checkpoint_interval` 默认为 0，显式设置正值时只记录本地进度日志。
+
+认知事务有独立的回合预算。成功事务在脱离 critical 后触发一次 `context_tx` 冷却，失败事务保留修复机会。模型请求、单次工具和网络操作可以各自拥有物理超时。交互任务持续等待，直到明确回复、错误熔断或用户主动中断。
 
 ## 7. Agent 的 Context 维护循环
 
@@ -596,7 +598,7 @@ Mind Inspector 至少应支持：
 11. Kernel 已分离物理 Attempt 与 Context transaction 预算，并强制执行一次性 Context closure 和最终回复，防止模型无界探索或元认知循环；
 12. 每轮 Context 已自描述 response contract、工具结果回传契约、`context_tx` DSL，并暴露动态 wake cause；`context_tx` 继续使用单一 SExpr transaction 参数；protocol v16 同时说明稳定短引用、多 BODY 规范化、完整 revise 替换、恢复点、标准工具回传、普通文本/`no_reply`/`send_message`、Session Working Set、attention 与并发因果边界。
 13. `read` 已支持带行号的文本查询与行范围读取，减少长文件证据在 Inbox 中的重复膨胀。
-14. Coding Tools v1 已提供 `list_files/search/read/edit/write/exec` 最小闭环；文件修改带 SHA-256 版本前提、原子提交、Diff 和 `file_change` Observation。
+14. Coding Tools v1 已提供 `search/read/edit/write/exec` 最小闭环；文件修改带 SHA-256 版本前提、原子提交、Diff 和 `file_change` Observation。
 15. Event History 通过 SQLite `rowid` 暴露稳定写入 `sequence`，并为 Observation 提供 turn、attempt、caused-by、residency、resource、freshness 与 usage。
 16. DSL 已增加开放的 `relate/unrelate`；Runtime 只对 `supersedes` 建立新旧解释，旧证据不会被自动删除。
 17. 已建立 `context_metacognition_eval` 黑盒评测，分别评分 Runtime 契约与 Agent 元认知策略，并支持基线/候选对比。

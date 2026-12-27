@@ -1563,12 +1563,16 @@ impl Orchestrator {
                         .await,
                 )
             }
-            (Ok(response), Ok(Ok(native_response))) => Ok(ModelCompletion {
-                response,
-                provider_continuation: reasoning_summary.lock().await.provider_continuation.clone(),
-                native_response,
-                legacy_v2_return,
-            }),
+            (Ok(response), Ok(Ok(native_response))) => {
+                let summary = reasoning_summary.lock().await;
+                Ok(ModelCompletion {
+                    reported_tokens: (summary.usage.input_tokens, summary.usage.output_tokens),
+                    response,
+                    provider_continuation: summary.provider_continuation.clone(),
+                    native_response,
+                    legacy_v2_return,
+                })
+            }
         }
         .map_err(|error| {
             error.with_model_configuration_snapshot(model_request_started_at, model_binding.clone())
@@ -2468,6 +2472,11 @@ impl Orchestrator {
                 response,
                 phase,
                 ToolExecutionOptions {
+                    result_budget_chars: assistant_call
+                        .payload
+                        .get("result_budget_chars")
+                        .and_then(serde_json::Value::as_u64)
+                        .and_then(|n| usize::try_from(n).ok()),
                     response_annotation_bundle: None,
                     context_tx_allowed,
                     context_tx_cooldown: rejection == Some("cooldown"),

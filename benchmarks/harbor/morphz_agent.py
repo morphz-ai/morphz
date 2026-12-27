@@ -17,6 +17,14 @@ import sqlite3
 from pathlib import Path
 
 from harbor.agents.base import BaseAgent
+
+try:
+    from harbor.agents.capabilities import AgentCapabilities
+except ModuleNotFoundError as error:
+    if error.name != "harbor.agents.capabilities":
+        raise
+    AgentCapabilities = None
+
 from harbor.environments.base import BaseEnvironment
 from harbor.models.agent.context import AgentContext
 
@@ -44,6 +52,8 @@ CONTEXT_STORES = {"contextdb"}
 class MorphzAgent(BaseAgent):
     SUPPORTS_ATIF = True
     SUPPORTS_RESUME = False
+    if AgentCapabilities is not None:
+        capabilities = AgentCapabilities(skills=True)
 
     @staticmethod
     def name() -> str:
@@ -197,7 +207,14 @@ class MorphzAgent(BaseAgent):
                     'shell_environment_policy = "remove_sensitive"',
                     '',
                 ]
-        config.write_text("\n".join(config_lines))
+        # Keep the evaluated surface explicit in the recorded trial config.
+        # A bound Harness further constrains its own evaluations. Runtime resolves
+        # task paths against the execution workspace and rejects escapes.
+        config_lines += ['[tools]', 'profile = "mini"', 'include = ["delegate"]']
+        if self.skills_dir:
+            skills_dir = json.dumps(str(self.skills_dir), ensure_ascii=False)
+            config_lines.append(f'task_skills_dir = {skills_dir}')
+        config.write_text("\n".join(config_lines) + "\n")
         runner = Path(__file__).with_name("run_morphz_harbor.sh")
         await environment.upload_file(binary, "/tmp/morphz")
         await environment.upload_file(watcher, "/tmp/morphz-harbor-wait")

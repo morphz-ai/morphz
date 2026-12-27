@@ -1,0 +1,79 @@
+--- a/round2_meter.py
++++ b/round2_meter.py
+@@ -11,6 +11,7 @@
+ import threading
+ import time
+ import uuid
++from native18 import Chain, Events
+
+ MODEL = "gpt-6.3-astra"
+
+@@ -47,6 +48,11 @@
+         pass
+
+     def do_POST(self):
++        # Dedicated per-trial process. Commit the stream before accepting a continuation.
++        with self.server.serial:
++            self.serial_post()
++
++    def serial_post(self):
+         s = self.server
+         if self.path != '/v1/responses' or not secrets.compare_digest(
+                 self.headers.get('Authorization', ''), 'Bearer ' + s.token):
+@@ -89,7 +95,14 @@
+         with s.lock:
+             if s.left <= 0 or t < s.cooldown or s.stop.exists():
+                 return self.send_error(429)
++            events = Events()
++            try:
++                q, body = s.native.request(q, self.headers, row, body)
++            except (ValueError, AttributeError, KeyError, TypeError, RecursionError):
++                s.native.clear()
++                return self.send_error(409, "native18 scope mismatch")
+             if getattr(s, "observer", None) and not s.observer.record(q, self.headers, row):
++                s.native.clear()
+                 return self.send_error(409, "diagnostic scope mismatch")
+             s.left -= 1
+             row['ordinal'] = s.budget - s.left
+@@ -115,10 +128,14 @@
+                 while line := r.readline():
+                     if line.startswith(b'data:'):
+                         try:
+-                            d = json.loads(line[5:])
++                            if line[5:].strip() == b"[DONE]":
++                                d = {}
++                            else:
++                                d = json.loads(line[5:])
+                             update(row, d.get('response') or {})
+-                        except (TypeError, ValueError, AttributeError):
+-                            pass
++                            events.event(d)
++                        except (TypeError, ValueError, AttributeError, KeyError, RecursionError):
++                            events.failed = True
+                     if not row.get('disconnect'):
+                         try:
+                             self.wfile.write(line)
+@@ -139,10 +156,14 @@
+             conn.close()
+             row.update(elapsed=time.time()-t, phase='end')
+             with s.lock:
++                s.native.finish(events, row)
+                 if row.get('http') == 429:
+                     s.cooldown = time.time()+60
+                 if row.get('model') not in (None, MODEL) or row.get('effort') not in (None, 'high'):
+                     s.left = 0
++                for key in ('id', 'remote_request_id'):
++                    if row.get(key):
++                        row[key] = hashlib.sha256(row[key].encode()).hexdigest()
+                 s.log.write(json.dumps(row)+'\n')
+
+
+@@ -157,6 +178,8 @@
+     args.dir.mkdir(mode=0o700)
+     with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler) as s, args.ledger.open('x', buffering=1) as log:
+         s.lock = threading.Lock()
++        s.serial = threading.Lock()
++        s.native = Chain(os.environ["ME08_NATIVE_ARM"])
+         s.observer = observer
+         s.upstream = os.environ.pop('MORPHZ_EVAL_KEY')
+         s.token = secrets.token_urlsafe(36)

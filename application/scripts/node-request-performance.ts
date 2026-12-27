@@ -694,7 +694,7 @@ ${central ? `[execution_targets]\nlocal_enabled=false\n[server.identity]\nmode="
 
 emit({
   kind: "baseline",
-  api: "explicit Transfer only, not read/list_files or all Node APIs",
+  api: "explicit Transfer only, not read or all Node APIs",
   warmupCount,
   measuredCount,
   byteLength,

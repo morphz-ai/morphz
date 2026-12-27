@@ -1673,7 +1673,7 @@ async fn check_physical_batch(delta: bool) {
     let mut config = AppConfig::default();
     config.permissions.mode = PermissionMode::Custom;
     config.permissions.reviewer = ReviewerKind::Deny;
-    // White-box fixture asserts list_files is offered on Turn 1.
+    // White-box fixture asserts read is offered on Turn 1.
     config.orchestrator.session_posture.enabled = false;
     let observed_complete_batch = Arc::new(AtomicBool::new(false));
     let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -3396,14 +3396,14 @@ async fn structured_context_delta_morph_escalation_establishes_clean_work_seed_a
                 }],
             },
             1 => {
-                assert!(tools.iter().any(|t| t.name == "list_files"));
+                assert!(tools.iter().any(|t| t.name == "read"));
                 Response {
                     content: String::new(),
                     tool_calls: vec![ToolCallRepr {
                         id: "list-1".into(),
                         r#type: "function".into(),
-                        func_name: "list_files".into(),
-                        arguments: json!({"path": ".", "glob": "Cargo.toml", "max_results": 5})
+                        func_name: "read".into(),
+                        arguments: json!({"path": ".", "select":{"recursive":true,"glob":"Cargo.toml","limit":5}})
                             .to_string(),
                     }],
                 }
@@ -3462,7 +3462,7 @@ async fn structured_context_delta_morph_escalation_establishes_clean_work_seed_a
         assert_eq!(captured.len(), 4);
         {
             // Call 0 is Chat posture; Call 1 is Work posture right after morph;
-            // Call 2 is Attempt 2 after list_files; Call 3 is Turn 2 follow-up in Work posture.
+            // Call 2 is Attempt 2 after read; Call 3 is Turn 2 follow-up in Work posture.
             assert_ne!(captured[0][0], captured[1][0]);
             assert_eq!(captured[1][0], captured[2][0]);
             assert_eq!(captured[2][0], captured[3][0]);
@@ -3607,11 +3607,10 @@ async fn check_annotated_turns(counter: DeltaCounter) {
                 tool_calls: vec![ToolCallRepr {
                     id: "ann-list-1".into(),
                     r#type: "function".into(),
-                    func_name: "list_files".into(),
+                    func_name: "read".into(),
                     arguments: json!({
                         "path": ".",
-                        "glob": "Cargo.toml",
-                        "max_results": 5,
+                        "select": {"recursive":true,"glob":"Cargo.toml","limit":5},
                         "_morphz": {"intent": "first probe"}
                     })
                     .to_string(),
@@ -3622,11 +3621,10 @@ async fn check_annotated_turns(counter: DeltaCounter) {
                 tool_calls: vec![ToolCallRepr {
                     id: "ann-list-2".into(),
                     r#type: "function".into(),
-                    func_name: "list_files".into(),
+                    func_name: "read".into(),
                     arguments: json!({
                         "path": ".",
-                        "glob": "morphz/Cargo.toml",
-                        "max_results": 5,
+                        "select": {"recursive":true,"glob":"morphz/Cargo.toml","limit":5},
                         "_morphz": {"intent": "second probe"}
                     })
                     .to_string(),
@@ -3819,10 +3817,10 @@ async fn check_delta_commit(extra: &'static str, add_only: bool, counter: DeltaC
                     tool_calls: vec![ToolCallRepr {
                         id: format!("probe-{call}"),
                         r#type: "function".into(),
-                        func_name: "list_files".into(),
+                        func_name: "read".into(),
                         arguments: json!({
-                            "path": ".", "max_results": 5,
-                            "glob": if call == 2 { "Cargo.toml" } else { "morphz/Cargo.toml" },
+                            "path": ".",
+                            "select": {"recursive":true,"glob":if call == 2 { "Cargo.toml" } else { "morphz/Cargo.toml" },"limit":5},
                             "_morphz": {"intent": "check the next manifest"}
                         }).to_string(),
                     }],

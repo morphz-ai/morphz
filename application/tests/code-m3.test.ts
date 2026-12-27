@@ -251,7 +251,7 @@ test("Code M3 frontend pure helpers: isCodingWorkItem & extractPreviewUrls", () 
       {
         id: "r-2",
         kind: "tool",
-        tool: { name: "apply_patch", arguments: "{}", status: "completed" },
+        tool: { name: "edit", arguments: "{}", status: "completed" },
         createdAt: "2026-12-17T00:00:02.000Z",
       },
     ],

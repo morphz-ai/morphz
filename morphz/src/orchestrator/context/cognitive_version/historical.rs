@@ -260,13 +260,13 @@ pub(super) fn project_observation(e: &mut Event, evidence: Option<&Evidence>) ->
         return Err("HISTORY_INCOMPLETE_MATERIAL: typed preview".into());
     }
     let preview = if let Some((length, hash)) = preview {
-        let (part, clipped) = replay_and_focus::preview_text(&text, *length);
+        let (part, clipped) = tool_budget::preview_at(e, &text, *length);
         if !clipped || *length == 0 || format!("{:x}", Sha256::digest(part.as_bytes())) != *hash {
             return Err("HISTORY_PREVIEW_MISMATCH".into());
         }
         part
     } else {
-        replay_and_focus::preview_text(&text, proof.tool_limit).0
+        tool_budget::preview(e, &text, proof.tool_limit).0
     };
     if preview == text {
         return Ok(());
@@ -284,6 +284,48 @@ pub(super) fn project_observation(e: &mut Event, evidence: Option<&Evidence>) ->
         e.payload.remove(key);
     }
     Ok(())
+}
+
+#[test]
+fn exec_preview_proof_replays_the_same_excerpt_without_expanding_the_log() {
+    let raw = json!({"kind":"exec_result","execution":"completed","exit_code":1,
+        "artifact_path":"/offline/never-open","output":format!("HEAD{}TAIL", "hidden".repeat(400))})
+    .to_string();
+    let event = Event::new(
+        "ev".into(),
+        "System-Executor".into(),
+        TYPE_TOOL_OUTPUT.into(),
+        "chat/tool_output".into(),
+        serde_json::from_value(json!({"tool_name":"exec","text":raw,
+            "tool_status":"success","exec_preview_tokens":64,"result_preview_chars":3000}))
+        .unwrap(),
+    );
+    let (preview, clipped) = tool_budget::preview(&event, &raw, 3000);
+    assert!(clipped && preview.contains("TAIL") && preview.len() < raw.len());
+    let mut proof = Evidence {
+        tool_limit: 3000,
+        ..Default::default()
+    };
+    proof.previews.insert(
+        event.id.clone(),
+        (
+            preview.chars().count(),
+            format!("{:x}", Sha256::digest(preview.as_bytes())),
+        ),
+    );
+    let mut replay = event.clone();
+    project_observation(&mut replay, Some(&proof)).unwrap();
+    assert_eq!(replay.payload["text"], preview);
+    let mut changed = event.clone();
+    changed
+        .payload
+        .insert("exec_preview_tokens".into(), json!(32));
+    assert!(project_observation(&mut changed, Some(&proof)).is_err());
+    proof.previews.clear();
+    proof.routed.insert(event.id.clone());
+    let mut routed = event;
+    project_observation(&mut routed, Some(&proof)).unwrap();
+    assert_eq!(routed.payload["text"], preview);
 }
 
 fn public_prefix(e: &Event) -> ResultOf<Option<String>> {

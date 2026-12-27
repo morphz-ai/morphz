@@ -2914,15 +2914,7 @@ async fn cloud_config_transfer_and_public_read_keep_workspace_tools_disabled() {
         "runtime_host_and_artifact_transfer"
     );
     let dispatcher = &runtime.inner.execution_targets;
-    for tool in [
-        "exec",
-        "read",
-        "write",
-        "edit",
-        "list_files",
-        "search",
-        "list_skills",
-    ] {
+    for tool in ["exec", "read", "write", "edit", "search", "list_skills"] {
         let error = dispatcher
             .validate_for_tool(
                 &local.id,

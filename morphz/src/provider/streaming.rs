@@ -4,6 +4,7 @@ use super::*;
 pub(in crate::provider) struct StreamAccumulator {
     // Set only by the live transport, not by terminal recovery or replay.
     pub(in crate::provider) chunk_at_ms: Option<i64>,
+    pub(super) work_output: Option<super::responses_work::Events>,
     pub(in crate::provider) content: String,
     pub(in crate::provider) tools: BTreeMap<usize, StreamingToolCall>,
     pub(in crate::provider) chat_reasoning_content: String,
@@ -867,6 +868,9 @@ impl StreamAccumulator {
             .get("type")
             .and_then(Value::as_str)
             .unwrap_or_default();
+        if let Some(output) = &mut self.work_output {
+            output.observe(kind, &event);
+        }
         if self.responses_completed
             && matches!(
                 kind,

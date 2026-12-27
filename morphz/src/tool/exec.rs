@@ -778,6 +778,10 @@ pub(in crate::tool) struct ExecuteCommandArgs {
     pub(in crate::tool) command: String,
     pub(in crate::tool) cwd: Option<String>,
     pub(in crate::tool) wait_ms: Option<u64>,
+    // The orchestrator applies this to the model's view, never to the process
+    // pipes, durable receipt, or log archive.
+    #[serde(rename = "max_output_tokens")]
+    _max_output_tokens: Option<std::num::NonZeroUsize>,
     #[serde(default)]
     pub(in crate::tool) background: bool,
     #[serde(default)]
@@ -830,6 +834,10 @@ impl Tool for ExecuteCommandTool {
                     "type": "integer",
                     "description": "Sync cap ms (default 10000)"
                 },
+                "max_output_tokens": {
+                    "type": "integer", "minimum": 1,
+                    "description": "Optional estimated foreground output budget. Shows head and tail. Read artifact_path for the full log."
+                },
                 "background": {
                     "type": "boolean",
                     "description": "Start background task immediately (omit wait_ms)"
@@ -881,7 +889,7 @@ impl Tool for ExecuteCommandTool {
 
         ToolDefinition {
             name: "exec".to_string(),
-            description: "Run a Shell command in the OS sandbox (prefer list_files/search/edit/write for files; use resolve_target+target for managed_ssh instead of ssh/scp). Use require_escalated only for needed network/path/secret grants. Use background=true (never shell '&') for long tasks and verify completion separately.".to_string(),
+            description: "Run a Shell command in the OS sandbox (prefer read/search/edit/write for files; use resolve_target+target for managed_ssh instead of ssh/scp). Use require_escalated only for needed network/path/secret grants. Use background=true (never shell '&') for long tasks and verify completion separately.".to_string(),
             parameters: params_json,
         }
     }

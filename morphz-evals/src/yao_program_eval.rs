@@ -18,7 +18,7 @@ use morphz::permission::PermissionConfig;
 use morphz::sexpr_eval::{
     EvalTool, RuntimeInference, CURRENT_INFERENCE, DEFAULT_CALLABLE_TOOLS, MAX_INFER_ROUNDS,
 };
-use morphz::tool::{ListFilesTool, ReadFileTool, Registry, SearchTool};
+use morphz::tool::{ReadFileTool, Registry, SearchTool};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map as JsonMap, Value as JsonValue};
 
@@ -106,8 +106,7 @@ fn tasks() -> Vec<EvalTask> {
         },
         EvalTask {
             id: "declared-tools",
-            prompt:
-                "只使用 read 和 list_files 两个工具，完成：列出 src 目录内容并读取其中的 alpha.rs，\
+            prompt: "只使用 read 工具，完成：列出 src 目录内容并读取其中的 alpha.rs，\
                      报告它包含的 TODO 注释内容。",
         },
     ]
@@ -149,7 +148,6 @@ fn sandbox_registry(root: &Path) -> Arc<Registry> {
     });
     let registry = Registry::new();
     registry.register(Arc::new(ReadFileTool::new(Arc::clone(&permissions))));
-    registry.register(Arc::new(ListFilesTool::new(Arc::clone(&permissions))));
     registry.register(Arc::new(SearchTool::new(Arc::clone(&permissions))));
     let registry = Arc::new(registry);
     registry.register(Arc::new(EvalTool::with_default_tools(Arc::clone(

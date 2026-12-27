@@ -152,7 +152,7 @@ impl ExecutionTargetBackend for ManagedSshBackend {
         }
         if !matches!(
             tool.name(),
-            "exec" | "read" | "write" | "edit" | "list_files" | "search" | "list_skills"
+            "exec" | "read" | "write" | "edit" | "search" | "list_skills"
         ) {
             return Err(format!(
                 "Managed SSH Target '{}' does not implement the remote execution protocol for tool '{}'",
@@ -242,7 +242,7 @@ impl ExecutionTargetBackend for ManagedSshBackend {
                 }
                 result
             }
-            "read" | "write" | "edit" | "list_files" | "search" | "list_skills" => {
+            "read" | "write" | "edit" | "search" | "list_skills" => {
                 execute_managed_ssh_file_tool(
                     &endpoint,
                     &authentication,
@@ -952,25 +952,50 @@ def read_tool(args, workspace_root):
             return result(view, {"kind":"directory","available_views":["entries","metadata"]})
         if view not in ("auto","entries"):
             raise ValueError("READ_UNSUPPORTED_VIEW: remote directory supports entries")
-        only("offset","limit")
-        start = selectors.get("offset",0)
-        if start > 8192:
+        only("offset","limit","recursive","glob","include_hidden","include_directories")
+        start = selectors.get("offset", 0)
+        if not isinstance(start, int) or start < 0 or start >= MAX_DISCOVERY_VISITS:
             raise ValueError("READ_INPUT_LIMIT: bare SSH directory continuation exceeds the inspected-entry budget")
-        limit = min(selectors.get("limit",25),50)
+        limit = min(max(selectors.get("limit",25),1),50)
+        recursive = selectors.get("recursive", False)
+        pattern = selectors.get("glob", "**/*")
+        discover = recursive or "glob" in selectors
+        hidden = selectors.get("include_hidden", not discover)
+        dirs = selectors.get("include_directories", not discover)
+        def walk(folder, depth=0):
+            if depth >= 128:
+                raise ValueError("READ_INPUT_LIMIT: directory nesting exceeds traversal budget")
+            with os.scandir(folder) as entries:
+                for item in entries:
+                    if item.is_symlink() or (not hidden and item.name.startswith(".")):
+                        yield None
+                        continue
+                    yield item
+                    if recursive and item.is_dir(follow_symlinks=False):
+                        yield from walk(item.path, depth+1)
         items, after, examined = [], None, 0
-        with os.scandir(path) as entries:
-            for i, item in enumerate(entries):
-                if i < start:
-                    continue
-                if len(items) >= limit or examined >= 256:
-                    after = continuation("entries",{"offset":i,"limit":limit})
-                    break
-                examined += 1
-                if item.is_symlink() or not item.is_file(follow_symlinks=False) and not item.is_dir(follow_symlinks=False):
-                    continue
-                items.append({"name":item.name,"kind":"directory" if item.is_dir(follow_symlinks=False) else "file",
-                    "ref":{"source":ref["source"],"id":os.path.join(original,item.name)}})
-        return result("entries",{"entries":items,"order":"source_iterator"},after)
+        for i, item in enumerate(walk(path)):
+            if i < start:
+                continue
+            if i >= MAX_DISCOVERY_VISITS:
+                raise ValueError("READ_INPUT_LIMIT: narrow the remote directory selection")
+            if len(items) >= limit or examined >= 256:
+                after = continuation("entries", {**selectors, "offset":i,"limit":limit})
+                break
+            examined += 1
+            if item is None:
+                continue
+            folder = item.is_dir(follow_symlinks=False)
+            if not ((dirs and folder) or item.is_file(follow_symlinks=False)):
+                continue
+            rel = os.path.relpath(item.path, path).replace(os.sep, "/")
+            if not path_matches(rel, pattern):
+                continue
+            items.append({"name":item.name,"path":rel,"kind":"directory" if folder else "file",
+                "bytes":item.stat(follow_symlinks=False).st_size,
+                "ref":{"source":ref["source"],"id":os.path.join(original,rel)}})
+        return result("entries",{"entries":items,"root":original,"glob":pattern,"count":len(items),
+            "visited":examined,"truncated":after is not None,"order":"source_iterator"},after)
     def read_span(offset, length):
         with open(path, "rb") as handle:
             if stamp(os.fstat(handle.fileno())) != revision:
@@ -1001,17 +1026,17 @@ def read_tool(args, workspace_root):
             "available_views":["text","bytes","metadata"],"backend":"bare_managed_ssh"})
     if view not in ("auto","text","bytes"):
         raise ValueError("READ_UNSUPPORTED_VIEW: no such view for this remote file")
-    if "path" in args and view == "auto" and not any(k in args for k in ("select","cursor","view")):
-        if meta.st_size <= 512 * 1024:
-            return selected_text(args, original, read_span(0, meta.st_size))
+    if request["path_text"]:
+        if meta.st_size <= request["small_text_source_bytes"]:
+            return selected_text(args, read_span(0, meta.st_size))
         if any(args.get(k) is not None for k in ("offset","expected_sha256","start_line","end_line","query")):
             raise ValueError("READ_INPUT_LIMIT: use a versioned byte continuation for a large remote file")
     only("byte_offset","limit")
     start = selectors.get("byte_offset",0)
     if start>meta.st_size:
         raise ValueError("READ_RANGE: byte offset outside the remote file")
-    limit = min(selectors.get("limit",256 if view == "bytes" else 8000),1024 if view == "bytes" else 12000)
-    raw = read_span(start, limit if view=="bytes" else 24004)
+    limit = min(selectors.get("limit",256),1024)
+    raw = read_span(start, limit if view=="bytes" else request["text_bytes"] + 4)
     if view=="bytes":
         end = start + len(raw)
         return result(view,{"hex":raw.hex(),"start_byte":start,"end_byte":end},
@@ -1025,19 +1050,20 @@ def read_tool(args, workspace_root):
                     "available_views":["bytes","metadata"],"semantic_reader_available":False,"backend":"bare_managed_ssh"})
             raise
         body = raw[:error.start].decode("utf-8")
-    value = body[:limit].encode("utf-8")[:24000].decode("utf-8","ignore")
-    end = start+len(value.encode())
-    return result("text",{"text":value,"start_byte":start,"end_byte":end,"size_bytes":meta.st_size},
-        continuation("text",{"byte_offset":end,"limit":limit}) if end<meta.st_size else None)
+    value = body[:selectors.get("limit")].encode("utf-8")[:request["text_bytes"]].decode("utf-8","ignore")
+    return {"text_span":value,"revision":revision,"size_bytes":meta.st_size}
 
-def selected_text(args, original, data):
+def selected_text(args, data):
     digest = hashlib.sha256(data).hexdigest()
     if args.get("expected_sha256") is not None and args["expected_sha256"] != digest:
         raise ValueError("read version conflict: file changed")
     text = data.decode("utf-8")
-    header = "[path={}, bytes={}, sha256={}]\n".format(original, len(data), digest)
+    # Select at the source. The Runtime applies its own paging and versioned
+    # continuation to the selected text, without receiving unrelated lines.
+    def selection(body):
+        return {"selected_text":body,"sha256":digest,"source_bytes":len(data)}
     if args.get("query") is None and args.get("start_line") is None and args.get("end_line") is None:
-        return header + text
+        return selection(text)
 
     lines = text.splitlines()
     total = len(lines)
@@ -1073,7 +1099,7 @@ def selected_text(args, original, data):
         body = "[lines={}..{}, total-lines={}]\n".format(start, end, total)
     for line_number in sorted(selected):
         body += "{:>6} | {}\n".format(line_number, lines[line_number - 1])
-    return header + body
+    return selection(body)
 
 def write_tool(args, workspace_root):
     original = args["path"]
@@ -1121,6 +1147,8 @@ def write_tool(args, workspace_root):
     return "file written: operation={} path={} bytes={} sha256={}".format(operation, original, len(data), digest)
 
 def edit_tool(args, workspace_root):
+    if "operations" in args or "dry_run" in args:
+        raise ValueError("Bare SSH edit supports only single-file edits")
     original = args["path"]
     path = resolve_path(original, workspace_root)
     if not os.path.isfile(path):
@@ -1202,35 +1230,6 @@ def discovery_entries(root, include_hidden):
         for name in sorted(files):
             path = os.path.join(directory, name)
             yield path, os.path.relpath(path, root), "file"
-
-def list_files_tool(args, workspace_root):
-    original = args.get("path", ".")
-    root = resolve_path(original, workspace_root)
-    if not os.path.isdir(root):
-        raise ValueError("list_files.path '{}' is not a directory".format(original))
-    pattern = args.get("glob", "**/*")
-    limit = min(max(args.get("max_results", 500), 1), 2000)
-    include_hidden = bool(args.get("include_hidden", False))
-    include_directories = bool(args.get("include_directories", False))
-    entries = []
-    truncated = False
-    visited = 0
-    for path, relative, kind in discovery_entries(root, include_hidden):
-        if visited == MAX_DISCOVERY_VISITS:
-            truncated = True
-            break
-        visited += 1
-        if kind == "dir" and not include_directories:
-            continue
-        relative = relative.replace(os.sep, "/")
-        if not path_matches(relative, pattern):
-            continue
-        if len(entries) == limit:
-            truncated = True
-            break
-        size = os.path.getsize(path) if kind == "file" else None
-        entries.append({"path": relative, "kind": kind, "bytes": size})
-    return json.dumps({"root": original, "glob": pattern, "count": len(entries), "visited": visited, "truncated": truncated, "entries": entries}, ensure_ascii=False, indent=2)
 
 def search_tool(args, workspace_root):
     query = args["query"].strip()
@@ -1447,8 +1446,6 @@ try:
         result = write_tool(arguments, workspace_root)
     elif operation == "edit":
         result = edit_tool(arguments, workspace_root)
-    elif operation == "list_files":
-        result = list_files_tool(arguments, workspace_root)
     elif operation == "search":
         result = search_tool(arguments, workspace_root)
     elif operation == "list_skills":
@@ -1488,6 +1485,9 @@ pub(super) fn file_request(
         "workspace_root": workspace_root,
         "target_id": target_id,
         "image_source_limit": image_source_limit,
+        "path_text": read.as_ref().is_some_and(ReadRequest::legacy),
+        "text_bytes": resource_read::PAGE_BUDGET,
+        "small_text_source_bytes": resource_read::SMALL_TEXT_SOURCE_BYTES,
         "image_signatures": read.as_ref().map(|_| resource_read::IMAGE_SIGNATURES),
     }))?;
     Ok((request, read))
@@ -1535,7 +1535,20 @@ struct FileResponse {
 #[serde(untagged)]
 enum FileOutput {
     Text(String),
-    Image { revision: String, size_bytes: u64 },
+    Selection {
+        selected_text: String,
+        sha256: String,
+        source_bytes: usize,
+    },
+    TextSpan {
+        text_span: String,
+        revision: String,
+        size_bytes: u64,
+    },
+    Image {
+        revision: String,
+        size_bytes: u64,
+    },
 }
 
 pub(super) async fn decode_file_response(
@@ -1559,14 +1572,49 @@ pub(super) async fn decode_file_response(
         .into());
     }
     let start = (header_len + 1).min(stdout.len());
-    let (revision, size) = match response.output {
+    let (revision, size, span) = match response.output {
         Some(FileOutput::Text(text)) if start == stdout.len() => {
             return Ok(ToolExecutionResult::text(text));
+        }
+        Some(FileOutput::Selection {
+            selected_text,
+            sha256,
+            source_bytes,
+        }) if operation == "read" && start == stdout.len() => {
+            let request = read
+                .filter(ReadRequest::legacy)
+                .ok_or("Unexpected text selection")?;
+            if source_bytes > resource_read::SMALL_TEXT_SOURCE_BYTES
+                || sha256.len() != 64
+                || !sha256.bytes().all(|b| b.is_ascii_hexdigit())
+                || request
+                    .expected_sha256
+                    .as_ref()
+                    .is_some_and(|expected| expected != &sha256)
+            {
+                return Err("READ_VERSION_CHANGED: invalid remote file version".into());
+            }
+            return crate::tool::selected_text_result(
+                &request.into(),
+                &selected_text,
+                source_bytes,
+                &sha256,
+            );
+        }
+        Some(FileOutput::TextSpan {
+            text_span,
+            revision,
+            size_bytes,
+        }) if operation == "read"
+            && start == stdout.len()
+            && text_span.len() <= resource_read::PAGE_BUDGET =>
+        {
+            (revision, size_bytes, Some(text_span))
         }
         Some(FileOutput::Image {
             revision,
             size_bytes,
-        }) if operation == "read" => (revision, size_bytes),
+        }) if operation == "read" => (revision, size_bytes, None),
         _ => return Err("Invalid Managed SSH response payload".into()),
     };
     let request = read.ok_or("Missing Managed SSH read request")?;
@@ -1584,6 +1632,12 @@ pub(super) async fn decode_file_response(
     }
     source.check_revision(&revision)?;
     let reference = ResourceRef::new(workspace, source.id).pinned(revision);
+    if let Some(text) = span {
+        if !matches!(request.view, ReadView::Text | ReadView::Auto) {
+            return Err("READ_UNSUPPORTED_VIEW: unexpected remote text".into());
+        }
+        return resource_read::seekable_text_page(&reference, &request, &text, size);
+    }
     let expected = match request.view {
         ReadView::Metadata => size.min(resource_read::IMAGE_HEADER_BUDGET as u64),
         ReadView::Auto | ReadView::Image | ReadView::Ocr => size,
