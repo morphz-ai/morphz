@@ -8,10 +8,19 @@ from .ecs_resume import pending_scope, PARENT, REVISION, replace_once
 from .paired_statistics import matched_state
 from .round2_costs import aggregate, break_even, harbor_costs, infrastructure
 from .terminal_results import cohort, label
+from .terminal_costs import components, pool
 from .usage_events import QUERY, check, records, signature
 
 
 class ContinuationTests(TestCase):
+    def test_input_gap_components_use_tokens_and_never_add_reasoning_twice(self):
+        x = dict(requests=1, input=200, cached=100, output=10, reasoning=7, weighted=155)
+        y = dict(requests=1, input=100, cached=20, output=5, reasoning=3, weighted=106)
+        self.assertAlmostEqual(pool([x, y])["hit"], .4)
+        self.assertEqual(components(pool([x]), pool([y]))["components"],
+                         dict(uncached=20, cached=4, output=25))
+        self.assertIsNone(components(pool([x]), pool([x]))["fractions"]["cached"])
+
     def test_skill_bootstrap_neither_replaces_a_score_nor_adds_a_model_attempt(self):
         self.assertEqual(label(15, "codex"), "p1-15s-codex")
         self.assertEqual(label(3, "morphz"), "p0-03-morphz")

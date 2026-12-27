@@ -2,6 +2,8 @@
 
 [查看实测进度和原始得分](STATUS.md) · [交接清单](../second_round_handoff_20261226.md) · [前期审计](../second_round_20261226/README.md)
 
+[北京时间 10:38 的用量拆解](cost-22.md)固定了当时续版的 22 个完整配对。该快照按实际结束时间选取，便于核对最先发现的用量差异。它与全批次共享样本，不能相加。
+
 2026-12-27，时间按北京时间记。首批冻结在 `b613e38c2a366233dda5a47799e9e2d91f0c15db`，续批冻结在其直接子提交 `35985f3ae5437c3440ca33c2b47466e063532300`，推理档位为 `gpt-6.3-astra / high`。未加入新的整理提示或后台整理器。旧实验及其分母独立保留。实时结果在计量完成后进入表格，未结束的任务保持待定。
 
 ## 版本与计量
@@ -73,6 +75,7 @@ python3 -B -m benchmarks.paper_round2.usage_events "$M" docs/research/paper_eval
 python3 -B -m benchmarks.paper_round2.state_results "$M" docs/research/paper_evaluation/second_round_20261227
 python3 -B -m benchmarks.paper_round2.paper_status "$M" docs/research/paper_evaluation/second_round_20261227
 python3 -B -m benchmarks.paper_round2.terminal_results "$M" docs/research/paper_evaluation/second_round_20261227
+python3 -B -m benchmarks.paper_round2.terminal_costs "$M" docs/research/paper_evaluation/second_round_20261227
 ```
 
-最后一条命令还需要私有目录内的 `analysis/pilot.sha256` 和经核对的 `analysis/harbor-evidence/`。在批次未完成时加上 `--partial` 只核对现有完整配对，不提前计算正式差异。
+`terminal_results` 还需要私有目录内的 `analysis/pilot.sha256` 和经核对的 `analysis/harbor-evidence/`。在批次未完成时加上 `--partial` 只核对现有完整配对，不提前计算正式差异。`terminal_costs` 默认针对续版全批次，加上 `--morning` 可通过私有目录的 `analysis/morning22/` 复算阶段快照。

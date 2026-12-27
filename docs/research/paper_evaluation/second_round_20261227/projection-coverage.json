@@ -78,16 +78,16 @@
   "ordered_usage_matches": 0
  },
  "ME-08 p1 35985f3ae": {
-  "expected": 92,
-  "rows": 92,
-  "matched": 92,
+  "expected": 1034,
+  "rows": 1034,
+  "matched": 1034,
   "ambiguous": 0,
   "unmatched": 0,
   "missing_reason": 0,
-  "warnings": 0,
+  "warnings": 11,
   "critical_projection": 0,
   "critical_retry": 0,
-  "digest_matches": 92,
+  "digest_matches": 1034,
   "ordered_usage_matches": 0
  },
  "ME-08 p1 b613e38c2": {

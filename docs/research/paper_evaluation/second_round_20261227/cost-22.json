@@ -1,0 +1,1041 @@
+{
+ "commit": "35985f3ae5437c3440ca33c2b47466e063532300",
+ "tasks": [
+  {
+   "rank": 4,
+   "task": "wal-recovery-ordering",
+   "scores": [
+    1,
+    1
+   ],
+   "morphz": {
+    "requests": 12,
+    "input": 403516,
+    "cached": 342127,
+    "uncached": 61389,
+    "output": 9586,
+    "reasoning": 3603,
+    "hit": 0.847864768683274,
+    "input_per_request": 33626.333333333336,
+    "uncached_per_request": 5115.75,
+    "output_per_request": 798.8333333333334,
+    "weighted": 126425.35
+   },
+   "codex": {
+    "requests": 16,
+    "input": 332975,
+    "cached": 303101,
+    "uncached": 29874,
+    "output": 10373,
+    "reasoning": 3584,
+    "hit": 0.9102815526691193,
+    "input_per_request": 20810.9375,
+    "uncached_per_request": 1867.125,
+    "output_per_request": 648.3125,
+    "weighted": 96894.05
+   },
+   "projection_counts_checked": true,
+   "gap": 29531.3,
+   "ratio": 1.3047792924333332
+  },
+  {
+   "rank": 5,
+   "task": "embedding-drift-monitor",
+   "scores": [
+    1,
+    1
+   ],
+   "morphz": {
+    "requests": 23,
+    "input": 792413,
+    "cached": 704995,
+    "uncached": 87418,
+    "output": 9601,
+    "reasoning": 2329,
+    "hit": 0.8896812646940421,
+    "input_per_request": 34452.739130434784,
+    "uncached_per_request": 3800.782608695652,
+    "output_per_request": 417.4347826086956,
+    "weighted": 170672.75
+   },
+   "codex": {
+    "requests": 22,
+    "input": 485180,
+    "cached": 452497,
+    "uncached": 32683,
+    "output": 9026,
+    "reasoning": 2211,
+    "hit": 0.9326373716971021,
+    "input_per_request": 22053.636363636364,
+    "uncached_per_request": 1485.590909090909,
+    "output_per_request": 410.27272727272725,
+    "weighted": 100437.85
+   },
+   "projection_counts_checked": true,
+   "gap": 70234.9,
+   "ratio": 1.6992871711212456
+  },
+  {
+   "rank": 6,
+   "task": "mvcc-lsm-compaction",
+   "scores": [
+    0,
+    0
+   ],
+   "morphz": {
+    "requests": 8,
+    "input": 208306,
+    "cached": 151378,
+    "uncached": 56928,
+    "output": 2111,
+    "reasoning": 438,
+    "hit": 0.7267097443184546,
+    "input_per_request": 26038.25,
+    "uncached_per_request": 7116.0,
+    "output_per_request": 263.875,
+    "weighted": 75051.9
+   },
+   "codex": {
+    "requests": 16,
+    "input": 252250,
+    "cached": 232584,
+    "uncached": 19666,
+    "output": 2361,
+    "reasoning": 427,
+    "hit": 0.9220376610505451,
+    "input_per_request": 15765.625,
+    "uncached_per_request": 1229.125,
+    "output_per_request": 147.5625,
+    "weighted": 43100.2
+   },
+   "projection_counts_checked": true,
+   "gap": 31951.7,
+   "ratio": 1.7413353070287376
+  },
+  {
+   "rank": 8,
+   "task": "data-anonymization",
+   "scores": [
+    0,
+    0
+   ],
+   "morphz": {
+    "requests": 22,
+    "input": 1068802,
+    "cached": 647780,
+    "uncached": 421022,
+    "output": 11656,
+    "reasoning": 2875,
+    "hit": 0.6060804526937636,
+    "input_per_request": 48581.90909090909,
+    "uncached_per_request": 19137.363636363636,
+    "output_per_request": 529.8181818181819,
+    "weighted": 511691.0
+   },
+   "codex": {
+    "requests": 30,
+    "input": 1042805,
+    "cached": 994987,
+    "uncached": 47818,
+    "output": 10506,
+    "reasoning": 2442,
+    "hit": 0.9541448305291977,
+    "input_per_request": 34760.166666666664,
+    "uncached_per_request": 1593.9333333333334,
+    "output_per_request": 350.2,
+    "weighted": 150097.35
+   },
+   "projection_counts_checked": true,
+   "gap": 361593.65,
+   "ratio": 3.4090608528398403
+  },
+  {
+   "rank": 9,
+   "task": "telecom-entity-resolution",
+   "scores": [
+    1,
+    1
+   ],
+   "morphz": {
+    "requests": 50,
+    "input": 4699633,
+    "cached": 4558490,
+    "uncached": 141143,
+    "output": 23454,
+    "reasoning": 4566,
+    "hit": 0.9699672293559944,
+    "input_per_request": 93992.66,
+    "uncached_per_request": 2822.86,
+    "output_per_request": 469.08,
+    "weighted": 486337.5
+   },
+   "codex": {
+    "requests": 48,
+    "input": 3361244,
+    "cached": 3248413,
+    "uncached": 112831,
+    "output": 17887,
+    "reasoning": 3115,
+    "hit": 0.9664317734743446,
+    "input_per_request": 70025.91666666667,
+    "uncached_per_request": 2350.6458333333335,
+    "output_per_request": 372.6458333333333,
+    "weighted": 364686.65
+   },
+   "projection_counts_checked": true,
+   "gap": 121650.85,
+   "ratio": 1.3335763730314778
+  },
+  {
+   "rank": 10,
+   "task": "session-window-debug",
+   "scores": [
+    1,
+    1
+   ],
+   "morphz": {
+    "requests": 15,
+    "input": 462055,
+    "cached": 381171,
+    "uncached": 80884,
+    "output": 10104,
+    "reasoning": 4955,
+    "hit": 0.824947246539914,
+    "input_per_request": 30803.666666666668,
+    "uncached_per_request": 5392.266666666666,
+    "output_per_request": 673.6,
+    "weighted": 150462.55
+   },
+   "codex": {
+    "requests": 25,
+    "input": 551201,
+    "cached": 518748,
+    "uncached": 32453,
+    "output": 11925,
+    "reasoning": 4258,
+    "hit": 0.9411231111699725,
+    "input_per_request": 22048.04,
+    "uncached_per_request": 1298.12,
+    "output_per_request": 477.0,
+    "weighted": 118015.4
+   },
+   "projection_counts_checked": true,
+   "gap": 32447.15,
+   "ratio": 1.2749399654621345
+  },
+  {
+   "rank": 11,
+   "task": "vpp-loss-divergence",
+   "scores": [
+    1,
+    1
+   ],
+   "morphz": {
+    "requests": 30,
+    "input": 1604356,
+    "cached": 1246156,
+    "uncached": 358200,
+    "output": 6657,
+    "reasoning": 1626,
+    "hit": 0.7767328448299504,
+    "input_per_request": 53478.53333333333,
+    "uncached_per_request": 11940.0,
+    "output_per_request": 221.9,
+    "weighted": 453792.8
+   },
+   "codex": {
+    "requests": 28,
+    "input": 1216480,
+    "cached": 1150197,
+    "uncached": 66283,
+    "output": 6187,
+    "reasoning": 2133,
+    "hit": 0.9455124621859792,
+    "input_per_request": 43445.71428571428,
+    "uncached_per_request": 2367.25,
+    "output_per_request": 220.96428571428572,
+    "weighted": 154727.85
+   },
+   "projection_counts_checked": true,
+   "gap": 299064.95,
+   "ratio": 2.932844992029554
+  },
+  {
+   "rank": 12,
+   "task": "glycan-ms2-elucidation",
+   "scores": [
+    0,
+    0
+   ],
+   "morphz": {
+    "requests": 9,
+    "input": 201917,
+    "cached": 169475,
+    "uncached": 32442,
+    "output": 2491,
+    "reasoning": 338,
+    "hit": 0.8393300217416066,
+    "input_per_request": 22435.222222222223,
+    "uncached_per_request": 3604.6666666666665,
+    "output_per_request": 276.77777777777777,
+    "weighted": 53370.75
+   },
+   "codex": {
+    "requests": 12,
+    "input": 189460,
+    "cached": 167893,
+    "uncached": 21567,
+    "output": 3042,
+    "reasoning": 471,
+    "hit": 0.886165945318273,
+    "input_per_request": 15788.333333333334,
+    "uncached_per_request": 1797.25,
+    "output_per_request": 253.5,
+    "weighted": 45171.65
+   },
+   "projection_counts_checked": true,
+   "gap": 8199.1,
+   "ratio": 1.181509862933942
+  },
+  {
+   "rank": 13,
+   "task": "sglang-qwen-burst",
+   "scores": [
+    0,
+    0
+   ],
+   "morphz": {
+    "requests": 150,
+    "input": 20396409,
+    "cached": 18489434,
+    "uncached": 1906975,
+    "output": 52013,
+    "reasoning": 17530,
+    "hit": 0.9065043753535242,
+    "input_per_request": 135976.06,
+    "uncached_per_request": 12713.166666666666,
+    "output_per_request": 346.75333333333333,
+    "weighted": 3091511.7
+   },
+   "codex": {
+    "requests": 91,
+    "input": 11223693,
+    "cached": 11012279,
+    "uncached": 211414,
+    "output": 33812,
+    "reasoning": 9166,
+    "hit": 0.981163597400606,
+    "input_per_request": 123337.28571428571,
+    "uncached_per_request": 2323.230769230769,
+    "output_per_request": 371.56043956043953,
+    "weighted": 931087.95
+   },
+   "projection_counts_checked": true,
+   "gap": 2160423.75,
+   "ratio": 3.3203218879591345
+  },
+  {
+   "rank": 14,
+   "task": "react-lead-form",
+   "scores": [
+    1,
+    1
+   ],
+   "morphz": {
+    "requests": 47,
+    "input": 2747096,
+    "cached": 2659512,
+    "uncached": 87584,
+    "output": 27978,
+    "reasoning": 13973,
+    "hit": 0.9681176049180662,
+    "input_per_request": 58448.85106382979,
+    "uncached_per_request": 1863.4893617021276,
+    "output_per_request": 595.2765957446809,
+    "weighted": 360449.6
+   },
+   "codex": {
+    "requests": 35,
+    "input": 1382820,
+    "cached": 1320048,
+    "uncached": 62772,
+    "output": 21753,
+    "reasoning": 6024,
+    "hit": 0.9546058055278345,
+    "input_per_request": 39509.142857142855,
+    "uncached_per_request": 1793.4857142857143,
+    "output_per_request": 621.5142857142857,
+    "weighted": 237539.4
+   },
+   "projection_counts_checked": true,
+   "gap": 122910.2,
+   "ratio": 1.517430792533786
+  },
+  {
+   "rank": 17,
+   "task": "ctr-optimization",
+   "scores": [
+    1,
+    1
+   ],
+   "morphz": {
+    "requests": 167,
+    "input": 17034415,
+    "cached": 16504991,
+    "uncached": 529424,
+    "output": 32582,
+    "reasoning": 14683,
+    "hit": 0.9689203298146722,
+    "input_per_request": 102002.48502994012,
+    "uncached_per_request": 3170.2035928143714,
+    "output_per_request": 195.10179640718562,
+    "weighted": 1517583.55
+   },
+   "codex": {
+    "requests": 87,
+    "input": 4792539,
+    "cached": 4693360,
+    "uncached": 99179,
+    "output": 18438,
+    "reasoning": 5821,
+    "hit": 0.9793055413842224,
+    "input_per_request": 55086.65517241379,
+    "uncached_per_request": 1139.9885057471265,
+    "output_per_request": 211.93103448275863,
+    "weighted": 426037.0
+   },
+   "projection_counts_checked": true,
+   "gap": 1091546.55,
+   "ratio": 3.5620933158387653
+  },
+  {
+   "rank": 18,
+   "task": "vllm-deepseek-streaming",
+   "scores": [
+    0,
+    0
+   ],
+   "morphz": {
+    "requests": 176,
+    "input": 26082405,
+    "cached": 24925266,
+    "uncached": 1157139,
+    "output": 74807,
+    "reasoning": 43237,
+    "hit": 0.9556352644627671,
+    "input_per_request": 148195.48295454544,
+    "uncached_per_request": 6574.653409090909,
+    "output_per_request": 425.03977272727275,
+    "weighted": 2777437.3
+   },
+   "codex": {
+    "requests": 60,
+    "input": 5214708,
+    "cached": 5079412,
+    "uncached": 135296,
+    "output": 29724,
+    "reasoning": 14569,
+    "hit": 0.974054923113624,
+    "input_per_request": 86911.8,
+    "uncached_per_request": 2254.9333333333334,
+    "output_per_request": 495.4,
+    "weighted": 537886.6
+   },
+   "projection_counts_checked": true,
+   "gap": 2239550.7,
+   "ratio": 5.163611251888409
+  },
+  {
+   "rank": 22,
+   "task": "coq-block-bound",
+   "scores": [
+    1,
+    1
+   ],
+   "morphz": {
+    "requests": 29,
+    "input": 935920,
+    "cached": 885260,
+    "uncached": 50660,
+    "output": 10982,
+    "reasoning": 5379,
+    "hit": 0.9458714420035901,
+    "input_per_request": 32273.103448275862,
+    "uncached_per_request": 1746.896551724138,
+    "output_per_request": 378.6896551724138,
+    "weighted": 149833.0
+   },
+   "codex": {
+    "requests": 19,
+    "input": 283865,
+    "cached": 259433,
+    "uncached": 24432,
+    "output": 5995,
+    "reasoning": 933,
+    "hit": 0.913930917865887,
+    "input_per_request": 14940.263157894737,
+    "uncached_per_request": 1285.8947368421052,
+    "output_per_request": 315.5263157894737,
+    "weighted": 67378.65
+   },
+   "projection_counts_checked": true,
+   "gap": 82454.35,
+   "ratio": 2.2237459491990417
+  },
+  {
+   "rank": 25,
+   "task": "bun-sourcemap-leak",
+   "scores": [
+    0,
+    0
+   ],
+   "morphz": {
+    "requests": 29,
+    "input": 1036289,
+    "cached": 946262,
+    "uncached": 90027,
+    "output": 18741,
+    "reasoning": 12518,
+    "hit": 0.9131255856233155,
+    "input_per_request": 35734.10344827586,
+    "uncached_per_request": 3104.3793103448274,
+    "output_per_request": 646.2413793103449,
+    "weighted": 231045.1
+   },
+   "codex": {
+    "requests": 35,
+    "input": 844591,
+    "cached": 804589,
+    "uncached": 40002,
+    "output": 15137,
+    "reasoning": 7963,
+    "hit": 0.9526374304249039,
+    "input_per_request": 24131.17142857143,
+    "uncached_per_request": 1142.9142857142858,
+    "output_per_request": 432.48571428571427,
+    "weighted": 155916.45
+   },
+   "projection_counts_checked": true,
+   "gap": 75128.65,
+   "ratio": 1.481851979056732
+  },
+  {
+   "rank": 26,
+   "task": "production-planning",
+   "scores": [
+    1,
+    1
+   ],
+   "morphz": {
+    "requests": 32,
+    "input": 1552675,
+    "cached": 1434028,
+    "uncached": 118647,
+    "output": 16233,
+    "reasoning": 7851,
+    "hit": 0.9235854251533644,
+    "input_per_request": 48521.09375,
+    "uncached_per_request": 3707.71875,
+    "output_per_request": 507.28125,
+    "weighted": 271513.4
+   },
+   "codex": {
+    "requests": 23,
+    "input": 749990,
+    "cached": 702768,
+    "uncached": 47222,
+    "output": 8770,
+    "reasoning": 2473,
+    "hit": 0.9370364938199176,
+    "input_per_request": 32608.260869565216,
+    "uncached_per_request": 2053.1304347826085,
+    "output_per_request": 381.30434782608694,
+    "weighted": 126210.4
+   },
+   "projection_counts_checked": true,
+   "gap": 145303.0,
+   "ratio": 2.1512759645797814
+  },
+  {
+   "rank": 27,
+   "task": "batched-eval-parity",
+   "scores": [
+    0,
+    0
+   ],
+   "morphz": {
+    "requests": 31,
+    "input": 1968661,
+    "cached": 1779099,
+    "uncached": 189562,
+    "output": 19722,
+    "reasoning": 5230,
+    "hit": 0.9037101867716179,
+    "input_per_request": 63505.1935483871,
+    "uncached_per_request": 6114.903225806452,
+    "output_per_request": 636.1935483870968,
+    "weighted": 377126.95
+   },
+   "codex": {
+    "requests": 28,
+    "input": 1141639,
+    "cached": 1080153,
+    "uncached": 61486,
+    "output": 17988,
+    "reasoning": 4902,
+    "hit": 0.9461423444714134,
+    "input_per_request": 40772.82142857143,
+    "uncached_per_request": 2195.9285714285716,
+    "output_per_request": 642.4285714285714,
+    "weighted": 205433.65
+   },
+   "projection_counts_checked": true,
+   "gap": 171693.3,
+   "ratio": 1.835760353768723
+  },
+  {
+   "rank": 28,
+   "task": "freecad-spring-clip",
+   "scores": [
+    1,
+    1
+   ],
+   "morphz": {
+    "requests": 36,
+    "input": 1338302,
+    "cached": 1096301,
+    "uncached": 242001,
+    "output": 15474,
+    "reasoning": 6917,
+    "hit": 0.8191731014374932,
+    "input_per_request": 37175.055555555555,
+    "uncached_per_request": 6722.25,
+    "output_per_request": 429.8333333333333,
+    "weighted": 374186.05
+   },
+   "codex": {
+    "requests": 20,
+    "input": 314618,
+    "cached": 290080,
+    "uncached": 24538,
+    "output": 8061,
+    "reasoning": 2020,
+    "hit": 0.9220070053207382,
+    "input_per_request": 15730.9,
+    "uncached_per_request": 1226.9,
+    "output_per_request": 403.05,
+    "weighted": 79347.0
+   },
+   "projection_counts_checked": true,
+   "gap": 294839.05,
+   "ratio": 4.715818493452808
+  },
+  {
+   "rank": 29,
+   "task": "retro-console-soc",
+   "scores": [
+    1,
+    1
+   ],
+   "morphz": {
+    "requests": 66,
+    "input": 6043346,
+    "cached": 5843551,
+    "uncached": 199795,
+    "output": 38614,
+    "reasoning": 8954,
+    "hit": 0.9669396721617461,
+    "input_per_request": 91565.84848484848,
+    "uncached_per_request": 3027.1969696969695,
+    "output_per_request": 585.060606060606,
+    "weighted": 685042.55
+   },
+   "codex": {
+    "requests": 70,
+    "input": 4442904,
+    "cached": 4333704,
+    "uncached": 109200,
+    "output": 38713,
+    "reasoning": 6333,
+    "hit": 0.9754214810853442,
+    "input_per_request": 63470.05714285714,
+    "uncached_per_request": 1560.0,
+    "output_per_request": 553.0428571428571,
+    "weighted": 519450.2
+   },
+   "projection_counts_checked": true,
+   "gap": 165592.35,
+   "ratio": 1.3187838795711313
+  },
+  {
+   "rank": 31,
+   "task": "freecad-impeller",
+   "scores": [
+    0,
+    0
+   ],
+   "morphz": {
+    "requests": 17,
+    "input": 413140,
+    "cached": 314877,
+    "uncached": 98263,
+    "output": 7253,
+    "reasoning": 2852,
+    "hit": 0.7621556857239676,
+    "input_per_request": 24302.352941176472,
+    "uncached_per_request": 5780.176470588235,
+    "output_per_request": 426.6470588235294,
+    "weighted": 150271.85
+   },
+   "codex": {
+    "requests": 29,
+    "input": 602930,
+    "cached": 568751,
+    "uncached": 34179,
+    "output": 10288,
+    "reasoning": 2681,
+    "hit": 0.9433118272436269,
+    "input_per_request": 20790.689655172413,
+    "uncached_per_request": 1178.5862068965516,
+    "output_per_request": 354.7586206896552,
+    "weighted": 114056.55
+   },
+   "projection_counts_checked": true,
+   "gap": 36215.3,
+   "ratio": 1.3175205632644509
+  },
+  {
+   "rank": 37,
+   "task": "roy-polymorph-cn",
+   "scores": [
+    0,
+    0
+   ],
+   "morphz": {
+    "requests": 5,
+    "input": 104262,
+    "cached": 78808,
+    "uncached": 25454,
+    "output": 1409,
+    "reasoning": 39,
+    "hit": 0.7558650323224185,
+    "input_per_request": 20852.4,
+    "uncached_per_request": 5090.8,
+    "output_per_request": 281.8,
+    "weighted": 36439.4
+   },
+   "codex": {
+    "requests": 7,
+    "input": 96854,
+    "cached": 79479,
+    "uncached": 17375,
+    "output": 2870,
+    "reasoning": 359,
+    "hit": 0.8206062733599025,
+    "input_per_request": 13836.285714285714,
+    "uncached_per_request": 2482.1428571428573,
+    "output_per_request": 410.0,
+    "weighted": 35698.95
+   },
+   "projection_counts_checked": true,
+   "gap": 740.45,
+   "ratio": 1.0207415064028496
+  },
+  {
+   "rank": 42,
+   "task": "sound-change-cascade",
+   "scores": [
+    1,
+    1
+   ],
+   "morphz": {
+    "requests": 23,
+    "input": 952226,
+    "cached": 897059,
+    "uncached": 55167,
+    "output": 8722,
+    "reasoning": 4372,
+    "hit": 0.9420652240119467,
+    "input_per_request": 41401.13043478261,
+    "uncached_per_request": 2398.5652173913045,
+    "output_per_request": 379.2173913043478,
+    "weighted": 143629.95
+   },
+   "codex": {
+    "requests": 13,
+    "input": 305714,
+    "cached": 270997,
+    "uncached": 34717,
+    "output": 4145,
+    "reasoning": 1224,
+    "hit": 0.8864396134949659,
+    "input_per_request": 23516.46153846154,
+    "uncached_per_request": 2670.5384615384614,
+    "output_per_request": 318.84615384615387,
+    "weighted": 68991.85
+   },
+   "projection_counts_checked": true,
+   "gap": 74638.1,
+   "ratio": 2.081839376679999
+  },
+  {
+   "rank": 61,
+   "task": "payments-pipeline-fix",
+   "scores": [
+    0,
+    0
+   ],
+   "morphz": {
+    "requests": 57,
+    "input": 3035592,
+    "cached": 2797618,
+    "uncached": 237974,
+    "output": 24623,
+    "reasoning": 12199,
+    "hit": 0.9216054067872099,
+    "input_per_request": 53256.0,
+    "uncached_per_request": 4174.982456140351,
+    "output_per_request": 431.9824561403509,
+    "weighted": 500969.9
+   },
+   "codex": {
+    "requests": 45,
+    "input": 1359484,
+    "cached": 1312962,
+    "uncached": 46522,
+    "output": 15136,
+    "reasoning": 4947,
+    "hit": 0.9657796634605482,
+    "input_per_request": 30210.755555555555,
+    "uncached_per_request": 1033.8222222222223,
+    "output_per_request": 336.35555555555555,
+    "weighted": 187850.1
+   },
+   "projection_counts_checked": true,
+   "gap": 313119.8,
+   "ratio": 2.6668599058504627
+  }
+ ],
+ "all": {
+  "pairs": 22,
+  "passed": [
+   12,
+   12
+  ],
+  "morphz": {
+   "requests": 1034,
+   "input": 93081736,
+   "cached": 86853638,
+   "uncached": 6228098,
+   "output": 424813,
+   "reasoning": 176464,
+   "hit": 0.9330900102679649,
+   "input_per_request": 90021.02127659574,
+   "uncached_per_request": 6023.305609284333,
+   "output_per_request": 410.84429400386847,
+   "weighted": 12694844.9
+  },
+  "codex": {
+   "requests": 759,
+   "input": 40187944,
+   "cached": 38876435,
+   "uncached": 1311509,
+   "output": 302137,
+   "reasoning": 88056,
+   "hit": 0.9673656109404353,
+   "input_per_request": 52948.542819499344,
+   "uncached_per_request": 1727.943346508564,
+   "output_per_request": 398.07246376811594,
+   "weighted": 4766015.75
+  },
+  "ratio": 2.6636179076831628,
+  "gap": 7928829.15,
+  "components": {
+   "uncached": 4916589,
+   "cached": 2398860.15,
+   "output": 613380
+  },
+  "fractions": {
+   "uncached": 0.6200901680420242,
+   "cached": 0.30254910335657814,
+   "output": 0.07736072860139759
+  }
+ },
+ "median_ratio": 1.7885478303987303,
+ "more": 22,
+ "both_pass": {
+  "pairs": 12,
+  "passed": [
+   12,
+   12
+  ],
+  "morphz": {
+   "requests": 530,
+   "input": 38565953,
+   "cached": 36553641,
+   "uncached": 2012312,
+   "output": 209987,
+   "reasoning": 79208,
+   "hit": 0.9478215409327496,
+   "input_per_request": 72765.94905660377,
+   "uncached_per_request": 3796.8150943396226,
+   "output_per_request": 396.20188679245285,
+   "weighted": 4889929.05
+  },
+  "codex": {
+   "requests": 406,
+   "input": 18219530,
+   "cached": 17543346,
+   "uncached": 676184,
+   "output": 161273,
+   "reasoning": 40129,
+   "hit": 0.9628868582230168,
+   "input_per_request": 44875.68965517241,
+   "uncached_per_request": 1665.4778325123152,
+   "output_per_request": 397.2241379310345,
+   "weighted": 2359716.3
+  },
+  "ratio": 2.0722529441356996,
+  "gap": 2530212.75,
+  "components": {
+   "uncached": 1336128,
+   "cached": 950514.75,
+   "output": 243570
+  },
+  "fractions": {
+   "uncached": 0.5280694281538183,
+   "cached": 0.3756659395538972,
+   "output": 0.09626463229228452
+  }
+ },
+ "without_staging_error": {
+  "pairs": 21,
+  "passed": [
+   12,
+   12
+  ],
+  "morphz": {
+   "requests": 977,
+   "input": 90046144,
+   "cached": 84056020,
+   "uncached": 5990124,
+   "output": 400190,
+   "reasoning": 164265,
+   "hit": 0.9334771736588743,
+   "input_per_request": 92165.96110542477,
+   "uncached_per_request": 6131.14022517912,
+   "output_per_request": 409.61105424769704,
+   "weighted": 12193875.0
+  },
+  "codex": {
+   "requests": 714,
+   "input": 38828460,
+   "cached": 37563473,
+   "uncached": 1264987,
+   "output": 287001,
+   "reasoning": 83109,
+   "hit": 0.9674211390304946,
+   "input_per_request": 54381.596638655465,
+   "uncached_per_request": 1771.6904761904761,
+   "output_per_request": 401.9621848739496,
+   "weighted": 4578165.65
+  },
+  "ratio": 2.663484882859142,
+  "gap": 7615709.35,
+  "components": {
+   "uncached": 4725137,
+   "cached": 2324627.35,
+   "output": 565945
+  },
+  "fractions": {
+   "uncached": 0.6204460783419998,
+   "cached": 0.30524108039916203,
+   "output": 0.07431284125883822
+  }
+ },
+ "top_three": [
+  18,
+  13,
+  17
+ ],
+ "without_top_three": {
+  "pairs": 19,
+  "passed": [
+   11,
+   11
+  ],
+  "morphz": {
+   "requests": 541,
+   "input": 29568507,
+   "cached": 26933947,
+   "uncached": 2634560,
+   "output": 265411,
+   "reasoning": 101014,
+   "hit": 0.9108997961919416,
+   "input_per_request": 54655.280961182994,
+   "uncached_per_request": 4869.796672828096,
+   "output_per_request": 490.59334565619224,
+   "weighted": 5308312.35
+  },
+  "codex": {
+   "requests": 521,
+   "input": 18957004,
+   "cached": 18091384,
+   "uncached": 865620,
+   "output": 220163,
+   "reasoning": 58500,
+   "hit": 0.9543377212981545,
+   "input_per_request": 36385.80422264875,
+   "uncached_per_request": 1661.4587332053743,
+   "output_per_request": 422.57773512476007,
+   "weighted": 2871004.2
+  },
+  "ratio": 1.8489392492006802,
+  "gap": 2437308.15,
+  "components": {
+   "uncached": 1768940,
+   "cached": 442128.15,
+   "output": 226240
+  },
+  "fractions": {
+   "uncached": 0.725776098520821,
+   "cached": 0.18140018528227547,
+   "output": 0.09282371619690354
+  }
+ },
+ "projection": {
+  "initial": {
+   "requests": 22,
+   "input": 364748,
+   "uncached": 205004,
+   "warnings": 0,
+   "above_8192": 9,
+   "uncached_above_8192": 149625
+  },
+  "reuse": {
+   "requests": 1005,
+   "input": 91792866,
+   "uncached": 5160412,
+   "warnings": 11,
+   "above_8192": 162,
+   "uncached_above_8192": 3207564
+  },
+  "retired": {
+   "requests": 4,
+   "input": 470494,
+   "uncached": 433630,
+   "warnings": 0,
+   "above_8192": 4,
+   "uncached_above_8192": 433630
+  },
+  "contract_changed": {
+   "requests": 3,
+   "input": 453628,
+   "uncached": 429052,
+   "warnings": 0,
+   "above_8192": 3,
+   "uncached_above_8192": 429052
+  }
+ },
+ "as_of": "2026-12-27T02:38:42.948886+00:00"
+}
