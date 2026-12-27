@@ -35,3 +35,23 @@ export function afterSend(
 export function shouldFollow(bottomDistance: number) {
   return bottomDistance <= 48;
 }
+export function shouldFollowOnSend(input: {
+  preserveReadingPosition?: boolean;
+  asAnnotation?: boolean;
+  conversationId: string;
+  textQuotes?: ReadonlyArray<{
+    source: { kind: string; conversationId?: string };
+  }>;
+}): boolean {
+  if (input.preserveReadingPosition || input.asAnnotation) return false;
+  if (
+    input.textQuotes?.some(
+      (quote) =>
+        quote.source.kind === "message" &&
+        quote.source.conversationId === input.conversationId,
+    )
+  ) {
+    return false;
+  }
+  return true;
+}

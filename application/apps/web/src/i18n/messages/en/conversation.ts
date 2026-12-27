@@ -367,6 +367,7 @@ export const conversationEn: Readonly<Record<keyof typeof conversationZh, string
     "conversation.empty.focused": "No messages in this scope yet",
     "conversation.empty.default": "No messages yet",
     "conversation.empty.viewAll": "View all chat",
+    "conversation.return.active": "Responding · Jump to latest",
     "conversation.return.unread": "New content · Jump to latest",
     "conversation.return.latest": "Jump to latest",
     "conversation.nav.regionAria": "Message navigation",

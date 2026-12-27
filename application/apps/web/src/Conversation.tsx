@@ -83,6 +83,7 @@ import {
   deliveryErrorExplanation,
 } from "./channels/ChannelBrandIcon.js";
 import {
+  ArrowDown,
   Wrench,
   ChevronRight,
   CornerDownRight,
@@ -203,6 +204,7 @@ export function Conversation({
   onNotice: onNoticeProp,
   positions,
   revealInputId,
+  revealFollow = true,
   sourceJump,
   onSourceJump,
   onInspect: onInspectProp,
@@ -299,6 +301,7 @@ export function Conversation({
   onNotice?: (text: string) => void;
   positions: Map<string, ExchangePosition>;
   revealInputId: string | null;
+  revealFollow?: boolean;
   sourceJump?: { messageId: string; token: string };
   onSourceJump?: (token: string) => void;
   onInspect?: (inputId: string) => void;
@@ -701,6 +704,7 @@ export function Conversation({
     focusedCognitiveKey: cognitiveFocusKey,
     positions,
     revealInputId,
+    revealFollow,
   });
   const {
     scroller,
@@ -1000,6 +1004,45 @@ export function Conversation({
   );
   const readVersion = JSON.stringify(receipts);
   const unread = hasUnreadReplies(seenReplies, receipts);
+  const hasActiveDelivery =
+    client.online &&
+    runtime.connected &&
+    groups.some((group) => {
+      if (!group.inputId) return false;
+      const delivery = deliveryByInputId.get(group.inputId);
+      if (delivery) {
+        return (
+          ["queued", "sending", "running"].includes(delivery.state) &&
+          !delivery.error &&
+          !delivery.cancelRequested
+        );
+      }
+      const submission = client.boot?.localInputSubmissions?.[group.inputId];
+      return (
+        submission?.state === "sending" || submission?.state === "accepted"
+      );
+    });
+  const hasStreamingResponse = readScope.messages.some(
+    (m) =>
+      m.streaming &&
+      (m.kind === "reply" ||
+        m.kind === "progress" ||
+        (m.kind === "evaluation" && !m.evaluation?.consumed)),
+  );
+  const hasActiveTool =
+    client.online &&
+    runtime.connected &&
+    readScope.messages.some(
+      (m) =>
+        m.kind === "tool" &&
+        ["running", "generating", "pending"].includes(m.tool?.status ?? ""),
+    );
+  const latestActive =
+    waitingResponses.size > 0 ||
+    hasActiveDelivery ||
+    hasStreamingResponse ||
+    hasActiveTool;
+  const returnState = latestActive ? "active" : unread ? "unread" : "idle";
   const splashActive = useStartupSplashActive();
   const deferWorkspaceMount = useStartupSplashDeferWorkspace();
   const [tailHydrated, setTailHydrated] = useState(() => !splashActive);
@@ -2812,11 +2855,32 @@ export function Conversation({
             unstyled
             ref={latestButton}
             className="new-exchange"
+            data-return-state={returnState}
             onClick={returnLatest}
           >
-            {unread
-              ? t("conversation.return.unread")
-              : t("conversation.return.latest")}
+            {returnState === "active" && (
+              <span className="new-exchange-live" aria-hidden="true">
+                <span />
+                <span />
+                <span />
+              </span>
+            )}
+            {returnState === "unread" && (
+              <span className="new-exchange-dot" aria-hidden="true" />
+            )}
+            <span className="new-exchange-label">
+              {returnState === "active"
+                ? t("conversation.return.active")
+                : returnState === "unread"
+                  ? t("conversation.return.unread")
+                  : t("conversation.return.latest")}
+            </span>
+            <ArrowDown
+              size={13}
+              strokeWidth={2}
+              className="new-exchange-arrow"
+              aria-hidden="true"
+            />
           </Button>
         </div>
       )}

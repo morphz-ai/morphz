@@ -6,6 +6,7 @@ import {
   exchangeView,
   revealInput,
   shouldFollow,
+  shouldFollowOnSend,
 } from "../apps/web/src/interaction.js";
 import {
   conversationGroups,
@@ -24,6 +25,62 @@ test("交流状态只由显式动作展开；迟到的发送回执不重新打�
   assert.equal(exchangeView("recent-only"), "recent");
   assert.equal(shouldFollow(40), true);
   assert.equal(shouldFollow(120), false);
+});
+
+test("按发送意图决定是否自动跟随最新消息", () => {
+  assert.equal(
+    shouldFollowOnSend({ conversationId: "conv-1" }),
+    true,
+  );
+  assert.equal(
+    shouldFollowOnSend({
+      conversationId: "conv-1",
+      textQuotes: [{ source: { kind: "artifact" } }],
+    }),
+    true,
+  );
+  assert.equal(
+    shouldFollowOnSend({
+      conversationId: "conv-1",
+      textQuotes: [{ source: { kind: "reading" } }],
+    }),
+    true,
+  );
+  assert.equal(
+    shouldFollowOnSend({
+      conversationId: "conv-1",
+      textQuotes: [{ source: { kind: "web" } }],
+    }),
+    true,
+  );
+  assert.equal(
+    shouldFollowOnSend({
+      conversationId: "conv-1",
+      textQuotes: [{ source: { kind: "message", conversationId: "conv-2" } }],
+    }),
+    true,
+  );
+  assert.equal(
+    shouldFollowOnSend({
+      conversationId: "conv-1",
+      textQuotes: [{ source: { kind: "message", conversationId: "conv-1" } }],
+    }),
+    false,
+  );
+  assert.equal(
+    shouldFollowOnSend({
+      conversationId: "conv-1",
+      preserveReadingPosition: true,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldFollowOnSend({
+      conversationId: "conv-1",
+      asAnnotation: true,
+    }),
+    false,
+  );
 });
 
 test("固定只保留当前面板；未固定时输入与记录同时收起", () => {

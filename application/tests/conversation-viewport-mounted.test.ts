@@ -50,7 +50,7 @@ window.ResizeObserver=class { constructor(callback){this.callback=callback;this.
 function deferred(kind,label,id){let accept,reject;const promise=new Promise((a,b)=>{accept=a;reject=b;});requests.push({kind,label,id,accept,reject,settled:false});events.push([kind,label,id]);return promise;}
 function readEarlier(label,immediate){if(!immediate)return deferred('earlier',label,null);requests.push({kind:'earlier',label,id:null,settled:true});events.push(['earlier',label,null]);return Promise.resolve();}
 function Fixture({initial}) {
- const [config,setConfig]=useState({scope:'conversation-A',focus:null,reveal:null,quote:null,earlier:false,immediateEarlier:false,composer:'focus',epoch:0,readEpoch:0,...initial});
+ const [config,setConfig]=useState({scope:'conversation-A',focus:null,reveal:null,revealFollow:undefined,quote:null,earlier:false,immediateEarlier:false,composer:'focus',epoch:0,readEpoch:0,...initial});
  const [messages,setMessages]=useState(initial.empty?[]:viewportMessages()),[mounted,setMounted]=useState(true),[toolbar,setToolbar]=useState(null),[tick,setTick]=useState(0);
  const state=initialWorkspace(viewportTime); state.inputs=initial.empty?[]:[viewportInput('input-A'),viewportInput('input-B','object-B')];
  const runtime={...disconnectedRuntime,messages};
@@ -59,8 +59,8 @@ function Fixture({initial}) {
   loadHistoryUntil:id=>deferred('until',label,id),cancelInput:()=>{throw Error('unexpected input control');}};
  const onRead=useCallback(receipts=>events.push(['read',receipts]),[config.readEpoch]);
  const onFocusComposer=()=>{events.push(['composer',label]);if(config.composer==='focus')document.getElementById('composer').focus({preventScroll:true});};
- api={config,messages,run(action,value){if(action==='config')setConfig(c=>({...c,...value}));else if(action==='append')setMessages(m=>[...m,{...viewportReply(value.id,value.text,value.inputId),createdAt:'2026-10-04T01:00:00.000Z'}]);else if(action==='prepend')setMessages(m=>[{...viewportReply(value.id,value.text,value.inputId),createdAt:'2026-10-03T23:00:00.000Z'},...m]);else if(action==='mount')setMounted(value);else if(action==='tick')setTick(t=>t+1);else throw Error('unknown fixture action '+action);}};
- return <article data-tick={tick}><header ref={setToolbar}/><input id="composer" aria-label="Fixture composer" defaultValue="Unsent draft"/><button id="outside" type="button">Outside control</button><dialog id="modal"><button type="button">Modal control</button></dialog>{mounted&&<Component inputs={state.inputs} state={state} runtime={runtime} messages={messages} streamConnected={false} seenReplies={{}} onRead={onRead} conversationId={config.scope} onRetry={()=>{throw Error('unexpected retry');}} client={client} onOpen={()=>{throw Error('unexpected object open');}} positions={positions} revealInputId={config.reveal} focusedArtifactId={config.focus??undefined} toolbarTarget={toolbar} onFocusComposer={config.composer==='absent'?undefined:onFocusComposer} quoteReveal={config.quote} onQuoteUnavailable={reason=>events.push(['unavailable',label,reason??null])} hasEarlierHistory={config.earlier} onLoadEarlierHistory={()=>readEarlier(label,config.immediateEarlier)}/>}</article>;
+ api={config,messages,run(action,value){if(action==='config')setConfig(c=>({...c,...value}));else if(action==='append')setMessages(m=>[...m,{...viewportReply(value.id,value.text,value.inputId),createdAt:'2026-10-04T01:00:00.000Z',...(value.streaming?{streaming:true}:{})}]);else if(action==='prepend')setMessages(m=>[{...viewportReply(value.id,value.text,value.inputId),createdAt:'2026-10-03T23:00:00.000Z'},...m]);else if(action==='mount')setMounted(value);else if(action==='tick')setTick(t=>t+1);else throw Error('unknown fixture action '+action);}};
+ return <article data-tick={tick}><header ref={setToolbar}/><input id="composer" aria-label="Fixture composer" defaultValue="Unsent draft"/><button id="outside" type="button">Outside control</button><dialog id="modal"><button type="button">Modal control</button></dialog>{mounted&&<Component inputs={state.inputs} state={state} runtime={runtime} messages={messages} streamConnected={false} seenReplies={{}} onRead={onRead} conversationId={config.scope} onRetry={()=>{throw Error('unexpected retry');}} client={client} onOpen={()=>{throw Error('unexpected object open');}} positions={positions} revealInputId={config.reveal} revealFollow={config.revealFollow} focusedArtifactId={config.focus??undefined} toolbarTarget={toolbar} onFocusComposer={config.composer==='absent'?undefined:onFocusComposer} quoteReveal={config.quote} onQuoteUnavailable={reason=>events.push(['unavailable',label,reason??null])} hasEarlierHistory={config.earlier} onLoadEarlierHistory={()=>readEarlier(label,config.immediateEarlier)}/>}</article>;
 }
 function reset(initial={}) {
  holdNativeScroll=false;nativeScrollQueue=[];
@@ -383,22 +383,28 @@ test(
           value = await call(page, "fireResize");
           assert.equal(value.top, top);
           value = await run("config", { reveal: "input-A" });
-          if (lane === "historical") {
-            assert.equal(position(value).following, true);
-            assert.equal(position(value).revealed, "input-A");
-            near(
-              value.top!,
-              value.height! - value.clientHeight!,
-              "explicit input follows",
-            );
-          } else {
+          assert.equal(position(value).following, true);
+          assert.equal(position(value).revealed, "input-A");
+          near(
+            value.top!,
+            value.height! - value.clientHeight!,
+            "normal send jumps to bottom and resumes following",
+          );
+          if (lane !== "historical") {
+            value = await call(page, "scroll", 160);
             assert.equal(position(value).following, false);
             assert.equal(value.away, true);
-            assert.equal(position(value).revealed, "input-A");
+            value = await run("config", {
+              reveal: "input-quote",
+              revealFollow: false,
+            });
+            assert.equal(position(value).following, false);
+            assert.equal(value.away, true);
+            assert.equal(position(value).revealed, "input-quote");
             assert.equal(
               value.top,
-              top,
-              "sending while scrolled up preserves reading scrollTop",
+              160,
+              "in-place quote send while scrolled up preserves reading scrollTop",
             );
             await page.locator(".new-exchange").click();
             value = await settle(page);
@@ -409,13 +415,16 @@ test(
               value.height! - value.clientHeight!,
               "returning to latest resumes bottom following",
             );
-            value = await run("config", { reveal: "input-B" });
+            value = await run("config", {
+              reveal: "input-B",
+              revealFollow: false,
+            });
             assert.equal(position(value).following, true);
             assert.equal(position(value).revealed, "input-B");
             near(
               value.top!,
               value.height! - value.clientHeight!,
-              "sending while already at bottom keeps following latest",
+              "quote send while already at bottom keeps following latest",
             );
           }
           value = await call(
@@ -1172,7 +1181,7 @@ test(
               );
               Reflect.set(window, "__scrollSpyAbort", controller);
             });
-            await run("config", { reveal: "input-send-1" });
+            await run("config", { reveal: "input-send-1", revealFollow: false });
             value = await run("append", {
               id: "after-send-1",
               text: "New streamed reply ".repeat(40),
@@ -1233,7 +1242,7 @@ test(
             const reply7Before = await page.evaluate(() =>
               Reflect.get(window, "viewportFixture").rect("reply-7"),
             );
-            await run("config", { reveal: "input-send-2" });
+            await run("config", { reveal: "input-send-2", revealFollow: false });
             value = await run("append", {
               id: "after-send-2",
               text: "Second reply while reading further down ".repeat(40),
@@ -1277,6 +1286,59 @@ test(
               value.height!,
               "after returning to bottom, sending follows latest again",
             );
+          },
+        );
+      if (lane === "current")
+        await context.test(
+          lane +
+            ": Dock bottom padding is subtracted from follow threshold and live return pill reflects active streaming",
+          async () => {
+            phase = "dock-padding-and-live-pill";
+            let value = await reset();
+            await page.evaluate(() => {
+              const el = document.querySelector(".conversation") as HTMLElement;
+              el.style.paddingBottom = "48px";
+            });
+            value = await call(
+              page,
+              "scroll",
+              value.height! - value.clientHeight! - 60,
+            );
+            assert.equal(
+              position(value).following,
+              true,
+              "60px above bottom with 48px Dock padding stays following",
+            );
+            assert.equal(value.away, false);
+            value = await call(
+              page,
+              "scroll",
+              value.height! - value.clientHeight! - 97,
+            );
+            assert.equal(
+              position(value).following,
+              false,
+              "97px above bottom with 48px Dock padding unpins",
+            );
+            assert.equal(value.away, true);
+            assert.equal(
+              await page.locator(".new-exchange").getAttribute("data-return-state"),
+              "unread",
+            );
+            await run("append", {
+              id: "live-stream-1",
+              text: "Streaming response...",
+              inputId: "input-A",
+              streaming: true,
+            });
+            assert.equal(
+              await page.locator(".new-exchange").getAttribute("data-return-state"),
+              "active",
+            );
+            await page.locator(".new-exchange").click();
+            value = await settle(page);
+            assert.equal(position(value).following, true);
+            assert.equal(value.away, false);
           },
         );
       assert.deepEqual(errors, [], lane + " browser errors");

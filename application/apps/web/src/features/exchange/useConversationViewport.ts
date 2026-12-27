@@ -98,6 +98,7 @@ type ConversationViewportStateOptions = {
   focusedCognitiveKey?: string;
   positions: Map<string, ExchangePosition>;
   revealInputId: string | null;
+  revealFollow?: boolean;
 };
 
 /** Register the reading state before the renderer builds its timeline. */
@@ -109,6 +110,7 @@ export function useConversationViewportState({
   focusedCognitiveKey,
   positions,
   revealInputId,
+  revealFollow = true,
 }: ConversationViewportStateOptions) {
   const scroller = useRef<HTMLElement>(null);
   const prependPosition = useRef<{
@@ -147,6 +149,7 @@ export function useConversationViewportState({
     [viewportRegistration]: {
       positions,
       revealInputId,
+      revealFollow,
       prependPosition,
       revealedQuote,
       loadingQuote,
@@ -211,6 +214,7 @@ export function useConversationViewportCommit(
   const {
     positions,
     revealInputId,
+    revealFollow,
     prependPosition,
     revealedQuote,
     loadingQuote,
@@ -365,15 +369,18 @@ export function useConversationViewportCommit(
     // stream growth follows in ResizeObserver, after the browser lays it out;
     // reading scrollHeight here forces the whole message DOM to lay out during
     // each React commit, including the nested read-receipt commit.
-    const commitPosition =
-      !initialized.current ||
-      (!!revealInputId && revealed.current !== revealInputId);
+    const revealChanged = !!revealInputId && revealed.current !== revealInputId;
+    const commitPosition = !initialized.current || revealChanged;
     if (!initialized.current && saved) {
       programmaticScroll.current = null;
       el.scrollTop = saved.top;
       if (!following.current) {
         readingAnchor.current = captureReadingAnchor(el);
       }
+    }
+    if (revealChanged && revealFollow) {
+      following.current = true;
+      readingAnchor.current = null;
     }
     if (following.current && commitPosition) {
       followBottom(el);
@@ -389,7 +396,14 @@ export function useConversationViewportCommit(
         following: following.current,
         revealed: revealed.current,
       });
-  }, [contentVersion, readVersion, revealInputId, positionKey, onRead]);
+  }, [
+    contentVersion,
+    readVersion,
+    revealInputId,
+    revealFollow,
+    positionKey,
+    onRead,
+  ]);
   useLayoutEffect(() => {
     const el = scroller.current;
     const old = prependPosition.current;
@@ -557,8 +571,12 @@ export function useConversationViewportCommit(
       }
     }
     const previousTop = positions.get(positionKey)?.top;
+    const bottomPadding = Math.max(
+      0,
+      parseFloat(getComputedStyle(el).paddingBottom) || 0,
+    );
     const atBottom = shouldFollow(
-      el.scrollHeight - el.clientHeight - el.scrollTop,
+      el.scrollHeight - el.clientHeight - el.scrollTop - bottomPadding,
     );
     following.current =
       following.current ||

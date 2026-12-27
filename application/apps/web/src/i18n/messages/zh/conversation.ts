@@ -365,6 +365,7 @@ export const conversationZh = {
     "conversation.empty.focused": "当前范围暂无交流记录",
     "conversation.empty.default": "暂无交流记录",
     "conversation.empty.viewAll": "查看全部交流",
+    "conversation.return.active": "正在回复 · 返回最新",
     "conversation.return.unread": "有新内容 · 返回最新",
     "conversation.return.latest": "返回最新",
     "conversation.nav.regionAria": "消息导览",

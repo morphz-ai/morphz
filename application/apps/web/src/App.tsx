@@ -521,6 +521,7 @@ import {
   type InputDraft,
 } from "./host/exchange-drafts.js";
 import { createExchangeSubmissionCommands } from "./host/exchange-submission-commands.js";
+import { shouldFollowOnSend } from "./interaction.js";
 import {
   createWorkspaceNavigationCommands,
   isNavigationPreferenceChange,
@@ -2876,6 +2877,9 @@ function WorkspaceApp({
     token: string;
     identity: string;
   } | null>(null);
+  const [revealedFollow, setRevealedFollow] = useState<Record<string, boolean>>(
+    {},
+  );
   const [revealedInputs, setRevealedInputs] = useState<Record<string, string>>(
     {},
   );
@@ -5800,7 +5804,19 @@ function WorkspaceApp({
   async function sendWithStagedDraft(
     asAnnotation: boolean,
     mode?: Parameters<typeof send>[1],
+    options?: { preserveReadingPosition?: boolean },
   ) {
+    const follow = shouldFollowOnSend({
+      preserveReadingPosition: options?.preserveReadingPosition,
+      asAnnotation,
+      conversationId,
+      textQuotes: mergedComposerDraft.textQuotes,
+    });
+    setRevealedFollow((old) =>
+      old[conversationId] === follow
+        ? old
+        : { ...old, [conversationId]: follow },
+    );
     if (!asAnnotation && canAttachStagedFiles && project) {
       let awaitingStateCommit = false;
       if (stagedDraftAssociated) {
@@ -7676,7 +7692,9 @@ function WorkspaceApp({
       onNotice: setNotice,
       onSubmit: (mode) => {
         if (!sendDisabled)
-          void sendWithStagedDraft(draft.annotation === true, mode);
+          void sendWithStagedDraft(draft.annotation === true, mode, {
+            preserveReadingPosition: true,
+          });
       },
     },
     <MonitorSource scopeKey={JSON.stringify([client.boot?.centerId, client.boot?.principalId])} projectId={project.id} showPanel={() => selectSubjectView("monitor")}>
@@ -9091,6 +9109,7 @@ function WorkspaceApp({
                     onRead={readReplies}
                     positions={exchangePositions.current}
                     revealInputId={revealedInputs[conversationId] ?? null}
+                    revealFollow={revealedFollow[conversationId] ?? true}
                     sourceJump={
                       sourceJump?.conversationId === conversationId &&
                       sourceJump.identity === client.boot?.csrfToken
