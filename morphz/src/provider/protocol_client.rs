@@ -2120,7 +2120,7 @@ pub(in crate::provider) const HEURISTIC_IMAGE_INPUT_TOKENS: usize = 16_384;
 
 const HEURISTIC_MEDIA_INPUT_TOKENS: usize = 16_384;
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct ModalInputShape {
     media_type: String,
     encoded_chars: usize,
@@ -2290,7 +2290,7 @@ fn request_token_estimate_input(body: &Value) -> (Value, Vec<ModalInputShape>) {
 // Inspect native parts once so calibration sees exactly the geometry that
 // contributed to this estimate, including inside nested tool results.
 fn estimate_and_shape(protocol: ModelProtocol, model: &str, body: &Value) -> (usize, u64) {
-    let (redacted, media) = request_token_estimate_input(body);
+    let (redacted, mut media) = request_token_estimate_input(body);
     let serialized = serde_json::to_string(&redacted).unwrap_or_default();
     let ascii = serialized.chars().filter(char::is_ascii).count();
     let non_ascii = serialized.chars().count().saturating_sub(ascii);
@@ -2306,6 +2306,11 @@ fn estimate_and_shape(protocol: ModelProtocol, model: &str, body: &Value) -> (us
         .unwrap_or(&Value::Null)
         .to_string()
         .hash(&mut hasher);
+    // Full places retained images before fresh reads. Delta can bind those
+    // same pixels to earlier observations. Their additive cost depends on
+    // geometry, detail and multiplicity, not placement. Canonicalize only
+    // the detached estimate descriptors, never messages or wire identities.
+    media.sort_unstable();
     media.hash(&mut hasher);
     (tokens, hasher.finish())
 }

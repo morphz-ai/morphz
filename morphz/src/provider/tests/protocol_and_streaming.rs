@@ -1503,6 +1503,45 @@ fn same_resolution_screens_keep_calibration_without_merging_detail_or_opaque_inp
 }
 
 #[test]
+fn prompt_calibration_compares_interleaved_images_without_reordering_content() {
+    let image = |width, detail: &str| {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::RgbImage::new(width, 128)
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        let data = base64::engine::general_purpose::STANDARD.encode(bytes.into_inner());
+        json!({"role":"user","content":[{"type":"input_image",
+            "image_url":format!("data:image/png;base64,{data}"),"detail":detail}]})
+    };
+    let a = image(256, "high");
+    let b = image(512, "high");
+    let full = json!({"input":[b,a,a]});
+    let delta = json!({"input":[a,b,a]});
+    let original = delta.clone();
+    let shape = |v: &Value| prompt_calibration_shape(ModelProtocol::OpenaiResponses, "m", v);
+    assert_eq!(shape(&full), shape(&delta));
+    assert_eq!(
+        serialized_request_token_estimate(&full),
+        serialized_request_token_estimate(&delta)
+    );
+    assert_ne!(shape(&full), shape(&json!({"input":[a,b]})));
+    assert_ne!(shape(&full), shape(&json!({"input":[a,b,b]})));
+    assert_ne!(
+        shape(&full),
+        shape(&json!({"input":[a,b,image(256,"low")]}))
+    );
+    assert_ne!(
+        shape(&full),
+        shape(&json!({"input":[a,b,a],"tools":[{"name":"read"}]}))
+    );
+    assert_ne!(
+        shape(&full),
+        prompt_calibration_shape(ModelProtocol::OpenaiResponses, "other", &delta)
+    );
+    assert_eq!(delta, original);
+}
+
+#[test]
 fn prompt_calibration_shape_separates_visual_input_shapes() {
     let user = Message {
         role: "user".to_string(),
