@@ -105,6 +105,8 @@ def check_read_budget(db, bodies):
             expected = set(range(start, stop)) if index >= first else set()
             require(visible == expected, f"{tag}, request {index}: {len(visible)} visible lines")
     require("next_offset=122, complete=false" in bodies[2], "explicit page size lost")
+    require("lines=60..190, total-lines=400" in bodies[2] and "60 | #CROP" not in bodies[2]
+            and any("60 | #CROP" in e["text"] for e in events), "range projection lost its original page")
     require("original text has" not in bodies[-1], "second preview silently cut a page")
 
 
@@ -143,6 +145,7 @@ def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT):
             {"op": "create", "path": "created.txt", "content": "created"},
         ]})
         read = ("read", {"path": str(skill)})
+        replacement = "preserve the exact committed bytes " * 12
         plans = {
             "legacy": [read],
             "skill": [("list_skills", {}), read, edit],
@@ -151,6 +154,11 @@ def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT):
             "scoped": [("git_status", {})],
             "directory": [("read", {"path": ".", "view":"entries",
                                     "select": {"recursive":True, "glob":"**/*.rs"}})],
+            "edit-receipt": [
+                ("edit", {"path": "one.txt", "expected_sha256": GUARD,
+                          "edits": [{"old_text": OLD, "new_text": replacement}]}),
+                ("write", {"path": "new.txt", "mode": "create", "content": "written\n"}),
+            ],
             "search": [("search", {"help": True}),
                        ("search", {"query": "proof", "paths": ["."], "glob": "**/*.rs"})],
             "read-batch": [
@@ -211,6 +219,28 @@ def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT):
             elif scenario == "directory":
                 require("discovery-proof.rs" in bodies[1] and ".hidden.rs" not in bodies[1],
                         "recursive directory selection failed")
+                require("entry_columns" in bodies[1], "directory repeated child metadata")
+            elif scenario == "edit-receipt":
+                require((work / "one.txt").read_text() == replacement, "wrong committed bytes")
+                require(bodies[1].count(replacement) == 1 and "arguments-from-diff" in bodies[1]
+                        and "diff identical to @e" in bodies[1]
+                        and hashlib.sha256(replacement.encode()).hexdigest() in bodies[1],
+                        "edit must retain exactly one diff and the committed version")
+                prefix = requests[1]["input"]
+                require(requests[2]["input"][:len(prefix)] == prefix, "edit prefix changed")
+                require((work / "new.txt").read_text() == "written\n"
+                        and bodies[2].count("--- a/new.txt") == 1
+                        and bodies[2].count("diff identical to @e") == 2,
+                        "write must reference only its own preceding change")
+                db = base / "trial.db"
+                with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
+                    for topic in ("chat/file_change", "chat/tool_output"):
+                        event = conn.execute(
+                            "SELECT payload FROM events INDEXED BY idx_events_topic WHERE topic=? "
+                            "ORDER BY rowid LIMIT 1", (topic,),
+                        ).fetchone()
+                        require(event and replacement in json.loads(event[0])["text"],
+                                f"missing full original diff in {topic}")
             elif scenario == "search":
                 params = next(t["parameters"] for t in tools if t["name"] == "search")
                 paths = params["properties"]["paths"]
@@ -241,6 +271,8 @@ def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT):
                 if stale not in expected:
                     require(stale not in bodies[0] + json.dumps(tools), f"{scenario}: stale {stale}")
             require(set(names) == expected and len(names) == len(expected), str(names))
+            if "eval" not in names:
+                require("(language-card " not in bodies[0], "unexpected Yao Language Card in native profile")
             if scenario == "skill":
                 require("short-description-95132" in bodies[1] and str(skill) in bodies[1],
                         "missing directory entry")
@@ -271,6 +303,7 @@ def main():
     fixture(binary, scenario="interactive", evaluation=False)
     fixture(binary, scenario="delegate")
     fixture(binary, scenario="directory")
+    fixture(binary, scenario="edit-receipt")
     fixture(binary, scenario="search")
     fixture(binary, scenario="read-budget")
     fixture(binary, scenario="read-batch")

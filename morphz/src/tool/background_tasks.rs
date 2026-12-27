@@ -886,7 +886,7 @@ pub(in crate::tool) fn diff_line_count(text: &str) -> usize {
     }
 }
 
-pub(in crate::tool) fn prefix_lines(text: &str, prefix: char) -> String {
+pub(crate) fn prefix_lines(text: &str, prefix: char) -> String {
     if text.is_empty() {
         return String::new();
     }

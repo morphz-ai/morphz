@@ -1,12 +1,16 @@
 //! Wire-only, backwards references to exact immutable Observation fields.
 //! A fresh dictionary for the seed and for the append stream keeps their
-//! references self-contained. No fields in caller content are inspected.
+//! references self-contained. File receipts use only Runtime-owned envelopes.
 use crate::sexpr::{parse, SExpr};
 use std::collections::HashMap;
+
+#[path = "file_receipts.rs"]
+mod file_receipts;
 
 #[derive(Default)]
 pub(super) struct ObservationFields {
     first: HashMap<String, String>,
+    files: file_receipts::Files,
 }
 
 impl ObservationFields {
@@ -16,6 +20,9 @@ impl ObservationFields {
         };
         let mut changed = false;
         for row in rows.iter_mut().skip(1) {
+            if key == "inbox" {
+                changed |= self.files.project(row, None);
+            }
             let Some(SExpr::Atom(reference)) = row.get_path(&["ref"]) else {
                 continue;
             };
@@ -81,8 +88,11 @@ impl ObservationFields {
             return None;
         }
         let mut delta = parse(text).ok()?;
+        // The original source and result are still paired here, even with
+        // annotations disabled. Receipt aliases may remove those fields.
+        let files = self.files.append(&mut delta);
         let projected = project(&mut delta);
-        (self.compact(&mut delta, "inbox-append") || projected).then(|| delta.to_string())
+        (self.compact(&mut delta, "inbox-append") || projected || files).then(|| delta.to_string())
     }
 
     #[cfg(test)]
