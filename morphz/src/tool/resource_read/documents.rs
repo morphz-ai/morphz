@@ -33,6 +33,7 @@ pub(super) fn read(
             &request.select,
             "text",
             Value::Null,
+            request.result_chars,
         );
     }
     match kind {

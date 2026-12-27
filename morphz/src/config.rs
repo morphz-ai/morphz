@@ -401,7 +401,9 @@ pub struct OrchestratorConfig {
     pub context_hard_token_limit: usize,
     /// Token capacity reserved for agent-driven context maintenance.
     pub context_maintenance_reserve_tokens: usize,
-    /// Character budget for raw previews such as tool output. Ordinary user
+    /// Fallback budget for raw previews. New read and exec results use the
+    /// selecting request's remaining capacity. A non-default value also
+    /// caps those adaptive previews. Ordinary user
     /// text in the Runtime uses the Context token budget. Explicit Session IO
     /// limits and immutable Event bodies are independent of this setting.
     pub observation_preview_chars: usize,
@@ -439,6 +441,8 @@ pub struct OrchestratorConfig {
     pub session_posture: SessionPostureConfig,
 }
 
+pub(crate) const DEFAULT_OBSERVATION_PREVIEW_CHARS: usize = 16_000;
+
 impl Default for OrchestratorConfig {
     fn default() -> Self {
         Self {
@@ -463,7 +467,7 @@ impl Default for OrchestratorConfig {
             context_soft_token_limit: 209_716,
             context_hard_token_limit: 262_144,
             context_maintenance_reserve_tokens: 32_768,
-            observation_preview_chars: 16_000,
+            observation_preview_chars: DEFAULT_OBSERVATION_PREVIEW_CHARS,
             attempt_soft_checkpoint_interval: 90,
             max_context_transactions_per_turn: 6,
             context_transactions_enabled: true,

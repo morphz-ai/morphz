@@ -619,6 +619,7 @@ impl crate::sexpr_eval::RuntimeInference for OrchestratorInference {
                 .effective_model_request_policy(&self.session_id, &self.attempt_id)
                 .await?;
             let ModelCompletion {
+                reported_tokens: _,
                 response: raw_response,
                 provider_continuation,
                 native_response,

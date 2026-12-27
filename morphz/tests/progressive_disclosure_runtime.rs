@@ -150,7 +150,13 @@ impl Client for AttachmentClient {
                     !prompt.contains("HEAD_CONTENT_NOT_METADATA")
                         && !prompt.contains("TAIL_CONTENT_NOT_METADATA")
                 );
-                Ok(call("read-first", "read", json!({"path":path})))
+                let mut request = json!({"path":path});
+                if self.case == AttachmentCase::QueryText {
+                    // A caller can still choose a small first page and then query
+                    // the unseen tail, even when a whole-file read would fit.
+                    request["limit"] = json!(8000);
+                }
+                Ok(call("read-first", "read", request))
             }
             1 if matches!(
                 self.case,
@@ -200,8 +206,8 @@ impl Client for AttachmentClient {
                 let text = result["result"].as_str().unwrap();
                 assert!(text.contains("HEAD_CONTENT_NOT_METADATA"));
                 assert!(
-                    text.chars().count() < 13_000,
-                    "default read is physically bounded"
+                    text.len() <= 2 * 24 * 1024,
+                    "structured read stays inside the serialized page bound"
                 );
                 assert!(!text.contains("TAIL_CONTENT_NOT_METADATA"));
                 assert!(
@@ -272,7 +278,7 @@ impl Client for AttachmentClient {
                 assert_eq!(page["ref"], first["ref"]);
                 assert_eq!(page["content"]["start_byte"], first["content"]["end_byte"]);
                 let text = page["content"]["text"].as_str().unwrap();
-                assert!(!text.is_empty() && text.chars().count() <= 8_000);
+                assert!(text.chars().count() > 8_000 && text.len() <= 24 * 1024);
                 assert_eq!(
                     page["content"]["end_byte"],
                     page["content"]["start_byte"].as_u64().unwrap() + text.len() as u64

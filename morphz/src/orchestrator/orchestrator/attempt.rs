@@ -2105,6 +2105,7 @@ impl Orchestrator {
                     response,
                     "required-coordination",
                     ToolExecutionOptions {
+                        result_budget_chars: None,
                         response_annotation_bundle: None,
                         context_tx_allowed: false,
                         context_tx_cooldown: false,
@@ -2872,6 +2873,7 @@ impl Orchestrator {
             terminal_model_attempt_id,
             terminal_provider_continuation,
             terminal_context_view_manifest,
+            terminal_result_budget_chars,
             terminal_response_annotations,
         ) = loop {
             if self
@@ -3381,9 +3383,15 @@ impl Orchestrator {
                     }
                 }
             }
+            let result_budget_chars = crate::orchestrator::context::tool_budget::batch_chars(
+                &context.pressure,
+                request_prompt_measurement.as_ref().map(|count| count.tokens),
+                completion.as_ref().ok().map(|c| c.reported_tokens).unwrap_or_default(),
+            );
             let (mut response, provider_continuation, mut annotation_bundle, restored_public_prefix) =
                 match completion {
                 Ok(ModelCompletion {
+                    reported_tokens: _,
                     mut response,
                     provider_continuation,
                     native_response,
@@ -4488,6 +4496,7 @@ impl Orchestrator {
                         response,
                         &effective_phase,
                         ToolExecutionOptions {
+                            result_budget_chars: Some(result_budget_chars),
                             response_annotation_bundle: annotation_bundle.clone(),
                             context_tx_allowed: false,
                             context_tx_cooldown: false,
@@ -4642,6 +4651,7 @@ impl Orchestrator {
                         model_attempt_id,
                         provider_continuation,
                         request_context_view_manifest,
+                        result_budget_chars,
                         annotation_bundle,
                     );
                 }
@@ -4652,6 +4662,7 @@ impl Orchestrator {
                         model_attempt_id,
                         provider_continuation,
                         request_context_view_manifest,
+                        result_budget_chars,
                         annotation_bundle,
                     )
                 }
@@ -4963,6 +4974,7 @@ impl Orchestrator {
             prompt_cache_transport_seed_to_persist,
             prompt_cache_lineage_step_to_persist,
             terminal_context_view_manifest,
+            terminal_result_budget_chars,
             harness_function_sources,
             harness_type_sources,
         ))))
@@ -4990,6 +5002,7 @@ impl Orchestrator {
             prompt_cache_transport_seed_to_persist,
             prompt_cache_lineage_step_to_persist,
             terminal_context_view_manifest,
+            terminal_result_budget_chars,
             harness_function_sources,
             harness_type_sources,
         ) = *phase3;
@@ -5062,6 +5075,7 @@ impl Orchestrator {
                     response,
                     &effective_phase,
                     ToolExecutionOptions {
+                        result_budget_chars: Some(terminal_result_budget_chars),
                         response_annotation_bundle: terminal_response_annotations.clone(),
                         context_tx_allowed: context_tx_available,
                         context_tx_cooldown,

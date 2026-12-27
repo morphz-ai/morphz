@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-const LEGACY_BUDGET: u64 = 512 * 1024;
+const LEGACY_BUDGET: u64 = SMALL_TEXT_SOURCE_BYTES as u64;
 const MAX_DIRECTORY_STATES: usize = 16;
 const DIR_TTL: Duration = Duration::from_secs(180);
 const DIR_INSPECTIONS: usize = 256;
@@ -597,28 +597,20 @@ fn regular(
                 &request.select,
                 "text",
                 Value::Null,
+                request.result_chars,
             );
         }
         let start = request.select.byte_offset.unwrap_or(0);
         if start > size {
             return Err("READ_RANGE: text byte offset outside the file".into());
         }
-        let limit = request.select.limit(8000, 12000);
         let bytes = read_span(file, start, PAGE_BUDGET + 4)?;
         let decoded = match std::str::from_utf8(&bytes) {
             Ok(whole)=>whole,
             Err(e) if e.error_len().is_none() && start+(bytes.len() as u64)<size => std::str::from_utf8(&bytes[..e.valid_up_to()])?,
             Err(_)=>return Err("READ_UNSUPPORTED_TYPE: the selected range is not aligned valid UTF-8; use the returned next or byte view".into()),
         };
-        let (body, _, _) = window(decoded, 0, limit)?;
-        let end = start + body.len() as u64;
-        return result(observation(
-            reference,
-            "text",
-            json!({"text":body,"start_byte":start,"end_byte":end,"size_bytes":size}),
-            (end < size)
-                .then(|| continuation(reference, "text", json!({"byte_offset":end,"limit":limit}))),
-        ));
+        return seekable_text_page(reference, request, decoded, size);
     }
     if kind == Format::Pdf {
         if size > super::pdf::LOCAL_PDF_INPUT_BUDGET as u64 {

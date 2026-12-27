@@ -1118,6 +1118,7 @@ impl Orchestrator {
             response,
             "plan-execution",
             ToolExecutionOptions {
+                result_budget_chars: None,
                 response_annotation_bundle: None,
                 context_tx_allowed: false,
                 context_tx_cooldown: false,
@@ -2466,6 +2467,18 @@ impl Orchestrator {
             .await?;
         let provider_continuation = options.provider_continuation.clone();
         let requested_tool_calls = response.tool_calls;
+        let result_budget = options.result_budget_chars.filter(|_| {
+            requested_tool_calls
+                .iter()
+                .any(|call| matches!(call.func_name.as_str(), "read" | "exec"))
+        });
+        let per_result_chars = result_budget.map(|total| {
+            crate::orchestrator::context::tool_budget::per_call(
+                total,
+                requested_tool_calls.len(),
+                self.orchestrator_config.observation_preview_chars,
+            )
+        });
         // Invalid arguments cannot establish semantic equivalence for
         // context_tx/delegate coalescing. Keep every native call identity so
         // each rejection has its own durable result. Apply only the frozen
@@ -2776,6 +2789,9 @@ impl Orchestrator {
         }
         if let Some(step) = options.prompt_cache_lineage_step.as_ref() {
             assistant_call_payload.push(("prompt_cache_lineage_step".to_string(), json!(step)));
+        }
+        if let Some(budget) = result_budget {
+            assistant_call_payload.push(("result_budget_chars".into(), json!(budget)));
         }
         if let Some(manifest) = options.context_view_manifest.as_ref() {
             assistant_call_payload.push(("context_view_manifest".to_string(), json!(manifest)));
@@ -3164,6 +3180,8 @@ impl Orchestrator {
                 ));
                 continue;
             }
+            let result_chars =
+                per_result_chars.filter(|_| matches!(call.func_name.as_str(), "read" | "exec"));
             let tool = self.registry.get(&call.func_name);
             let timeout_secs = self.orchestrator_config.tool_timeout_secs;
             let mut direct_runtime_attachment_read: Option<(
@@ -3176,9 +3194,10 @@ impl Orchestrator {
                     if let Ok(invocation) =
                         crate::execution_target::split_target_argument(&call.arguments)
                     {
-                        if let Some(args) =
+                        if let Some(mut args) =
                             crate::tool::parse_file_read_args(&invocation.tool_arguments)
                         {
+                            args.request.result_chars = result_chars;
                             let is_uri =
                                 crate::model_input::parse_attachment_uri(&args.path).is_some();
                             if !is_uri
@@ -3850,6 +3869,14 @@ impl Orchestrator {
                                                                 json!(model_attempt_id),
                                                             );
                                                         }
+                                                        if let Some(limit) = result_chars.filter(|&limit| {
+                                                            // A small grant cannot erase an error or split
+                                                            // a structured non-text reader's continuation.
+                                                            tool_status == "success" && limit > 0 &&
+                                                            (call.func_name == "exec" || output_text.chars().count() <= limit)
+                                                        }) {
+                                                            payload.insert("result_preview_chars".into(), json!(limit));
+                                                        }
                                                         if call.func_name == "exec" {
                                                             extend_exec_output_facts(
                                                                 &mut payload,
@@ -3965,6 +3992,7 @@ impl Orchestrator {
                     })
                     .await
             });
+            let task = crate::tool::CURRENT_RESULT_CHARS.scope(result_chars, task);
             let handle = tokio::spawn(
                 crate::permission::CURRENT_REQUEST_PERMISSION_MODE.scope(
                     permission_scope,

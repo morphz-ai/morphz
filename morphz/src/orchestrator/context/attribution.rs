@@ -309,7 +309,10 @@ pub(in crate::orchestrator::context) fn estimate_observation_event_tokens(
         return estimate_text_tokens(&io.request.message.content.expression().to_string()) + 128;
     }
     let text = event_text(event);
-    let (preview, _) = preview_text(&text, config.observation_preview_chars);
+    let (preview, _) = preview_text(
+        &text,
+        tool_budget::preview_limit(event, config.observation_preview_chars),
+    );
     estimate_text_tokens(&format!(
         "(observation (ref {}) (kind {}) (topic {}) (actor {}) (preview {}))",
         event.id, event.event_type, event.topic, event.actor, preview

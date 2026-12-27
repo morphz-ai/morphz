@@ -155,6 +155,8 @@ pub(in crate::tool) fn executable_secret_aliases(
 tokio::task_local! {
     pub static CURRENT_SESSION_ID: String;
     pub static CURRENT_CONTEXT_ID: String;
+    /// Runtime-only share of the selecting request's tool result budget.
+    pub(crate) static CURRENT_RESULT_CHARS: Option<usize>;
     /// Exact model-visible Context residency for the physical request that
     /// selected this tool call. It is Runtime-injected and never accepted from
     /// model-authored Recall arguments.
@@ -274,9 +276,9 @@ pub(in crate::tool) use self::exec::requested_capability_delta;
 pub(in crate::tool) use self::exec::RequestedExecPermissions;
 #[cfg(test)]
 pub(in crate::tool) use self::filesystem::READ_TEXT_DEFAULT_CHARS;
-#[cfg(test)]
-pub(in crate::tool) use self::filesystem::READ_TEXT_MAX_CHARS;
-pub(crate) use self::filesystem::{format_read_bytes_result, parse_file_read_args, ReadFileArgs};
+pub(crate) use self::filesystem::{
+    format_read_bytes_result, parse_file_read_args, selected_text_result, ReadFileArgs,
+};
 pub mod resource_read;
 pub mod resource_search;
 pub(crate) mod web_read;

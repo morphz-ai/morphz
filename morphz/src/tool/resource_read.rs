@@ -21,6 +21,9 @@ use super::ToolExecutionResult;
 
 pub type ReadError = Box<dyn std::error::Error + Send + Sync>;
 const MAX_ARGUMENT_BYTES: usize = 32_768;
+pub(crate) const SMALL_TEXT_SOURCE_BYTES: usize = 512 * 1024;
+// A UTF-8 input cannot contain more characters than source bytes.
+pub(super) const FILE_TEXT_MAX_CHARS: usize = SMALL_TEXT_SOURCE_BYTES;
 pub(crate) const INPUT_BUDGET: usize = 32 * 1024 * 1024;
 pub(crate) const PAGE_BUDGET: usize = 24 * 1024;
 const TEXT_BUDGET: usize = 2 * 1024 * 1024;
@@ -159,7 +162,6 @@ impl ReadSelection {
             .as_deref()
             .is_some_and(|g| g.is_empty() || g.len() > 4096 || g.chars().any(char::is_control))
             || self.page.is_some_and(|n| !(1..=100_000).contains(&n))
-            || self.limit.is_some_and(|n| !(1..=12_000).contains(&n))
             || self.max_frames.is_some_and(|n| !(1..=6).contains(&n))
             || self.track.is_some_and(|n| n >= 64)
             || self.query.as_ref().is_some_and(|s| s.chars().count() > 500)
@@ -217,6 +219,9 @@ impl ReadSelection {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ReadRequest {
+    // Captured before moving the reader onto its blocking thread.
+    #[serde(skip)]
+    pub(crate) result_chars: Option<usize>,
     path: Option<String>,
     url: Option<String>,
     uri: Option<String>,
@@ -245,6 +250,7 @@ impl ReadRequest {
             return Err("READ_INVALID: arguments exceed the read budget".into());
         }
         let mut input: Self = serde_json::from_str(arguments)?;
+        input.result_chars = super::CURRENT_RESULT_CHARS.try_with(|n| *n).ok().flatten();
         if [
             input.path.is_some(),
             input.url.is_some(),
@@ -299,7 +305,15 @@ impl ReadRequest {
         {
             return Err("READ_INVALID_SELECTION: query and sort require registered rows".into());
         }
-        if input.limit.is_some_and(|n| !(1..=12_000).contains(&n))
+        let max_page = if input.file() && matches!(input.view, ReadView::Auto | ReadView::Text) {
+            FILE_TEXT_MAX_CHARS
+        } else {
+            super::filesystem::READ_TEXT_MAX_CHARS
+        };
+        if input
+            .limit
+            .or(input.select.limit)
+            .is_some_and(|n| !(1..=max_page).contains(&n))
             || input
                 .cursor
                 .as_ref()
@@ -364,7 +378,7 @@ impl ReadRequest {
             || self.max_matches.is_some()
     }
 
-    pub(super) fn legacy(&self) -> bool {
+    pub(crate) fn legacy(&self) -> bool {
         self.path.is_some()
             && self.view == ReadView::Auto
             && self.cursor.is_none()
@@ -601,23 +615,103 @@ pub(super) fn window(
     Ok((&remaining[..end], offset + n, end == remaining.len()))
 }
 
+/// The structured reader has a separate physical byte bound. Fit the serialized
+/// receipt too, including JSON escapes, the pinned reference and continuation.
+/// Offsets always describe the body actually disclosed, even if the next call
+/// has a different Context budget.
+fn fit_text_page(
+    text: &str,
+    offset: usize,
+    selector: &ReadSelection,
+    grant: Option<usize>,
+    render: impl Fn(&str, usize, bool) -> Value,
+) -> Result<Box<ToolExecutionResult>, ReadError> {
+    let capacity = grant.unwrap_or(PAGE_BUDGET * 2);
+    let default = grant.unwrap_or(super::filesystem::READ_TEXT_DEFAULT_CHARS);
+    let limit = selector.limit(default, capacity);
+    let (mut body, mut end, mut complete) = window(text, offset, limit)?;
+    loop {
+        let output = serde_json::to_string(&render(body, end, complete))?;
+        let over = output
+            .len()
+            .saturating_sub(PAGE_BUDGET * 2)
+            .max(output.chars().count().saturating_sub(capacity));
+        if over == 0 && (end > offset || complete) {
+            return Ok(ToolExecutionResult::text(output));
+        }
+        let shown = end - offset;
+        if shown <= 1 {
+            return Err(
+                "READ_OUTPUT_LIMIT: insufficient space for a text page and continuation".into(),
+            );
+        }
+        let keep = shown.saturating_sub(over).max(shown / 2);
+        body = &body[..body.char_indices().nth(keep).unwrap().0];
+        end = offset + keep;
+        complete = false;
+    }
+}
+
+pub(crate) fn seekable_text_page(
+    reference: &ResourceRef,
+    request: &ReadRequest,
+    decoded: &str,
+    size: u64,
+) -> Result<Box<ToolExecutionResult>, ReadError> {
+    let start = request.select.byte_offset.unwrap_or(0);
+    if start > size || decoded.len() as u64 > size - start || (decoded.is_empty() && start < size) {
+        return Err("READ_VERSION_CHANGED: inconsistent text span".into());
+    }
+    let select = serde_json::to_value(&request.select)?;
+    fit_text_page(
+        decoded,
+        0,
+        &request.select,
+        request.result_chars,
+        |body, _, _| {
+            let end = start + body.len() as u64;
+            observation(
+                reference,
+                "text",
+                json!({"text":body,"start_byte":start,"end_byte":end,"size_bytes":size}),
+                (end < size).then(|| {
+                    let mut next = select.clone();
+                    next["byte_offset"] = json!(end);
+                    continuation(reference, "text", next)
+                }),
+            )
+        },
+    )
+}
+
 pub(super) fn text_page(
     reference: &ResourceRef,
     text: &str,
     selector: &ReadSelection,
     view: &str,
     coordinate: Value,
+    result_chars: Option<usize>,
 ) -> Result<Box<ToolExecutionResult>, ReadError> {
     let offset = selector.offset.unwrap_or(0);
-    let (text, end, complete) = window(text, offset, selector.limit(8000, 12000))?;
-    let mut next = serde_json::to_value(selector)?;
-    next["offset"] = json!(end);
-    result(observation(
-        reference,
-        view,
-        json!({"text":text,"offset":offset,"end":end,"location":coordinate}),
-        (!complete).then(|| continuation(reference, view, next)),
-    ))
+    let next = serde_json::to_value(selector)?;
+    fit_text_page(
+        text,
+        offset,
+        selector,
+        result_chars,
+        |body, end, complete| {
+            observation(
+                reference,
+                view,
+                json!({"text":body,"offset":offset,"end":end,"location":coordinate}),
+                (!complete).then(|| {
+                    let mut next = next.clone();
+                    next["offset"] = json!(end);
+                    continuation(reference, view, next)
+                }),
+            )
+        },
+    )
 }
 
 pub(crate) fn read_bytes(
@@ -731,6 +825,7 @@ pub(super) fn read_pinned_bytes(
                 &request.select,
                 "json",
                 json!({"pointer":pointer}),
+                request.result_chars,
             )
         }
         (ReadView::Metadata, _) | (ReadView::Auto, Format::Unknown) => {
@@ -753,7 +848,14 @@ pub(super) fn read_pinned_bytes(
         (ReadView::Auto | ReadView::Text, Format::Text | Format::Json) => {
             request.select.only(&["offset", "limit"])?;
             let body = std::str::from_utf8(&bytes)?;
-            text_page(reference, body, &request.select, "text", Value::Null)
+            text_page(
+                reference,
+                body,
+                &request.select,
+                "text",
+                Value::Null,
+                request.result_chars,
+            )
         }
         _ => {
             Err("READ_UNSUPPORTED_VIEW: the requested view is not available for this format".into())

@@ -149,6 +149,11 @@ impl ExecutionTargetBackend for EdgeNodeBackend {
             )
         })?;
         let mut route = edge_command_route_from_job(&context.job)?;
+        if tool.name() == "read" {
+            if let Ok(Some(limit)) = crate::tool::CURRENT_RESULT_CHARS.try_with(|v| *v) {
+                route[super::EDGE_READ_BUDGET_KEY] = serde_json::Value::from(limit);
+            }
+        }
         attach_edge_execution_authority(
             self.approval_coordinator.as_ref(),
             &context.job,

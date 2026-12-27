@@ -30,6 +30,12 @@ Agent 不确定用法时，可单独调用 `read({"help":true})`，相当于 `re
 | ZIP、TAR、未知格式 | 压缩包条目，或显式未知格式的元数据 | ZIP/TAR 精确条目和小字节窗口；不向工作区解包、不跟随包内链接 |
 
 页码和列编号从 1 开始，偏移和毫秒从 0 开始；媒体区间左闭右开。
+
+模型读取文件正文时，Runtime 按发起调用那一轮的可用空间分配页面。
+同批的读取共享额度，显式指定的 `limit` 仍是上限。小文本按同一选区的
+`next_offset` 和文件摘要续读，结构化文本按版本绑定的 `next` 续读。
+本地与受管 SSH 使用相同的文本分页逻辑，详情见[文件正文与命令回显的预算](../morphz_coding_tools_v1.md#文件正文与命令回显的预算)。
+
 Windows 未提供隔离的 PDF/媒体/OCR 解码器时返回 `READ_DECODER_UNAVAILABLE`。
 macOS / Linux 使用系统的 Poppler、FFmpeg、Tesseract（OCR 需要对应语言包），
 并且需要 OS 隔离可用。Linux 容器需要宿主允许创建解码隔离命名空间。

@@ -7,9 +7,12 @@ import hashlib
 import http.server
 import json
 import os
+import re
+import sqlite3
 import subprocess
 import tempfile
 import threading
+from contextlib import closing
 from pathlib import Path
 
 from work_cost import Meter, clean_env, require
@@ -69,6 +72,42 @@ def size(tools):
     return len(raw.encode())
 
 
+def read_budget_fixture(work):
+    # Each file has unique line tags. A previous successful read cannot make
+    # the next assertion pass if the new result was cut in the middle.
+    for tag in ("LINE", "CROP", "TINY", "EXEC"):
+        (work / f"{tag}.py").write_text("".join(
+            f"#{tag}_{i:04} " + "a" * 49 + "\n" for i in range(1, 401)
+        ))
+    return [
+        ("read", {"path": "LINE.py"}),
+        [("read", {"path": "CROP.py", "start_line": 60, "end_line": 190}),
+         ("read", {"path": "TINY.py", "limit": 122})],
+        ("exec", {"command": "cat EXEC.py"}),
+    ]
+
+
+def check_read_budget(db, bodies):
+    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
+        events = [json.loads(row[0]) for row in conn.execute(
+            "SELECT payload FROM events INDEXED BY idx_events_topic "
+            "WHERE topic='chat/tool_output' ORDER BY rowid LIMIT 5"
+        )]
+    require(len(events) == 4 and all(e["tool_status"] == "success" for e in events),
+            "expected three reads and a command")
+    grants = [e["result_preview_chars"] for e in events]
+    require(grants[1] == grants[2] and 0 < grants[1] <= grants[0] // 2,
+            f"parallel readers did not share capacity: {grants}")
+    for tag, start, stop, first in (("LINE", 1, 401, 1), ("CROP", 60, 191, 2),
+                                    ("TINY", 1, 3, 2), ("EXEC", 1, 401, 3)):
+        for index, body in enumerate(bodies):
+            visible = set(map(int, re.findall(rf"#{tag}_(\d+)", body)))
+            expected = set(range(start, stop)) if index >= first else set()
+            require(visible == expected, f"{tag}, request {index}: {len(visible)} visible lines")
+    require("next_offset=122, complete=false" in bodies[2], "explicit page size lost")
+    require("original text has" not in bodies[-1], "second preview silently cut a page")
+
+
 def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT):
     with tempfile.TemporaryDirectory() as temp, http.server.ThreadingHTTPServer(
         ("127.0.0.1", 0), Meter
@@ -113,6 +152,8 @@ def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT):
             "directory": [("read", {"path": ".", "view":"entries",
                                     "select": {"recursive":True, "glob":"**/*.rs"}})],
         }
+        if scenario == "read-budget":
+            plans[scenario] = read_budget_fixture(work)
         server.plan = list(plans.get(scenario, [])) + [ANSWER]
         server.offline_gemini = False
         server.model, server.token = MODEL, "offline"
@@ -159,6 +200,8 @@ def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT):
             elif scenario == "directory":
                 require("discovery-proof.rs" in bodies[1] and ".hidden.rs" not in bodies[1],
                         "recursive directory selection failed")
+            elif scenario == "read-budget":
+                check_read_budget(base / "trial.db", bodies)
             expected = work_tools | {"no_reply", "deliver_message"}
             if not evaluation:
                 expected.add("request_user_input")
@@ -196,6 +239,7 @@ def main():
     fixture(binary, scenario="interactive", evaluation=False)
     fixture(binary, scenario="delegate")
     fixture(binary, scenario="directory")
+    fixture(binary, scenario="read-budget")
     fixture(binary, scenario="scoped",
             settings='[tools]\nprofile="core"\ninclude=["browser","secrets"]\nexclude=["delegate"]\n')
     fixture(binary, scenario="core", settings='[tools]\nprofile="core"\n', evaluation=False)

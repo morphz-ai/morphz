@@ -1026,17 +1026,17 @@ def read_tool(args, workspace_root):
             "available_views":["text","bytes","metadata"],"backend":"bare_managed_ssh"})
     if view not in ("auto","text","bytes"):
         raise ValueError("READ_UNSUPPORTED_VIEW: no such view for this remote file")
-    if "path" in args and view == "auto" and not any(k in args for k in ("select","cursor","view")):
-        if meta.st_size <= 512 * 1024:
-            return selected_text(args, original, read_span(0, meta.st_size))
+    if request["path_text"]:
+        if meta.st_size <= request["small_text_source_bytes"]:
+            return selected_text(args, read_span(0, meta.st_size))
         if any(args.get(k) is not None for k in ("offset","expected_sha256","start_line","end_line","query")):
             raise ValueError("READ_INPUT_LIMIT: use a versioned byte continuation for a large remote file")
     only("byte_offset","limit")
     start = selectors.get("byte_offset",0)
     if start>meta.st_size:
         raise ValueError("READ_RANGE: byte offset outside the remote file")
-    limit = min(selectors.get("limit",256 if view == "bytes" else 8000),1024 if view == "bytes" else 12000)
-    raw = read_span(start, limit if view=="bytes" else 24004)
+    limit = min(selectors.get("limit",256),1024)
+    raw = read_span(start, limit if view=="bytes" else request["text_bytes"] + 4)
     if view=="bytes":
         end = start + len(raw)
         return result(view,{"hex":raw.hex(),"start_byte":start,"end_byte":end},
@@ -1050,19 +1050,20 @@ def read_tool(args, workspace_root):
                     "available_views":["bytes","metadata"],"semantic_reader_available":False,"backend":"bare_managed_ssh"})
             raise
         body = raw[:error.start].decode("utf-8")
-    value = body[:limit].encode("utf-8")[:24000].decode("utf-8","ignore")
-    end = start+len(value.encode())
-    return result("text",{"text":value,"start_byte":start,"end_byte":end,"size_bytes":meta.st_size},
-        continuation("text",{"byte_offset":end,"limit":limit}) if end<meta.st_size else None)
+    value = body[:selectors.get("limit")].encode("utf-8")[:request["text_bytes"]].decode("utf-8","ignore")
+    return {"text_span":value,"revision":revision,"size_bytes":meta.st_size}
 
-def selected_text(args, original, data):
+def selected_text(args, data):
     digest = hashlib.sha256(data).hexdigest()
     if args.get("expected_sha256") is not None and args["expected_sha256"] != digest:
         raise ValueError("read version conflict: file changed")
     text = data.decode("utf-8")
-    header = "[path={}, bytes={}, sha256={}]\n".format(original, len(data), digest)
+    # Select at the source. The Runtime applies its own paging and versioned
+    # continuation to the selected text, without receiving unrelated lines.
+    def selection(body):
+        return {"selected_text":body,"sha256":digest,"source_bytes":len(data)}
     if args.get("query") is None and args.get("start_line") is None and args.get("end_line") is None:
-        return header + text
+        return selection(text)
 
     lines = text.splitlines()
     total = len(lines)
@@ -1098,7 +1099,7 @@ def selected_text(args, original, data):
         body = "[lines={}..{}, total-lines={}]\n".format(start, end, total)
     for line_number in sorted(selected):
         body += "{:>6} | {}\n".format(line_number, lines[line_number - 1])
-    return header + body
+    return selection(body)
 
 def write_tool(args, workspace_root):
     original = args["path"]
@@ -1484,6 +1485,9 @@ pub(super) fn file_request(
         "workspace_root": workspace_root,
         "target_id": target_id,
         "image_source_limit": image_source_limit,
+        "path_text": read.as_ref().is_some_and(ReadRequest::legacy),
+        "text_bytes": resource_read::PAGE_BUDGET,
+        "small_text_source_bytes": resource_read::SMALL_TEXT_SOURCE_BYTES,
         "image_signatures": read.as_ref().map(|_| resource_read::IMAGE_SIGNATURES),
     }))?;
     Ok((request, read))
@@ -1531,7 +1535,20 @@ struct FileResponse {
 #[serde(untagged)]
 enum FileOutput {
     Text(String),
-    Image { revision: String, size_bytes: u64 },
+    Selection {
+        selected_text: String,
+        sha256: String,
+        source_bytes: usize,
+    },
+    TextSpan {
+        text_span: String,
+        revision: String,
+        size_bytes: u64,
+    },
+    Image {
+        revision: String,
+        size_bytes: u64,
+    },
 }
 
 pub(super) async fn decode_file_response(
@@ -1555,14 +1572,49 @@ pub(super) async fn decode_file_response(
         .into());
     }
     let start = (header_len + 1).min(stdout.len());
-    let (revision, size) = match response.output {
+    let (revision, size, span) = match response.output {
         Some(FileOutput::Text(text)) if start == stdout.len() => {
             return Ok(ToolExecutionResult::text(text));
+        }
+        Some(FileOutput::Selection {
+            selected_text,
+            sha256,
+            source_bytes,
+        }) if operation == "read" && start == stdout.len() => {
+            let request = read
+                .filter(ReadRequest::legacy)
+                .ok_or("Unexpected text selection")?;
+            if source_bytes > resource_read::SMALL_TEXT_SOURCE_BYTES
+                || sha256.len() != 64
+                || !sha256.bytes().all(|b| b.is_ascii_hexdigit())
+                || request
+                    .expected_sha256
+                    .as_ref()
+                    .is_some_and(|expected| expected != &sha256)
+            {
+                return Err("READ_VERSION_CHANGED: invalid remote file version".into());
+            }
+            return crate::tool::selected_text_result(
+                &request.into(),
+                &selected_text,
+                source_bytes,
+                &sha256,
+            );
+        }
+        Some(FileOutput::TextSpan {
+            text_span,
+            revision,
+            size_bytes,
+        }) if operation == "read"
+            && start == stdout.len()
+            && text_span.len() <= resource_read::PAGE_BUDGET =>
+        {
+            (revision, size_bytes, Some(text_span))
         }
         Some(FileOutput::Image {
             revision,
             size_bytes,
-        }) if operation == "read" => (revision, size_bytes),
+        }) if operation == "read" => (revision, size_bytes, None),
         _ => return Err("Invalid Managed SSH response payload".into()),
     };
     let request = read.ok_or("Missing Managed SSH read request")?;
@@ -1580,6 +1632,12 @@ pub(super) async fn decode_file_response(
     }
     source.check_revision(&revision)?;
     let reference = ResourceRef::new(workspace, source.id).pinned(revision);
+    if let Some(text) = span {
+        if !matches!(request.view, ReadView::Text | ReadView::Auto) {
+            return Err("READ_UNSUPPORTED_VIEW: unexpected remote text".into());
+        }
+        return resource_read::seekable_text_page(&reference, &request, &text, size);
+    }
     let expected = match request.view {
         ReadView::Metadata => size.min(resource_read::IMAGE_HEADER_BUDGET as u64),
         ReadView::Auto | ReadView::Image | ReadView::Ocr => size,

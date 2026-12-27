@@ -370,13 +370,26 @@ pub(in crate::tool) const READ_TEXT_MAX_CHARS: usize = 12_000;
 pub(in crate::tool) fn read_text_page(
     content: &str,
     args: &ReadFileArgs,
+    header_chars: usize,
 ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
     let offset = args.offset.unwrap_or(0);
-    let limit = args.limit.unwrap_or(READ_TEXT_DEFAULT_CHARS);
-    if limit == 0 || limit > READ_TEXT_MAX_CHARS {
-        return Err(format!("read.limit must be between 1 and {READ_TEXT_MAX_CHARS}").into());
-    }
     let total = content.chars().count();
+    let limit = if let Some(grant) = args.request.result_chars {
+        // Include both headers when sizing the page. An offset is only useful
+        // if the entire page actually makes it into the next model request.
+        let next = total.to_string();
+        let envelope = format!(
+            "[offset={offset}, shown_chars={total}, total_chars={total}, next_offset={}, complete=false]\n",
+            if next.len() < "null".len() { "null" } else { &next }
+        );
+        let room = grant.saturating_sub(header_chars.saturating_add(envelope.len()));
+        if room == 0 && offset < total {
+            return Err("READ_OUTPUT_LIMIT: insufficient Context space for a text page".into());
+        }
+        args.limit.unwrap_or(room).min(room)
+    } else {
+        args.limit.unwrap_or(READ_TEXT_DEFAULT_CHARS)
+    };
     if offset > total {
         return Err(
             format!("read.offset={offset} exceeds the selected text's {total} characters").into(),
@@ -499,7 +512,7 @@ impl Tool for ReadFileTool {
             ),
             (
                 "limit".into(),
-                serde_json::json!({"type":"integer","minimum":1,"maximum":12000}),
+                serde_json::json!({"type":"integer","minimum":1,"maximum":super::resource_read::FILE_TEXT_MAX_CHARS}),
             ),
             (
                 "at_ms".into(),
@@ -592,9 +605,8 @@ impl Tool for ReadFileTool {
                 "limit": {
                     "type": "integer",
                     "minimum": 1,
-                    "maximum": READ_TEXT_MAX_CHARS,
-                    "default": READ_TEXT_DEFAULT_CHARS,
-                    "description": "Maximum page characters; URL pages also have an output byte limit"
+                    "maximum": super::resource_read::FILE_TEXT_MAX_CHARS,
+                    "description": "Optional character ceiling. File text pages fit the remaining Context. Other views have their own page limits."
                 },
                 "expected_sha256": {
                     "type": "string",
@@ -836,21 +848,28 @@ pub(super) fn legacy_text_result(
             )
         }
     })?;
-    let header = format!(
-        "[path={}, bytes={}, sha256={}]\n",
-        args.path,
-        content.len(),
-        sha256
-    );
+    let bytes = content.len();
     let selected = if args.query.is_none() && args.start_line.is_none() && args.end_line.is_none() {
         content
     } else {
         select_file_lines(&content, args)?
     };
+    selected_text_result(args, &selected, bytes, &sha256)
+}
+
+/// Page the caller's selection identically for a local file, an attachment
+/// or a selection made on an authorized managed SSH node.
+pub(crate) fn selected_text_result(
+    args: &ReadFileArgs,
+    selected: &str,
+    bytes: usize,
+    sha256: &str,
+) -> Result<Box<ToolExecutionResult>, super::resource_read::ReadError> {
+    let header = format!("[path={}, bytes={bytes}, sha256={sha256}]\n", args.path);
     Ok(ToolExecutionResult::text(format!(
         "{}{}",
         header,
-        read_text_page(&selected, args)?
+        read_text_page(selected, args, header.chars().count())?
     )))
 }
 

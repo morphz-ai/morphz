@@ -68,6 +68,7 @@ mod render;
 mod replay_and_focus;
 mod space;
 mod table;
+pub(crate) mod tool_budget;
 mod transaction;
 mod types;
 

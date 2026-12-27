@@ -140,6 +140,38 @@ async fn large_utf8_and_binary_reads_seek_without_whole_file_digest_and_reject_o
 }
 
 #[tokio::test]
+async fn structured_read_budget_keeps_escaped_text_and_byte_continuations_intact() {
+    let root = tempfile::tempdir().unwrap();
+    let reader = tool(root.path());
+    let body = "文🦀\"\\\t\n".repeat(65_536);
+    std::fs::write(root.path().join("big.txt"), &body).unwrap();
+    let mut request = json!({"path":"big.txt", "view":"text"});
+    let mut consumed = 0;
+    for budget in [1_024, 4_096, 32_768] {
+        let receipt = crate::tool::CURRENT_RESULT_CHARS
+            .scope(Some(budget), reader.execute_result(&request.to_string()))
+            .await
+            .unwrap();
+        assert!(receipt.text.chars().count() <= budget);
+        let page: Value = serde_json::from_str(&receipt.text).unwrap();
+        let part = page["content"]["text"].as_str().unwrap();
+        assert!(!part.is_empty() && body[consumed..].starts_with(part));
+        assert_eq!(page["content"]["start_byte"], consumed);
+        consumed += part.len();
+        request = page["next"].clone();
+        assert_eq!(request["select"]["byte_offset"], consumed);
+        assert!(request["select"].get("limit").is_none());
+    }
+    // Never expose a valid-looking page with a missing or broken next cursor.
+    assert!(crate::tool::CURRENT_RESULT_CHARS
+        .scope(Some(10), reader.execute_result(&request.to_string()))
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("READ_OUTPUT_LIMIT"));
+}
+
+#[tokio::test]
 async fn directory_recursive_selection_is_bound_to_cursor_and_references_are_readable() {
     let root = tempfile::tempdir().unwrap();
     let tool = tool(root.path());

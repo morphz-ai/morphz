@@ -266,7 +266,11 @@ pub(super) fn project_observation(e: &mut Event, evidence: Option<&Evidence>) ->
         }
         part
     } else {
-        replay_and_focus::preview_text(&text, proof.tool_limit).0
+        replay_and_focus::preview_text(
+            &text,
+            crate::orchestrator::context::tool_budget::preview_limit(e, proof.tool_limit),
+        )
+        .0
     };
     if preview == text {
         return Ok(());

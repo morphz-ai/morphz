@@ -1766,6 +1766,8 @@ pub(in crate::orchestrator::orchestrator) fn safety_refusal_recovery_state(
 
 #[derive(Debug)]
 pub(in crate::orchestrator::orchestrator) struct ToolExecutionOptions {
+    /// Shared by the batch, frozen on the assistant call for replay.
+    pub(super) result_budget_chars: Option<usize>,
     /// Optional, bounded display metadata committed atomically with its source
     /// assistant_call; never an execution permission or a separate model turn.
     pub(in crate::orchestrator::orchestrator) response_annotation_bundle:
