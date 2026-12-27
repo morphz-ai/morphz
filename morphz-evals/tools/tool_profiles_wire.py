@@ -12,6 +12,7 @@ import sqlite3
 import subprocess
 import tempfile
 import threading
+import time
 from contextlib import closing
 from pathlib import Path
 
@@ -288,6 +289,76 @@ def check_maintenance(requests, bodies, before):
                     "first step did not restore availability with the actual budget")
 
 
+def settle_command(work, db, request):
+    """Release this fixture's command only after two intervening native reads."""
+    match = re.search(r"\(background-tasks \(task \(id (job_[a-z0-9]+)\)", json.dumps(request["input"][-1]))
+    require(match, "the running job was not visible to its own thread")
+    (work / "finish-job").touch()
+    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            row = conn.execute("SELECT status FROM execution_jobs WHERE id=?", (match[1],)).fetchone()
+            if row == ("succeeded",):
+                return
+            time.sleep(0.05)
+    raise AssertionError("background command did not settle")
+
+
+def check_background_steps(requests):
+    for i, (previous, current) in enumerate(zip(requests, requests[1:]), 1):
+        prefix = previous["input"]
+        require(current["input"][:len(prefix)] == prefix, f"job transition changed step {i}")
+        extra = current["input"][len(prefix):]
+        calls = [v["call_id"] for v in extra if v.get("type") == "function_call"]
+        outputs = [v["call_id"] for v in extra if v.get("type") == "function_call_output"]
+        opaque = [v["encrypted_content"] for v in extra if v.get("type") == "reasoning"]
+        require(calls == outputs == [f"call_{i}"] and opaque == [f"opaque-{i}"],
+                f"job transition lost or duplicated native output {i}")
+        if i in (1, 2, 3):
+            require("(background-tasks (task " in json.dumps(extra[-1]), "missing live command")
+    require("job-done" in json.dumps(requests[-1]["input"][len(requests[3]["input"]):]),
+            "missing job completion")
+    check_resumed_steps(requests[-3:])
+
+
+def check_resumed_steps(requests):
+    # An old explicit evaluation remains in the immutable history. The new
+    # tool-step must replace it without reissuing any live state.
+    for previous, current in zip(requests, requests[1:]):
+        prefix = previous["input"]
+        require(current["input"][:len(prefix)] == prefix, "lost a previously sent message")
+        delta = current["input"][len(prefix):]
+        require([v.get("type") for v in delta] in (
+            ["function_call", "function_call_output"],
+            ["reasoning", "function_call", "function_call_output"],
+        ), "expected only a native continuation after settlement")
+        require(delta[-1]["call_id"] == delta[-2]["call_id"] and "(tool-step " in delta[-1]["output"]
+                and "(operation set-active-evaluation)" not in json.dumps(delta)
+                and "(background-tasks " not in json.dumps(delta), "stale live state after settlement")
+
+
+def check_restart_directory(requests):
+    seed, before, restored, after = [q["input"] for q in requests]
+    require("mobile-ios-fixture" not in json.dumps(after), "restart injected an unrelated phone")
+    require(before[:len(seed)] == restored[:len(seed)] == seed
+            and after[:len(restored)] == restored, "restart changed the directory or seed")
+    # The provider's proof is volatile and bound to the old root. Check the
+    # complete canonical observation after restart, including its original
+    # call and result, without moving a provider item into a different root.
+    proof, call, receipt = before[len(seed):]
+    require(proof["encrypted_content"] == "opaque-1" and "opaque-1" not in json.dumps(after)
+            and call["name"] == "read" and call["call_id"] == receipt["call_id"] == "call_1"
+            and json.loads(call["arguments"]) == {"path": "one.txt"}, "unexpected native history")
+    inline = f'(tool-call (id call_1) (name read) (arguments {json.dumps(call["arguments"])}))'
+    require(receipt["output"].count("(caused-by call_1)") == 1, "missing native read reference")
+    restored_text = receipt["output"].replace("(caused-by call_1)", inline)
+    require(restored[len(seed)] == {"role": "user", "content": [
+        {"type": "input_text", "text": restored_text}
+    ]}, "restart rewrote the prior read observation")
+    require(after[-1].get("type") == "function_call_output" and after[-1]["call_id"] == "call_3",
+            "native continuation did not resume on the new root")
+
+
 def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT):
     with tempfile.TemporaryDirectory() as temp, http.server.ThreadingHTTPServer(
         ("127.0.0.1", 0), Meter
@@ -380,6 +451,13 @@ def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT):
             plans[scenario] = read_budget_fixture(work)
         if scenario == "exec-receipt":
             plans[scenario] = exec_receipt_fixture(work)
+        if scenario == "background-steps":
+            command = ("i=0; while [ ! -f finish-job ] && [ $i -lt 200 ]; do "
+                       "sleep 0.1; i=$((i+1)); done; test -f finish-job && printf job-done")
+            plans[scenario] = [("exec", {"command": command, "background": True})]
+            for i in range(2, 8):
+                (work / f"step{i}.txt").write_text(f"result {i}")
+                plans[scenario].append(("read", {"path": f"step{i}.txt"}))
         maintenance = scenario in ("after-retirement", "long-retirement")
         if maintenance:
             before = 90 if scenario == "long-retirement" else 2
@@ -406,6 +484,8 @@ def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT):
 
         def capture(handler, req, meta):
             requests.append(req)
+            if scenario == "background-steps" and len(requests) == 4:
+                settle_command(work, base / "trial.db", req)
             if node_test:
                 change_fixture_nodes(base / "trial.db", len(requests))
             if scenario == "device-restart" and len(requests) == 2:
@@ -419,7 +499,7 @@ def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT):
                                      "WHERE id='mobile-ios-fixture'")
                 elif len(requests) == 3:
                     change_fixture_nodes(db, 5)
-            respond(handler, req, meta)
+            respond(handler, req, meta, opaque=scenario in ("background-steps", "device-restart"))
 
         server.script = capture
         thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -450,14 +530,13 @@ def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT):
             work_tools = EVALUATION if evaluation else MINI
             if maintenance:
                 check_maintenance(requests, bodies, before)
+            if scenario == "background-steps":
+                check_background_steps(requests)
             if node_test:
                 check_fixture_nodes(base / "trial.db", requests, bodies,
                                     keep_directory=scenario == "device-directory")
             if scenario == "device-restart":
-                require("mobile-ios-fixture" not in bodies[-1], "restart injected an unrelated phone")
-                for previous, current in zip(requests, requests[1:]):
-                    prefix = previous["input"]
-                    require(current["input"][:len(prefix)] == prefix, "restart changed the directory")
+                check_restart_directory(requests)
             if scenario == "device-resource":
                 entry = "(target (id mobile-ios-fixture) "
                 require(entry not in bodies[1] and entry + "(status disabled)" in bodies[2]
@@ -482,10 +561,21 @@ def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT):
                 require("entry_columns" in bodies[1], "directory repeated child metadata")
             elif scenario == "edit-receipt":
                 require((work / "one.txt").read_text() == replacement, "wrong committed bytes")
-                require(bodies[1].count(replacement) == 1 and "arguments-from-diff" in bodies[1]
-                        and "diff identical to @e" in bodies[1]
-                        and bodies[1].count(hashlib.sha256(replacement.encode()).hexdigest()) == 1
-                        and "(tool-output (original-chars " in bodies[1],
+                # The provider's original call contains the proposed edit. The
+                # committed change must appear exactly once outside that call.
+                first = requests[1]["input"]
+                calls = [v for v in first if v.get("type") == "function_call"]
+                require(len(calls) == 1 and calls[0]["name"] == "edit"
+                        and json.loads(calls[0]["arguments"]) == plans[scenario][0][1],
+                        "native edit arguments changed or repeated")
+                outputs = [v for v in first if v.get("type") == "function_call_output"]
+                receipts = json.dumps([v for v in first if v.get("type") != "function_call"])
+                require(len(outputs) == 1 and calls[0]["call_id"] == outputs[0]["call_id"]
+                        and receipts.count(replacement) == 1 and receipts.count("--- a/one.txt") == 1
+                        and "arguments-from-diff" in outputs[0]["output"]
+                        and "diff identical to @e" in outputs[0]["output"]
+                        and receipts.count(hashlib.sha256(replacement.encode()).hexdigest()) == 1
+                        and "(tool-output (original-chars " in outputs[0]["output"],
                         "edit must retain exactly one diff and the committed version")
                 prefix = requests[1]["input"]
                 require(requests[2]["input"][:len(prefix)] == prefix, "edit prefix changed")
@@ -532,24 +622,21 @@ def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT):
                         "successful batches need durable, append-only steps")
                 require("(operation set-active-evaluation)" in bodies[5]
                         and "unavailable.txt" in bodies[5], "a failed batch lost its live state")
-                require("(operation set-active-evaluation)" not in bodies[6]
-                        and "unavailable.txt" in bodies[6]
-                        and requests[7]["input"][:len(requests[6]["input"])] == requests[6]["input"],
-                        "a past failure prevented subsequent append-only steps")
+                check_resumed_steps(requests[5:])
             elif scenario in ("first-batch", "first-reads"):
                 require("(tick same-as-seed)" in bodies[1]
                         and "(tool-step (settled-outputs " in bodies[1],
                         "first settled batch did not inherit the seed clock")
-                for i, (previous, current) in enumerate(zip(requests, requests[1:])):
-                    if i == 4:
-                        require("(operation set-active-evaluation)" in bodies[i]
-                                and "(operation set-active-evaluation)" not in bodies[i+1],
-                                "nonzero process exit needs one explicit evaluation")
-                        continue
+                for i, (previous, current) in enumerate(zip(requests, requests[1:5])):
                     prefix = previous["input"]
                     require(current["input"][:len(prefix)] == prefix, f"{scenario}: changed step {i}")
-                require("(operation set-active-evaluation)" not in bodies[-1],
-                        "normal work did not recover after a mixed batch")
+                if scenario == "first-batch":
+                    require(bodies[4].count("(operation set-active-evaluation)") == 1,
+                            "nonzero process exit needs one explicit evaluation")
+                    check_resumed_steps(requests[4:])
+                else:
+                    require("(operation set-active-evaluation)" not in bodies[-1],
+                            "unexpected live evaluation after first reads")
             expected = work_tools | {"no_reply", "deliver_message"}
             if not evaluation:
                 expected.add("request_user_input")
@@ -593,6 +680,7 @@ def main():
     fixture(binary, scenario="edit-receipt")
     fixture(binary, scenario="ordered-edits")
     fixture(binary, scenario="exec-receipt")
+    fixture(binary, scenario="background-steps")
     fixture(binary, scenario="search")
     fixture(binary, scenario="read-budget")
     fixture(binary, scenario="read-batch")

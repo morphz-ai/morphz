@@ -3318,8 +3318,10 @@ impl Orchestrator {
                 && (full_fallback.is_some() || prompt_cache_transport_seed_to_persist.is_some())
                 && effective_phase != "critical-maintenance")
                 .then(|| {
-                    let single = context.concurrent_activations.is_empty()
-                        && context.background_tasks.is_empty();
+                    let local = local_work_history(
+                        session_id, &activation.root_turn_id,
+                        &context.background_tasks, &context.concurrent_activations,
+                    );
                     let results = continuation.structured_deltas.iter().filter_map(|d| {
                         if !d.kind.is_tool_output() {
                             return None;
@@ -3334,15 +3336,19 @@ impl Orchestrator {
                     let turns = continuation.structured_deltas.iter()
                         .chain(prompt_cache_lineage_step_to_persist.iter()
                             .flat_map(|step| step.appended_deltas.iter()))
-                        .filter(|d| single && d.kind == PromptCacheDeltaKind::TurnEntry)
+                        .filter(|d| local && d.kind == PromptCacheDeltaKind::TurnEntry)
                         .map(|d| (d.observation_id.as_str(), d.text.as_str()));
                     let headroom = request_prompt_measurement.as_ref().map_or(0, |count| {
                         (context.pressure.hard_limit as u64)
                             .saturating_sub(context.pressure.maintenance_reserve as u64)
                             .saturating_sub(count.tokens as u64)
                     });
+                    // Only the actual post-admission projection can certify a
+                    // final step. A late warning or fallback may have replaced it.
+                    let final_step = matches!(physical.messages.as_slice(), [_, delta]
+                        if delta.name.as_deref() == Some(crate::llm::MODEL_APPEND_DELTA_NAME));
                     crate::provider::responses_work::Work::new(
-                        activation, &thread.id, &model_attempt_id, results, turns, headroom,
+                        activation, &thread.id, &model_attempt_id, results, turns, headroom, final_step,
                     )
                 });
             let request = self

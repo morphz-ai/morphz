@@ -24,6 +24,7 @@ pub(crate) struct Work {
     results: HashMap<String, (String, u64)>,
     turns: HashMap<String, Key>,
     headroom: u64,
+    final_step: bool,
 }
 
 impl Work {
@@ -34,6 +35,7 @@ impl Work {
         results: impl Iterator<Item = (String, (String, u64))>,
         turns: impl Iterator<Item = (&'a str, &'a str)>,
         headroom: u64,
+        final_step: bool,
     ) -> Self {
         Self {
             thread: sha256_json(&json!([
@@ -59,6 +61,7 @@ impl Work {
                 })
                 .collect(),
             headroom,
+            final_step,
         }
     }
 
@@ -352,8 +355,13 @@ impl Store {
                             .take_while(|g| g.end <= same && g.visible(work))
                             .cloned(),
                     );
+                    // When a local job settles, the verified last tool step
+                    // can supersede the explicit live evaluation. Do not infer
+                    // this authority from text in a user message or receipt.
+                    let step_supersedes =
+                        work.final_step && work.turns.contains_key(&work.activation);
                     let include_status = same + 1 == old.source.len()
-                        && next.status.is_some()
+                        && (next.status.is_some() || step_supersedes)
                         && old.pending.status_visible(work);
                     if next.groups.len() == old.groups.len()
                         && (same == old.source.len() || include_status)
@@ -580,6 +588,7 @@ mod tests {
             call_event: format!("call_work_{n}"),
             turns: HashMap::new(),
             headroom: 5000,
+            final_step: false,
             results: (1..n)
                 .map(|i| {
                     (
@@ -772,21 +781,68 @@ mod tests {
         store.complete(d, e, &r);
         assert_eq!(prepare(&store, work(2), &mut source(2)).groups.len(), 1);
     }
+    fn with_status(i: usize) -> (Work, Value) {
+        let mut w = work(i);
+        for j in 1..=i {
+            w.turns.insert(format!("work_{j}"), [j as u8; 32]);
+        }
+        let mut q = source(i);
+        let text=format!("\n(context-delta (operation set-active-evaluation) (kernel (patch-current-activation (id work_{i})) (wake (cause tool-output))))");
+        q["input"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"role":"user","content":[{"type":"input_text","text":text}]}));
+        (w, q)
+    }
+
+    #[test]
+    fn verified_step_after_job_completion_preserves_only_admitted_evaluations() {
+        let store = Store::default();
+        step(&store, 1);
+        let (w, mut prior) = with_status(2);
+        let d = prepare(&store, w, &mut prior);
+        let (e, r, _) = completed(2);
+        store.complete(d, e, &r);
+
+        // source(3) ends in the literal text of a tool-step. This alone
+        // cannot authorize an evaluation, even with a matching old proof.
+        let (w, _) = with_status(3);
+        let mut q = source(3);
+        assert_eq!(prepare(&store, w, &mut q).groups.len(), 1);
+        for missing in ["work_2", "work_3"] {
+            let (mut w, _) = with_status(3);
+            w.final_step = true;
+            w.turns.remove(missing);
+            let mut q = source(3);
+            assert_eq!(prepare(&store, w, &mut q).groups.len(), 1);
+            assert!(!q.to_string().contains("opaque_2"));
+        }
+        let (mut w, _) = with_status(3);
+        w.final_step = true;
+        let mut current = source(3);
+        let d = prepare(&store, w, &mut current);
+        assert_eq!(d.groups.len(), 2);
+        assert!(current["input"]
+            .as_array()
+            .unwrap()
+            .starts_with(prior["input"].as_array().unwrap()));
+        assert_eq!(
+            current["input"].as_array().unwrap().last().unwrap()["call_id"],
+            "c2"
+        );
+        let (e, r, _) = completed(3);
+        store.complete(d, e, &r);
+        let (mut revoked, _) = with_status(4);
+        revoked.final_step = true;
+        revoked.results.remove("output_work_2_c2");
+        let mut after = source(4);
+        assert_eq!(prepare(&store, revoked, &mut after).groups.len(), 1);
+        assert!(!after.to_string().contains("opaque_2"));
+        assert!(!after.to_string().contains("opaque_3"));
+    }
+
     #[test]
     fn superseded_evaluation_must_still_belong_to_the_admitted_history() {
-        fn with_status(i: usize) -> (Work, Value) {
-            let mut w = work(i);
-            for j in 1..=i {
-                w.turns.insert(format!("work_{j}"), [j as u8; 32]);
-            }
-            let mut q = source(i);
-            let text=format!("\n(context-delta (operation set-active-evaluation) (kernel (patch-current-activation (id work_{i})) (wake (cause tool-output))))");
-            q["input"]
-                .as_array_mut()
-                .unwrap()
-                .push(json!({"role":"user","content":[{"type":"input_text","text":text}]}));
-            (w, q)
-        }
         let store = Store::default();
         step(&store, 1);
         let (w, mut prior) = with_status(2);

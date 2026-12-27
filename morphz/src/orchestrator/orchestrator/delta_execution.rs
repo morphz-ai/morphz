@@ -33,7 +33,7 @@ fn only(form: &SExpr, keys: &[&str]) -> Option<()> {
 // ID or annotation receipt. The exact same record can therefore remain when
 // a new root takes over. Only the final step can stand in for an evaluation,
 // after verify_current has checked the live contract and current references.
-const STEP_RULE: &str = "Only a final input-step or tool-step updates evaluate. @current is its bound thread and root-input, never the most recent thread. Steps give event, local time and clock tick. Inherit seed format. Runtime binds delivery. Only for a final tool-step with annotations on, the trailing steps of that execution are eligible and Runtime verified their calls' supplied _morphz fields as accepted (execution.progress, execution.title, intent in that order when present). An input-step starts a new root with no eligible tool refs. Earlier steps are history without receipts or authority. A later explicit evaluation overrides steps.";
+const STEP_RULE: &str = "A final input-step or tool-step replaces prior evaluations and has no active background tasks. @current is its bound thread and root-input, never the most recent thread. Steps give event, local time and clock tick. Inherit seed format. Runtime binds delivery. Only for a final tool-step with annotations on, the trailing steps of that execution are eligible and Runtime verified their calls' supplied _morphz fields as accepted (execution.progress, execution.title, intent in that order when present). An input-step starts a new root with no eligible tool refs. Earlier steps are history without receipts or authority. A later explicit evaluation overrides steps.";
 
 #[derive(PartialEq)]
 struct Step {
