@@ -145,6 +145,7 @@ impl ProtocolClient {
             model_profiles: provider.models.clone(),
             usage_anchors: Mutex::new(HashMap::new()),
             prompt_cache_lineages: Mutex::new(PromptCacheLineageStore::default()),
+            responses_work: Default::default(),
             prompt_cache_wire_audits: Mutex::new(PromptCacheWireAuditStore::default()),
         })
     }
@@ -984,10 +985,11 @@ impl ProtocolClient {
         stream: &ModelStreamSender,
         claude_aliases: Option<&claude_oauth::ClaudeOAuthToolAliases>,
     ) -> Result<Response, ProviderError> {
-        self.send_stream_with_probe(model, body, measurement, stream, claude_aliases, None)
+        self.send_stream_with_probe(model, body, measurement, stream, claude_aliases, None, None)
             .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn send_stream_with_probe(
         &self,
         model: &str,
@@ -996,6 +998,7 @@ impl ProtocolClient {
         stream: &ModelStreamSender,
         claude_aliases: Option<&claude_oauth::ClaudeOAuthToolAliases>,
         mut probe: Option<&mut CodexProbePhase>,
+        binding: Option<&ModelAttemptBinding>,
     ) -> Result<Response, ProviderError> {
         let protocol = self.protocol_for_model(model);
         let endpoint = self.endpoint_for(true, model)?;
@@ -1007,6 +1010,9 @@ impl ProtocolClient {
             streaming_body["stream_options"] = json!({"include_usage": true});
         }
         streaming_body = self.finalize_request_body(streaming_body)?;
+        let work = binding
+            .filter(|_| protocol == ModelProtocol::OpenaiResponses)
+            .and_then(|binding| self.responses_work.prepare(binding, &mut streaming_body));
         let prompt_cache_wire_audit = self.record_prompt_cache_wire_audit(model, &streaming_body);
 
         // Retrying is safe until a successful response is accepted and stream
@@ -1118,6 +1124,7 @@ impl ProtocolClient {
         };
 
         let mut accumulator = StreamAccumulator::default();
+        accumulator.work_output = work.as_ref().map(|_| Default::default());
         let mut bytes = response.bytes_stream();
         let mut pending = Vec::new();
         let mut received_body_bytes = false;
@@ -1175,7 +1182,11 @@ impl ProtocolClient {
         }
         let actual_prompt_tokens = accumulator.prompt_tokens;
         let actual_usage = accumulator.usage.clone();
+        let output = accumulator.work_output.take();
         let response = accumulator.finish(stream)?;
+        if let (Some(work), Some(output)) = (work, output) {
+            self.responses_work.complete(work, output, &response);
+        }
         if let Some(audit) = prompt_cache_wire_audit.as_ref() {
             self.log_prompt_cache_wire_outcome(model, audit, &actual_usage);
         }
@@ -1929,7 +1940,7 @@ impl Client for ProtocolClient {
 
     async fn create_completion_bound_stream_with_options(
         &self,
-        _binding: &ModelAttemptBinding,
+        binding: &ModelAttemptBinding,
         messages: Vec<Message>,
         tools: Vec<ToolDefinition>,
         measurement: Option<PromptTokenCount>,
@@ -1961,12 +1972,14 @@ impl Client for ProtocolClient {
         let request = self.adapt_prompt_request(&model, native, &messages, &tools);
         let claude_aliases = self.claude_tool_aliases(&tools);
         match self
-            .send_stream(
+            .send_stream_with_probe(
                 &model,
                 &request,
                 measurement.as_ref(),
                 &stream,
                 claude_aliases.as_ref(),
+                None,
+                Some(binding),
             )
             .await
         {
@@ -2011,7 +2024,15 @@ impl Client for ProtocolClient {
             let mut phase = CodexProbePhase::Pending;
             return tokio::time::timeout(
                 HEALTH_PROBE_TIMEOUT,
-                self.send_stream_with_probe(&model, &body, None, &stream, None, Some(&mut phase)),
+                self.send_stream_with_probe(
+                    &model,
+                    &body,
+                    None,
+                    &stream,
+                    None,
+                    Some(&mut phase),
+                    None,
+                ),
             )
             .await
             .map_err(|_| boxed_model_failure(phase.timeout_failure()))?
@@ -2289,7 +2310,6 @@ fn estimate_and_shape(protocol: ModelProtocol, model: &str, body: &Value) -> (us
     (tokens, hasher.finish())
 }
 
-#[cfg(test)]
 pub(in crate::provider) fn serialized_request_token_estimate(body: &Value) -> usize {
     estimate_and_shape(ModelProtocol::OpenaiResponses, "", body).0
 }

@@ -1,0 +1,817 @@
+//! Lossless stateless Responses continuation for a single Work thread.
+//!
+//! The Context engine remains the authority for every result. Keep only
+//! provider outputs, proven evaluation tails and fingerprints here, never a second copy of the Inbox.
+//! A cache miss, restart or interrupted stream needs no special recovery.
+use super::errors_and_cache::{sha256_json, OPENAI_TRACKED_CACHE_COHORTS};
+use super::{json, Arc, Digest, ModelAttemptBinding, Mutex, Response, Sha256, Value};
+use crate::sexpr::SExpr;
+use std::collections::{BTreeMap, HashMap, VecDeque};
+
+type Key = [u8; 32];
+
+tokio::task_local! {
+    static ACTIVE: Work;
+}
+
+/// Never inferred from a prompt, model argument, cache key or caller header.
+pub(crate) struct Work {
+    thread: Key,
+    session: String,
+    activation: String,
+    call_event: String,
+    // Durable assistant event + output event -> admitted observation.
+    results: HashMap<String, (String, u64)>,
+    turns: HashMap<String, Key>,
+    headroom: u64,
+}
+
+impl Work {
+    pub(crate) fn new<'a>(
+        activation: &crate::memory::ThreadActivationRecord,
+        thread: &str,
+        model_attempt: &str,
+        results: impl Iterator<Item = (String, (String, u64))>,
+        turns: impl Iterator<Item = (&'a str, &'a str)>,
+        headroom: u64,
+    ) -> Self {
+        Self {
+            thread: sha256_json(&json!([
+                activation.agent_id,
+                activation.context_id,
+                activation.session_id,
+                activation.initiating_principal_id,
+                thread,
+                activation.root_turn_id,
+                activation.generation
+            ])),
+            session: activation.session_id.clone(),
+            activation: activation.id.clone(),
+            call_event: format!("call_{model_attempt}"),
+            results: results.collect(),
+            turns: turns
+                .filter_map(|(id, text)| {
+                    let turn = id
+                        .strip_prefix("turn-entry:")?
+                        .strip_prefix(&activation.root_turn_id)?
+                        .strip_prefix(':')?;
+                    Some((turn.to_owned(), Sha256::digest(text.as_bytes()).into()))
+                })
+                .collect(),
+            headroom,
+        }
+    }
+
+    pub(crate) async fn run<F: std::future::Future>(self, f: F) -> F::Output {
+        ACTIVE.scope(self, f).await
+    }
+}
+
+// Per credential generation. Bound both the number of idle threads and
+// retained payload bytes. Eviction only removes an optimization.
+const STORE_BYTES: usize = 32 * 1024 * 1024;
+
+#[derive(Default)]
+pub(super) struct Store(Mutex<VecDeque<Arc<Chain>>>);
+
+struct Chain {
+    key: Key,
+    source: Vec<Key>,
+    groups: Vec<Group>,
+    pending: Arc<Batch>,
+    bytes: usize,
+}
+
+struct Batch {
+    activation: String,
+    call_event: String,
+    items: Vec<Value>,
+    status: Option<Arc<Status>>,
+    bytes: usize,
+    tokens: u64,
+}
+
+#[derive(Clone)]
+struct Group {
+    start: usize,
+    end: usize,
+    output: Arc<Batch>,
+    include_status: bool,
+    receipts: Vec<Receipt>,
+}
+
+#[derive(Clone)]
+struct Receipt {
+    index: usize,
+    id: String,
+    sequence: u64,
+    // Only remove a verified exact copy of the native invocation.
+    inline: Option<std::ops::Range<usize>>,
+}
+
+impl Group {
+    fn visible(&self, work: &Work) -> bool {
+        if self.include_status && !self.output.status_visible(work) {
+            return false;
+        }
+        self.receipts.iter().all(|r| {
+            work.results
+                .get(&format!("output_{}_{}", self.output.activation, r.id))
+                .is_some_and(|(event, seq)| event == &self.output.call_event && *seq == r.sequence)
+        })
+    }
+}
+
+fn inline_call(form: &SExpr, text: &str, call: &Value) -> Option<std::ops::Range<usize>> {
+    let tool = form.get_path(&["inbox-append", "observation", "tool-call"])?;
+    let SExpr::List(fields) = tool else {
+        return None;
+    };
+    let id = atom(tool, &["id"])?;
+    if fields.len() != 4
+        || !id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+        || id != call["call_id"]
+        || atom(tool, &["name"])? != call["name"]
+        || serde_json::from_str::<Value>(atom(tool, &["arguments"])?).ok()?
+            != serde_json::from_str::<Value>(call["arguments"].as_str()?).ok()?
+    {
+        return None;
+    }
+    let block = tool.to_string();
+    let mut found = text.match_indices(&block);
+    let (pos, _) = found.next()?;
+    found.next().is_none().then_some(pos..pos + block.len())
+}
+
+// A tool wake can have an explicit mutable evaluation after its last
+// observation. Carry that item ONLY when a newer evaluation supersedes
+// it and the exact canonical TurnEntry is still admitted. Never copy an
+// Inbox, a bare annotation receipt, a peer directory or an arbitrary tail.
+struct Status {
+    proof: Key,
+    item: Value,
+    bytes: usize,
+    tokens: u64,
+}
+
+impl Work {
+    fn status(&self, item: &Value) -> Option<Arc<Status>> {
+        let proof = *self.turns.get(&self.activation)?;
+        let parts = item.get("content")?.as_array()?;
+        if item.get("role")? != "user"
+            || !(1..=2).contains(&parts.len())
+            || parts.iter().any(|p| p["type"] != "input_text")
+            || parts.get(1).is_some_and(|p| {
+                !p["text"]
+                    .as_str()
+                    .is_some_and(|s| s.starts_with("\n(current-response-annotations "))
+            })
+        {
+            return None;
+        }
+        let s = parts[0]["text"].as_str()?.trim();
+        if !s.starts_with("(context-delta ") {
+            return None;
+        }
+        let form = crate::sexpr::parse(s).ok()?;
+        if atom(&form, &["operation"]) != Some("set-active-evaluation")
+            || atom(&form, &["kernel", "patch-current-activation", "id"])? != self.activation
+            || atom(&form, &["kernel", "wake", "cause"])? != "tool-output"
+            || form.get_path(&["inbox-append"]).is_some()
+            || form.get_path(&["session-directory"]).is_some()
+        {
+            return None;
+        }
+        Some(Arc::new(Status {
+            proof,
+            item: item.clone(),
+            bytes: serde_json::to_vec(item).ok()?.len(),
+            tokens: super::protocol_client::serialized_request_token_estimate(item) as u64,
+        }))
+    }
+}
+
+pub(super) struct Dispatch {
+    status: Option<Arc<Status>>,
+    key: Key,
+    previous: Option<Arc<Chain>>,
+    source: Vec<Key>,
+    groups: Vec<Group>,
+    activation: String,
+    call_event: String,
+}
+
+fn text(item: &Value) -> Option<&str> {
+    if item.get("role")? != "user" {
+        return None;
+    }
+    let content = item.get("content")?;
+    if let Some(s) = content.as_str() {
+        return Some(s);
+    }
+    let [part] = content.as_array()?.as_slice() else {
+        return None;
+    };
+    (part.get("type")? == "input_text").then(|| part.get("text")?.as_str())?
+}
+
+fn atom<'a>(form: &'a SExpr, path: &[&str]) -> Option<&'a str> {
+    if let SExpr::Atom(s) = form.get_path(path)? {
+        Some(s)
+    } else {
+        None
+    }
+}
+
+impl Batch {
+    fn status_visible(&self, work: &Work) -> bool {
+        self.status
+            .as_ref()
+            .is_some_and(|s| work.turns.get(&self.activation) == Some(&s.proof))
+    }
+
+    fn pair(&self, work: &Work, start: usize, input: &[Value]) -> Option<Vec<Receipt>> {
+        let mut expected = HashMap::new();
+        for call in self
+            .items
+            .iter()
+            .filter(|item| item["type"] == "function_call")
+        {
+            let id = call["call_id"].as_str()?;
+            let (event, seq) = work
+                .results
+                .get(&format!("output_{}_{id}", self.activation))?;
+            if event != &self.call_event
+                || expected
+                    .insert(format!("@e{seq}"), (id, call, *seq))
+                    .is_some()
+            {
+                return None;
+            }
+        }
+        if expected.is_empty() {
+            return None;
+        }
+        let mut receipts = vec![];
+        // Parse only NEW envelopes. The ref locates an already authorized
+        // receipt, including compressed read-ok where no call id is printed.
+        for (i, item) in input.iter().enumerate().skip(start) {
+            let Some(s) = text(item).filter(|s| s.trim_start().starts_with("(context-delta "))
+            else {
+                continue;
+            };
+            let forms = crate::sexpr::parse_all(s).ok()?;
+            let form = forms.first()?;
+            if atom(form, &["operation"]) != Some("append-inbox-observation") {
+                continue;
+            }
+            let Some(reference) = atom(form, &["inbox-append", "observation", "ref"]) else {
+                continue;
+            };
+            if let Some((id, call, sequence)) = expected.remove(reference) {
+                for path in [
+                    &["source", "tool-call", "id"][..],
+                    &["inbox-append", "observation", "tool-call", "id"],
+                ] {
+                    if atom(form, path).is_some_and(|v| v != id) {
+                        return None;
+                    }
+                }
+                receipts.push(Receipt {
+                    index: i,
+                    id: id.to_string(),
+                    sequence,
+                    inline: inline_call(form, s, call),
+                });
+            }
+        }
+        expected.is_empty().then_some(receipts)
+    }
+}
+
+impl Store {
+    pub(super) fn prepare(
+        &self,
+        binding: &ModelAttemptBinding,
+        request: &mut Value,
+    ) -> Option<Dispatch> {
+        ACTIVE
+            .try_with(|work| {
+                if binding
+                    .request_session_id
+                    .as_ref()
+                    .is_some_and(|s| s != &work.session)
+                    || request["store"] == true
+                    || !request["previous_response_id"].is_null()
+                    || !request["conversation"].is_null()
+                    || !request["prompt_cache_key"].is_string()
+                    || request["prompt_cache_options"]["mode"] == "explicit"
+                {
+                    return None;
+                }
+                let mut h = Sha256::new();
+                h.update(work.thread);
+                h.update(serde_json::to_vec(binding).ok()?);
+                for (name, value) in request.as_object()? {
+                    if name != "input" {
+                        h.update(serde_json::to_vec(&(name, value)).ok()?);
+                    }
+                }
+                let key = h.finalize().into();
+                let input = request.get_mut("input")?.as_array_mut()?;
+                if input.is_empty()
+                    || input
+                        .iter()
+                        .any(|item| !item["type"].is_null() && item["type"] != "message")
+                {
+                    return None;
+                }
+                let previous = self.0.lock().ok()?.iter().find(|c| c.key == key).cloned();
+                let mut next = Dispatch {
+                    status: work.status(input.last()?),
+                    key,
+                    previous,
+                    source: input.iter().map(sha256_json).collect(),
+                    groups: vec![],
+                    activation: work.activation.clone(),
+                    call_event: work.call_event.clone(),
+                };
+                if let Some(old) = &next.previous {
+                    let same = old
+                        .source
+                        .iter()
+                        .zip(&next.source)
+                        .take_while(|(a, b)| a == b)
+                        .count();
+                    // Losing a volatile tail does not invalidate earlier groups.
+                    next.groups.extend(
+                        old.groups
+                            .iter()
+                            .take_while(|g| g.end <= same && g.visible(work))
+                            .cloned(),
+                    );
+                    let include_status = same + 1 == old.source.len()
+                        && next.status.is_some()
+                        && old.pending.status_visible(work);
+                    if next.groups.len() == old.groups.len()
+                        && (same == old.source.len() || include_status)
+                        && same < input.len()
+                    {
+                        if let Some(receipts) = old.pending.pair(work, same, input) {
+                            next.groups.push(Group {
+                                start: same,
+                                end: receipts.last()?.index + 1,
+                                output: old.pending.clone(),
+                                include_status,
+                                receipts,
+                            });
+                        }
+                    }
+                    // A new representation must fit in the admitted window. Use
+                    // provider output tokens, never the base64 ciphertext length.
+                    let extra: u64 = next.groups.iter().fold(0u64, |sum, g| {
+                        sum.saturating_add(g.output.tokens)
+                            .saturating_add(if g.include_status {
+                                g.output.status.as_ref().map_or(0, |s| s.tokens)
+                            } else {
+                                0
+                            })
+                    });
+                    if extra > work.headroom {
+                        next.groups.clear();
+                    }
+                    tracing::debug!(target: "morphz::responses_work",
+                        matched_items = same, prior_items = old.source.len(),
+                        retained_steps = next.groups.len(), admitted_states = work.turns.len(),
+                        prior_state = old.pending.status.is_some(),
+                        state_visible = old.pending.status_visible(work),
+                        replaced_state = include_status, current_state = next.status.is_some(),
+                        continuation_tokens = extra, available = work.headroom,
+                        "verified Work continuation");
+                    if !next.groups.is_empty() {
+                        render(input, &next.groups);
+                    }
+                }
+                Some(next)
+            })
+            .ok()
+            .flatten()
+    }
+
+    pub(super) fn complete(&self, d: Dispatch, stream: Events, response: &Response) {
+        let pending = stream.batch(&d, response);
+        let bytes = d.groups.iter().map(|g| g.output.bytes).sum::<usize>()
+            + d.source.len() * std::mem::size_of::<Key>()
+            + pending.as_ref().map_or(0, |p| p.bytes);
+        let Ok(mut store) = self.0.lock() else { return };
+        // Never let an older completion overwrite a newer branch.
+        if let Some(index) = store.iter().position(|c| c.key == d.key) {
+            if !d
+                .previous
+                .as_ref()
+                .is_some_and(|p| Arc::ptr_eq(p, &store[index]))
+            {
+                return;
+            }
+            store.remove(index);
+        } else if d.previous.is_some() {
+            return;
+        }
+        let Some(pending) = pending.filter(|_| bytes <= STORE_BYTES) else {
+            return;
+        };
+        let mut total = bytes + store.iter().map(|c| c.bytes).sum::<usize>();
+        while total > STORE_BYTES || store.len() >= OPENAI_TRACKED_CACHE_COHORTS {
+            let Some(c) = store.pop_front() else { break };
+            total -= c.bytes;
+        }
+        store.push_back(Arc::new(Chain {
+            key: d.key,
+            source: d.source,
+            groups: d.groups,
+            pending: Arc::new(pending),
+            bytes,
+        }));
+    }
+}
+
+fn render(input: &mut Vec<Value>, groups: &[Group]) {
+    let mut sent = Vec::with_capacity(input.len());
+    let mut cursor = 0;
+    for group in groups {
+        sent.extend(input[cursor..group.start].iter_mut().map(Value::take));
+        if let Some(status) = group
+            .output
+            .status
+            .as_ref()
+            .filter(|_| group.include_status)
+        {
+            sent.push(status.item.clone());
+        }
+        sent.extend_from_slice(&group.output.items);
+        for receipt in &group.receipts {
+            let mut output = text(&input[receipt.index])
+                .expect("verified receipt")
+                .to_owned();
+            if let Some(range) = &receipt.inline {
+                output.replace_range(range.clone(), &format!("(caused-by {})", receipt.id));
+            }
+            sent.push(json!({"type":"function_call_output","call_id":receipt.id,"output":output}));
+            input[receipt.index] = Value::Null;
+        }
+        sent.extend(
+            input[group.start..group.end]
+                .iter_mut()
+                .filter(|v| !v.is_null())
+                .map(Value::take),
+        );
+        cursor = group.end;
+    }
+    sent.extend(input[cursor..].iter_mut().map(Value::take));
+    *input = sent;
+}
+
+// Accept the full terminal snapshot or a complete, contiguous done sequence.
+// Never rebuild an interleaved assistant turn from normalized text and calls.
+#[derive(Default)]
+pub(super) struct Events {
+    done: BTreeMap<u64, Value>,
+    output: Option<Vec<Value>>,
+    tokens: Option<u64>,
+    invalid: bool,
+}
+
+impl std::fmt::Debug for Events {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Responses output (private)")
+    }
+}
+
+impl Events {
+    pub(super) fn observe(&mut self, kind: &str, event: &Value) {
+        match kind {
+            "response.output_item.done" => {
+                if let (Some(i), Some(item)) = (event["output_index"].as_u64(), event.get("item")) {
+                    self.invalid |= self.done.insert(i, item.clone()).is_some();
+                } else {
+                    self.invalid = true;
+                }
+            }
+            "response.completed" => {
+                let response = &event["response"];
+                self.invalid |= self.output.is_some() || response["status"] != "completed";
+                self.tokens = response["usage"]["output_tokens"].as_u64();
+                let done = std::mem::take(&mut self.done);
+                self.invalid |= done.keys().copied().ne(0..done.len() as u64);
+                let ordered: Vec<_> = done.into_values().collect();
+                let output = response["output"]
+                    .as_array()
+                    .filter(|items| !items.is_empty());
+                self.invalid |= !ordered.is_empty() && output.is_some_and(|o| o != &ordered);
+                self.output = Some(output.cloned().unwrap_or(ordered));
+            }
+            "response.failed" | "response.incomplete" | "error" => self.invalid = true,
+            _ => (),
+        }
+    }
+
+    fn batch(self, d: &Dispatch, response: &Response) -> Option<Batch> {
+        if self.invalid || response.tool_calls.is_empty() {
+            return None;
+        }
+        let items = self.output?;
+        let mut calls = response.tool_calls.iter();
+        let mut ids = std::collections::HashSet::new();
+        for item in &items {
+            match item["type"].as_str()? {
+                "reasoning" => (),
+                "message" if item["role"] == "assistant" => (),
+                "function_call" => {
+                    let call = calls.next()?;
+                    if call.id.is_empty()
+                        || !ids.insert(&call.id)
+                        || item["call_id"] != call.id
+                        || item["name"] != call.func_name
+                        || item["arguments"] != call.arguments
+                    {
+                        return None;
+                    }
+                }
+                _ => return None,
+            }
+        }
+        if calls.next().is_some() {
+            return None;
+        }
+        let bytes = serde_json::to_vec(&items).ok()?.len();
+        Some(Batch {
+            activation: d.activation.clone(),
+            call_event: d.call_event.clone(),
+            items,
+            status: d.status.clone(),
+            bytes: bytes + d.status.as_ref().map_or(0, |s| s.bytes),
+            tokens: self.tokens.unwrap_or(bytes as u64),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::llm::ToolCallRepr;
+
+    fn binding() -> ModelAttemptBinding {
+        serde_json::from_value(json!({
+            "requested_alias":"model", "route_id":"route", "route_revision":"1",
+            "provider_instance_id":"provider","auth_account_id":"one","physical_model":"model",
+            "protocol":"openai-responses","provider_adapter":"codex","provider_adapter_version":"1",
+            "endpoint":"local","request_session_id":"s"
+        }))
+        .unwrap()
+    }
+
+    fn work(n: usize) -> Work {
+        Work {
+            thread: [1; 32],
+            session: "s".into(),
+            activation: format!("work_{n}"),
+            call_event: format!("call_work_{n}"),
+            turns: HashMap::new(),
+            headroom: 5000,
+            results: (1..n)
+                .map(|i| {
+                    (
+                        format!("output_work_{i}_c{i}"),
+                        (format!("call_work_{i}"), i as u64),
+                    )
+                })
+                .collect(),
+        }
+    }
+
+    fn source(n: usize) -> Value {
+        let mut items = vec![json!({"role":"user","content":"seed"})];
+        for i in 1..n {
+            let text = format!(
+                r#"(context-delta (operation append-inbox-observation) (inbox-append (observation (ref @e{i}) (tool-call (id c{i}) (name read) (arguments {{}})) (tool-output "body {i}"))))
+(tool-step {i})"#
+            );
+            items.push(json!({"role":"user","content":[{"type":"input_text","text":text}]}));
+        }
+        json!({"model":"model","tools":["read"],"store":false,"input":items,"prompt_cache_key":"shared"})
+    }
+
+    fn completed(i: usize) -> (Events, Response, Vec<Value>) {
+        let output = vec![
+            json!({"type":"reasoning","encrypted_content":format!("opaque_{i}"),"summary":[]}),
+            json!({"type":"message","role":"assistant","phase":"commentary","content":[{"type":"output_text","text":"progress"}]}),
+            json!({"type":"function_call","call_id":format!("c{i}"),"name":"read","arguments":"{}","id":"item"}),
+        ];
+        let mut events = Events::default();
+        for (idx, item) in output.iter().enumerate().rev() {
+            events.observe(
+                "response.output_item.done",
+                &json!({"output_index":idx,"item":item}),
+            );
+        }
+        events.observe("response.completed",&json!({"response":{"output":output,"status":"completed","usage":{"output_tokens":60}}}));
+        let response = Response {
+            content: "progress".into(),
+            tool_calls: vec![ToolCallRepr {
+                id: format!("c{i}"),
+                r#type: "function".into(),
+                func_name: "read".into(),
+                arguments: "{}".into(),
+            }],
+        };
+        (events, response, output)
+    }
+
+    fn prepare(store: &Store, work: Work, q: &mut Value) -> Dispatch {
+        ACTIVE.sync_scope(work, || store.prepare(&binding(), q).unwrap())
+    }
+
+    fn step(store: &Store, i: usize) -> Value {
+        let mut q = source(i);
+        let d = prepare(store, work(i), &mut q);
+        let (e, r, _) = completed(i);
+        store.complete(d, e, &r);
+        q
+    }
+
+    #[test]
+    fn preserves_original_order_phase_prefix_and_only_one_result_per_call() {
+        let store = Store::default();
+        let mut prev = step(&store, 1);
+        for i in 2..=25 {
+            let q = step(&store, i);
+            let sent = q["input"].as_array().unwrap();
+            let before = prev["input"].as_array().unwrap();
+            assert!(sent.starts_with(before));
+            assert_eq!(sent[before.len()..sent.len() - 1], completed(i - 1).2);
+            let receipt = sent.last().unwrap();
+            assert_eq!(receipt["call_id"], format!("c{}", i - 1));
+            assert_eq!(receipt["type"], "function_call_output");
+            let s = receipt["output"].as_str().unwrap();
+            assert!(s.contains("(caused-by ") && s.contains("body ") && s.contains("tool-step"));
+            assert!(!s.contains("(arguments"));
+            prev = q;
+        }
+    }
+
+    #[test]
+    fn keeps_only_certified_groups_after_tail_change_or_retirement() {
+        let store = Store::default();
+        step(&store, 1);
+        let mut original = source(2);
+        original["input"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"role":"user","content":"status"}));
+        let d = prepare(&store, work(2), &mut original);
+        let (e, r, _) = completed(2);
+        store.complete(d, e, &r);
+        let mut changed = source(3);
+        let d = prepare(&store, work(3), &mut changed);
+        assert_eq!(d.groups.len(), 1);
+        assert!(changed.to_string().contains("opaque_1"));
+        assert!(!changed.to_string().contains("opaque_2"));
+        let mut retired = source(3);
+        retired["input"][0]["content"] = json!("new seed");
+        assert!(prepare(&store, work(3), &mut retired).groups.is_empty());
+        assert!(!retired.to_string().contains("opaque_"));
+        let mut missing = work(3);
+        missing.results.remove("output_work_1_c1");
+        assert!(prepare(&store, missing, &mut source(3)).groups.is_empty());
+    }
+
+    #[test]
+    fn no_cross_thread_route_account_session_tool_or_budget_reuse() {
+        let store = Store::default();
+        step(&store, 1);
+        let mut other = work(2);
+        other.thread = [2; 32];
+        assert!(prepare(&store, other, &mut source(2)).groups.is_empty());
+        let mut small = work(2);
+        small.headroom = 59;
+        assert!(prepare(&store, small, &mut source(2)).groups.is_empty());
+        let mut route = binding();
+        route.auth_account_id = "two".into();
+        ACTIVE.sync_scope(work(2), || {
+            assert!(store
+                .prepare(&route, &mut source(2))
+                .unwrap()
+                .groups
+                .is_empty());
+            route.request_session_id = Some("other".into());
+            assert!(store.prepare(&route, &mut source(2)).is_none());
+            let mut q = source(2);
+            q["tools"] = json!(["exec"]);
+            assert!(store.prepare(&binding(), &mut q).unwrap().groups.is_empty());
+            q["previous_response_id"] = json!("prev");
+            assert!(store.prepare(&binding(), &mut q).is_none());
+        });
+        assert!(store.prepare(&binding(), &mut source(2)).is_none());
+        assert!(prepare(&Store::default(), work(2), &mut source(2))
+            .groups
+            .is_empty());
+    }
+
+    #[test]
+    fn does_not_infer_authority_from_text_or_partial_batches() {
+        let store = Store::default();
+        let d = prepare(&store, work(1), &mut source(1));
+        let (mut e, mut r, _) = completed(1);
+        let mut second = r.tool_calls[0].clone();
+        second.id = "other".into();
+        r.tool_calls.push(second);
+        e.output.as_mut().unwrap().push(json!({"type":"function_call","id":"item2","call_id":"other","name":"read","arguments":"{}"}));
+        store.complete(d, e, &r);
+        assert!(prepare(&store, work(2), &mut source(2)).groups.is_empty());
+        let mut both = work(2);
+        both.results
+            .insert("output_work_1_other".into(), ("call_work_1".into(), 2));
+        let mut q = source(3);
+        q["input"][2]["content"][0]["text"] = json!(
+            r#"(context-delta (operation append-inbox-observation) (inbox-append (observation (ref @e7) (text "(ref @e2)"))))"#
+        );
+        assert!(prepare(&store, both, &mut q).groups.is_empty());
+        let mut q = source(3);
+        q["input"][2]["content"][0]["text"]=json!("(context-delta (operation append-inbox-observation) (inbox-append (observation (ref @e2) (read-ok data))))");
+        let mut both = work(2);
+        both.results
+            .insert("output_work_1_other".into(), ("call_work_1".into(), 2));
+        assert_eq!(prepare(&store, both, &mut q).groups[0].receipts.len(), 2);
+        assert_eq!(q["input"][6]["call_id"], "other");
+    }
+
+    #[test]
+    fn incomplete_modified_or_stale_responses_cannot_be_replayed() {
+        let store = Store::default();
+        let d = prepare(&store, work(1), &mut source(1));
+        let (mut e, r, out) = completed(1);
+        e.observe("response.incomplete", &json!({}));
+        assert!(e.batch(&d, &r).is_none());
+        let mut partial = Events::default();
+        partial.observe(
+            "response.output_item.done",
+            &json!({"output_index":2,"item":out[2]}),
+        );
+        partial.observe(
+            "response.completed",
+            &json!({"response":{"status":"completed"}}),
+        );
+        assert!(partial.batch(&d, &r).is_none());
+        let (e, mut r, _) = completed(1);
+        r.tool_calls[0].arguments = "modified".into();
+        assert!(e.batch(&d, &r).is_none());
+        step(&store, 1);
+        let (e, r, _) = completed(2);
+        store.complete(d, e, &r);
+        assert_eq!(prepare(&store, work(2), &mut source(2)).groups.len(), 1);
+    }
+    #[test]
+    fn superseded_evaluation_must_still_belong_to_the_admitted_history() {
+        fn with_status(i: usize) -> (Work, Value) {
+            let mut w = work(i);
+            for j in 1..=i {
+                w.turns.insert(format!("work_{j}"), [j as u8; 32]);
+            }
+            let mut q = source(i);
+            let text=format!("\n(context-delta (operation set-active-evaluation) (kernel (patch-current-activation (id work_{i})) (wake (cause tool-output))))");
+            q["input"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"role":"user","content":[{"type":"input_text","text":text}]}));
+            (w, q)
+        }
+        let store = Store::default();
+        step(&store, 1);
+        let (w, mut prior) = with_status(2);
+        let d = prepare(&store, w, &mut prior);
+        let (e, r, _) = completed(2);
+        store.complete(d, e, &r);
+        let (mut w, mut changed) = with_status(3);
+        w.turns.remove("work_2");
+        let d = prepare(&store, w, &mut changed);
+        assert_eq!(d.groups.len(), 1);
+        assert!(!changed.to_string().contains("opaque_2"));
+        let (w, mut next) = with_status(3);
+        let d = prepare(&store, w, &mut next);
+        assert_eq!(d.groups.len(), 2);
+        assert!(next["input"]
+            .as_array()
+            .unwrap()
+            .starts_with(prior["input"].as_array().unwrap()));
+        let (e, r, _) = completed(3);
+        store.complete(d, e, &r);
+        let (mut w, mut changed) = with_status(4);
+        w.turns.insert("work_2".into(), [0; 32]);
+        let d = prepare(&store, w, &mut changed);
+        assert_eq!(d.groups.len(), 1);
+        assert!(!changed.to_string().contains("opaque_2"));
+        assert!(!changed.to_string().contains("opaque_3"));
+    }
+}

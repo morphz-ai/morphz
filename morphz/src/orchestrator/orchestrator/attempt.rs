@@ -3311,7 +3311,41 @@ impl Orchestrator {
             if let Some(mut route) = self.activation_routes.get_mut(&attempt_id) {
                 route.native_calls_allowed = !allowed_tool_names.is_empty();
             }
-            let completion = self
+            // Only the final admitted Delta may certify a result. Full and
+            // recovery requests keep their existing native continuation.
+            let work = (split_state
+                && active_posture == SessionPosture::Work
+                && (full_fallback.is_some() || prompt_cache_transport_seed_to_persist.is_some())
+                && effective_phase != "critical-maintenance")
+                .then(|| {
+                    let single = context.concurrent_activations.is_empty()
+                        && context.background_tasks.is_empty();
+                    let results = continuation.structured_deltas.iter().filter_map(|d| {
+                        if !d.kind.is_tool_output() {
+                            return None;
+                        }
+                        Some((
+                            d.observation_id.clone(),
+                            (d.covered_assistant_call_id.clone()?, d.source_sequence),
+                        ))
+                    });
+                    // Late Session IO rebinding updates the durable step. Its
+                    // final form must win over the pre-binding working copy.
+                    let turns = continuation.structured_deltas.iter()
+                        .chain(prompt_cache_lineage_step_to_persist.iter()
+                            .flat_map(|step| step.appended_deltas.iter()))
+                        .filter(|d| single && d.kind == PromptCacheDeltaKind::TurnEntry)
+                        .map(|d| (d.observation_id.as_str(), d.text.as_str()));
+                    let headroom = request_prompt_measurement.as_ref().map_or(0, |count| {
+                        (context.pressure.hard_limit as u64)
+                            .saturating_sub(context.pressure.maintenance_reserve as u64)
+                            .saturating_sub(count.tokens as u64)
+                    });
+                    crate::provider::responses_work::Work::new(
+                        activation, &thread.id, &model_attempt_id, results, turns, headroom,
+                    )
+                });
+            let request = self
                 .request_model_completion_with_policy(
                     session_id,
                     &model_attempt_id,
@@ -3356,8 +3390,11 @@ impl Orchestrator {
                         internal_return: None,
                     },
                     &request_policy,
-                )
-                .await;
+                );
+            let completion = match work {
+                Some(work) => work.run(request).await,
+                None => request.await,
+            };
             if let Err(error) = &completion {
                 // A resumable Provider boundary may have already streamed
                 // public text even though it did not return a full Response.
