@@ -27,12 +27,95 @@ import {
   programResultHeader,
 } from "../packages/browser-edge/src/program-result.js";
 import {
+  BrowserWorkspace,
   readBrowserText,
   workspaceParts,
 } from "../packages/browser-edge/src/workspace.js";
+import {
+  resourceReadArgs,
+  readBrowserResource,
+} from "../packages/browser-edge/src/resource-read.js";
 import { browserEdgeProxyPath } from "../apps/service/src/browser-edge.js";
 import { workInputRequest } from "../packages/application/src/session-io.js";
 import type { Workspace } from "../packages/core/src/model.js";
+
+test("read enumerates Browser Workspace recursively with selection-bound continuations", async () => {
+  const file = { kind: "file" };
+  const directory = (items: Record<string, unknown>) => ({
+    kind: "directory",
+    async *entries() {
+      yield* Object.entries(items);
+    },
+    async isSameEntry(other: unknown) {
+      return this === other;
+    },
+  });
+  const root = directory({
+    "one.rs": file,
+    src: directory({ "two.rs": file, ".skip.rs": file, "other.ts": file }),
+    imports: directory({ "secret.rs": file }),
+    ".private": directory({ "another.rs": file }),
+  });
+  const workspace = new BrowserWorkspace(
+    root as unknown as FileSystemDirectoryHandle,
+    async (id) =>
+      id === "demo"
+        ? (directory({
+            "mounted.txt": file,
+          }) as unknown as FileSystemDirectoryHandle)
+        : undefined,
+  );
+  const read = async (args: unknown) =>
+    JSON.parse(
+      await readBrowserResource(
+        workspace,
+        resourceReadArgs.parse(args),
+        "node",
+        new AbortController().signal,
+      ),
+    );
+  const mounted = await read({ path: "/workspace/local/demo" });
+  assert.equal(
+    mounted.content.entries[0].ref.id,
+    "/workspace/local/demo/mounted.txt",
+  );
+  await assert.rejects(read({ path: "/workspace/local/missing" }), /重新选择/);
+  const first = await read({
+    path: ".",
+    view: "entries",
+    select: { glob: "**/*.rs", recursive: true, limit: 1 },
+  });
+  assert.equal(first.content.entries[0].ref.id, "/workspace/one.rs");
+  await assert.rejects(
+    read({
+      ...first.next,
+      select: { ...first.next.select, include_hidden: true },
+    }),
+    /READ_STALE_CURSOR/,
+  );
+  const second = await read(first.next);
+  assert.equal(second.content.entries[0].ref.id, "/workspace/src/two.rs");
+  assert.equal(second.content.entries[0].path, "src/two.rs");
+  await assert.rejects(read(first.next), /READ_STALE_CURSOR/);
+  const last = await read(second.next);
+  assert.deepEqual(last.content.entries, []);
+  assert.equal(last.complete, true);
+  const dirs = await read({
+    path: "/workspace",
+    view: "entries",
+    select: {
+      recursive: true,
+      include_hidden: true,
+      include_directories: true,
+    },
+  });
+  assert.ok(
+    dirs.content.entries.some(
+      (item: { path: string }) => item.path === ".private",
+    ),
+  );
+  assert.ok(!JSON.stringify(dirs).includes("secret.rs"));
+});
 
 test("Browser names prefer declared brands and do not confuse iPad and Mac", () => {
   const desktop =
@@ -226,8 +309,7 @@ test("Browser workspace guards paths and pages UTF-8 by character", async () => 
     executionFilesSchema.parse([
       {
         kind: "browser-workspace",
-        targetId:
-          "browser-edge-" + "a".repeat(64),
+        targetId: "browser-edge-" + "a".repeat(64),
         path: "/workspace/drafts/project-1.md",
         name: "草稿.md",
       },

@@ -127,7 +127,6 @@ export const commonEn: Readonly<Record<keyof typeof commonZh, string>> = {
     "common.approval.tool.read": "Read file",
     "common.approval.tool.write": "Write file",
     "common.approval.tool.edit": "Edit file",
-    "common.approval.tool.listFiles": "List directory",
     "common.approval.tool.search": "Search files",
     "common.approval.tool.listSkills": "List skills",
     "common.approval.tool.exec": "Run command",
@@ -212,7 +211,6 @@ export const commonEn: Readonly<Record<keyof typeof commonZh, string>> = {
     "common.approval.batchBadgeRead": "Read",
     "common.approval.batchBadgeWrite": "Write",
     "common.approval.batchBadgeEdit": "Edit",
-    "common.approval.batchBadgeList": "List",
     "common.approval.batchBadgeSearch": "Search",
 
     // ApprovalInteraction.tsx

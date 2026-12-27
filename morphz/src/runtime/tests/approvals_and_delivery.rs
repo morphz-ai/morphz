@@ -29,13 +29,14 @@ async fn run_static_approval_case(
     // The approval delay must be outside this physical tool timeout.
     config.orchestrator.tool_timeout_secs = 1;
     // White-box fixture asserts the full Work tool schema on Turn 1 before responding.
+    // Exercise interactive approvals here. Coding evaluations omit user input.
     config.orchestrator.session_posture.enabled = false;
     let runtime = Box::pin(
         MorphzRuntime::builder(config, client.clone())
             .database_path(database.path().to_string_lossy())
             .tool_policy(RuntimeToolPolicy {
                 context_only: false,
-                coding_eval: true,
+                coding_eval: false,
             })
             .approval_provider(provider.clone())
             .build(),

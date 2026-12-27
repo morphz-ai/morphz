@@ -1,0 +1,205 @@
+"""Offline application-tool regression. Drive the real CLI and its tool executor.
+Only synthetic files are used. No external provider or billable usage.
+"""
+
+import argparse
+import hashlib
+import http.server
+import json
+import os
+import subprocess
+import tempfile
+import threading
+from pathlib import Path
+
+from work_cost import Meter, clean_env, require
+from work_cost_wire import respond
+
+MODEL = "gpt-6.3-astra"
+MINI = {"read", "write", "search", "edit", "exec", "recall", "context_tx", "list_skills"}
+CORE = MINI | {"delegate", "schedule_tx", "thread_control"}
+EVALUATION = MINI | {"delegate"}
+BODY = "read-body-confirmation-65112"
+SKILL = "agent-browser"
+ROOT = ".agents/skills"
+HEADER = "---\nname: agent-browser\ndescription: short-description-95132\n---\n"
+ANSWER = "COMPLETED-923258"
+OLD = "one\n"
+GUARD = hashlib.sha256(OLD.encode()).hexdigest()
+
+
+def config(port):
+    return f"""[llm]
+model="{MODEL}"
+reasoning_effort="high"
+max_retries=0
+[services.evaluation]
+adapter="protocol-compatible"
+protocol="openai-responses"
+base_url="http://127.0.0.1:{port}/v1"
+accounts=["bench"]
+[services.evaluation.models."{MODEL}"]
+[accounts.bench]
+provider="evaluation"
+auth_adapter="credential"
+credential_ref="bench"
+[credentials.bench]
+source="env"
+name="MORPHZ_PROVIDER_API_KEY"
+[models."{MODEL}"]
+service="evaluation"
+physical_model="{MODEL}"
+account="bench"
+capabilities=["native-json-schema"]
+[orchestrator]
+context_hard_token_limit=262144
+[orchestrator.session_posture]
+enabled=false
+[storage]
+backend="sqlite"
+cognitive_store="context_db"
+[permissions]
+mode="full_access"
+shell_environment_policy="remove_sensitive"
+"""
+
+
+def size(tools):
+    raw = json.dumps(tools, ensure_ascii=False, separators=(",", ":"))
+    return len(raw.encode())
+
+
+def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT):
+    with tempfile.TemporaryDirectory() as temp, http.server.ThreadingHTTPServer(
+        ("127.0.0.1", 0), Meter
+    ) as server:
+        base = Path(temp).resolve()
+        work = base / "work"
+        home = base / "home"
+        skill = work / task_root / SKILL / "SKILL.md"
+        skill.parent.mkdir(parents=True)
+        skill.write_text(HEADER + BODY)
+        private = home / ROOT / "private" / "SKILL.md"
+        private.parent.mkdir(parents=True)
+        private.write_text("---\nname: HOST-PRIVATE-10029\n---\n")
+        (work / task_root / "escape").symlink_to(private.parent, target_is_directory=True)
+        (work / "one.txt").write_text(OLD)
+        (work / "src").mkdir()
+        (work / "src" / "discovery-proof.rs").write_text("proof")
+        (work / ".hidden.rs").write_text("private")
+        (base / "artifacts").mkdir()
+        cfg = base / "runtime.toml"
+        cfg.write_text(config(server.server_port) + settings)
+        env = dict(clean_env(), HOME=str(home), TMPDIR=str(base),
+                   MORPHZ_PROVIDER_API_KEY="offline", MORPHZ_SESSION_ID="test-session",
+                   MORPHZ_CONTEXT_ID="tool-profile-test", MORPHZ_WORKSPACE_ROOT=str(work),
+                   MORPHZ_STORAGE_SQLITE_PATH=str(base / "trial.db"),
+                   MORPHZ_ARTIFACT_DIR=str(base / "artifacts"),
+                   MORPHZ_BUNDLED_SKILLS_DIR=str(home / ROOT),
+                   MORPHZ_CODING_EVAL_MODE=str(evaluation).lower(),
+                   MORPHZ_PERMISSION_MODE="full_access")
+        edit = ("edit", {"operations": [
+            {"op": "update", "path": "one.txt", "expected_sha256": GUARD,
+             "hunks": [{"old_text": "one", "new_text": "two"}]},
+            {"op": "create", "path": "created.txt", "content": "created"},
+        ]})
+        read = ("read", {"path": str(skill)})
+        plans = {
+            "legacy": [read],
+            "skill": [("list_skills", {}), read, edit],
+            "delegate": [("delegate", {"task": "Check one.txt", "mode": "attached",
+                                       "context_scope": "blank"}), "CHILD-OK-19043"],
+            "scoped": [("git_status", {})],
+            "directory": [("read", {"path": ".", "view":"entries",
+                                    "select": {"recursive":True, "glob":"**/*.rs"}})],
+        }
+        server.plan = list(plans.get(scenario, [])) + [ANSWER]
+        server.offline_gemini = False
+        server.model, server.token = MODEL, "offline"
+        server.rows, server.previous = [], []
+        server.max_requests = len(server.plan) + 1
+        requests = []
+
+        def capture(handler, req, meta):
+            requests.append(req)
+            respond(handler, req, meta)
+
+        server.script = capture
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            result = subprocess.run(
+                [binary, "--config-file", cfg, "--plain"], cwd=work,
+                env=env, input="/multi\nCheck the project\n/send\n", timeout=35,
+                capture_output=True, text=True,
+            )
+        finally:
+            server.shutdown()
+            thread.join()
+        log = result.stdout + result.stderr
+        require(result.returncode == 0 and requests and ANSWER in result.stdout,
+                f"{scenario} received {len(requests)} requests: {log[-1100:]}")
+        tools = requests[0]["tools"]
+        names = [t["name"] for t in tools]
+        bodies = [json.dumps(q["input"]) for q in requests]
+        require(all(t["tools"] == tools for t in requests), f"{scenario} unstable schemas")
+        require(not server.plan and len(requests) == server.max_requests - 1,
+                f"{scenario} unexpected continuation count: {len(requests)}")
+        if scenario == "legacy":
+            require("list_skills" not in names and "read" in names, "unexpected baseline")
+            require(BODY in bodies[1], "legacy explicit read failed")
+        else:
+            work_tools = EVALUATION if evaluation else MINI
+            if scenario == "core":
+                work_tools = CORE
+            elif scenario == "scoped":
+                work_tools = (CORE - {"delegate"}) | {"list_secrets", "request_secret", "browser_use", "run_program"}
+                require("git_status" in bodies[1] and "(tool-status rejected)" in bodies[1]
+                        and "System-ToolPolicy" in bodies[1], "disabled tool was not rejected")
+            elif scenario == "directory":
+                require("discovery-proof.rs" in bodies[1] and ".hidden.rs" not in bodies[1],
+                        "recursive directory selection failed")
+            expected = work_tools | {"no_reply", "deliver_message"}
+            if not evaluation:
+                expected.add("request_user_input")
+            for stale in ("list_files", "apply_patch", "git_status", "schedule_tx", "request_secret"):
+                if stale not in expected:
+                    require(stale not in bodies[0] + json.dumps(tools), f"{scenario}: stale {stale}")
+            require(set(names) == expected and len(names) == len(expected), str(names))
+            if scenario == "skill":
+                require("short-description-95132" in bodies[1] and str(skill) in bodies[1],
+                        "missing directory entry")
+                require("HOST-PRIVATE-10029" not in bodies[1] and BODY not in bodies[1],
+                        "private or full Skill leaked in discovery")
+                require(BODY in bodies[2], "selected Skill body not delivered")
+                require((work / "one.txt").read_text() == "two\n"
+                        and (work / "created.txt").read_text() == "created", "edit failed")
+            if scenario == "delegate":
+                require("CHILD-OK-19043" in bodies[2], "child result not returned")
+        print(f"{scenario}: {len(tools)} functions, {size(tools)} compact JSON bytes")
+        return tools
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary", type=Path)
+    parser.add_argument("--baseline", type=Path)
+    args = parser.parse_args()
+    binary = args.binary.resolve()
+    if args.baseline:
+        fixture(args.baseline.resolve(), scenario="legacy")
+    first = fixture(binary, scenario="skill")
+    nested = "barber-shop-site/.agents/skills"
+    second = fixture(binary, scenario="skill", task_root=nested,
+                     settings=f'[tools]\nprofile="mini"\ninclude=["delegate"]\ntask_skills_dir="{nested}"\n')
+    require(first == second, "task Skill installation changed stable tool definitions")
+    fixture(binary, scenario="interactive", evaluation=False)
+    fixture(binary, scenario="delegate")
+    fixture(binary, scenario="directory")
+    fixture(binary, scenario="scoped",
+            settings='[tools]\nprofile="core"\ninclude=["browser","secrets"]\nexclude=["delegate"]\n')
+    fixture(binary, scenario="core", settings='[tools]\nprofile="core"\n', evaluation=False)
+
+
+if __name__ == "__main__":
+    main()

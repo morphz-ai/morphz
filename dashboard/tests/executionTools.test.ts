@@ -159,7 +159,7 @@ test('Assistant Calls are joined to durable Tool Outputs by tool_call_id', () =>
       }, {
         id: 'call-list',
         type: 'function',
-        function: { name: 'list_files', arguments: '{"path":"chapters"}' },
+        function: { name: 'read', arguments: '{"path":"chapters"}' },
       }],
     },
   }, {
@@ -176,7 +176,7 @@ test('Assistant Calls are joined to durable Tool Outputs by tool_call_id', () =>
     topic: 'chat/tool_output',
     payload: {
       tool_call_id: 'call-list',
-      tool_name: 'list_files',
+      tool_name: 'read',
       tool_status: 'error',
       text: 'directory unavailable',
     },
@@ -194,7 +194,7 @@ test('Assistant Calls are joined to durable Tool Outputs by tool_call_id', () =>
     result: 'chapter body',
   }, {
     id: 'call-list',
-    name: 'list_files',
+    name: 'read',
     status: 'error',
     result: 'directory unavailable',
   }])

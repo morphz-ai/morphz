@@ -5,6 +5,7 @@ import hashlib
 import json
 import sqlite3
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -242,6 +243,7 @@ class HarnessBindingSetupTest(unittest.TestCase):
             watcher.write_text("watcher", encoding="utf-8")
             environment = _SetupEnvironment()
             agent = MorphzAgent(
+                skills_dir="/app/barber-shop-site/.agents/skills",
                 logs_dir=root / "logs",
                 model_name="custom/gpt-5.6-sol",
                 extra_env={
@@ -254,6 +256,12 @@ class HarnessBindingSetupTest(unittest.TestCase):
             await agent.setup(environment)
 
             destinations = {destination for _, destination in environment.uploads}
+            config = tomllib.loads((root / "logs" / "morphz-harbor.toml").read_text())
+            self.assertEqual(config["tools"], {
+                "profile": "mini",
+                "include": ["delegate"],
+                "task_skills_dir": "/app/barber-shop-site/.agents/skills",
+            })
             self.assertNotIn("/tmp/morphz-harness.hns", destinations)
             self.assertIn("/tmp/run-morphz-harbor.sh", destinations)
 

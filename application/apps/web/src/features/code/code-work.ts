@@ -101,7 +101,6 @@ export function operation(name: string) {
     [
       "read",
       "read_file",
-      "list_files",
       "search",
       "read_resource",
       "read_url",
@@ -136,7 +135,6 @@ export function operationCounts(names: string[]) {
 }
 
 const CODING_TOOL_NAMES = new Set([
-  "apply_patch",
   "write",
   "write_file",
   "edit",
@@ -152,7 +150,6 @@ const CODING_TOOL_NAMES = new Set([
   "terminal",
   "read",
   "read_file",
-  "list_files",
   "search",
 ]);
 

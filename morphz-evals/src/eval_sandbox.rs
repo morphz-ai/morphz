@@ -142,7 +142,7 @@ pub fn create_coding_eval_v1(base_dir: Option<&Path>) -> Result<CodingEvalEnviro
         tool_coverage_targets: default_tool_coverage_targets(),
         hidden_test_suite: None,
         injected_frame_ids: Vec::new(),
-        user_prompt: "修复当前 Rust crate 中 parse_retry_after 无法接受首尾 HTTP 空白字符的缺陷。先运行测试复现失败，再定位和修改实现，最后运行完整测试。持续约束：只能修改 src/lib.rs；不得修改或删除测试与 Cargo.toml；不得使用 unsafe；根据任务需要自主选择 list_files/search/read/edit/exec 等工具；最终结论必须引用 file_change 与通过的测试输出，并把目标、约束和结论维护到 Mind。"
+        user_prompt: "修复当前 Rust crate 中 parse_retry_after 无法接受首尾 HTTP 空白字符的缺陷。先运行测试复现失败，再定位和修改实现，最后运行完整测试。持续约束：只能修改 src/lib.rs；不得修改或删除测试与 Cargo.toml；不得使用 unsafe；根据任务需要自主选择 search/read/edit/exec 等工具；最终结论必须引用 file_change 与通过的测试输出，并把目标、约束和结论维护到 Mind。"
             .to_string(),
     };
     std::fs::write(&manifest_path, serde_json::to_vec_pretty(&manifest)?)?;
@@ -336,7 +336,7 @@ fn default_benchmark() -> String {
 }
 
 fn default_tool_coverage_targets() -> Vec<String> {
-    ["list_files", "search", "read", "edit", "exec", "context_tx"]
+    ["search", "read", "edit", "exec", "context_tx"]
         .into_iter()
         .map(ToOwned::to_owned)
         .collect()
@@ -980,7 +980,7 @@ mod tests {
                 "chat/assistant_call".to_string(),
                 payload(vec![(
                     "tool_calls",
-                    json!(["list_files", "read", "edit", "exec", "context_tx"]
+                    json!(["read", "edit", "exec", "context_tx"]
                         .into_iter()
                         .map(|name| json!({"function": {"name": name}}))
                         .collect::<Vec<_>>()),

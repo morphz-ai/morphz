@@ -105,6 +105,14 @@ pub struct RowSort {
 #[serde(deny_unknown_fields)]
 pub struct ReadSelection {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub recursive: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub glob: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub include_hidden: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub include_directories: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub page: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub offset: Option<usize>,
@@ -146,7 +154,11 @@ pub struct ReadSelection {
 
 impl ReadSelection {
     fn validate(&self) -> Result<(), ReadError> {
-        if self.page.is_some_and(|n| !(1..=100_000).contains(&n))
+        if self
+            .glob
+            .as_deref()
+            .is_some_and(|g| g.is_empty() || g.len() > 4096 || g.chars().any(char::is_control))
+            || self.page.is_some_and(|n| !(1..=100_000).contains(&n))
             || self.limit.is_some_and(|n| !(1..=12_000).contains(&n))
             || self.max_frames.is_some_and(|n| !(1..=6).contains(&n))
             || self.track.is_some_and(|n| n >= 64)
@@ -797,7 +809,7 @@ where
     .await?
 }
 
-pub(super) use local::LocalReader;
+pub(super) use local::{file_stamp, token, LocalReader, ReadScope};
 pub(in crate::tool) use media::ocr_available;
 pub(crate) use media::{image_read, IMAGE_HEADER_BUDGET};
 mod sources;

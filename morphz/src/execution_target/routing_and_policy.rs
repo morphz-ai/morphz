@@ -597,16 +597,14 @@ pub fn edge_node_preflight_approval_requirement(
 ) -> Result<Option<crate::permission::ApprovalRequirement>, TargetExecutionError> {
     let browser_node = crate::browser_edge::is_browser_edge(&target.id);
     let mobile_node = crate::mobile_sandbox::is_mobile_edge_target(&target.id);
-    if (browser_node || mobile_node)
-        && matches!(
-            tool_name,
-            "read" | "write" | "edit" | "list_files" | "search"
-        )
-    {
+    if (browser_node || mobile_node) && matches!(tool_name, "read" | "write" | "edit" | "search") {
         let value: serde_json::Value = serde_json::from_str(arguments)?;
-        let path = value["path"].as_str();
-        let allowed_root = matches!(tool_name, "list_files" | "search")
-            && path.is_none_or(|path| matches!(path, "." | "/workspace"));
+        let path = match (tool_name, value.get("path")) {
+            ("read", None) => value["ref"]["id"].as_str(),
+            (_, path) => path.and_then(serde_json::Value::as_str),
+        };
+        let allowed_root = (tool_name == "search" && path.is_none())
+            || (matches!(tool_name, "read" | "search") && matches!(path, Some("." | "/workspace")));
         if allowed_root || path.is_some_and(crate::mobile_sandbox::mobile_workspace_file) {
             return Ok(None);
         }
@@ -670,8 +668,8 @@ pub fn remote_target_approval_requirement(
         .map(std::path::PathBuf::from);
     let mut requested = CapabilityDelta::default();
     match tool_name {
-        "read" | "list_files" | "search" | "list_skills" | "git_status" | "git_diff"
-        | "git_log" | "diagnostics" => {
+        "read" | "search" | "list_skills" | "git_status" | "git_diff" | "git_log"
+        | "diagnostics" => {
             if let Some(path) = path.clone() {
                 requested.read_roots.push(path);
             }
@@ -688,10 +686,9 @@ pub fn remote_target_approval_requirement(
             if let Some(path) = path.clone() {
                 requested.write_roots.push(path);
             }
-        }
-        "apply_patch" => {
             if let Some(ops) = object
                 .get("operations")
+                .filter(|_| tool_name == "edit")
                 .and_then(serde_json::Value::as_array)
             {
                 for op in ops {

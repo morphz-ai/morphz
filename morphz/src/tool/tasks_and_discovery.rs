@@ -497,6 +497,7 @@ impl Tool for KillTaskTool {
 // 6. DelegateTool: concurrent sub-agent spawning.
 // ==========================================
 pub struct DelegateTool {
+    snapshot_forks: bool,
     pub(in crate::tool) bus: Arc<InMemoryEventBus>,
     pub(in crate::tool) evaluation_model_policy: Option<Arc<ContextEngine>>,
 }
@@ -506,7 +507,13 @@ impl DelegateTool {
         Self {
             bus,
             evaluation_model_policy: None,
+            snapshot_forks: true,
         }
+    }
+
+    pub(crate) fn with_snapshot_forks(mut self, enabled: bool) -> Self {
+        self.snapshot_forks = enabled;
+        self
     }
 
     pub fn with_evaluation_model_policy(mut self, context_engine: Arc<ContextEngine>) -> Self {
@@ -574,10 +581,11 @@ impl Tool for DelegateTool {
                 "required": ["task"]
             }),
         };
-        if self
-            .evaluation_model_policy
-            .as_ref()
-            .is_some_and(|e| e.versions.is_some())
+        if self.snapshot_forks
+            && self
+                .evaluation_model_policy
+                .as_ref()
+                .is_some_and(|e| e.versions.is_some())
         {
             def.description = def.description.replace(
                 "shares workspace/filesystem/permissions with parent",
@@ -605,6 +613,9 @@ impl Tool for DelegateTool {
     ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
         use crate::orchestrator::context::cognitive_version::sealed;
         let fork = if sealed::explicit(arguments) {
+            if !self.snapshot_forks {
+                return Err("This tool profile supports delegate via context_scope only".into());
+            }
             let (spec, implicit) = sealed::Spec::parse(arguments)?;
             let runtime = self
                 .evaluation_model_policy
@@ -815,8 +826,9 @@ impl Tool for DelegateTool {
 #[derive(Default)]
 pub struct ListSkillsTool {
     pub(in crate::tool) permissions: Option<Arc<PermissionBroker>>,
-    #[cfg(test)]
-    pub(in crate::tool) roots_override: Option<Vec<PathBuf>>,
+    roots_override: Option<Vec<PathBuf>>,
+    workspace_scope: Option<PathBuf>,
+    scans: std::sync::Mutex<std::collections::VecDeque<SkillScan>>,
 }
 
 impl ListSkillsTool {
@@ -827,9 +839,38 @@ impl ListSkillsTool {
     pub fn new_with_permissions(permissions: Arc<PermissionBroker>) -> Self {
         Self {
             permissions: Some(permissions),
-            #[cfg(test)]
-            roots_override: None,
+            ..Self::default()
         }
+    }
+
+    /// Discover only task-supplied Skills, even under Full Access. An explicit
+    /// root replaces the default pair (e.g. Harbor's nested project).
+    pub(crate) fn workspace_only(mut self, task_dir: Option<&Path>) -> Result<Self, String> {
+        let workspace = &self
+            .permissions
+            .as_ref()
+            .ok_or("Missing Skill workspace")?
+            .profile()
+            .workspace_root;
+        self.workspace_scope = Some(workspace.clone());
+        self.roots_override = Some(if let Some(dir) = task_dir {
+            let resolved = workspace
+                .join(dir)
+                .canonicalize()
+                .map_err(|error| format!("Cannot resolve task Skill directory: {error}"))?;
+            if !resolved.starts_with(workspace) || !resolved.is_dir() || resolved == *workspace {
+                return Err(
+                    "tools.task_skills_dir must be a directory inside the workspace".into(),
+                );
+            }
+            vec![resolved]
+        } else {
+            vec![
+                workspace.join(".agents/skills"),
+                workspace.join(".morphz/skills"),
+            ]
+        });
+        Ok(self)
     }
 
     #[cfg(test)]
@@ -1388,6 +1429,22 @@ pub(in crate::tool) fn parse_skill_frontmatter(
     (name, description)
 }
 
+// A Skill page may encounter thousands of non-Skill entries. Keep the directory
+// handle, not a materialized catalog or a list of previously inspected names.
+#[derive(Default)]
+struct SkillPosition {
+    root: usize,
+    directory: Option<(String, tokio::fs::ReadDir)>,
+}
+
+struct SkillScan {
+    token: String,
+    created: std::time::Instant,
+    scope: resource_read::ReadScope,
+    roots: Vec<(PathBuf, bool)>,
+    position: SkillPosition,
+}
+
 #[cfg(test)]
 pub(in crate::tool) async fn discover_skills_in_roots(
     roots: &[PathBuf],
@@ -1396,19 +1453,40 @@ pub(in crate::tool) async fn discover_skills_in_roots(
 ) -> Result<(Vec<SkillCatalogEntry>, Vec<ScannedSkillRoot>), Box<dyn std::error::Error + Send + Sync>>
 {
     let classified: Vec<(PathBuf, bool)> = roots.iter().map(|r| (r.clone(), false)).collect();
-    discover_skills_in_classified_roots(&classified, target_id, permissions).await
+    discover_skills_in_classified_roots(
+        &classified,
+        target_id,
+        permissions,
+        None,
+        &mut SkillPosition::default(),
+    )
+    .await
 }
 
 async fn discover_skills_in_classified_roots(
     roots: &[(PathBuf, bool)],
     target_id: &str,
     permissions: Option<&PermissionBroker>,
+    workspace: Option<&Path>,
+    position: &mut SkillPosition,
 ) -> Result<(Vec<SkillCatalogEntry>, Vec<ScannedSkillRoot>), Box<dyn std::error::Error + Send + Sync>>
 {
     let mut skills = Vec::new();
     let mut scanned_roots = Vec::new();
-    for (skills_dir, trusted_bundled) in roots {
+    let mut inspected = 0;
+    let mut bytes = 0;
+    for (index, (skills_dir, trusted_bundled)) in roots.iter().enumerate().skip(position.root) {
+        let resume = position.directory.take();
+        position.root = index + 1;
         let root_display = skills_dir.to_string_lossy().into_owned();
+        if let Some(workspace) = workspace {
+            if !skills_dir.exists() {
+                continue;
+            }
+            if !skills_dir.canonicalize()?.starts_with(workspace) {
+                return Err("Task Skill root escapes the workspace".into());
+            }
+        }
         if let Some(broker) = permissions {
             match broker
                 .profile()
@@ -1456,16 +1534,27 @@ async fn discover_skills_in_classified_roots(
             });
             continue;
         }
-        let mut entries = match tokio::fs::read_dir(skills_dir).await {
-            Ok(entries) => entries,
-            Err(error) => {
-                scanned_roots.push(ScannedSkillRoot {
-                    path: root_display,
-                    exists: true,
-                    readable: false,
-                    error: Some(error.to_string()),
-                });
-                continue;
+        let Ok(meta) = skills_dir.metadata() else {
+            return Err("Cannot validate Skill directory".into());
+        };
+        let stamp = resource_read::file_stamp(&meta).1;
+        let mut entries = if let Some((previous, entries)) = resume {
+            if previous != stamp {
+                return Err("Skill directory changed. Restart list_skills without a cursor".into());
+            }
+            entries
+        } else {
+            match tokio::fs::read_dir(skills_dir).await {
+                Ok(entries) => entries,
+                Err(error) => {
+                    scanned_roots.push(ScannedSkillRoot {
+                        path: root_display,
+                        exists: true,
+                        readable: false,
+                        error: Some(error.to_string()),
+                    });
+                    continue;
+                }
             }
         };
         let mut root_record = ScannedSkillRoot {
@@ -1474,14 +1563,31 @@ async fn discover_skills_in_classified_roots(
             readable: true,
             error: None,
         };
-        while let Some(entry) = entries.next_entry().await? {
+        loop {
+            if inspected >= 256 || skills.len() >= 48 || bytes >= 24 * 1024 {
+                position.root = index;
+                position.directory = Some((stamp, entries));
+                break;
+            }
+            let Some(entry) = entries.next_entry().await? else {
+                break;
+            };
+            inspected += 1;
             let path = entry.path();
-            if !path.is_dir() {
+            if !path.is_dir() || (workspace.is_some() && !entry.file_type().await?.is_dir()) {
                 continue;
             }
             let skill_md_path = path.join("SKILL.md");
-            if !skill_md_path.exists() {
+            if !skill_md_path.is_file() {
                 continue;
+            }
+            if let Some(workspace) = workspace {
+                if skill_md_path.is_symlink()
+                    || !skill_md_path.canonicalize()?.starts_with(workspace)
+                {
+                    root_record.error = Some("Skipped Skill outside task discovery scope".into());
+                    continue;
+                }
             }
             let skill_md_display = skill_md_path.to_string_lossy().into_owned();
             if let Some(broker) = permissions {
@@ -1517,7 +1623,9 @@ async fn discover_skills_in_classified_roots(
                     }
                 }
             }
-            let content = match tokio::fs::read_to_string(&skill_md_path).await {
+            // Only the frontmatter belongs in discovery. The selected body
+            // is opened separately by the ordinary authorized read tool.
+            let content = match read_skill_header(&skill_md_path).await {
                 Ok(content) => content,
                 Err(error) => {
                     if root_record.error.is_none() {
@@ -1534,6 +1642,7 @@ async fn discover_skills_in_classified_roots(
                 .and_then(|name| name.to_str())
                 .unwrap_or("unknown");
             let (name, description) = parse_skill_frontmatter(default_name, &content);
+            bytes += name.len() + description.len() + skill_md_display.len() + target_id.len();
             skills.push(SkillCatalogEntry {
                 name,
                 description,
@@ -1542,6 +1651,9 @@ async fn discover_skills_in_classified_roots(
             });
         }
         scanned_roots.push(root_record);
+        if position.directory.is_some() {
+            break;
+        }
     }
     skills.sort_by(|left, right| {
         left.name
@@ -1551,9 +1663,29 @@ async fn discover_skills_in_classified_roots(
     Ok((skills, scanned_roots))
 }
 
+async fn read_skill_header(path: &Path) -> std::io::Result<String> {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+    let file = tokio::fs::File::open(path).await?;
+    let mut reader = BufReader::new(file.take(16 * 1024));
+    let mut header = String::new();
+    loop {
+        let offset = header.len();
+        if reader.read_line(&mut header).await? == 0 {
+            break;
+        }
+        let delimiter = header[offset..].trim_end() == "---";
+        if (offset == 0 && !delimiter) || (offset > 0 && delimiter) {
+            break;
+        }
+    }
+    Ok(header)
+}
+
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(in crate::tool) struct ListSkillsArgs {}
+pub(in crate::tool) struct ListSkillsArgs {
+    cursor: Option<String>,
+}
 
 #[async_trait::async_trait]
 impl Tool for ListSkillsTool {
@@ -1576,7 +1708,7 @@ impl Tool for ListSkillsTool {
     fn definition(&self) -> ToolDefinition {
         let params_json = serde_json::json!({
             "type": "object",
-            "properties": {},
+            "properties": {"cursor":{"type":"string","description":"Use next to continue discovery"}},
             "additionalProperties": false
         });
 
@@ -1591,7 +1723,7 @@ impl Tool for ListSkillsTool {
         &self,
         arguments: &str,
     ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
-        let _: ListSkillsArgs = if arguments.trim().is_empty() {
+        let args: ListSkillsArgs = if arguments.trim().is_empty() {
             ListSkillsArgs::default()
         } else {
             serde_json::from_str(arguments)?
@@ -1617,13 +1749,11 @@ impl Tool for ListSkillsTool {
                 list.push((path, bundled));
             }
         };
-        #[cfg(test)]
         if let Some(roots) = self.roots_override.as_ref() {
             for root in roots {
                 push_unique_root(&mut paths_to_scan, root.clone(), false);
             }
-        }
-        if paths_to_scan.is_empty() {
+        } else {
             if let Some(bundled_raw) = std::env::var_os("MORPHZ_BUNDLED_SKILLS_DIR") {
                 for dir in std::env::split_paths(&bundled_raw) {
                     if !dir.as_os_str().is_empty() && dir.is_dir() {
@@ -1657,14 +1787,62 @@ impl Tool for ListSkillsTool {
                 );
             }
         }
+        let scope = resource_read::ReadScope::current(
+            self.permissions
+                .as_ref()
+                .map(|broker| broker.policy_digest())
+                .unwrap_or_default(),
+        );
+        let mut position = if let Some(cursor) = args.cursor {
+            let mut scans = self
+                .scans
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let index = scans
+                .iter()
+                .position(|scan| {
+                    scan.token == cursor
+                        && scan.scope == scope
+                        && scan.roots == paths_to_scan
+                        && scan.created.elapsed() < std::time::Duration::from_secs(180)
+                })
+                .ok_or("Invalid or stale list_skills cursor")?;
+            scans.remove(index).expect("matched live cursor").position
+        } else {
+            SkillPosition::default()
+        };
         let (skills, scanned_roots) = discover_skills_in_classified_roots(
             &paths_to_scan,
             &target_id,
             self.permissions.as_deref(),
+            self.workspace_scope.as_deref(),
+            &mut position,
         )
         .await?;
+        let next = if position.directory.is_some() {
+            let token = resource_read::token()?;
+            let mut scans = self
+                .scans
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if scans.len() >= 16 {
+                scans.pop_front();
+            }
+            scans.push_back(SkillScan {
+                token: token.clone(),
+                scope,
+                created: std::time::Instant::now(),
+                roots: paths_to_scan.clone(),
+                position,
+            });
+            Some(serde_json::json!({"cursor":token}))
+        } else {
+            None
+        };
         let has_root_error = scanned_roots.iter().any(|root| root.error.is_some());
-        let status = if paths_to_scan.is_empty() {
+        let status = if next.is_some() && skills.is_empty() {
+            "more"
+        } else if paths_to_scan.is_empty() && self.workspace_scope.is_none() {
             "home_unavailable"
         } else if !skills.is_empty() && has_root_error {
             "partial"
@@ -1676,6 +1854,7 @@ impl Tool for ListSkillsTool {
             "empty"
         };
         let guidance = match status {
+            "more" => "No Skill on this page. Use next to continue discovery.".to_owned(),
             "home_unavailable" => format!(
                 "HOME is not configured on Target '{target_id}', so Skill directories cannot be located."
             ),
@@ -1697,6 +1876,8 @@ impl Tool for ListSkillsTool {
             "status": status,
             "target_id": target_id,
             "scanned_roots": scanned_roots,
+            "complete": next.is_none(),
+            "next": next,
             "skills": skills,
             "guidance": guidance,
         })
@@ -1722,6 +1903,36 @@ mod bundled_skills_tests {
     use super::*;
     use crate::tool::core::Tool;
     use tempfile::TempDir;
+
+    #[tokio::test]
+    async fn list_skills_pages_headers_and_rejects_reused_cursors() {
+        let dir = TempDir::new().unwrap();
+        for i in 0..51 {
+            let skill = dir.path().join(format!("skill-{i}"));
+            std::fs::create_dir_all(&skill).unwrap();
+            std::fs::write(
+                skill.join("SKILL.md"),
+                "---\ndescription: metadata\n---\nprivate-body",
+            )
+            .unwrap();
+        }
+        let tool = ListSkillsTool::new().with_roots_for_test(vec![dir.path().to_owned()]);
+        let first = tool.execute("{}").await.unwrap();
+        assert!(!first.contains("private-body"));
+        let page: serde_json::Value = serde_json::from_str(&first).unwrap();
+        assert_eq!(page["complete"], false);
+        let cursor = page["next"].to_string();
+        let second = tool.execute(&cursor).await.unwrap();
+        let next: serde_json::Value = serde_json::from_str(&second).unwrap();
+        assert_eq!(next["complete"], true);
+        let names: std::collections::BTreeSet<_> = [page, next]
+            .iter()
+            .flat_map(|p| p["skills"].as_array().unwrap())
+            .map(|s| s["path"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(names.len(), 51);
+        assert!(tool.execute(&cursor).await.is_err());
+    }
 
     #[tokio::test]
     async fn list_skills_discovers_workspace_and_bundled_coding_skills() {
@@ -1782,19 +1993,20 @@ mod bundled_skills_tests {
     }
 
     #[test]
-    fn bundled_coding_harness_v1_1_parses_with_runtime_loader() {
+    fn bundled_coding_harness_v1_2_parses_with_runtime_loader() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let v1_1_path = root.join("../application/harnesses/morphz-coding.hns");
+        let v1_2_path = root.join("../application/harnesses/morphz-coding.hns");
         let v1_0_path = root.join("../application/harnesses/legacy/morphz-coding-1.0.0.hns");
-        let v1_1_src = std::fs::read_to_string(&v1_1_path).unwrap();
+        let v1_2_src = std::fs::read_to_string(&v1_2_path).unwrap();
         let v1_0_src = std::fs::read_to_string(&v1_0_path).unwrap();
 
-        let pkg_1_1 = crate::harness_package::HarnessPackage::from_source(&v1_1_path, &v1_1_src)
-            .expect("morphz-coding.hns@1.1.0 must parse cleanly");
-        assert_eq!(pkg_1_1.manifest.id, "morphz.coding");
-        assert_eq!(pkg_1_1.manifest.version, "1.1.0");
+        let pkg_1_2 = crate::harness_package::HarnessPackage::from_source(&v1_2_path, &v1_2_src)
+            .expect("morphz-coding.hns@1.2.0 must parse cleanly");
+        assert_eq!(pkg_1_2.manifest.id, "morphz.coding");
+        assert_eq!(pkg_1_2.manifest.version, "1.2.0");
         for required in [
-            "apply_patch",
+            "read",
+            "edit",
             "git_status",
             "git_diff",
             "git_log",
@@ -1804,9 +2016,9 @@ mod bundled_skills_tests {
             "terminal",
         ] {
             assert!(
-                pkg_1_1.manifest.tools.iter().any(|t| t == required),
-                "missing tool {required} in morphz.coding@1.1.0: {:?}",
-                pkg_1_1.manifest.tools
+                pkg_1_2.manifest.tools.iter().any(|t| t == required),
+                "missing tool {required} in morphz.coding@1.2.0: {:?}",
+                pkg_1_2.manifest.tools
             );
         }
 
@@ -1814,6 +2026,6 @@ mod bundled_skills_tests {
             .expect("legacy morphz-coding-1.0.0.hns must remain parseable");
         assert_eq!(pkg_1_0.manifest.id, "morphz.coding");
         assert_eq!(pkg_1_0.manifest.version, "1.0.0");
-        assert_ne!(pkg_1_0.artifact_hash, pkg_1_1.artifact_hash);
+        assert_ne!(pkg_1_0.artifact_hash, pkg_1_2.artifact_hash);
     }
 }

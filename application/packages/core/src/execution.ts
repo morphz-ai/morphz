@@ -427,9 +427,7 @@ const BATCHABLE_FILE_TOOLS = new Set([
   "write_file",
   "edit",
   "edit_file",
-  "list_files",
   "search",
-  "apply_patch",
 ]);
 const ALLOWED_FILE_REQUEST_KEYS = new Set([
   "read_roots",

@@ -10803,7 +10803,6 @@ fn summarize_tool_call(
                 format!("{query}  {}  {path}", locale.text("in", "位于"))
             }
         }
-        "list_files" => string("path"),
         "recall" => string("query"),
         "delegate" => string("task"),
         "check_task_after" | "wait_task" | "task_status" | "kill_task" => string("task_id"),
@@ -10854,7 +10853,6 @@ fn tool_title(name: &str, locale: Locale) -> &'static str {
         "edit" => ("Edit file", "修改文件"),
         "exec" => ("Run command", "执行命令"),
         "search" => ("Search workspace", "搜索工作区"),
-        "list_files" => ("Browse files", "浏览文件"),
         "recall" => ("Recall evidence", "召回证据"),
         "context_tx" => ("Update context", "维护认知"),
         "delegate" => ("Delegate work", "委派工作"),

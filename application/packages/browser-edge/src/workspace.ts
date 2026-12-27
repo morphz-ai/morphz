@@ -20,13 +20,78 @@ const entryName = /^[^/\\\u0000-\u001f\u007f]+$/u;
 type DirectoryHandleWithEntries = FileSystemDirectoryHandle & {
   entries(): AsyncIterableIterator<[string, FileSystemHandle]>;
 };
+type Discovery = {
+  recursive?: boolean;
+  glob?: string;
+  include_hidden?: boolean;
+  include_directories?: boolean;
+};
+type DirectoryEntry = {
+  path: string;
+  kind: FileSystemHandleKind;
+  bytes?: number;
+};
+function directoryPattern(glob: string) {
+  if (glob.length > 200 || (glob.match(/[?*]/gu)?.length ?? 0) > 4)
+    throw new Error("浏览器文件通配式过于复杂，请缩小到具体目录。");
+  const wildcard = glob
+    .split(/(\*\*\/|\*\*|\*|\?)/u)
+    .map((part) => {
+      if (part === "**/") return "(?:[^/]+/)*";
+      if (part === "**") return ".*";
+      if (part === "*") return "[^/]*";
+      if (part === "?") return "[^/]";
+      return part.replace(/[.*+?^{}$()|[\]\\]/gu, "\\$&");
+    })
+    .join("");
+  return new RegExp(`^${wildcard}$`, "u");
+}
+
+// Yield even filtered entries so a sparse pattern cannot turn a page into an
+// unbounded traversal. Each cursor retains its own place in the directory tree.
+async function* walk(
+  handle: FileSystemDirectoryHandle,
+  root: string,
+  recursive: boolean,
+  hidden: boolean,
+  prefix = "",
+  depth = 0,
+): AsyncGenerator<DirectoryEntry | undefined> {
+  for await (const [name, child] of (
+    handle as DirectoryHandleWithEntries
+  ).entries()) {
+    if (
+      !entryName.test(name) ||
+      [".", "..", programStorage].includes(name) ||
+      (!hidden && name.startsWith(".")) ||
+      (root === workspaceRoot && !prefix && name === "imports")
+    ) {
+      yield undefined;
+      continue;
+    }
+    const path = prefix + name;
+    yield { path, kind: child.kind };
+    if (recursive && child.kind === "directory") {
+      if (depth >= 128) throw new Error("READ_INPUT_LIMIT: 目录层次过深。");
+      yield* walk(
+        child as FileSystemDirectoryHandle,
+        root,
+        recursive,
+        hidden,
+        path + "/",
+        depth + 1,
+      );
+    }
+  }
+}
+
 type DirectoryScan = {
   path: string;
   revision: string;
-  limit: number;
+  query: string;
   created: number;
   handle: FileSystemDirectoryHandle;
-  iterator: AsyncIterableIterator<[string, FileSystemHandle]>;
+  iterator: AsyncIterableIterator<DirectoryEntry | undefined>;
 };
 
 export function workspaceParts(path: string): string[] {
@@ -107,9 +172,29 @@ export class BrowserWorkspace {
     revision: string | undefined,
     signal: AbortSignal,
     metadataOnly = false,
+    options: Discovery = {},
   ) {
     const parts = workspaceParts(path);
-    const handle = await this.directory(parts);
+    const recursive = options.recursive ?? false;
+    const discover = recursive || options.glob !== undefined;
+    const hidden = options.include_hidden ?? !discover;
+    const dirs = options.include_directories ?? !discover;
+    const pattern = directoryPattern(options.glob ?? "**/*");
+    const query = JSON.stringify([
+      limit,
+      recursive,
+      hidden,
+      dirs,
+      options.glob,
+    ]);
+    const bundleKey =
+      parts[0] === programDirectory &&
+      parts[1] &&
+      programKeyPattern.test(parts[1])
+        ? parts[1]
+        : undefined;
+    const handle = bundleKey ? this.root : await this.directory(parts);
+    const bundle = bundleKey ? await this.programBundle(bundleKey) : undefined;
     signal.throwIfAborted();
     if (metadataOnly)
       return { revision: undefined, entries: [], cursor: undefined };
@@ -126,7 +211,7 @@ export class BrowserWorkspace {
         !accepted ||
         accepted.path !== path ||
         accepted.revision !== revision ||
-        accepted.limit !== limit ||
+        accepted.query !== query ||
         !(await handle.isSameEntry(accepted.handle))
       )
         throw new Error("READ_STALE_CURSOR: 目录游标失效，请重新读取第一页。");
@@ -138,14 +223,16 @@ export class BrowserWorkspace {
       scan = {
         path,
         revision: "browser-directory:" + crypto.randomUUID(),
-        limit,
+        query,
         created: now,
         handle,
-        iterator: (handle as DirectoryHandleWithEntries).entries(),
+        iterator: bundle
+          ? this.programEntries(bundle, parts.slice(2), recursive, hidden)
+          : walk(handle, path, recursive, hidden),
       };
     }
     let exhausted = false;
-    const entries: { name: string; kind: FileSystemHandleKind }[] = [];
+    const entries: DirectoryEntry[] = [];
     try {
       for (
         let inspected = 0;
@@ -158,10 +245,13 @@ export class BrowserWorkspace {
           exhausted = true;
           break;
         }
-        const [name, child] = item.value;
-        if (!entryName.test(name) || [".", "..", programStorage].includes(name))
-          continue;
-        entries.push({ name, kind: child.kind });
+        const entry = item.value;
+        if (
+          entry &&
+          (dirs || entry.kind === "file") &&
+          pattern.test(entry.path)
+        )
+          entries.push(entry);
       }
       signal.throwIfAborted();
     } catch (error) {
@@ -181,114 +271,30 @@ export class BrowserWorkspace {
     return { entries, revision: scan.revision, cursor: next };
   }
 
-  async list(
-    path: string,
-    options: {
-      glob?: string;
-      max_results?: number;
-      include_hidden?: boolean;
-      include_directories?: boolean;
-    },
-    signal: AbortSignal,
-  ) {
-    const {
-      glob = "**/*",
-      max_results = 500,
-      include_hidden,
-      include_directories,
-    } = options;
-    if (glob.length > 200 || (glob.match(/[?*]/gu)?.length ?? 0) > 4)
-      throw new Error("浏览器文件通配式过于复杂，请缩小到具体目录。");
-    const wildcard = glob
-      .split(/(\*\*\/|\*\*|\*|\?)/u)
-      .map((part) => {
-        if (part === "**/") return "(?:[^/]+/)*";
-        if (part === "**") return ".*";
-        if (part === "*") return "[^/]*";
-        if (part === "?") return "[^/]";
-        return part.replace(/[.*+?^{}$()|[\]\\]/gu, "\\$&");
-      })
-      .join("");
-    const pattern = new RegExp(`^${wildcard}$`, "u");
-    const parts = workspaceParts(path);
-    if (
-      parts[0] === programDirectory &&
-      parts[1] &&
-      programKeyPattern.test(parts[1])
-    ) {
-      const [, key, ...subdirectory] = parts;
-      const bundle = await this.programBundle(key!);
-      const { header } = await programResultHeader(bundle);
-      const prefix = subdirectory.length ? subdirectory.join("/") + "/" : "";
-      if (prefix && !header.files.some(({ name }) => name.startsWith(prefix)))
-        throw new DOMException("找不到程序产物目录。", "NotFoundError");
-      const visible = new Map<string, FileSystemHandleKind>();
-      for (const { name } of header.files) {
-        signal.throwIfAborted();
-        if (!name.startsWith(prefix)) continue;
-        const relative = name.slice(prefix.length);
-        const components = relative.split("/");
-        if (!include_hidden && components.some((part) => part.startsWith(".")))
-          continue;
-        if (include_directories)
-          for (let i = 1; i < components.length; i++)
-            visible.set(components.slice(0, i).join("/"), "directory");
-        visible.set(relative, "file");
+  private async *programEntries(
+    bundle: File,
+    subdirectory: string[],
+    recursive: boolean,
+    hidden: boolean,
+  ): AsyncGenerator<DirectoryEntry> {
+    const { header } = await programResultHeader(bundle);
+    const prefix = subdirectory.length ? subdirectory.join("/") + "/" : "";
+    if (prefix && !header.files.some(({ name }) => name.startsWith(prefix)))
+      throw new DOMException("找不到程序产物目录。", "NotFoundError");
+    const seen = new Set<string>();
+    for (const { name, size } of header.files) {
+      if (!name.startsWith(prefix)) continue;
+      const relative = name.slice(prefix.length);
+      const parts = relative.split("/");
+      if (!hidden && parts.some((part) => part.startsWith("."))) continue;
+      for (let i = 1; i < parts.length && (recursive || i === 1); i++) {
+        const path = parts.slice(0, i).join("/");
+        if (!seen.has(path)) yield { path, kind: "directory" };
+        seen.add(path);
       }
-      const matching = Array.from(visible).filter(([name]) =>
-        pattern.test(name),
-      );
-      return {
-        entries: matching
-          .slice(0, max_results)
-          .map(([name, kind]) => ({ path: `${path}/${name}`, kind })),
-        complete: matching.length <= max_results,
-      };
+      if (recursive || parts.length === 1)
+        yield { path: relative, kind: "file", bytes: size };
     }
-    const directory = await this.directory(parts);
-    type DirectoryEntries = FileSystemDirectoryHandle & {
-      entries(): AsyncIterableIterator<[string, FileSystemHandle]>;
-    };
-    const entries: { path: string; kind: FileSystemHandleKind }[] = [];
-    const limit = Math.max(1, Math.min(max_results, 2000));
-    let inspected = 0;
-    let complete = true;
-    async function visit(
-      parent: FileSystemDirectoryHandle,
-      prefix: string,
-      depth: number,
-    ) {
-      for await (const [name, handle] of (
-        parent as DirectoryEntries
-      ).entries()) {
-        signal.throwIfAborted();
-        if (++inspected > 8_000 || entries.length >= limit) {
-          complete = false;
-          return;
-        }
-        if (name === programStorage) continue;
-        if (!include_hidden && name.startsWith(".")) continue;
-        if (path === "/workspace" && !prefix && name === "imports") continue;
-        const relative = prefix + name;
-        if (
-          (handle.kind === "file" || include_directories) &&
-          pattern.test(relative)
-        )
-          entries.push({ path: `${path}/${relative}`, kind: handle.kind });
-        if (handle.kind === "directory") {
-          if (depth === 16) complete = false;
-          else
-            await visit(
-              handle as FileSystemDirectoryHandle,
-              relative + "/",
-              depth + 1,
-            );
-        }
-        if (inspected > 8_000 || entries.length >= limit) return;
-      }
-    }
-    await visit(directory, "", 0);
-    return { entries, complete: complete && entries.length < limit };
   }
 
   async importFile(file: File): Promise<BrowserWorkspaceFile> {

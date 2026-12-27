@@ -152,7 +152,7 @@ impl ExecutionTargetBackend for ManagedSshBackend {
         }
         if !matches!(
             tool.name(),
-            "exec" | "read" | "write" | "edit" | "list_files" | "search" | "list_skills"
+            "exec" | "read" | "write" | "edit" | "search" | "list_skills"
         ) {
             return Err(format!(
                 "Managed SSH Target '{}' does not implement the remote execution protocol for tool '{}'",
@@ -242,7 +242,7 @@ impl ExecutionTargetBackend for ManagedSshBackend {
                 }
                 result
             }
-            "read" | "write" | "edit" | "list_files" | "search" | "list_skills" => {
+            "read" | "write" | "edit" | "search" | "list_skills" => {
                 execute_managed_ssh_file_tool(
                     &endpoint,
                     &authentication,
@@ -952,25 +952,50 @@ def read_tool(args, workspace_root):
             return result(view, {"kind":"directory","available_views":["entries","metadata"]})
         if view not in ("auto","entries"):
             raise ValueError("READ_UNSUPPORTED_VIEW: remote directory supports entries")
-        only("offset","limit")
-        start = selectors.get("offset",0)
-        if start > 8192:
+        only("offset","limit","recursive","glob","include_hidden","include_directories")
+        start = selectors.get("offset", 0)
+        if not isinstance(start, int) or start < 0 or start >= MAX_DISCOVERY_VISITS:
             raise ValueError("READ_INPUT_LIMIT: bare SSH directory continuation exceeds the inspected-entry budget")
-        limit = min(selectors.get("limit",25),50)
+        limit = min(max(selectors.get("limit",25),1),50)
+        recursive = selectors.get("recursive", False)
+        pattern = selectors.get("glob", "**/*")
+        discover = recursive or "glob" in selectors
+        hidden = selectors.get("include_hidden", not discover)
+        dirs = selectors.get("include_directories", not discover)
+        def walk(folder, depth=0):
+            if depth >= 128:
+                raise ValueError("READ_INPUT_LIMIT: directory nesting exceeds traversal budget")
+            with os.scandir(folder) as entries:
+                for item in entries:
+                    if item.is_symlink() or (not hidden and item.name.startswith(".")):
+                        yield None
+                        continue
+                    yield item
+                    if recursive and item.is_dir(follow_symlinks=False):
+                        yield from walk(item.path, depth+1)
         items, after, examined = [], None, 0
-        with os.scandir(path) as entries:
-            for i, item in enumerate(entries):
-                if i < start:
-                    continue
-                if len(items) >= limit or examined >= 256:
-                    after = continuation("entries",{"offset":i,"limit":limit})
-                    break
-                examined += 1
-                if item.is_symlink() or not item.is_file(follow_symlinks=False) and not item.is_dir(follow_symlinks=False):
-                    continue
-                items.append({"name":item.name,"kind":"directory" if item.is_dir(follow_symlinks=False) else "file",
-                    "ref":{"source":ref["source"],"id":os.path.join(original,item.name)}})
-        return result("entries",{"entries":items,"order":"source_iterator"},after)
+        for i, item in enumerate(walk(path)):
+            if i < start:
+                continue
+            if i >= MAX_DISCOVERY_VISITS:
+                raise ValueError("READ_INPUT_LIMIT: narrow the remote directory selection")
+            if len(items) >= limit or examined >= 256:
+                after = continuation("entries", {**selectors, "offset":i,"limit":limit})
+                break
+            examined += 1
+            if item is None:
+                continue
+            folder = item.is_dir(follow_symlinks=False)
+            if not ((dirs and folder) or item.is_file(follow_symlinks=False)):
+                continue
+            rel = os.path.relpath(item.path, path).replace(os.sep, "/")
+            if not path_matches(rel, pattern):
+                continue
+            items.append({"name":item.name,"path":rel,"kind":"directory" if folder else "file",
+                "bytes":item.stat(follow_symlinks=False).st_size,
+                "ref":{"source":ref["source"],"id":os.path.join(original,rel)}})
+        return result("entries",{"entries":items,"root":original,"glob":pattern,"count":len(items),
+            "visited":examined,"truncated":after is not None,"order":"source_iterator"},after)
     def read_span(offset, length):
         with open(path, "rb") as handle:
             if stamp(os.fstat(handle.fileno())) != revision:
@@ -1121,6 +1146,8 @@ def write_tool(args, workspace_root):
     return "file written: operation={} path={} bytes={} sha256={}".format(operation, original, len(data), digest)
 
 def edit_tool(args, workspace_root):
+    if "operations" in args or "dry_run" in args:
+        raise ValueError("Bare SSH edit supports only single-file edits")
     original = args["path"]
     path = resolve_path(original, workspace_root)
     if not os.path.isfile(path):
@@ -1202,35 +1229,6 @@ def discovery_entries(root, include_hidden):
         for name in sorted(files):
             path = os.path.join(directory, name)
             yield path, os.path.relpath(path, root), "file"
-
-def list_files_tool(args, workspace_root):
-    original = args.get("path", ".")
-    root = resolve_path(original, workspace_root)
-    if not os.path.isdir(root):
-        raise ValueError("list_files.path '{}' is not a directory".format(original))
-    pattern = args.get("glob", "**/*")
-    limit = min(max(args.get("max_results", 500), 1), 2000)
-    include_hidden = bool(args.get("include_hidden", False))
-    include_directories = bool(args.get("include_directories", False))
-    entries = []
-    truncated = False
-    visited = 0
-    for path, relative, kind in discovery_entries(root, include_hidden):
-        if visited == MAX_DISCOVERY_VISITS:
-            truncated = True
-            break
-        visited += 1
-        if kind == "dir" and not include_directories:
-            continue
-        relative = relative.replace(os.sep, "/")
-        if not path_matches(relative, pattern):
-            continue
-        if len(entries) == limit:
-            truncated = True
-            break
-        size = os.path.getsize(path) if kind == "file" else None
-        entries.append({"path": relative, "kind": kind, "bytes": size})
-    return json.dumps({"root": original, "glob": pattern, "count": len(entries), "visited": visited, "truncated": truncated, "entries": entries}, ensure_ascii=False, indent=2)
 
 def search_tool(args, workspace_root):
     query = args["query"].strip()
@@ -1447,8 +1445,6 @@ try:
         result = write_tool(arguments, workspace_root)
     elif operation == "edit":
         result = edit_tool(arguments, workspace_root)
-    elif operation == "list_files":
-        result = list_files_tool(arguments, workspace_root)
     elif operation == "search":
         result = search_tool(arguments, workspace_root)
     elif operation == "list_skills":

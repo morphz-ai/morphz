@@ -9,7 +9,11 @@ import {
 } from "./node.js";
 import { BrowserWorkspace, readBrowserText } from "./workspace.js";
 import { executeBrowserProgram } from "./program.js";
-import { readBrowserResource, resourceReadArgs } from "./resource-read.js";
+import {
+  isBrowserDirectoryRoot,
+  readBrowserResource,
+  resourceReadArgs,
+} from "./resource-read.js";
 import type { ExtensionDispatch } from "./extension.js";
 
 const location = z
@@ -55,16 +59,6 @@ const writeArgs = z
     content: z.string(),
     mode: z.enum(["create", "overwrite"]),
     expected_sha256: z.string().optional(),
-    approval_scope: z.string().optional(),
-  })
-  .strict();
-const listArgs = z
-  .object({
-    path: z.string().optional(),
-    glob: z.string().optional(),
-    max_results: z.number().int().positive().optional(),
-    include_hidden: z.boolean().optional(),
-    include_directories: z.boolean().optional(),
     approval_scope: z.string().optional(),
   })
   .strict();
@@ -416,9 +410,11 @@ export async function runBrowserJob(
       };
     } else if (job.tool_name === "read") {
       const raw = JSON.parse(job.arguments) as Record<string, unknown>;
-      const structured = ["ref", "view", "select", "cursor"].some((key) =>
-        Object.hasOwn(raw, key),
-      );
+      const structured =
+        isBrowserDirectoryRoot(raw.path) ||
+        ["ref", "view", "select", "cursor"].some((key) =>
+          Object.hasOwn(raw, key),
+        );
       if (structured) {
         result = {
           output: await readBrowserResource(
@@ -496,12 +492,6 @@ export async function runBrowserJob(
             authority.success && authority.data.network,
           ),
         ),
-      };
-    } else if (job.tool_name === "list_files") {
-      const args = listArgs.parse(JSON.parse(job.arguments));
-      const path = !args.path || args.path === "." ? "/workspace" : args.path;
-      result = {
-        output: JSON.stringify(await workspace.list(path, args, signal)),
       };
     } else if (job.tool_name === "edit") {
       const args = editArgs.parse(JSON.parse(job.arguments));

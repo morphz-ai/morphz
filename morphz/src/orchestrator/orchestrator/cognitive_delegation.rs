@@ -173,6 +173,7 @@ impl Orchestrator {
                 configured_system_prompt()?.0,
                 SessionPosture::Work,
                 None,
+                self.context_engine.tool_guidance.get(),
             )?)
         } else {
             None

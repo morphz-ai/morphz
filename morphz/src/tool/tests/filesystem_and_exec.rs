@@ -666,7 +666,7 @@ async fn test_read_file_query_and_line_range_return_numbered_evidence() {
 }
 
 #[tokio::test]
-async fn test_list_files_and_search_are_scoped_and_structured() {
+async fn test_directory_read_and_search_are_scoped_and_structured() {
     let tmp = TempDir::new().unwrap();
     std::fs::create_dir_all(tmp.path().join("src")).unwrap();
     std::fs::create_dir_all(tmp.path().join("target")).unwrap();
@@ -681,13 +681,13 @@ async fn test_list_files_and_search_are_scoped_and_structured() {
     std::fs::write(tmp.path().join(".hidden/secret.rs"), "answer\n").unwrap();
     let security = jailed_security(tmp.path());
 
-    let list_tool = ListFilesTool::new(Arc::clone(&security));
+    let list_tool = ReadFileTool::new(Arc::clone(&security));
     let listed: serde_json::Value = serde_json::from_str(
         &list_tool
             .execute(
                 &serde_json::json!({
                     "path": ".",
-                    "glob": "**/*.rs"
+                    "select":{"recursive":true,"glob": "**/*.rs"}
                 })
                 .to_string(),
             )
@@ -695,6 +695,7 @@ async fn test_list_files_and_search_are_scoped_and_structured() {
             .unwrap(),
     )
     .unwrap();
+    let listed = &listed["content"];
     let entries = listed["entries"].as_array().unwrap();
     assert_eq!(entries.len(), 2);
     assert!(listed["visited"]
@@ -753,8 +754,11 @@ async fn test_coding_tools_end_to_end_bugfix() {
     .unwrap();
     let security = jailed_security(tmp.path());
 
-    let list = ListFilesTool::new(Arc::clone(&security))
-        .execute(&serde_json::json!({ "path": ".", "glob": "**/*.rs" }).to_string())
+    let list = ReadFileTool::new(Arc::clone(&security))
+        .execute(
+            &serde_json::json!({ "path": ".", "select":{"recursive":true,"glob": "**/*.rs"} })
+                .to_string(),
+        )
         .await
         .unwrap();
     assert!(list.contains("src/lib.rs"));

@@ -1502,7 +1502,9 @@ impl Orchestrator {
         }
         restrict_tools_to_scope(&mut stable_work_tools, plan_infer_tools.as_ref());
         restrict_tools_to_scope(&mut stable_work_tools, model_harness_tool_scope.as_ref());
-        if thread.executor_kind == "self" && thread_kind != "delivery"
+        let tool_guide = self.context_engine.tool_guidance.get();
+        if tool_guide.is_none_or(|g| g.has(crate::user_input::TOOL_NAME))
+            && thread.executor_kind == "self" && thread_kind != "delivery"
             && thread.initiating_principal_id.is_some() && plan_infer_tools.is_none()
             && model_harness_tool_scope.as_ref().is_none_or(|scope| scope.contains(crate::user_input::TOOL_NAME)) {
             // Preserve the sorted work prefix and the existing no_reply tail
@@ -1513,6 +1515,9 @@ impl Orchestrator {
         }
         if thread.executor_kind != "plan_infer" {
             stable_work_tools.push(no_reply_tool_definition());
+        }
+        if let Some(guide) = tool_guide {
+            guide.project_definitions(&mut stable_work_tools);
         }
         let native_return_mode = return_binding.is_native();
         if native_return_mode {
@@ -1640,7 +1645,7 @@ impl Orchestrator {
             .await;
         }
         let stable_system_prompt =
-            format_posture_system_prompt(prompt_mode, active_posture, custom_rule)?;
+            format_posture_system_prompt(prompt_mode, active_posture, custom_rule, tool_guide)?;
         let omit_language_card = harness_context.is_none()
             && activation.trigger_kind != "chat/infer_request"
             && thread.executor_kind != "plan_infer";
@@ -4173,7 +4178,7 @@ impl Orchestrator {
                 }
                 if !execute_directly {
                     stable_system_prompt =
-                        format_posture_system_prompt(prompt_mode, SessionPosture::Work, custom_rule)?;
+                        format_posture_system_prompt(prompt_mode, SessionPosture::Work, custom_rule, self.context_engine.tool_guidance.get())?;
                     let work_context_msg = {
                         let work_overlay = EvaluationContextOverlay {
                             return_binding: Some(&return_binding),

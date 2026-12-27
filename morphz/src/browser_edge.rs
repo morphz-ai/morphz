@@ -9,7 +9,7 @@ use std::sync::Arc;
 pub(crate) const PREFIX: &str = "browser-edge-";
 pub(crate) const WORKSPACE: &str = "/workspace";
 pub(crate) const HEARTBEAT_GRACE_SECS: i64 = 45;
-pub(crate) const FILE_CAPABILITIES: &[&str] = &["read", "list_files", "write", "edit", "transfer"];
+pub(crate) const FILE_CAPABILITIES: &[&str] = &["read", "write", "edit", "transfer"];
 
 pub(crate) fn is_browser_edge(id: &str) -> bool {
     id.starts_with(PREFIX)

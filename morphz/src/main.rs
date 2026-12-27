@@ -414,6 +414,13 @@ async fn async_main() -> Result<(), AppError> {
         }
     }
     let mut app_config = resolved.config;
+    let tool_policy = morphz::runtime::RuntimeToolPolicy::from_environment();
+    apply_command_tools(
+        &mut app_config.tools,
+        &invocation,
+        host_tools_path.is_some(),
+        &tool_policy,
+    );
     app_config.session_io.formats.extend(host_tools.formats);
     let explicit_sqlite_path = std::env::var("MORPHZ_STORAGE_SQLITE_PATH")
         .ok()
@@ -427,14 +434,7 @@ async fn async_main() -> Result<(), AppError> {
     ensure_selected_persistent_workspace(&app_config)?;
     morphz::experimental::require_all_enabled_compiled(&app_config.experimental.enabled)?;
     validate_coding_eval_storage_isolation(
-        std::env::var("MORPHZ_CODING_EVAL_MODE")
-            .ok()
-            .is_some_and(|value| {
-                matches!(
-                    value.trim().to_ascii_lowercase().as_str(),
-                    "1" | "true" | "yes" | "on"
-                )
-            }),
+        tool_policy.coding_eval,
         app_config.storage.backend,
         explicit_sqlite_path.as_deref(),
     )?;
@@ -462,6 +462,7 @@ async fn async_main() -> Result<(), AppError> {
         && app_config.server.identity.mode == config::ServerIdentityMode::TrustedGateway;
     let mut runtime_builder = MorphzRuntime::builder(app_config.clone(), client)
         .identity(identity)
+        .tool_policy(tool_policy)
         .principal_first_seen_cues(trusted_gateway_serve);
     for tool in host_tools.tools {
         runtime_builder = runtime_builder.extra_tool(tool);
@@ -1072,11 +1073,10 @@ fn apply_cli_config(
         app_config.llm.model = model.to_string();
     }
     if let Some(effort) = option_value(invocation, "reasoning-effort") {
-        app_config.llm.reasoning_effort = Some(
-            ReasoningEffort::parse(effort).ok_or_else(|| {
+        app_config.llm.reasoning_effort =
+            Some(ReasoningEffort::parse(effort).ok_or_else(|| {
                 format!("未知推理深度 '{effort}'；可用 none、low、medium、high、xhigh、max")
-            })?,
-        );
+            })?);
     }
     if let Some(bind) = option_value(invocation, "bind") {
         app_config.server.bind = bind.to_string();
@@ -1281,6 +1281,30 @@ fn runtime_control_plane_paths(home: &Path) -> Vec<PathBuf> {
     .into_iter()
     .map(|name| home.join(name))
     .collect()
+}
+
+// Keep isolation separate from tool selection. A bound Harness or a Host
+// manifest supplies its own capabilities unless a profile was explicitly chosen.
+fn apply_command_tools(
+    tools: &mut config::ToolConfig,
+    invocation: &Invocation,
+    host_extensions: bool,
+    policy: &morphz::runtime::RuntimeToolPolicy,
+) {
+    if tools.profile.is_some() || policy.context_only {
+        return;
+    }
+    if policy.coding_eval {
+        tools.profile = Some(config::ToolProfile::Mini);
+        if !tools.exclude.contains("delegate") && !tools.exclude.contains("concurrency") {
+            tools.include.insert("delegate".into());
+        }
+    } else if !host_extensions && !invocation.has_option("harness") {
+        tools.profile = Some(match invocation.command_path().join(" ").as_str() {
+            "" | "exec" | "resume" | "session resume" => config::ToolProfile::Mini,
+            _ => config::ToolProfile::Core,
+        });
+    }
 }
 
 fn command_needs_llm(invocation: &Invocation) -> bool {
@@ -7182,6 +7206,48 @@ mod tests {
         assert!(setup_help.contains("morphz setup --tui"));
         assert!(setup_help.contains("--bind <ADDR>"));
         assert!(setup_help.contains("--no-open"));
+    }
+
+    #[test]
+    fn tool_profiles_follow_launcher_role_and_preserve_explicit_choices() {
+        use super::apply_command_tools;
+        use morphz::config::{ToolConfig, ToolProfile};
+        use morphz::runtime::RuntimeToolPolicy;
+
+        let parser = morphz_command_line_parser();
+        let cli = parser.parse(["hello"]).unwrap();
+        let service = parser.parse(["serve"]).unwrap();
+        let normal = RuntimeToolPolicy {
+            context_only: false,
+            coding_eval: false,
+        };
+        let evaluation = RuntimeToolPolicy {
+            coding_eval: true,
+            ..normal
+        };
+        let mut tools = ToolConfig::default();
+        apply_command_tools(&mut tools, &cli, false, &normal);
+        assert_eq!(tools.profile, Some(ToolProfile::Mini));
+        assert!(tools.include.is_empty());
+        let mut tools = ToolConfig::default();
+        apply_command_tools(&mut tools, &service, false, &normal);
+        assert_eq!(tools.profile, Some(ToolProfile::Core));
+        let mut tools = ToolConfig::default();
+        apply_command_tools(&mut tools, &service, true, &normal);
+        assert_eq!(tools.profile, None);
+        apply_command_tools(&mut tools, &cli, false, &evaluation);
+        assert_eq!(tools.profile, Some(ToolProfile::Mini));
+        assert_eq!(tools.include, ["delegate".to_string()].into());
+        for config in [
+            "profile='mini'",
+            "exclude=['concurrency']",
+            "exclude=['delegate']",
+        ] {
+            let mut tools: ToolConfig = toml::from_str(config).unwrap();
+            apply_command_tools(&mut tools, &cli, false, &evaluation);
+            assert_eq!(tools.profile, Some(ToolProfile::Mini));
+            assert!(tools.include.is_empty());
+        }
     }
 
     #[test]

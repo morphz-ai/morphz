@@ -425,7 +425,7 @@ fn semantic_prompt_marks_infer_harness_entry_as_model_owned_program() {
 
 #[test]
 fn harness_entry_tools_follow_explicit_eval_or_infer_owner() {
-    let runtime = vec!["list_files".to_string(), "read".to_string()];
+    let runtime = vec!["search".to_string(), "read".to_string()];
     let model = ["read", "write", "exec", "eval", "no_reply"]
         .into_iter()
         .map(|name| ToolDefinition {

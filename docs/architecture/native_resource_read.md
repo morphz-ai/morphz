@@ -126,7 +126,7 @@ Desktop 支持两种本机目录授权。用户在设置中添加的目录在选
 
 Host 在接收消息和向 Runtime 投递前校验授权。两类目录合并去重后，通过 Session IO 的 `activation.write_roots` 提交，最多 8 个。超出上限时拒绝整条请求。远程和浏览器执行节点不接收本机目录读写权限。
 
-Runtime 负责线程级授权。Agent 直接使用绝对路径调用原生 read、list_files、search、write 和 edit。默认工作目录、沙盒和审批方式不变。每次调用重查租约和目录身份。Reader 导入时使用同一执行任务的 workspace-file 接口，write_root 只用于选择已授权的根，文件路径仍为相对路径。
+Runtime 负责线程级授权。Agent 直接使用绝对路径调用原生 read、search、write 和 edit。目录枚举和按路径筛选使用 read 的 entries 视图。默认工作目录、沙盒和审批方式不变。每次调用重查租约和目录身份。Reader 导入时使用同一执行任务的 workspace-file 接口，write_root 只用于选择已授权的根，文件路径仍为相对路径。
 
 Desktop 将 write_lease 与原消息的投递回执一起保存。移除目录时，按原身份逐一缩小涉及它的租约，剩余目录继续有效。最后一个目录被移除时撤销整份租约。若回执丢失，按原消息 ID 查询当前租约，避免重发消息。已经启动的进程不会因此终止，其他独立授权仍然有效。
 

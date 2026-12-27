@@ -111,12 +111,12 @@ pub(in crate::orchestrator::context) use self::hash_and_recall::{
 };
 pub(in crate::orchestrator::context) use self::render::{
     annotation_receipt_owner_matches, annotation_receipt_source_matches, derive_thread_phase,
-    execution_target_access_view, place_frame, pressure_for, render_context,
+    execution_target_access_view, place_frame, pressure_for, render_context_for_tools,
     render_inbox_observation, turn_budget_for, wake_for, wake_for_event, ContextRenderInput,
 };
 #[cfg(test)]
 pub(in crate::orchestrator::context) use self::render::{
-    delivered_thread_result_has_durable_replacement, render_cognitive_capabilities,
+    delivered_thread_result_has_durable_replacement, render_cognitive_capabilities, render_context,
     render_current_activation, render_evaluation_directive, render_observation_state,
     render_protocol, render_thread_scheduler,
 };
@@ -159,6 +159,7 @@ pub(in crate::orchestrator::context) use self::types::{
 /// Context transactions are validated, committed, and persisted as Events under each
 /// Cognitive Context's mutex. The Orchestrator and `context_tx` tool share the same instance.
 pub struct ContextEngine {
+    pub(crate) tool_guidance: std::sync::OnceLock<crate::orchestrator::tool_guidance::ToolGuidance>,
     pub(crate) versions: Option<Arc<cognitive_version::Versions>>,
     pub(crate) fork_dispatch:
         std::sync::OnceLock<Weak<crate::orchestrator::orchestrator::Orchestrator>>,

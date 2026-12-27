@@ -21,6 +21,7 @@ Read one authorized resource. Supply exactly one:
 - ref: {"source":"…","id":"…","revision":"…"}; reuse an observed revision unchanged. Sources: file, workspace:<node-id>, attachment, url, or a registered host:* namespace. An ID is not a grant.
 
 Choose view and select for the resource:
+- Directory: read {"path":".","view":"entries","select":{"recursive":true,"glob":"**/*.rs","limit":500}}. Match relative paths. Recursive queries omit hidden entries and directories unless include_hidden or include_directories is true. Follow next for remaining results.
 - Text/code: text or auto; legacy path reads support query and start_line/end_line. JSON: json with pointer.
 - Web: text with an optional exact heading. PDF: text or image with page.
 - Image: image with crop [x,y,width,height] or original:true (inspect text in images directly with image/crop). OCR: optional view only where listed in metadata available_views. DOCX: text by paragraph; PPTX: text with page.

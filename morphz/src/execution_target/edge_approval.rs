@@ -1589,7 +1589,7 @@ mod tests {
                 device_public_key: "0011223344".into(),
                 protocol_version: 1,
                 platform: Some("macos-aarch64".into()),
-                capabilities: vec!["read".into(), "list_files".into(), "computer_use".into()],
+                capabilities: vec!["read".into(), "computer_use".into()],
                 metadata: serde_json::json!({}),
             })
             .await
@@ -1605,7 +1605,7 @@ mod tests {
                 status: ExecutionTargetStatus::Online,
                 platform: Some("macos-aarch64".into()),
                 workspace_root: Some("/workspace".into()),
-                capabilities: vec!["read".into(), "list_files".into(), "computer_use".into()],
+                capabilities: vec!["read".into(), "computer_use".into()],
                 metadata: serde_json::json!({"node_owned_tool_approval": true}),
                 policy_digest: "edge-policy-joint-1".into(),
                 last_seen_at: Some(Utc::now()),

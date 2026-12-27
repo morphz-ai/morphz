@@ -53,7 +53,7 @@ Morphz 默认采用 AI 自动审批，在安全性与长时间自主运行之间
 已经进入代码并完成本机验证的部分：
 
 - `PermissionConfig -> PermissionProfile -> PermissionBroker` 统一权限链路；
-- `read/write/edit/list_files/search/exec` 共享 canonical 路径、protected paths 和审批语义；
+- `read/write/edit/search/exec` 共享 canonical 路径、protected paths 和审批语义；
 - `request_approval`、`auto_review`、`full_access`、`custom` 四种产品模式；
 - 统一的 `SandboxBackend`、`SandboxPolicy`、`ShellRequest` 和后端能力报告；
 - macOS `Seatbelt` 后端，约束 Shell 及其后代进程；

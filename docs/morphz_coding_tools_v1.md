@@ -1,24 +1,47 @@
 # Morphz Coding Tools v1
 
-> 状态：最小可用开发工具闭环
+普通编码 CLI 默认加载 Mini。运行服务且未绑定 Host 清单或指定 Harness 时，默认使用 Core。工作工具按注册名计数。交付和交互控制另计，具体数量以每次推理实际收到的函数列表为准。
 
-Coding Tools v1 的目标不是把 Shell 包装成万能工具，而是让 Agent 能通过标准 Function Calling 安全、精确、可审计地发现、读取和修改工作区代码。Context 的语义所有权仍属于 Agent；Runtime 只强制路径、版本、原子性和事件审计。
+## 1. 工具策略
 
-## 1. 最小工具集
+| 策略 | 工作工具 | 数量 |
+| --- | --- | ---: |
+| Mini | `read`、`write`、`edit`、`search`、`exec`、`context_tx`、`recall`、`list_skills` | 8 |
+| Core | Mini 加 `delegate`、`schedule_tx`、`thread_control` | 11 |
+| 编码评测 | Mini 加 `delegate` | 9 |
 
-| 工具 | 责任 |
-| --- | --- |
-| `list_files` | 在 Permission Profile 允许的根中按 glob 递归发现文件 |
-| `search` | 在已授权 UTF-8 文件中执行带行号的字面文本搜索 |
-| `read` | 读文件、Runtime 聊天附件或公开 URL；路径读取保留文件版本，网页返回结构化正文 |
-| `edit` | 基于 expected SHA-256 执行一个或多个精确局部替换 |
-| `write` | 原子创建新文件，或在版本前提下显式覆盖文件 |
-| `exec` | 在经过校验的工作目录中运行测试、编译与格式化命令 |
+工作模式下，编码评测另有 `deliver_message`、`no_reply`，交互式 CLI 还可有 `request_user_input`。聊天模式、Harness 和执行节点的可用能力会进一步约束本次可调用的工具。Mini 仍可执行维护和召回，关闭的是模型主动发起和管理并发任务的工具入口。
 
-建议工作流：
+使用应用启动配置选择策略。例如编码评测配置如下。
 
-```text
-list_files/search → read → edit/write → file_change → exec(test) → context_tx → reply
+```toml
+[tools]
+profile = "mini"
+include = ["delegate"]
+```
+
+使用 `MORPHZ_CODING_EVAL_MODE=true` 且未指定策略时，CLI 默认采用上述组合。显式指定 `profile = "mini"` 且不添加 `delegate` 可以测试单线程配置。评测的隔离要求与工具数量独立。用户选择的策略不会重新打开评测禁用的版本快照或交互提问。
+
+下面的应用使用 Core，允许浏览器、密钥管理和诊断，关闭委托。
+
+```toml
+[tools]
+profile = "core"
+include = ["browser", "secrets", "diagnostics"]
+exclude = ["delegate"]
+```
+
+`include` 和 `exclude` 可以列出工具名或能力组。能力组有 `concurrency`、`secrets`、`browser`、`computer`、`mobile`、`objective`、`targets`、`background`、`git`、`sessions`、`harness` 和 `versioning`。清单由 [ToolConfig](../morphz/src/config.rs) 定义。未知或不可用的显式选择、展开后同时要求启用和禁用的工具、允许 Skill 发现却关闭读取，都会在启动时返回错误。
+
+项目内配置无权修改此策略。策略在 Runtime 建立工具注册表时生效，工具仍要接受授权、执行节点、沙盒和路径校验。未指定策略的嵌入式 SDK、提供清单的 Host 和显式绑定的普通 Harness 沿用宿主的工具目录。云端与桌面 Host 均可显式选择策略并按名称添加已注册的扩展，例如 `host_morphz`。清单只提供可注册的实现，不自动突破显式策略。
+
+### 回归验证
+
+使用以下命令在独立目录中运行真实 CLI 和本地模拟服务。测试检查出站函数集合、工具定义稳定性、授权目录内的 Skill 发现与正文按需读取、递归发现、文件修改和子代理回传。可通过 `--baseline` 指定旧评测程序以复核原有工具规模。测试不请求外部模型，JSON 字节数只用于发现定义变化。
+
+```sh
+cargo build --locked -p morphz --bin morphz
+python3 morphz-evals/tools/tool_profiles_wire.py "${CARGO_TARGET_DIR:-target}/debug/morphz"
 ```
 
 ## 2. Read 与版本前提
@@ -29,7 +52,7 @@ list_files/search → read → edit/write → file_change → exec(test) → con
 [path=src/lib.rs, bytes=1234, sha256=<64 hex chars>]
 ```
 
-Agent 后续修改既有文件时必须把该 SHA-256 传给 `edit.expected_sha256` 或 `write.expected_sha256`。如果文件在读取后发生变化，Runtime 拒绝写入，要求 Agent 重新读取，而不是覆盖并发修改。
+Agent 使用单文件编辑或覆盖已有文件时，必须把该 SHA-256 传给 `edit.expected_sha256` 或 `write.expected_sha256`。如果文件在读取后发生变化，Runtime 拒绝写入，要求 Agent 重新读取，而不是覆盖并发修改。
 
 小文件（最多 512 KiB）保留 SHA-256、字符偏移、行范围和字面查询。正文较大的文件
 返回版本绑定的字节位置，请直接传回结果中的 `next`；不会为一页正文计算整份文件摘要。
@@ -85,6 +108,22 @@ Runtime 保证：
 6. 既有文件权限被保留；
 7. 成功结果返回新 hash 与统一 Diff。
 
+### 多文件修改
+
+在提供原生本机编辑器的执行节点上，`edit` 也接受 `operations`。这一形式和单文件的顶层 `path`、`edits` 互斥。可以先指定 `dry_run` 检查结果，再用相同版本前提正式提交。对于已有文件，建议在对应操作里传入最新读取的 `expected_sha256`。一次操作会先检查所有涉及的路径和冲突，写入失败时尝试回滚。裸 SSH 和浏览器工作区仍支持原有的单文件形式。
+
+```json
+{
+  "dry_run": true,
+  "operations": [
+    {"op": "create", "path": "intro.txt", "content": "Hello"},
+    {"op": "update", "path": "src/lib.rs", "expected_sha256": "<sha256>", "hunks": [{"old_text": "old", "new_text": "new"}]}
+  ]
+}
+```
+
+还可使用 `delete` 的 `path` 或 `rename` 的 `from`、`to`。Runtime 会在执行时检查提供的版本前提和路径授权。
+
 ## 4. Write
 
 `write` 不再允许无条件覆盖：
@@ -107,7 +146,15 @@ Runtime 保证：
 
 ## 6. 发现与搜索
 
-`list_files/search`：
+目录发现使用 `read` 的 `entries` 视图。普通目录读取列出一层，按需启用递归和通配筛选。
+
+```json
+{"path":".","view":"entries","select":{"recursive":true,"glob":"**/*.rs","include_hidden":false,"include_directories":false,"limit":25}}
+```
+
+发现模式默认排除隐藏项和目录本身。返回项带有相对路径、类型和可继续读取的 `ref`。文件大小以执行节点返回的元数据为准。路径筛选可能产生空页，如有 `next` 则原样提交给 `read` 继续。请勿拼接或改写游标。目录名称筛选与正文查找分开，正文使用 `search`。
+
+两者的权限和预算如下。
 
 - 与 `read/edit/write/exec` 复用同一个 Permission Broker；
 - 绝对路径和 `..` 不再作为独立禁令，按 canonical 路径的最终授权边界判断；
@@ -124,13 +171,8 @@ Shell 子进程树由 `SandboxBackend` 施加操作系统原生边界；旧的�
 
 在 macOS 的 `workspace-write` 模式下，Runtime 强制启用 Seatbelt：默认禁网、按 Profile 限制写入，并阻止读取未授权的用户 HOME 与临时目录。Coding Eval 使用同一条生产执行链路；具体生命周期与探针见 [Coding Eval Sandbox](morphz_coding_eval_sandbox.md)。
 
-## 8. v1 暂不覆盖
+## 8. 多文件编辑的边界
 
-- 通用 unified-diff patch 解析与多文件单事务；
-- 文件删除、移动和重命名的结构化工具；
-- 二进制和非 UTF-8 文件编辑；
-- Linux/Windows 原生沙箱 Backend；
-- 可复用审批规则和前缀规则；
-- 跨多个文件的整体回滚。
-
-这些能力应由长程 Coding Agent 基准中的实际失败驱动，而不是提前扩张工具接口。
+- `edit.operations` 使用结构化操作。更新文件时提供 `hunks`，不能直接粘贴 unified diff。
+- 各个目标文件要能按 UTF-8 文本处理。二进制修改不在此接口的范围内。
+- 预检失败时不会开始写入。提交阶段失败会尝试复原已修改的文件，但多文件写入不保证崩溃时的事务原子性。请检查工具返回结果，必要时重新读取受影响的文件。

@@ -227,10 +227,9 @@ pub(crate) use self::exec::{
     edge_exec_secret_requirement, exec_requested_secret_env, managed_exec_background_request,
     terminate_process_tree, validate_secret_env_names, SandboxPermissionMode,
 };
-pub use self::filesystem::{EditFileTool, ListFilesTool, ReadFileTool, SearchTool, WriteFileTool};
+pub use self::filesystem::{EditFileTool, ReadFileTool, SearchTool, WriteFileTool};
 pub use self::git::{GitDiffTool, GitLogTool, GitStatusTool};
 pub use self::messaging::{SendMessageTool, SessionSignalTool};
-pub use self::patch::ApplyPatchTool;
 pub use self::schedule_tx::ScheduleTxTool;
 pub(crate) use self::schedule_tx::{model_thread_receipt, scheduled_occurrence_root};
 pub use self::tasks_and_discovery::{

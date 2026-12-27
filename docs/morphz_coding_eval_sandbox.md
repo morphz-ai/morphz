@@ -26,7 +26,11 @@ Coding Eval Sandbox 为每次真实模型代码修复测试创建独立、可审
 3. 记录所有初始文件 SHA-256；
 4. 声明唯一允许修改的路径、固定验证命令和任务 Prompt；
 5. 为数据库、Artifact 和 workspace 分配独立路径；
-6. 启用严格 Coding Eval 工具注册表，移除 `list_skills/spawn`。
+6. 启用隔离的 Coding Eval 注册表。默认使用 [Mini 加 delegate](morphz_coding_tools_v1.md)，保留认知维护、召回和题目 Skill，关闭用户交互提问与版本快照。
+
+评测时，`list_skills` 只在当前工作区的 `.agents/skills` 和 `.morphz/skills` 发现 Skill。若 Harbor 指定了题目专用的 `skills_dir`，适配器用 `tools.task_skills_dir` 选择该目录。它必须位于任务工作区内部。目录不能借符号链接跳出工作区。发现阶段只返回名称、简介和路径等元数据，目录较大时用 `next` 续取，再用 `read` 读取选定的 `SKILL.md`。用户主目录和宿主自带的 Skill 均不参与评测发现。
+
+下文的历史评分和工具调用记录使用实验当时的版本。复现旧实验需同时固定二进制和 Harness，不能直接把新工具集合替换进旧结果。
 
 ## 创建环境
 

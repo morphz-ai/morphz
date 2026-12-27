@@ -156,9 +156,10 @@ impl Client for PressureClient {
                 tool_calls: (0..=usize::from(two)).map(|i| ToolCallRepr {
                     id: format!("inspect-{n}-{i}"),
                     r#type: "function".into(),
-                    func_name: "list_files".into(),
+                    func_name: "read".into(),
                     arguments: json!({
-                        "path": ".", "glob": if i == 0 { "Cargo.toml" } else { "src/lib.rs" }, "max_results": 5,
+                        "path": ".",
+                        "select": {"recursive":true,"glob":if i == 0 { "Cargo.toml" } else { "src/lib.rs" },"limit":5},
                         "_morphz": {"intent": format!("inspect-file-{n}-{i}")}
                     })
                     .to_string(),

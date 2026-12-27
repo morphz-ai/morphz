@@ -36,7 +36,6 @@ function getToolLabels(): Record<string, string> {
     write_file: t("common.approval.tool.write"),
     edit: t("common.approval.tool.edit"),
     edit_file: t("common.approval.tool.edit"),
-    list_files: t("common.approval.tool.listFiles"),
     search: t("common.approval.tool.search"),
     list_skills: t("common.approval.tool.listSkills"),
     exec: t("common.approval.tool.exec"),
@@ -251,11 +250,8 @@ function batchAccessBadge(tool: string): {
   if (tool === "write" || tool === "write_file") {
     return { label: t("common.approval.batchBadgeWrite"), access: "write" };
   }
-  if (tool === "edit" || tool === "edit_file" || tool === "apply_patch") {
+  if (tool === "edit" || tool === "edit_file") {
     return { label: t("common.approval.batchBadgeEdit"), access: "write" };
-  }
-  if (tool === "list_files") {
-    return { label: t("common.approval.batchBadgeList"), access: "read" };
   }
   if (tool === "search") {
     return { label: t("common.approval.batchBadgeSearch"), access: "read" };

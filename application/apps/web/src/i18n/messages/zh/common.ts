@@ -125,7 +125,6 @@ export const commonZh = {
     "common.approval.tool.read": "读取文件",
     "common.approval.tool.write": "写入文件",
     "common.approval.tool.edit": "编辑文件",
-    "common.approval.tool.listFiles": "查看目录",
     "common.approval.tool.search": "搜索文件内容",
     "common.approval.tool.listSkills": "查看技能列表",
     "common.approval.tool.exec": "执行命令",
@@ -210,7 +209,6 @@ export const commonZh = {
     "common.approval.batchBadgeRead": "读取",
     "common.approval.batchBadgeWrite": "写入",
     "common.approval.batchBadgeEdit": "编辑",
-    "common.approval.batchBadgeList": "查看目录",
     "common.approval.batchBadgeSearch": "搜索",
 
     // ApprovalInteraction.tsx

@@ -460,15 +460,12 @@ export function summarizeToolCall(name: string, rawArguments: string, t: TFuncti
     case 'write':
       return { title: t('toolCall.write'), target: path || t('toolCall.unspecifiedFile'), detail: name }
     case 'edit':
-    case 'apply_patch':
       return { title: t('toolCall.edit'), target: path || stringField(argumentsValue, 'patch') || t('toolCall.viewArgs'), detail: name }
     case 'exec':
     case 'exec_command':
       return { title: t('toolCall.exec'), target: command || t('toolCall.unspecifiedCommand'), detail: name }
     case 'search':
       return { title: t('toolCall.search'), target: query || path || t('toolCall.unspecifiedQuery'), detail: name }
-    case 'list_files':
-      return { title: t('toolCall.listFiles'), target: path || stringField(argumentsValue, 'glob') || t('toolCall.workspace'), detail: name }
     case 'recall':
       return { title: t('toolCall.recall'), target: query || stringField(argumentsValue, 'ref') || t('toolCall.contextEvents'), detail: name }
     case 'context_tx':

@@ -65,6 +65,7 @@ impl ContextEngine {
             versions: None,
             fork_dispatch: Default::default(),
             typed_chat: false,
+            tool_guidance: Default::default(),
             capture_local_time: crate::local_time::LocalTimeSnapshot::capture,
             session_store: None,
             context_store: None,

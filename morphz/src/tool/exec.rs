@@ -881,7 +881,7 @@ impl Tool for ExecuteCommandTool {
 
         ToolDefinition {
             name: "exec".to_string(),
-            description: "Run a Shell command in the OS sandbox (prefer list_files/search/edit/write for files; use resolve_target+target for managed_ssh instead of ssh/scp). Use require_escalated only for needed network/path/secret grants. Use background=true (never shell '&') for long tasks and verify completion separately.".to_string(),
+            description: "Run a Shell command in the OS sandbox (prefer read/search/edit/write for files; use resolve_target+target for managed_ssh instead of ssh/scp). Use require_escalated only for needed network/path/secret grants. Use background=true (never shell '&') for long tasks and verify completion separately.".to_string(),
             parameters: params_json,
         }
     }

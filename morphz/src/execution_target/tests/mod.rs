@@ -350,7 +350,6 @@ fn runtime_managed_ssh_registration_publishes_core_tools_and_transfer() {
             "read",
             "write",
             "edit",
-            "list_files",
             "search",
             "list_skills",
             "transfer"
@@ -1712,9 +1711,9 @@ fn managed_ssh_file_tool_bootstrap_does_not_depend_on_the_login_shell() {
 
     let temp = tempfile::TempDir::new().unwrap();
     let request = serde_json::json!({
-        "operation": "list_files",
+        "operation": "read",
         "workspace_root": temp.path().display().to_string(),
-        "arguments": {"path": ".", "max_depth": 1}
+        "arguments": {"path": ".", "view": "entries"}
     });
     let mut child = std::process::Command::new("fish")
         .arg("-c")
@@ -2022,13 +2021,14 @@ fn managed_ssh_protocol_supports_core_file_tools() {
     assert_eq!(edited["ok"], true);
 
     let listed = invoke(serde_json::json!({
-        "operation": "list_files",
+        "operation": "read",
         "workspace_root": &workspace,
-        "arguments": {"path": "src", "glob": "**/*.rs"}
+        "arguments": {"path": "src", "select":{"glob":"**/*.rs","recursive":true}}
     }));
     assert_eq!(listed["ok"], true);
     let listing: serde_json::Value =
         serde_json::from_str(listed["output"].as_str().unwrap()).unwrap();
+    let listing = &listing["content"];
     assert_eq!(listing["count"], 1);
     assert!(listing["visited"]
         .as_u64()

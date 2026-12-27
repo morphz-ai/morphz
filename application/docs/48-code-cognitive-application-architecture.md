@@ -27,7 +27,7 @@
 | **`Code` 前端视图** | [`CodeView.tsx`](../apps/web/src/features/code/CodeView.tsx)、[`code-work.ts`](../apps/web/src/features/code/code-work.ts)、[`code-timeline.ts`](../apps/web/src/features/code/code-timeline.ts) 基于会话消息流渲染单次 Run 的只读步骤（写入/查阅/命令/其他）、请求编辑预览与 `ExecutionDialog` | 缺少多轮分段流、并发线程轨、左栏 Worktree 子树、右栏变更队列与目录树、代码预览/Diff Review、行内批注与 SDK Adapter 抽象 |
 | **执行与并发底座** | Runtime 与应用层已支持同一会话内并发多条 `ExecutionThread`、子委托树与协作者调用（[`execution-thread-tree.ts`](../packages/application/src/execution-thread-tree.ts)） | `Code` 目前仅用一个下拉框选单条线程，无法直观呈现并发进度、待审批拦截与线程内交互消歧 |
 | **认知版本管理** | Runtime 内建文件型 SQLite 与 PostgreSQL 默认已开启输入前认知版本记录、`cognitive_rewind`（另开干净认知线）与 `cognitive_fork`（见 [cognitive_versions.md](../../docs/architecture/cognitive_versions.md)、[cognitive_fork.md](../../docs/architecture/cognitive_fork.md)、[morphz_cognitive_versioning.md](../../docs/morphz_cognitive_versioning.md)） | `cognitive_rewind` 目前仅是 Rust `SessionHandle` 宿主接口，尚未暴露为 HTTP/Desktop Host 能力；且原生不回滚磁盘文件 |
-| **目录授权与工具** | 已具备目录租约边界（[`directory-leases.ts`](../packages/application/src/directory-leases.ts)）及 Runtime 基础编码工具 [`filesystem.rs`](../../morphz/src/tool/filesystem.rs)（`read`/`write`/`edit`/`list_files`/`search`）、[`exec.rs`](../../morphz/src/tool/exec.rs)（`exec`） | 缺少受控工作区文件树/Diff/Shadow Git Checkpoint 接口；缺少 `apply_patch`、只读结构化 Git 与诊断反馈等高杠杆工具 |
+| **目录授权与工具** | 已具备目录租约边界（[`directory-leases.ts`](../packages/application/src/directory-leases.ts)）及 Runtime 基础编码工具 [`filesystem.rs`](../../morphz/src/tool/filesystem.rs)（`read`/`write`/`edit`/`search`）、[`exec.rs`](../../morphz/src/tool/exec.rs)（`exec`） | 缺少受控工作区文件树/Diff/Shadow Git Checkpoint 接口；多文件修改使用 `edit.operations`，只读 Git 和诊断反馈按应用配置启用 |
 | **Harness 体系** | Runtime 与平台已支持 `.hns` 挂载绑定、实验验证的 [`coding.hns`](../../morphz-evals/harnesses/coding.hns) 及配对评测框架（[morphz_coding_harness_ab_v1.md](../../docs/morphz_coding_harness_ab_v1.md)）、以及生产参考包 [`script-studio.hns`](../harnesses/script-studio.hns) | 尚未为 `morphz.code` 打包正式随包 `morphz-coding.hns` 与按需触发的懒加载 Coding Skills |
 
 ---
@@ -82,8 +82,8 @@
 相比旧版 [`CodeView.tsx`](../apps/web/src/features/code/CodeView.tsx) 的单次 Run 步骤列表，新版编程流围绕真实编码心流做四项升级：
 
 1. **按用户输入 Turn 分段并锚定检查点**：每轮完整呈现「用户指令（含关联代码片段/Worktree）→ 推理与计划摘要 → 分组工具调用 → 交付总结」，轮次底部挂一行精简的 **变更摘要条**（如 `修改 3 文件 +84 / -19`）和 **`回滚到此步前` / `从此步分叉`** 入口。
-2. **查阅步骤自动折叠降噪**：连续的 `list_files`、`search`、`read` 自动聚合为一行（如 `查阅了 6 个文件 · 2 次搜索`），默认折叠，点击按需展开，不让几十行只读探测淹没真正的修改动作。
-3. **写入/编辑内联渲染迷你 Diff 卡**：`write` / `edit` / 后续 `apply_patch` 直接展示文件名、增删行统计与关键变更片段预览，点击直接定位到 Review 面板对应文件。
+2. **查阅步骤自动折叠降噪**：连续的 `search`、`read` 自动聚合为一行（如 `查阅了 6 个文件 · 2 次搜索`），默认折叠，点击按需展开，不让几十行只读探测淹没真正的修改动作。
+3. **写入/编辑内联渲染迷你 Diff 卡**：`write` / `edit` / `edit.operations` 直接展示文件名、增删行统计与关键变更片段预览，点击直接定位到 Review 面板对应文件。
 4. **命令卡片与就地内联审批**：
    - 命令执行卡片展示工作目录、命令、实时流式/尾部输出（超出预算按需点读完整日志）、耗时与退出码；非零退出码红色高亮并提供「让 Agent 继续修」快捷按钮；
    - 触发越界目录写入或高危命令审批时，**审批卡直接内联出现在当前卡住的执行步骤上**，允许用户看清上下文后原地批准或拒绝。
@@ -249,9 +249,9 @@ Runtime 已实现输入前认知版本记录与 `cognitive_rewind`，但明确�
 
 ### 6.4 底层编码工具原语 4 项补强规划
 
-在 Runtime 现有 [`filesystem.rs`](../../morphz/src/tool/filesystem.rs)（`read`/`write`/`edit`/`list_files`/`search`）与 [`exec.rs`](../../morphz/src/tool/exec.rs)（`exec`）之上，规划配套补齐 4 类专用高杠杆编码原语：
+在 Runtime 现有 [`filesystem.rs`](../../morphz/src/tool/filesystem.rs)（`read`/`write`/`edit`/`search`）与 [`exec.rs`](../../morphz/src/tool/exec.rs)（`exec`）之上，规划配套补齐 4 类专用高杠杆编码原语：
 
-1. **批量结构化补丁编辑（`apply_patch` / 多文件原子 hunk 编辑）**：降低跨文件修改时的上下文匹配失误与轮次往返延迟，方便在流里精确呈现多文件局部 Diff。
+1. **批量结构化补丁编辑（`edit.operations` / 多文件原子 hunk 编辑）**：降低跨文件修改时的上下文匹配失误与轮次往返延迟，方便在流里精确呈现多文件局部 Diff。
 2. **只读结构化 Git 工具（`git_status` / `git_diff` / `git_log`）**：有界分页输出，免去每次靠通用 `exec` 拼装易触发高危审批的 Shell 命令。
 3. **编译与诊断感知（Diagnostics / 轻量 LSP 桥）**：修改文件后直接返回精确的 TypeScript / Rust / Python 语义报错行号与符号引用，避免每次盲目跑整套全量构建才发现少了一个 import。
 4. **长驻开发进程治理（Dev Server / Watch 生命周期）**：清晰管理端口占用、实时增量日志尾部读取与关闭清理，让前端联调和后端服务重启更稳定可控。
@@ -323,7 +323,7 @@ Runtime 已实现输入前认知版本记录与 `cognitive_rewind`，但明确�
 - **核心交付**：
   1. Review 视图上线 **Unified/Split 对照、Hunk 已审阅进度与单点还原、行内批量批注打包发送**；
   2. 上线顶栏 **Verify Bar**、与内置 `终端` / `浏览器` 的上下文直达联动，并验证远端 Edge 节点执行一致性；
-  3. 底层 Runtime 落地 **`apply_patch`、只读结构化 Git 工具、Diagnostics 诊断反馈、长驻 Dev Server 治理**，并补充其余 Skills（`feature-spec-plan`、`git-worktree-workflow`、`test-and-debug`、`refactor-safe`）；基于实际体验决定是否开启可选 `先规划` / `严格验证` 档位。
+  3. 底层 Runtime 落地 **`edit.operations`、只读结构化 Git 工具、Diagnostics 诊断反馈、长驻 Dev Server 治理**，并补充其余 Skills（`feature-spec-plan`、`git-worktree-workflow`、`test-and-debug`、`refactor-safe`）；基于实际体验决定是否开启可选 `先规划` / `严格验证` 档位。
 - **验收门槛**：
   - 批注草稿跨切换不丢失，发送修订带准确行号锚点；
   - 远端 Edge 节点与本机执行节点上的文件树、Diff、Snapshot、Verify 行为一致；

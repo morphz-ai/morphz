@@ -1427,7 +1427,15 @@ fn origin_reuse_requires_equal_formation_and_evidence() {
     );
 }
 
+#[cfg(test)]
 pub(in crate::orchestrator::context) fn render_context(input: ContextRenderInput<'_>) -> String {
+    render_context_for_tools(None, input)
+}
+
+pub(in crate::orchestrator::context) fn render_context_for_tools(
+    tools: Option<&crate::orchestrator::tool_guidance::ToolGuidance>,
+    input: ContextRenderInput<'_>,
+) -> String {
     let ContextRenderInput {
         local_clock,
         custom,
@@ -1898,9 +1906,13 @@ pub(in crate::orchestrator::context) fn render_context(input: ContextRenderInput
     // protocol and append-mostly Inbox must precede all ordinary per-request
     // state. Retiring an old observation intentionally changes the Inbox and
     // starts a new cache lineage; ordinary wake/budget/Mind changes do not.
+    let mut protocol = render_protocol();
+    if let Some(guide) = tools {
+        guide.project_protocol(&mut protocol);
+    }
     let mut context = vec![
         atom("context"),
-        render_protocol(),
+        protocol,
         list("evaluation-profile", vec![atom("none")]),
         SExpr::List(inbox),
         SExpr::List(observation_state),
@@ -1977,9 +1989,16 @@ pub(in crate::orchestrator::context) fn render_context(input: ContextRenderInput
         .filter(|f| f.root_input_format.is_some())
         .or(activation)
     {
-        context.push(render_evaluation_directive(
-            evaluation, objectives, references,
-        ));
+        let mut directive = render_evaluation_directive(evaluation, objectives, references);
+        if tools.is_some_and(|guide| !guide.has(crate::user_input::TOOL_NAME))
+            && evaluation.root_kind != "chat/infer_request"
+            && evaluation.objective_id.is_none()
+        {
+            if let Some(terminal) = directive.get_path_mut(&["terminal"]) {
+                *terminal = pair("terminal", atom("produce one coherent reply to active-session via session-io-return or call no_reply if intentionally silent"));
+            }
+        }
+        context.push(directive);
     }
     SExpr::List(context).to_string()
 }

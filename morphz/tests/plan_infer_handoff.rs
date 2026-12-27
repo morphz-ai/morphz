@@ -334,7 +334,7 @@ impl PlanInferClient {
                         r#type: "function".to_string(),
                         func_name: "eval".to_string(),
                         arguments: json!({
-                            "program": "(eval (requires (tools list_files)) (infer (returns String) (seq (call list_files (path \".\") (glob \"Cargo.toml\") (max_results 10)) \"inspect one workspace file\")))"
+                            "program": "(eval (requires (tools read)) (infer (returns String) (seq (call read (path \".\") (limit 10)) \"inspect one workspace file\")))"
                         })
                         .to_string(),
                     }],
@@ -344,12 +344,8 @@ impl PlanInferClient {
                     tool_calls: vec![ToolCallRepr {
                         id: "child-list-files".to_string(),
                         r#type: "function".to_string(),
-                        func_name: "list_files".to_string(),
-                        arguments: json!({
-                            "path": ".",
-                            "glob": "Cargo.toml",
-                            "max_results": 10
-                        })
+                        func_name: "read".to_string(),
+                        arguments: json!({"path": ".", "select":{"recursive":true,"glob":"Cargo.toml","limit":10}})
                         .to_string(),
                     }],
                 },
@@ -669,7 +665,7 @@ async fn assert_plan_infer_child_tool_handoff(drop_last_handles: bool) {
             .unwrap();
         let mut child = outputs
             .iter()
-            .filter(|event| event.payload["tool_name"] == "list_files");
+            .filter(|event| event.payload["tool_name"] == "read");
         assert_eq!(child.next().unwrap().payload["tool_status"], "success");
         assert!(child.next().is_none(), "child tool executed twice");
         let committed = store

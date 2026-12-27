@@ -1747,6 +1747,109 @@ impl Default for UiConfig {
     }
 }
 
+/// Stable per-application model catalog. Selection never grants permissions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolProfile {
+    Mini,
+    Core,
+}
+
+pub const MINI_TOOLS: &[&str] = &[
+    "read",
+    "write",
+    "search",
+    "edit",
+    "exec",
+    "context_tx",
+    "recall",
+    "list_skills",
+];
+const CONCURRENCY: &[&str] = &["delegate", "schedule_tx", "thread_control"];
+
+/// Applications can opt into a whole capability or an individual registered name.
+fn tool_group(key: &str) -> Option<&'static [&'static str]> {
+    Some(match key {
+        "concurrency" => CONCURRENCY,
+        "secrets" => &["list_secrets", "request_secret"],
+        "browser" => &["browser_use", "run_program"],
+        "computer" => &["computer_use"],
+        "mobile" => &[
+            "mobile_capture",
+            "mobile_compute",
+            "mobile_sensors",
+            "mobile_system",
+        ],
+        "objective" => &["objective_create", "objective_update", "objective_amend"],
+        "targets" => &[
+            "list_targets",
+            "inspect_target",
+            "resolve_target",
+            "transfer",
+        ],
+        "background" => &["list_tasks", "task_status", "check_task_after", "kill_task"],
+        "git" => &["git_status", "git_diff", "git_log"],
+        "sessions" => &["principal", "send_message", "session_signal", "steer"],
+        "harness" => &["harness_list", "harness_select"],
+        "versioning" => &["context_snapshot"],
+        _ => return None,
+    })
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ToolConfig {
+    /// The launcher supplies a default. An unprofiled embedding Host owns its catalog.
+    pub profile: Option<ToolProfile>,
+    pub include: BTreeSet<String>,
+    pub exclude: BTreeSet<String>,
+    /// A task can supply a nested Skill directory inside its workspace.
+    pub task_skills_dir: Option<PathBuf>,
+}
+
+impl ToolConfig {
+    fn contains(keys: &BTreeSet<String>, name: &str) -> bool {
+        keys.contains(name)
+            || keys
+                .iter()
+                .any(|key| tool_group(key).is_some_and(|group| group.contains(&name)))
+    }
+
+    pub(crate) fn allows(&self, name: &str) -> bool {
+        !Self::contains(&self.exclude, name)
+            && (self.profile.is_none()
+                || MINI_TOOLS.contains(&name)
+                || (self.profile == Some(ToolProfile::Core) && CONCURRENCY.contains(&name))
+                || Self::contains(&self.include, name))
+    }
+
+    pub(crate) fn validate(&self, available: &BTreeSet<String>) -> Result<(), String> {
+        for key in self.include.iter().chain(&self.exclude) {
+            let known = tool_group(key).map_or_else(
+                || available.contains(key),
+                |group| group.iter().all(|&name| available.contains(name)),
+            );
+            if !known {
+                return Err(format!(
+                    "Unknown or unavailable application tool or group '{key}'"
+                ));
+            }
+        }
+        for name in available {
+            if Self::contains(&self.include, name) && Self::contains(&self.exclude, name) {
+                return Err(format!("tools.{name} cannot be both included and excluded"));
+            }
+        }
+        if self.allows("list_skills") && !self.allows("read") {
+            return Err("list_skills requires read to open the selected SKILL.md".into());
+        }
+        if self.task_skills_dir.is_some() && !self.allows("list_skills") {
+            return Err("tools.task_skills_dir requires list_skills".into());
+        }
+        Ok(())
+    }
+}
+
 /// Production global configuration aggregating all sub-configurations.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -1757,6 +1860,7 @@ pub struct AppConfig {
     pub server: ServerConfig,
     pub storage: StorageConfig,
     pub orchestrator: OrchestratorConfig,
+    pub tools: ToolConfig,
     pub llm: LlmConfig,
     pub model_input: ModelInputConfig,
     pub usage_pricing: UsagePricingConfig,
@@ -3724,6 +3828,8 @@ fn forbidden_project_keys(value: &toml::Value) -> Vec<String> {
                 || key.starts_with("permissions.")
                 || key == "tool_security"
                 || key.starts_with("tool_security.")
+                || key == "tools"
+                || key.starts_with("tools.")
                 || key == "providers"
                 || key.starts_with("providers.")
                 || key == "credentials"
@@ -4936,6 +5042,33 @@ mod tests {
                 Some(enabled)
             );
         }
+    }
+
+    #[test]
+    fn tool_profiles_are_explicit_and_cannot_be_widened_by_a_project() {
+        let available = MINI_TOOLS
+            .iter()
+            .chain(CONCURRENCY)
+            .map(|s| s.to_string())
+            .collect();
+        let mut t: ToolConfig = toml::from_str("profile='mini'").unwrap();
+        assert!(MINI_TOOLS.iter().all(|n| t.allows(n)));
+        assert!(!t.allows("delegate"));
+        assert!(!t.allows("terminal"));
+        t.include.insert("delegate".into());
+        assert!(t.allows("delegate") && !t.allows("schedule_tx"));
+        t.validate(&available).unwrap();
+        t.exclude.insert("concurrency".into());
+        assert!(t.validate(&available).is_err());
+        t.exclude.clear();
+        t.include.insert("imaginary".into());
+        assert!(t.validate(&available).is_err());
+        assert!(toml::from_str::<ToolConfig>("profile='custom-typo'").is_err());
+        let project = toml::from_str("[tools]\nprofile='core'").unwrap();
+        assert!(!forbidden_project_keys(&project).is_empty());
+        let core: ToolConfig = toml::from_str("profile='core'\nexclude=['read']").unwrap();
+        assert!(CONCURRENCY.iter().all(|name| core.allows(name)));
+        assert!(core.validate(&available).is_err());
     }
 
     #[test]

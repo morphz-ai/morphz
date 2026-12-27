@@ -116,14 +116,14 @@ test("bundled-harnesses idempotently skips installed harnesses, installs missing
   assert.ok(warnings.length >= 2);
 });
 
-test("repo bundled morphz.coding harness v1.1.0, legacy 1.0.0 archive, and 7 coding SKILL.md bundles are intact", () => {
+test("repo bundled morphz.coding harness v1.2.0, legacy 1.0.0 archive, and 7 coding SKILL.md bundles are intact", () => {
   const harnessesDir = defaultHarnessesDir();
   const active = listBundledHarnesses(harnessesDir);
   const coding = active.find((h) => h.id === "morphz.coding");
   assert.ok(coding, "morphz.coding harness must be bundled at top level");
-  assert.equal(coding.version, "1.1.0");
+  assert.equal(coding.version, "1.2.0");
   for (const toolName of [
-    "apply_patch",
+    "edit",
     "git_status",
     "git_diff",
     "git_log",

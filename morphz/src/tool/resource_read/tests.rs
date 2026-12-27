@@ -140,6 +140,64 @@ async fn large_utf8_and_binary_reads_seek_without_whole_file_digest_and_reject_o
 }
 
 #[tokio::test]
+async fn directory_recursive_selection_is_bound_to_cursor_and_references_are_readable() {
+    let root = tempfile::tempdir().unwrap();
+    let tool = tool(root.path());
+    for path in ["src", "src/.inner", ".hidden"] {
+        std::fs::create_dir(root.path().join(path)).unwrap();
+    }
+    for path in [
+        "src/lib.rs",
+        "test.rs",
+        "src/.inner/skipped.rs",
+        ".hidden/skipped.rs",
+        "test.md",
+    ] {
+        std::fs::write(root.path().join(path), "readable").unwrap();
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(root.path().join("src"), root.path().join("shortcut")).unwrap();
+    let mut page = observation(
+        &tool,
+        json!({"path":".","select":{"recursive":true,"glob":"**/*.rs","limit":1}}),
+    )
+    .await;
+    let mut wrong = page["next"].clone();
+    wrong["select"]["include_hidden"] = json!(true);
+    assert!(tool
+        .execute_result(&wrong.to_string())
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("READ_STALE_CURSOR"));
+    let mut paths = Vec::new();
+    for _ in 0..5 {
+        for entry in page["content"]["entries"].as_array().unwrap() {
+            paths.push(entry["path"].as_str().unwrap().to_owned());
+            assert_eq!(entry["bytes"], 8);
+            let text = tool
+                .execute(&json!({"ref":entry["ref"],"view":"text"}).to_string())
+                .await
+                .unwrap();
+            assert!(text.contains("readable"));
+        }
+        if page["complete"] == true {
+            break;
+        }
+        page = observation(&tool, page["next"].clone()).await;
+    }
+    paths.sort();
+    assert_eq!(paths, ["src/lib.rs", "test.rs"]);
+    let all = observation(&tool, json!({"path":".","select":{"recursive":true,"include_hidden":true,"include_directories":true}})).await;
+    assert!(all["content"]["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|x| x["kind"] == "directory" && x["path"] == ".hidden"));
+    assert!(all.to_string().contains("src/.inner/skipped.rs"));
+}
+
+#[tokio::test]
 async fn directory_cursor_uses_one_handle_filters_protected_children_and_is_principal_bound() {
     let root = tempfile::tempdir().unwrap();
     for i in 0..300 {
