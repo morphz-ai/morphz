@@ -1542,6 +1542,7 @@ impl Orchestrator {
                 projected = true;
             }
         }
+        crate::orchestrator::edit_barrier::project(&mut stable_work_tools);
         if native_return_mode {
             stable_work_tools = crate::session_io::native::model_tools(&stable_work_tools)?;
         }

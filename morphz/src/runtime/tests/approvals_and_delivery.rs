@@ -3961,3 +3961,151 @@ async fn request_secret_always_pends_human_without_lease_even_in_full_access_and
         }
     }
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn after_edits_waits_for_the_writer_and_resumes_the_original_batch() {
+    struct WriteAndVerify {
+        path: String,
+        calls: AtomicU64,
+    }
+    #[async_trait::async_trait]
+    impl Client for WriteAndVerify {
+        async fn create_completion(
+            &self,
+            _: Vec<Message>,
+            _: Vec<ToolDefinition>,
+        ) -> Result<Response, RuntimeError> {
+            if self.calls.fetch_add(1, Ordering::SeqCst) > 0 {
+                return Ok(text_response("batch-settled"));
+            }
+            Ok(Response {
+                content: String::new(),
+                tool_calls: vec![
+                    ToolCallRepr {
+                        id: "check".into(),
+                        r#type: "function".into(),
+                        func_name: "exec".into(),
+                        arguments: json!({"command":"printf checked","after_edits":true})
+                            .to_string(),
+                    },
+                    ToolCallRepr {
+                        id: "writer".into(),
+                        r#type: "function".into(),
+                        func_name: "write".into(),
+                        arguments: json!({"path":self.path,"mode":"create","content":"created"})
+                            .to_string(),
+                    },
+                ],
+            })
+        }
+    }
+
+    for allow in [false, true] {
+        let database = TempSqliteDb::new().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let path = outside.path().canonicalize().unwrap().join("new.txt");
+        let client = Arc::new(WriteAndVerify {
+            path: path.display().to_string(),
+            calls: AtomicU64::new(0),
+        });
+        let mut config = AppConfig::default();
+        config.permissions.workspace_root = work.path().display().to_string();
+        config.permissions.mode = PermissionMode::Custom;
+        config.permissions.reviewer = ReviewerKind::User;
+        config.permissions.read_only_outside_workspace = false;
+        config.orchestrator.session_posture.enabled = false;
+        let runtime = MorphzRuntime::builder(config, client.clone())
+            .database_path(database.path().to_string_lossy())
+            .tool_policy(RuntimeToolPolicy {
+                context_only: false,
+                coding_eval: true,
+            })
+            .build()
+            .await
+            .unwrap();
+        runtime.start().await.unwrap();
+        let session = runtime
+            .ensure_session(NewSession {
+                id: "ordered-approval".into(),
+                agent_id: runtime.identity().agent_id.clone(),
+                context_id: runtime.identity().context_id.clone(),
+                parent_session_id: None,
+                title: "Edit approval".into(),
+                mount_kind: crate::memory::SessionMountKind::ExistingContext,
+            })
+            .await
+            .unwrap();
+        let mut approvals = runtime.subscribe("runtime/approval_requested", 4);
+        let mut replies = runtime.subscribe("chat/reply", 4);
+        session
+            .send("write and check", "User-Test", Some("ordered".into()))
+            .await
+            .unwrap();
+        let timeout = std::time::Duration::from_secs(8);
+        let request = tokio::time::timeout(timeout, approvals.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let approval = request.payload["approval_id"].as_str().unwrap();
+        let jobs = || {
+            runtime
+                .inner
+                .store
+                .list_execution_jobs(crate::memory::ExecutionJobFilter {
+                    session_id: Some(session.id.clone()),
+                    include_terminal: true,
+                    ..Default::default()
+                })
+        };
+        tokio::time::timeout(timeout, async {
+            loop {
+                let pending = jobs().await.unwrap();
+                assert_eq!(pending.len(), 1);
+                assert_eq!(pending[0].tool_name, "write");
+                if runtime
+                    .inner
+                    .store
+                    .get_thread_activation_approval_wait(&pending[0].activation_id)
+                    .await
+                    .unwrap()
+                    .is_some()
+                {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the original batch must suspend without creating the check Job");
+        assert!(!path.exists());
+        assert_eq!(client.calls.load(Ordering::SeqCst), 1);
+        let decision = if allow {
+            ApprovalDecision::AllowOnce {
+                rationale: "approved fixture".into(),
+                risk_tags: vec![],
+            }
+        } else {
+            ApprovalDecision::Deny {
+                rationale: "denied fixture".into(),
+                risk_tags: vec![],
+            }
+        };
+        runtime.decide_approval(approval, decision).await.unwrap();
+        let reply = tokio::time::timeout(timeout, replies.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(reply.payload["text"], "batch-settled");
+        let completed = jobs().await.unwrap();
+        assert_eq!(completed.len(), if allow { 2 } else { 1 });
+        assert_eq!(path.exists(), allow);
+        if allow {
+            assert!(completed
+                .iter()
+                .all(|job| job.status == crate::memory::ExecutionJobStatus::Succeeded));
+        }
+        assert_eq!(client.calls.load(Ordering::SeqCst), 2);
+    }
+}

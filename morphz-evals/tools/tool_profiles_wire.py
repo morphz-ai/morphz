@@ -123,6 +123,41 @@ def exec_receipt_fixture(work):
     ]
 
 
+def check_ordered_edits(db, work, requests, tools):
+    schema = next(t["parameters"] for t in tools if t["name"] == "exec")
+    require(schema["properties"]["after_edits"]["type"] == "boolean"
+            and "after_edits" not in schema["required"], "missing optional edit dependency")
+    require((work / "verified").read_text() == "two\ncreatedok\n",
+            "command did not observe every committed change")
+    require(not (work / "unexpected").exists(), "unmet dependency executed a command")
+    require((work / "independent").read_text() == "ok", "independent command was blocked")
+    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
+        rows = [json.loads(x[0]) for x in conn.execute(
+            "SELECT payload FROM events INDEXED BY idx_events_topic "
+            "WHERE topic='chat/tool_output' ORDER BY rowid LIMIT 16")]
+        jobs = conn.execute("SELECT tool_name,request_json FROM execution_jobs ORDER BY rowid LIMIT 16").fetchall()
+    checks = [r for r in rows if r["tool_name"] == "exec"]
+    require(len(checks) == 6 and checks[0]["tool_status"] == "success"
+            and [r["tool_name"] for r in rows[:3]].count("exec") == 1
+            and rows[2] == checks[0], "exec must follow both file receipts")
+    skipped = [r for r in checks if r["tool_status"] == "skipped"]
+    require(len(skipped) == 4 and all(r["executed"] is False for r in skipped),
+            "failed edit, preview, missing edit or invalid flag not reported")
+    require(not (work / "preview.txt").exists()
+            and any("dry run" in r["text"] for r in skipped),
+            "a patch preview was treated as a committed change")
+    commands = [job for name, job in jobs if name == "exec"]
+    require(len(commands) == 2 and all("after_edits" not in job for job in commands),
+            "skipped command created a Job or schedule metadata leaked to execution")
+    for before, after in zip(requests[:2], requests[1:3]):
+        prefix = before["input"]
+        require(after["input"][:len(prefix)] == prefix, "ordered batch changed an earlier message")
+    successful = json.dumps(requests[1]["input"])
+    require("(settled-outputs " in successful and successful.count("(kind file_change)") == 3,
+            "missing diffs or unstable successful batch wake")
+    require("exec not run:" in json.dumps(requests[-1]["input"]), "missing skip explanation")
+
+
 def check_exec_receipts(db, bodies, tools):
     params = next(t["parameters"] for t in tools if t["name"] == "exec")
     require(params["properties"]["max_output_tokens"]["minimum"] == 1
@@ -302,6 +337,18 @@ def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT):
                           "edits": [{"old_text": OLD, "new_text": replacement}]}),
                 ("write", {"path": "new.txt", "mode": "create", "content": "written\n"}),
             ],
+            "ordered-edits": [
+                [("exec", {"after_edits": True, "command": "cat one.txt created.txt extra.txt > verified"}),
+                 edit, ("write", {"path": "extra.txt", "mode": "create", "content": "ok\n"})],
+                ("read", {"path": "one.txt"}),
+                [edit, ("exec", {"after_edits": True, "command": "touch unexpected"}),
+                 ("exec", {"after_edits": False, "command": "printf ok > independent"})],
+                ("exec", {"after_edits": True, "command": "touch unexpected"}),
+                ("exec", {"after_edits": "true", "command": "touch unexpected"}),
+                [("edit", {"dry_run": True, "operations": [
+                    {"op": "create", "path": "preview.txt", "content": "proposed"}]}),
+                 ("exec", {"after_edits": True, "command": "touch unexpected"})],
+            ],
             "search": [("search", {"help": True}),
                        ("search", {"query": "proof", "paths": ["."], "glob": "**/*.rs"})],
             "read-batch": [
@@ -455,6 +502,8 @@ def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT):
                         ).fetchone()
                         require(event and replacement in json.loads(event[0])["text"],
                                 f"missing full original diff in {topic}")
+            elif scenario == "ordered-edits":
+                check_ordered_edits(base / "trial.db", work, requests, tools)
             elif scenario == "exec-receipt":
                 check_exec_receipts(base / "trial.db", bodies, tools)
                 for previous, current in zip(requests, requests[1:]):
@@ -542,6 +591,7 @@ def main():
     fixture(binary, scenario="delegate")
     fixture(binary, scenario="directory")
     fixture(binary, scenario="edit-receipt")
+    fixture(binary, scenario="ordered-edits")
     fixture(binary, scenario="exec-receipt")
     fixture(binary, scenario="search")
     fixture(binary, scenario="read-budget")

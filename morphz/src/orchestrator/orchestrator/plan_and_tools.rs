@@ -1,5 +1,6 @@
 use super::*;
 use crate::memory::ExecutionJobMutation;
+use crate::orchestrator::edit_barrier;
 
 pub(in crate::orchestrator::orchestrator) struct AbortOnDrop(tokio::task::JoinHandle<()>);
 
@@ -3043,8 +3044,32 @@ impl Orchestrator {
         }
         let mut pending_approval_ids = Vec::new();
         let mut pending_infer_activation_ids = Vec::new();
-        let mut tasks = Vec::new();
+        let mut tasks: Vec<SpawnedToolTask> = Vec::new();
         let mut outputs = Vec::<(Event, bool)>::new();
+        // The immutable batch (including provider order and arguments) is
+        // already recorded. Only reorder dispatch, never its continuation.
+        let edits = selected_tool_calls
+            .iter()
+            .chain(&unavailable_tool_calls)
+            .filter(|c| edit_barrier::is_edit(&c.func_name))
+            .map(|c| (c.id.clone(), c.func_name.clone()))
+            .collect::<Vec<_>>();
+        let mut edit_approval_pending = false;
+        let (checks, independent): (Vec<_>, Vec<_>) = selected_tool_calls
+            .into_iter()
+            .map(|mut call| {
+                let wait = edit_barrier::take_flag(&mut call);
+                (call, wait)
+            })
+            .partition(|(_, wait)| *wait == Ok(true));
+        // A successful preview has no committed effects to verify.
+        let mut edit_result = (!checks.is_empty()
+            && independent
+                .iter()
+                .any(|(call, _)| edit_barrier::is_preview(call)))
+        .then_some(Err(
+            "An edit was a dry run. No check ran against the preview.",
+        ));
         let mut allowed_tool_names = options
             .allowed_tool_names
             .iter()
@@ -3114,7 +3139,7 @@ impl Orchestrator {
                 false,
             ));
         }
-        for call in selected_tool_calls {
+        for (call, wait) in independent.into_iter().chain(checks) {
             let output_id = format!("output_{}_{}", attempt_id, call.id);
             if let Some(existing) = self
                 .context_engine
@@ -3178,6 +3203,73 @@ impl Orchestrator {
                     ),
                     false,
                 ));
+                continue;
+            }
+            if wait == Ok(true) && edit_approval_pending {
+                // No physical exec Job or approval until the original batch
+                // resumes. Committed edits replay by their existing IDs.
+                continue;
+            }
+            if wait == Ok(true) && edit_result.is_none() {
+                let (writers, others) = std::mem::take(&mut tasks)
+                    .into_iter()
+                    .partition(|task| edit_barrier::is_edit(&task.metadata.tool_name));
+                tasks = others;
+                self.collect_tool_tasks(
+                    writers,
+                    &mut outputs,
+                    &mut pending_approval_ids,
+                    &mut pending_infer_activation_ids,
+                )
+                .await?;
+                edit_result = Some(edit_barrier::ready(
+                    &edits,
+                    &outputs,
+                    action_group_id.as_deref(),
+                    attempt_id,
+                ));
+            }
+            let dependency = match wait {
+                Ok(false) => Ok(()),
+                Ok(true) => edit_result.unwrap_or(Err("Missing edit receipts")),
+                Err(reason) => Err(reason),
+            };
+            if let Err(reason) = dependency {
+                let mut payload = vec![
+                    ("context_id".into(), json!(context_id)),
+                    ("session_id".into(), json!(session_id)),
+                    ("attempt_id".into(), json!(attempt_id)),
+                    (
+                        "assistant_call_event_id".into(),
+                        json!(assistant_call_event_id),
+                    ),
+                    ("tool_call_id".into(), json!(call.id)),
+                    ("caused_by".into(), json!(call.id)),
+                    ("tool_name".into(), json!("exec")),
+                    ("tool_status".into(), json!("skipped")),
+                    ("executed".into(), json!(false)),
+                    (
+                        "rejection_code".into(),
+                        json!("EDIT_DEPENDENCY_UNSATISFIED"),
+                    ),
+                    ("text".into(), json!(format!("exec not run: {reason}"))),
+                ];
+                if let Some(model_attempt_id) = &options.model_attempt_id {
+                    payload.push(("model_attempt_id".into(), json!(model_attempt_id)));
+                }
+                if let Some(group_id) = &action_group_id {
+                    payload.push(("action_group_id".into(), json!(group_id)));
+                }
+                self.append_activation_route(attempt_id, &mut payload);
+                let mut output = Event::new(
+                    output_id,
+                    "System-ToolPolicy".into(),
+                    TYPE_TOOL_OUTPUT.into(),
+                    "chat/tool_output".into(),
+                    payload.into_iter().collect(),
+                );
+                self.stamp_objective_activation_route(attempt_id, &mut output.payload);
+                outputs.push((output, false));
                 continue;
             }
             let result_chars =
@@ -3339,6 +3431,7 @@ impl Orchestrator {
                             continue;
                         }
                         PreparedPhysicalExecution::DeferredHuman(approval_id) => {
+                            edit_approval_pending |= edit_barrier::is_edit(&call.func_name);
                             pending_approval_ids.push(approval_id);
                             continue;
                         }
@@ -4055,77 +4148,13 @@ impl Orchestrator {
                 ));
             }
         }
-        for task in tasks {
-            let metadata = task.metadata;
-            let (mut output, already_persisted, job_outcome) = match task.handle.await {
-                Ok(Ok(result)) => (result.output, result.already_persisted, None),
-                Ok(Err(error)) if error.downcast_ref::<DeferredPlanApproval>().is_some() => {
-                    let deferred = error
-                        .downcast::<DeferredPlanApproval>()
-                        .expect("checked control outcome");
-                    pending_approval_ids.extend(deferred.approval_ids);
-                    pending_infer_activation_ids.extend(deferred.infer_activation_ids);
-                    continue;
-                }
-                Ok(Err(error)) => {
-                    let reason = format!(
-                        "execution task for tool '{}' failed while converging on a terminal state: {error}",
-                        metadata.tool_name
-                    );
-                    tracing::error!(
-                        tool = %metadata.tool_name,
-                        tool_call_id = %metadata.tool_call_id,
-                        %error,
-                        event_code = "orchestrator.tool_task.terminal_convergence_failed",
-                        "Tool task failed while converging its terminal state; recovering from the durable Job result when one exists"
-                    );
-                    self.recover_failed_tool_task(&metadata, &reason).await?
-                }
-                Err(error) => {
-                    let reason = format!(
-                        "execution task for tool '{}' terminated unexpectedly; the external result is unknown: {error}",
-                        metadata.tool_name
-                    );
-                    tracing::error!(
-                        tool = %metadata.tool_name,
-                        tool_call_id = %metadata.tool_call_id,
-                        ?error,
-                    event_code = "orchestrator.tool_task.join_failed",
-                    "Tool task join failed; generating an explicit lost result"
-                    );
-                    self.recover_failed_tool_task(&metadata, &reason).await?
-                }
-            };
-            if !metadata.wake_on_output {
-                output
-                    .payload
-                    .insert("wake_policy".to_string(), json!("none"));
-            }
-            let already_persisted = match (metadata.execution_job, job_outcome) {
-                (Some(job), Some(outcome)) => {
-                    let manager = self
-                        .execution_jobs
-                        .as_ref()
-                        .ok_or("Execution Job Manager is unavailable during completion")?;
-                    finish_claimed_physical_job_with_outcome(
-                        manager.as_ref(),
-                        &job,
-                        outcome,
-                        &output,
-                        metadata.wake_on_output && action_group_id.is_none(),
-                    )
-                    .await?;
-                    true
-                }
-                (_, None) => already_persisted,
-                _ => {
-                    return Err(
-                        "Tool task and Execution Job result boundaries are inconsistent".into(),
-                    )
-                }
-            };
-            outputs.push((output, already_persisted));
-        }
+        self.collect_tool_tasks(
+            tasks,
+            &mut outputs,
+            &mut pending_approval_ids,
+            &mut pending_infer_activation_ids,
+        )
+        .await?;
         if outputs.is_empty()
             && pending_approval_ids.is_empty()
             && pending_infer_activation_ids.is_empty()
@@ -4281,6 +4310,87 @@ impl Orchestrator {
             .into());
         }
         Ok(outcome)
+    }
+
+    async fn collect_tool_tasks(
+        &self,
+        tasks: Vec<SpawnedToolTask>,
+        outputs: &mut Vec<(Event, bool)>,
+        pending_approval_ids: &mut Vec<String>,
+        pending_infer_activation_ids: &mut Vec<String>,
+    ) -> Result<(), DynError> {
+        for task in tasks {
+            let metadata = task.metadata;
+            let (mut output, already_persisted, job_outcome) = match task.handle.await {
+                Ok(Ok(result)) => (result.output, result.already_persisted, None),
+                Ok(Err(error)) if error.downcast_ref::<DeferredPlanApproval>().is_some() => {
+                    let deferred = error
+                        .downcast::<DeferredPlanApproval>()
+                        .expect("checked control outcome");
+                    pending_approval_ids.extend(deferred.approval_ids);
+                    pending_infer_activation_ids.extend(deferred.infer_activation_ids);
+                    continue;
+                }
+                Ok(Err(error)) => {
+                    let reason = format!(
+                        "execution task for tool '{}' failed while converging on a terminal state: {error}",
+                        metadata.tool_name
+                    );
+                    tracing::error!(
+                        tool = %metadata.tool_name,
+                        tool_call_id = %metadata.tool_call_id,
+                        %error,
+                        event_code = "orchestrator.tool_task.terminal_convergence_failed",
+                        "Tool task failed while converging its terminal state; recovering from the durable Job result when one exists"
+                    );
+                    self.recover_failed_tool_task(&metadata, &reason).await?
+                }
+                Err(error) => {
+                    let reason = format!(
+                        "execution task for tool '{}' terminated unexpectedly; the external result is unknown: {error}",
+                        metadata.tool_name
+                    );
+                    tracing::error!(
+                        tool = %metadata.tool_name,
+                        tool_call_id = %metadata.tool_call_id,
+                        ?error,
+                    event_code = "orchestrator.tool_task.join_failed",
+                    "Tool task join failed; generating an explicit lost result"
+                    );
+                    self.recover_failed_tool_task(&metadata, &reason).await?
+                }
+            };
+            if !metadata.wake_on_output {
+                output
+                    .payload
+                    .insert("wake_policy".to_string(), json!("none"));
+            }
+            let already_persisted = match (metadata.execution_job, job_outcome) {
+                (Some(job), Some(outcome)) => {
+                    let manager = self
+                        .execution_jobs
+                        .as_ref()
+                        .ok_or("Execution Job Manager is unavailable during completion")?;
+                    finish_claimed_physical_job_with_outcome(
+                        manager.as_ref(),
+                        &job,
+                        outcome,
+                        &output,
+                        metadata.wake_on_output && metadata.action_group_id.is_none(),
+                    )
+                    .await?;
+                    true
+                }
+                (_, None) => already_persisted,
+                _ => {
+                    return Err(
+                        "Tool task and Execution Job result boundaries are inconsistent".into(),
+                    )
+                }
+            };
+            outputs.push((output, already_persisted));
+        }
+        Ok(())
     }
 
     pub(in crate::orchestrator::orchestrator) async fn recover_failed_tool_task(

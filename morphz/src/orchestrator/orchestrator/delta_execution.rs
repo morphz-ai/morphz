@@ -207,6 +207,10 @@ pub(super) fn unchanged_execution(base: &SExpr, view: &SExpr) -> Option<SExpr> {
 fn settled_member(obs: &SExpr) -> Option<()> {
     match atom(obs, &["tool"])? {
         "read" | "search" => Some(()),
+        "edit" | "write" => (atom(obs, &["actor"])? == "System-Executor"
+            && atom(obs, &["topic"])? == "chat/tool_output"
+            && atom(obs, &["kind"])? == crate::event::TYPE_TOOL_OUTPUT)
+            .then_some(()),
         "exec" => {
             // Transport success alone also covers running jobs and nonzero
             // exits. Check only the executor's typed envelope, never stdout.
@@ -236,6 +240,55 @@ fn settled_member(obs: &SExpr) -> Option<()> {
     }
 }
 
+// A committed edit can publish several diffs between two results. Keep every
+// diff in the prompt, in its original position. It is never a tool receipt or
+// a wake source. No other intervening observation can be stepped over.
+fn batch_suffix(
+    history: &[PromptCacheStructuredDelta],
+    count: usize,
+) -> Option<(&[PromptCacheStructuredDelta], &[PromptCacheStructuredDelta])> {
+    if count == 0 || count > history.len() {
+        return None;
+    }
+    let mut start = history.len();
+    let mut left = count;
+    let mut next = u64::MAX;
+    let mut session = None;
+    while left > 0 {
+        start = start.checked_sub(1)?;
+        let item = &history[start];
+        if item.source_sequence >= next {
+            return None;
+        }
+        next = item.source_sequence;
+        match item.kind {
+            PromptCacheDeltaKind::ToolOutput => left -= 1,
+            PromptCacheDeltaKind::Observation if left < count => {
+                let form = crate::sexpr::parse(&item.text).ok()?;
+                let obs = form.get_path(&["inbox-append", "observation"])?;
+                let owner = atom(obs, &["session"])?;
+                if item.covered_assistant_call_id.is_some()
+                    || atom(obs, &["ref"])? != format!("@e{}", item.source_sequence)
+                    || atom(obs, &["kind"])? != crate::event::TYPE_FILE_CHANGE
+                    || atom(obs, &["topic"])? != "chat/file_change"
+                    || atom(obs, &["actor"])? != "System-CodingTools"
+                    || session.get_or_insert_with(|| owner.to_owned()) != owner
+                {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+    }
+    if let Some(owner) = session {
+        let last = crate::sexpr::parse(&history.last()?.text).ok()?;
+        if atom(&last, &["inbox-append", "observation", "session"])? != owner {
+            return None;
+        }
+    }
+    Some(history.split_at(start))
+}
+
 // The scheduler wakes a batch once, with a control event that has no Inbox
 // reference. Bind it to the complete, visible set of successful results before
 // projecting the step. Record the proof on the canonical wake so replay and
@@ -262,10 +315,12 @@ pub(in crate::orchestrator::orchestrator) fn bind_settled_batch(
     {
         return None;
     }
-    let (before, members) = prior.split_at(prior.len().checked_sub(count)?);
+    let (before, members) = batch_suffix(prior, count)?;
     let call = members.first()?.covered_assistant_call_id.as_deref()?;
     if before
-        .last()
+        .iter()
+        .rev()
+        .find(|m| m.kind != PromptCacheDeltaKind::Observation)
         .is_some_and(|d| d.covered_assistant_call_id.as_deref() == Some(call))
     {
         return None;
@@ -282,21 +337,21 @@ pub(in crate::orchestrator::orchestrator) fn bind_settled_batch(
     }
     let mut refs = Vec::with_capacity(count);
     let mut calls = HashSet::new();
-    let mut previous = 0;
-    for member in members {
-        if member.kind != PromptCacheDeltaKind::ToolOutput
-            || member.covered_assistant_call_id.as_deref() != Some(call)
-            || member.source_sequence <= previous
+    let mut has_writer = false;
+    for member in members
+        .iter()
+        .filter(|m| m.kind == PromptCacheDeltaKind::ToolOutput)
+    {
+        if member.covered_assistant_call_id.as_deref() != Some(call) || member.source_sequence == 0
         {
             return None;
         }
-        previous = member.source_sequence;
         let output = crate::sexpr::parse(&member.text).ok()?;
         let source = named_form(&output, "source")?;
         let obs = output.get_path(&["inbox-append", "observation"])?;
         let id = atom(source, &["tool-call", "id"])?;
         let name = atom(source, &["tool-call", "name"])?;
-        let reference = format!("@e{previous}");
+        let reference = format!("@e{}", member.source_sequence);
         if atom(source, &["attempt"])? != attempt
             || atom(obs, &["tool"])? != name
             || atom(obs, &["tool-status"])? != "success"
@@ -309,7 +364,11 @@ pub(in crate::orchestrator::orchestrator) fn bind_settled_batch(
             return None;
         }
         settled_member(obs)?;
+        has_writer |= crate::orchestrator::edit_barrier::is_edit(name);
         refs.push(delta_atom(reference));
+    }
+    if members.len() > count && !has_writer {
+        return None;
     }
     let SExpr::List(wake) = form.get_path_mut(&["kernel", "wake"])? else {
         return None;
@@ -950,9 +1009,13 @@ fn verify_current(
         let group = named_form(&stamp.event, "settled-outputs").and_then(children);
         let (_, outputs) = remaining.split_last()?;
         let width = group.map_or(1, |refs| refs.len());
-        let (prior, facts) = outputs.split_at(outputs.len().checked_sub(width)?);
+        let (prior, facts) = batch_suffix(outputs, width)?;
         remaining = prior;
-        for (i, result) in facts.iter().enumerate() {
+        for (i, result) in facts
+            .iter()
+            .filter(|m| m.kind == PromptCacheDeltaKind::ToolOutput)
+            .enumerate()
+        {
             let output = crate::sexpr::parse(&result.text).ok()?;
             let obs = output.get_path(&["inbox-append", "observation"])?;
             let reference = format!("@e{}", result.source_sequence);
@@ -1059,6 +1122,43 @@ mod inheritance_tests {
         let mut out_of_order = original.clone();
         out_of_order.swap(0, 1);
         assert!(bind_settled_batch(&mut out_of_order, &event).is_none());
+
+        let mut writer = output(8);
+        writer.text = writer.text.replace("read", "edit").replace(
+            "(tool-status success)",
+            "(actor System-Executor) (kind tool_output) (topic chat/tool_output) (tool-status success)",
+        );
+        let change = PromptCacheStructuredDelta {
+            source_sequence: 7,
+            observation_id: "file_change_7".into(),
+            source_observation_id: None,
+            kind: PromptCacheDeltaKind::Observation,
+            covered_assistant_call_id: None,
+            text: "(context-delta (inbox-append (observation (ref @e7) (session s)
+                (kind file_change) (topic chat/file_change) (actor System-CodingTools))))"
+                .into(),
+        };
+        let mixed = [output(6), change, writer, original[2].clone()];
+        let mut success = mixed.clone();
+        bind_settled_batch(&mut success, &event).unwrap();
+        assert_eq!(success[..3], mixed[..3]);
+        assert!(success[3].text.contains("(settled-outputs @e6 @e8)"));
+        for (old, new) in [
+            ("session s", "session other"),
+            ("System-CodingTools", "User"),
+            ("chat/file_change", "chat/user_message"),
+            ("@e7", "@e8"),
+        ] {
+            let mut history = mixed.clone();
+            history[1].text = history[1].text.replace(old, new);
+            assert!(bind_settled_batch(&mut history, &event).is_none());
+        }
+        let mut failed = mixed.clone();
+        failed[2].text = failed[2].text.replace("success", "skipped");
+        assert!(bind_settled_batch(&mut failed, &event).is_none());
+        let mut no_writer = mixed.clone();
+        no_writer[2] = output(8);
+        assert!(bind_settled_batch(&mut no_writer, &event).is_none());
     }
 
     fn row(peer: &str) -> SExpr {
