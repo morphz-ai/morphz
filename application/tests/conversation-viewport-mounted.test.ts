@@ -1425,6 +1425,133 @@ test(
             );
           },
         );
+      if (lane === "current")
+        await context.test(
+          lane +
+            ": scrollHeight shrink clamp, pure-growth scroll race, and real wheel gestures",
+          async () => {
+            phase = "scroll-intent-and-shrink-clamp";
+            let value = await reset();
+            assert.equal(position(value).following, true);
+
+            // Scenario 1: scrollHeight shrinks (e.g., ResponseWaiting unmounts), clamping scrollTop down
+            // while queueing a native scroll event, then a tall reply arrives in the same frame.
+            await page.evaluate(() => {
+              const target = document.querySelector(
+                '[data-message-id="reply-0"]',
+              ) as HTMLElement;
+              target.style.paddingTop = "80px";
+            });
+            value = await settle(page);
+            assert.equal(position(value).following, true);
+            await call(page, "holdNativeScroll");
+            await page.evaluate(() => {
+              const target = document.querySelector(
+                '[data-message-id="reply-0"]',
+              ) as HTMLElement;
+              target.style.paddingTop = "0px";
+            });
+            await run("append", {
+              id: "shrink-race-reply",
+              text: "Tall reply arriving right after waiting indicator unmounts. ".repeat(
+                35,
+              ),
+              inputId: "input-A",
+              streaming: true,
+            });
+            value = await call(page, "flushNativeScroll");
+            assert.equal(
+              position(value).following,
+              true,
+              "scrollHeight shrink clamp + same-frame reply growth must stay pinned",
+            );
+            assert.equal(value.away, false);
+            near(
+              value.top!,
+              value.height! - value.clientHeight!,
+              "stays pinned to new bottom after shrink-clamp race",
+            );
+            assert.equal(
+              await page.evaluate(() =>
+                Reflect.get(window, "viewportFixture").commitGeometryReads(),
+              ),
+              0,
+              "append commit must not force synchronous scrollHeight read",
+            );
+
+            // Scenario 2: content grows and a scroll event arrives at the old scrollTop (no upward movement)
+            // before ResizeObserver chases the new bottom.
+            const beforeGrowthTop = value.top!;
+            await page.evaluate(
+              ({ top }) => {
+                const msg = document.querySelector(
+                  '[data-message-id="reply-0"]',
+                ) as HTMLElement;
+                msg.style.paddingBottom = "240px";
+                const el = document.querySelector(".conversation")!;
+                el.scrollTop = top;
+                el.dispatchEvent(new Event("scroll"));
+              },
+              { top: beforeGrowthTop },
+            );
+            value = await settle(page);
+            assert.equal(
+              position(value).following,
+              true,
+              "scroll event at old scrollTop during content growth must not unpin",
+            );
+            assert.equal(value.away, false);
+            near(
+              value.top!,
+              value.height! - value.clientHeight!,
+              "chases bottom after pure-growth scroll event",
+            );
+
+            // Scenario 3: genuine mouse wheel up unpins immediately; wheel down restores;
+            // wheel down at bottom keeps following streamed growth.
+            const box = await page.locator(".conversation").boundingBox();
+            assert(box, "conversation boundingBox required for wheel gesture");
+            await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+            await page.mouse.wheel(0, -140);
+            value = await settle(page);
+            assert.equal(
+              position(value).following,
+              false,
+              "real wheel up beyond threshold must unpin immediately",
+            );
+            assert.equal(value.away, true);
+
+            await page.mouse.wheel(0, 1200);
+            value = await settle(page);
+            assert.equal(
+              position(value).following,
+              true,
+              "real wheel down to bottom must resume following",
+            );
+            assert.equal(value.away, false);
+
+            await page.mouse.wheel(0, 80);
+            value = await run("append", {
+              id: "after-wheel-down-stream",
+              text: "Streaming output arriving right after downward wheel. ".repeat(
+                40,
+              ),
+              inputId: "input-B",
+              streaming: true,
+            });
+            assert.equal(
+              position(value).following,
+              true,
+              "downward wheel at bottom must keep following streaming reply",
+            );
+            assert.equal(value.away, false);
+            near(
+              value.top!,
+              value.height! - value.clientHeight!,
+              "stays pinned after downward wheel + streaming growth",
+            );
+          },
+        );
       assert.deepEqual(errors, [], lane + " browser errors");
       assert.deepEqual(queries, [], lane + " zero business requests");
       outputs.set(lane, observations);

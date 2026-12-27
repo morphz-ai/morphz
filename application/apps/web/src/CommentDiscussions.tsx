@@ -1,5 +1,9 @@
 import { useConversationStream } from "./useConversationStream.js";
 import {
+  attachUserScrollUpTracker,
+  type UserScrollUpTracker,
+} from "./features/exchange/user-scroll-intent.js";
+import {
   Fragment,
   useCallback,
   useEffect,
@@ -696,8 +700,34 @@ export function CommentDiscussionPanel({
   const quotes = useTextQuotes();
   const panel = useRef<HTMLElement>(null),
     thread = useRef<HTMLDivElement>(null),
-    following = useRef(true);
+    following = useRef(true),
+    lastGeometry = useRef<{
+      scrollHeight: number;
+      clientHeight: number;
+      scrollTop: number;
+    } | null>(null),
+    userScrollTracker = useRef<UserScrollUpTracker | null>(null);
+  const followToBottom = (node: HTMLElement) => {
+    node.scrollTop = node.scrollHeight;
+    lastGeometry.current = {
+      scrollHeight: node.scrollHeight,
+      clientHeight: node.clientHeight,
+      scrollTop: node.scrollTop,
+    };
+  };
   const [directoryOpen, setDirectoryOpen] = useState(false);
+  useEffect(() => {
+    const node = thread.current;
+    if (!node || !view?.id) return;
+    const tracker = attachUserScrollUpTracker(node);
+    userScrollTracker.current = tracker;
+    return () => {
+      tracker.dispose();
+      if (userScrollTracker.current === tracker) {
+        userScrollTracker.current = null;
+      }
+    };
+  }, [view?.id]);
   useLayoutEffect(() => {
     if (!view || !panel.current) return;
     const node = panel.current;
@@ -720,7 +750,7 @@ export function CommentDiscussionPanel({
       ).then(() => {
         const messages = thread.current;
         if (messages && following.current) {
-          messages.scrollTop = messages.scrollHeight;
+          followToBottom(messages);
         }
       });
     });
@@ -739,10 +769,12 @@ export function CommentDiscussionPanel({
   );
   useLayoutEffect(() => {
     following.current = true;
+    lastGeometry.current = null;
+    userScrollTracker.current?.clear();
   }, [view?.id]);
   useLayoutEffect(() => {
     const node = thread.current;
-    if (node && following.current) node.scrollTop = node.scrollHeight;
+    if (node && following.current) followToBottom(node);
   }, [view?.id, lastMessage?.id, lastMessage?.text, responses?.size]);
   const focusReply = view?.focusReply;
   useLayoutEffect(() => {
@@ -751,6 +783,7 @@ export function CommentDiscussionPanel({
     const target = node.querySelector<HTMLElement>("[data-quote-target]");
     if (!target) return;
     following.current = false;
+    lastGeometry.current = null;
     node.scrollTop +=
       target.getBoundingClientRect().top - node.getBoundingClientRect().top - 8;
     target.focus({ preventScroll: true });
@@ -810,8 +843,9 @@ export function CommentDiscussionPanel({
   if (!view) return null;
   const submitDiscussion = () => {
     following.current = true;
+    userScrollTracker.current?.clear();
     const node = thread.current;
-    if (node) node.scrollTop = node.scrollHeight;
+    if (node) followToBottom(node);
     void controller.send();
   };
   // A restored pending request has no in-memory error. Its frozen envelope
@@ -929,8 +963,52 @@ export function CommentDiscussionPanel({
         aria-relevant="additions text"
         onScroll={(event) => {
           const node = event.currentTarget;
-          following.current =
-            node.scrollHeight - node.scrollTop - node.clientHeight < 32;
+          const trusted = event.nativeEvent.isTrusted;
+          const curTop = node.scrollTop;
+          const curClientHeight = node.clientHeight;
+          const curScrollHeight = node.scrollHeight;
+          const last = lastGeometry.current;
+          const lastClampBudget = last
+            ? Math.max(0, curClientHeight - last.clientHeight) +
+              Math.max(0, last.scrollHeight - curScrollHeight)
+            : 0;
+          if (following.current && trusted && last) {
+            const layoutChanged =
+              curScrollHeight !== last.scrollHeight ||
+              curClientHeight !== last.clientHeight;
+            const movedUp = curTop < last.scrollTop - 1.5;
+            if (layoutChanged || !movedUp) {
+              const tracker = userScrollTracker.current;
+              const pointerDraggedUp =
+                Boolean(tracker?.isPointerActive()) &&
+                curTop < last.scrollTop - lastClampBudget - 1.5;
+              const userInitiatedUp =
+                Boolean(tracker?.hasRecentUpwardGesture(performance.now())) ||
+                pointerDraggedUp;
+              if (!userInitiatedUp) {
+                if (curScrollHeight - curTop - curClientHeight > 1.5) {
+                  followToBottom(node);
+                } else {
+                  lastGeometry.current = {
+                    scrollHeight: curScrollHeight,
+                    clientHeight: curClientHeight,
+                    scrollTop: curTop,
+                  };
+                }
+                return;
+              }
+            }
+          }
+          const nextFollowing =
+            curScrollHeight - curTop - curClientHeight < 32;
+          following.current = nextFollowing;
+          lastGeometry.current = nextFollowing
+            ? {
+                scrollHeight: curScrollHeight,
+                clientHeight: curClientHeight,
+                scrollTop: curTop,
+              }
+            : null;
         }}
       >
         {view.nextCursor && (

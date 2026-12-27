@@ -17,6 +17,10 @@ import { t } from "../../i18n/index.js";
 import type { ReplyReceipt } from "../../conversation-read.js";
 import { shouldFollow } from "../../interaction.js";
 import { locateTextQuote } from "../../text-quote-dom.js";
+import {
+  attachUserScrollUpTracker,
+  type UserScrollUpTracker,
+} from "./user-scroll-intent.js";
 
 export type ExchangePosition = {
   top: number;
@@ -150,6 +154,7 @@ export function useConversationViewportState({
   const programmaticScroll = useRef<ProgrammaticScroll | null>(null);
   const lastGeometry = useRef<GeometrySnapshot | null>(null);
   const readingAnchor = useRef<ReadingAnchor | null>(null);
+  const userScrollTracker = useRef<UserScrollUpTracker | null>(null);
   const [awayFromLatest, setAwayFromLatest] = useState(!following.current);
   return {
     scroller,
@@ -174,6 +179,7 @@ export function useConversationViewportState({
       programmaticScroll,
       lastGeometry,
       readingAnchor,
+      userScrollTracker,
       positionKey,
       saved,
       setLoadingEarlier,
@@ -242,6 +248,7 @@ export function useConversationViewportCommit(
     programmaticScroll,
     lastGeometry,
     readingAnchor,
+    userScrollTracker,
     positionKey,
     saved,
     setLoadingEarlier,
@@ -400,6 +407,7 @@ export function useConversationViewportCommit(
       programmaticScroll.current = null;
       lastGeometry.current = null;
       readingAnchor.current = null;
+      userScrollTracker.current?.clear();
       previousPositionKey.current = positionKey;
     }
     // Initial restore and explicit navigation must settle before paint. Normal
@@ -422,6 +430,7 @@ export function useConversationViewportCommit(
     if (revealChanged && revealFollow) {
       following.current = true;
       readingAnchor.current = null;
+      userScrollTracker.current?.clear();
     }
     if (following.current && commitPosition) {
       followBottom(el);
@@ -505,6 +514,8 @@ export function useConversationViewportCommit(
         observedContent = null;
       }
     };
+    const tracker = attachUserScrollUpTracker(el);
+    userScrollTracker.current = tracker;
     observer.observe(el);
     observeContent();
     const mutations = new MutationObserver(() => {
@@ -514,6 +525,10 @@ export function useConversationViewportCommit(
     return () => {
       mutations.disconnect();
       observer.disconnect();
+      tracker.dispose();
+      if (userScrollTracker.current === tracker) {
+        userScrollTracker.current = null;
+      }
     };
   }, [positionKey]);
   useLayoutEffect(() => {
@@ -592,28 +607,31 @@ export function useConversationViewportCommit(
       message.removeAttribute("data-quote-revealed");
     };
   }, [quoteReveal, focused, contentVersion, hasEarlierHistory]);
-  const onScroll = () => {
+  const onScroll = (event?: {
+    isTrusted?: boolean;
+    nativeEvent?: { isTrusted?: boolean };
+  }) => {
     const el = scroller.current;
     if (!el) return;
+    const trusted = event?.nativeEvent?.isTrusted ?? event?.isTrusted ?? false;
     const curTop = el.scrollTop;
     const curClientHeight = el.clientHeight;
     const curScrollHeight = el.scrollHeight;
     const expected = programmaticScroll.current;
     if (expected !== null) {
       programmaticScroll.current = null;
-      const clientHeightGrowth = Math.max(
-        0,
-        curClientHeight - expected.clientHeight,
-      );
+      const layoutClampBudget =
+        Math.max(0, curClientHeight - expected.clientHeight) +
+        Math.max(0, expected.scrollHeight - curScrollHeight);
       const matchesExpectedTop = Math.abs(curTop - expected.top) <= 1.5;
       const matchesViewportGrowthClamp =
         expected.following &&
         following.current &&
-        clientHeightGrowth > 0 &&
+        layoutClampBudget > 0 &&
         curTop <= expected.top + 1.5 &&
-        curTop >= expected.top - clientHeightGrowth - 1.5;
+        curTop >= expected.top - layoutClampBudget - 1.5;
       // Ignore the async scroll event queued by our own followBottom or anchor write so
-      // subsequent stream growth or viewport expansion before the event fires does not falsely alter mode or anchor.
+      // subsequent stream growth or layout clamping before the event fires does not falsely alter mode or anchor.
       if (
         expected.following === following.current &&
         (matchesExpectedTop || matchesViewportGrowthClamp)
@@ -649,12 +667,50 @@ export function useConversationViewportCommit(
       }
     }
     const last = lastGeometry.current;
+    const lastClampBudget = last
+      ? Math.max(0, curClientHeight - last.clientHeight) +
+        Math.max(0, last.scrollHeight - curScrollHeight)
+      : 0;
+    if (following.current && trusted && last) {
+      const layoutChanged =
+        curScrollHeight !== last.scrollHeight ||
+        curClientHeight !== last.clientHeight;
+      const movedUp = curTop < last.scrollTop - 1.5;
+      if (layoutChanged || !movedUp) {
+        const tracker = userScrollTracker.current;
+        const pointerDraggedUp =
+          Boolean(tracker?.isPointerActive()) &&
+          curTop < last.scrollTop - lastClampBudget - 1.5;
+        const userInitiatedUp =
+          Boolean(tracker?.hasRecentUpwardGesture(performance.now())) ||
+          pointerDraggedUp;
+        if (!userInitiatedUp) {
+          const top =
+            curScrollHeight - curClientHeight - curTop > 1.5
+              ? followBottom(el)
+              : curTop;
+          lastGeometry.current = {
+            clientHeight: curClientHeight,
+            scrollHeight: curScrollHeight,
+            scrollTop: top,
+          };
+          positions.set(positionKey, {
+            top,
+            following: true,
+            revealed: revealed.current,
+          });
+          return;
+        }
+      }
+    }
     if (
       following.current &&
       last &&
-      curClientHeight > last.clientHeight &&
-      curTop <= last.scrollTop + 1.5 &&
-      curTop >= last.scrollTop - (curClientHeight - last.clientHeight) - 1.5
+      ((lastClampBudget > 0 &&
+        curTop <= last.scrollTop + 1.5 &&
+        curTop >= last.scrollTop - lastClampBudget - 1.5) ||
+        (curScrollHeight > last.scrollHeight &&
+          curTop >= last.scrollTop - 1.5))
     ) {
       const top =
         curScrollHeight - curClientHeight - curTop > 1.5
@@ -713,6 +769,7 @@ export function useConversationViewportCommit(
   const returnLatest = () => {
     following.current = true;
     readingAnchor.current = null;
+    userScrollTracker.current?.clear();
     const el = scroller.current;
     if (el) {
       const top = followBottom(el);

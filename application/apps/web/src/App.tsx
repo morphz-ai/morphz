@@ -5820,12 +5820,14 @@ function WorkspaceApp({
     );
     const hasSendableContent = Boolean(
       draft.body.trim() ||
+        mergedComposerDraft.body.trim() ||
         draft.attachments?.length ||
         draft.browserFiles?.length ||
         draft.browserWorkspace ||
         draft.executionFiles?.length ||
         draft.textQuotes?.length ||
-        currentLibraryRefs.length,
+        currentLibraryRefs.length ||
+        effectiveLibraryRefsForBody.length,
     );
     const canStartSend = Boolean(
       project &&
