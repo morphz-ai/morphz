@@ -95,7 +95,7 @@ def compare(ledger, partial=False):
                 continue
             if any(row[s]["score"] not in (0, 1) for s in SIDES):
                 raise ValueError("Expected a binary grade")
-            rows.append(row)
+            rows.append(dict(row, rank=rank))
         z = summary(rows)
         if z["pairs"] != block["statistics"]["pairs"] or z["passed"] != block["statistics"]["passed"]:
             raise ValueError("Grade totals disagree")
@@ -106,6 +106,7 @@ def compare(ledger, partial=False):
         data[key] = z
         if key == "continuation":
             for name, subset in (
+                ("without_sse_51", [r for r in rows if r["rank"] != 51]),
                 ("both_pass", [r for r in rows if all(r[s]["score"] for s in SIDES)]),
                 ("no_reruns", [r for r in rows if all(r[s]["label"].startswith("p1-") for s in SIDES)]),
             ):
