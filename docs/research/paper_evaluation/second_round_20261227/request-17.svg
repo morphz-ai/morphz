@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="944" height="378" viewBox="0 0 944 378" role="img" aria-labelledby="title desc">
+<title id="title">第 17 题的请求时间分布</title>
+<desc id="desc">每组六分钟，按两端各自第一笔请求对齐。第 216 至 246 分钟，Morphz 98 次，Codex 14 次。</desc>
+<rect width="944" height="378" rx="10" fill="#fcfcfa"/>
+<g font-family="system-ui,sans-serif" fill="#152c38">
+<text x="28" y="34" font-size="20" font-weight="600">第 17 题 · 每 6 分钟发起的模型请求</text>
+<text x="28" y="61" font-size="14">从各自首笔请求开始计时。阴影区间为观察数据后选取的 30 分钟。</text>
+<rect x="699" y="89" width="80" height="100" fill="#f7e6bd"/>
+<path d="M123 189H907" stroke="#cfdadb"/>
+<text x="115" text-anchor="end" y="193" font-size="12">0</text>
+<path d="M123 144H907" stroke="#cfdadb"/>
+<text x="115" text-anchor="end" y="148" font-size="12">15</text>
+<path d="M123 99H907" stroke="#cfdadb"/>
+<text x="115" text-anchor="end" y="103" font-size="12">30</text>
+<text x="24" y="144" font-size="15" font-weight="600" fill="#126854">Morphz</text>
+<text x="24" y="165" font-size="13">167 次</text>
+<text x="739" text-anchor="middle" y="83" font-size="14" font-weight="600">98 次</text>
+<rect x="125" y="144" width="12" height="45" fill="#126854"><title>0–6 分钟，15 次</title></rect>
+<rect x="141" y="156" width="12" height="33" fill="#126854"><title>6–12 分钟，11 次</title></rect>
+<rect x="157" y="177" width="12" height="12" fill="#126854"><title>12–18 分钟，4 次</title></rect>
+<rect x="237" y="171" width="12" height="18" fill="#126854"><title>42–48 分钟，6 次</title></rect>
+<rect x="333" y="177" width="12" height="12" fill="#126854"><title>78–84 分钟，4 次</title></rect>
+<rect x="413" y="177" width="12" height="12" fill="#126854"><title>108–114 分钟，4 次</title></rect>
+<rect x="509" y="174" width="12" height="15" fill="#126854"><title>144–150 分钟，5 次</title></rect>
+<rect x="605" y="147" width="12" height="42" fill="#126854"><title>180–186 分钟，14 次</title></rect>
+<rect x="701" y="159" width="12" height="30" fill="#126854"><title>216–222 分钟，10 次</title></rect>
+<rect x="717" y="105" width="12" height="84" fill="#126854"><title>222–228 分钟，28 次</title></rect>
+<rect x="733" y="156" width="12" height="33" fill="#126854"><title>228–234 分钟，11 次</title></rect>
+<rect x="749" y="99" width="12" height="90" fill="#126854"><title>234–240 分钟，30 次</title></rect>
+<rect x="765" y="132" width="12" height="57" fill="#126854"><title>240–246 分钟，19 次</title></rect>
+<rect x="781" y="186" width="12" height="3" fill="#126854"><title>246–252 分钟，1 次</title></rect>
+<rect x="893" y="174" width="12" height="15" fill="#126854"><title>288–294 分钟，5 次</title></rect>
+<rect x="699" y="221" width="80" height="100" fill="#f7e6bd"/>
+<path d="M123 321H907" stroke="#cfdadb"/>
+<text x="115" text-anchor="end" y="325" font-size="12">0</text>
+<path d="M123 276H907" stroke="#cfdadb"/>
+<text x="115" text-anchor="end" y="280" font-size="12">15</text>
+<path d="M123 231H907" stroke="#cfdadb"/>
+<text x="115" text-anchor="end" y="235" font-size="12">30</text>
+<text x="24" y="276" font-size="15" font-weight="600" fill="#4559a2">Codex</text>
+<text x="24" y="297" font-size="13">87 次</text>
+<text x="739" text-anchor="middle" y="215" font-size="14" font-weight="600">14 次</text>
+<rect x="125" y="270" width="12" height="51" fill="#4559a2"><title>0–6 分钟，17 次</title></rect>
+<rect x="141" y="312" width="12" height="9" fill="#4559a2"><title>6–12 分钟，3 次</title></rect>
+<rect x="157" y="312" width="12" height="9" fill="#4559a2"><title>12–18 分钟，3 次</title></rect>
+<rect x="173" y="315" width="12" height="6" fill="#4559a2"><title>18–24 分钟，2 次</title></rect>
+<rect x="189" y="318" width="12" height="3" fill="#4559a2"><title>24–30 分钟，1 次</title></rect>
+<rect x="221" y="306" width="12" height="15" fill="#4559a2"><title>36–42 分钟，5 次</title></rect>
+<rect x="237" y="315" width="12" height="6" fill="#4559a2"><title>42–48 分钟，2 次</title></rect>
+<rect x="301" y="306" width="12" height="15" fill="#4559a2"><title>66–72 分钟，5 次</title></rect>
+<rect x="365" y="312" width="12" height="9" fill="#4559a2"><title>90–96 分钟，3 次</title></rect>
+<rect x="397" y="309" width="12" height="12" fill="#4559a2"><title>102–108 分钟，4 次</title></rect>
+<rect x="509" y="303" width="12" height="18" fill="#4559a2"><title>144–150 分钟，6 次</title></rect>
+<rect x="573" y="312" width="12" height="9" fill="#4559a2"><title>168–174 分钟，3 次</title></rect>
+<rect x="637" y="306" width="12" height="15" fill="#4559a2"><title>192–198 分钟，5 次</title></rect>
+<rect x="653" y="306" width="12" height="15" fill="#4559a2"><title>198–204 分钟，5 次</title></rect>
+<rect x="701" y="303" width="12" height="18" fill="#4559a2"><title>216–222 分钟，6 次</title></rect>
+<rect x="733" y="312" width="12" height="9" fill="#4559a2"><title>228–234 分钟，3 次</title></rect>
+<rect x="749" y="306" width="12" height="15" fill="#4559a2"><title>234–240 分钟，5 次</title></rect>
+<rect x="781" y="306" width="12" height="15" fill="#4559a2"><title>246–252 分钟，5 次</title></rect>
+<rect x="813" y="318" width="12" height="3" fill="#4559a2"><title>258–264 分钟，1 次</title></rect>
+<rect x="893" y="312" width="12" height="9" fill="#4559a2"><title>288–294 分钟，3 次</title></rect>
+<text x="123" y="344" font-size="13" text-anchor="middle">0</text>
+<text x="283" y="344" font-size="13" text-anchor="middle">60</text>
+<text x="443" y="344" font-size="13" text-anchor="middle">120</text>
+<text x="603" y="344" font-size="13" text-anchor="middle">180</text>
+<text x="699" y="344" font-size="13" text-anchor="middle">216</text>
+<text x="779" y="344" font-size="13" text-anchor="middle">246</text>
+<text x="891" y="344" font-size="13" text-anchor="middle">288</text>
+<text x="515" y="369" font-size="13" text-anchor="middle">经过时间（分钟）</text></g></svg>

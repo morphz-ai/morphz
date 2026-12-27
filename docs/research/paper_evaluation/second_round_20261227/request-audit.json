@@ -1,0 +1,1617 @@
+{
+ "order": [
+  "morphz",
+  "codex"
+ ],
+ "groups": {
+  "all": {
+   "tasks": 22,
+   "requests": [
+    1034,
+    759
+   ],
+   "net": 275,
+   "ratio": 1.3623188405797102,
+   "higher": 13,
+   "lower": 9,
+   "positive": 332,
+   "negative": -57
+  },
+  "passed": {
+   "tasks": 12,
+   "requests": [
+    530,
+    406
+   ],
+   "net": 124,
+   "ratio": 1.3054187192118227,
+   "higher": 9,
+   "lower": 3,
+   "positive": 142,
+   "negative": -18
+  },
+  "failed": {
+   "tasks": 10,
+   "requests": [
+    504,
+    353
+   ],
+   "net": 151,
+   "ratio": 1.4277620396600565,
+   "higher": 4,
+   "lower": 6,
+   "positive": 190,
+   "negative": -39
+  },
+  "passed_without_17": {
+   "tasks": 11,
+   "requests": [
+    363,
+    319
+   ],
+   "net": 44,
+   "ratio": 1.1379310344827587,
+   "higher": 8,
+   "lower": 3,
+   "positive": 62,
+   "negative": -18
+  },
+  "without_13_17_18": {
+   "tasks": 19,
+   "requests": [
+    541,
+    521
+   ],
+   "net": 20,
+   "ratio": 1.038387715930902,
+   "higher": 10,
+   "lower": 9,
+   "positive": 77,
+   "negative": -57
+  },
+  "with_recall": {
+   "tasks": 6,
+   "requests": [
+    193,
+    182
+   ],
+   "net": 11,
+   "ratio": 1.0604395604395604,
+   "higher": 3,
+   "lower": 3,
+   "positive": 37,
+   "negative": -26
+  },
+  "multiple_recall": {
+   "tasks": 2,
+   "requests": [
+    53,
+    49
+   ],
+   "net": 4,
+   "ratio": 1.0816326530612246,
+   "higher": 1,
+   "lower": 1,
+   "positive": 16,
+   "negative": -12
+  },
+  "with_rebase": {
+   "tasks": 2,
+   "requests": [
+    326,
+    151
+   ],
+   "net": 175,
+   "ratio": 2.1589403973509933,
+   "higher": 2,
+   "lower": 0,
+   "positive": 175,
+   "negative": 0
+  }
+ },
+ "rank17": {
+  "morphz": [
+   {
+    "minutes": [
+     0,
+     180
+    ],
+    "count": 49,
+    "first": 1,
+    "last": 49,
+    "gap_n": 48,
+    "median_gap_s": 0.585,
+    "next_within_2s": 31,
+    "attributed": 5,
+    "single_function": 5,
+    "input": 2279527,
+    "cached": 2196609,
+    "output": 7249,
+    "weighted": 228993.45
+   },
+   {
+    "minutes": [
+     180,
+     240
+    ],
+    "count": 93,
+    "first": 50,
+    "last": 142,
+    "gap_n": 93,
+    "median_gap_s": 0.393,
+    "next_within_2s": 73,
+    "attributed": 31,
+    "single_function": 31,
+    "input": 10691241,
+    "cached": 10290718,
+    "output": 18706,
+    "weighted": 1008588.9
+   },
+   {
+    "minutes": [
+     240,
+     null
+    ],
+    "count": 25,
+    "first": 143,
+    "last": 167,
+    "gap_n": 25,
+    "median_gap_s": 0.72,
+    "next_within_2s": 15,
+    "attributed": 25,
+    "single_function": 24,
+    "input": 4063647,
+    "cached": 4017664,
+    "output": 6627,
+    "weighted": 280001.2
+   },
+   {
+    "minutes": [
+     216,
+     246
+    ],
+    "count": 98,
+    "first": 64,
+    "last": 161,
+    "gap_n": 98,
+    "median_gap_s": 0.399,
+    "next_within_2s": 76,
+    "attributed": 48,
+    "single_function": 48,
+    "input": 12631898,
+    "cached": 12272212,
+    "output": 20204,
+    "weighted": 1074316.6
+   }
+  ],
+  "codex": [
+   {
+    "minutes": [
+     0,
+     180
+    ],
+    "count": 54,
+    "first": 1,
+    "last": 54,
+    "gap_n": 53,
+    "median_gap_s": 0.939,
+    "next_within_2s": 35,
+    "attributed": 2,
+    "single_function": 0,
+    "input": 2075967,
+    "cached": 2012039,
+    "output": 10408,
+    "weighted": 216569.95
+   },
+   {
+    "minutes": [
+     180,
+     240
+    ],
+    "count": 24,
+    "first": 55,
+    "last": 78,
+    "gap_n": 24,
+    "median_gap_s": 1.397,
+    "next_within_2s": 16,
+    "attributed": 0,
+    "single_function": 0,
+    "input": 1868666,
+    "cached": 1841737,
+    "output": 5571,
+    "weighted": 146870.85
+   },
+   {
+    "minutes": [
+     240,
+     null
+    ],
+    "count": 9,
+    "first": 79,
+    "last": 87,
+    "gap_n": 9,
+    "median_gap_s": 0.84,
+    "next_within_2s": 5,
+    "attributed": 0,
+    "single_function": 0,
+    "input": 847906,
+    "cached": 839584,
+    "output": 2459,
+    "weighted": 62596.2
+   },
+   {
+    "minutes": [
+     216,
+     246
+    ],
+    "count": 14,
+    "first": 65,
+    "last": 78,
+    "gap_n": 14,
+    "median_gap_s": 1.573,
+    "next_within_2s": 9,
+    "attributed": 0,
+    "single_function": 0,
+    "input": 1165040,
+    "cached": 1150670,
+    "output": 3647,
+    "weighted": 90138.5
+   }
+  ]
+ },
+ "tasks": [
+  {
+   "rank": 18,
+   "task": "vllm-deepseek-streaming",
+   "scores": [
+    0,
+    0
+   ],
+   "selected": {
+    "apply_patch": 1,
+    "context_tx": 2,
+    "edit": 12,
+    "exec": 50,
+    "list_files": 4,
+    "read": 127,
+    "search": 22,
+    "write": 6
+   },
+   "morphz": {
+    "requests": 176,
+    "adjacent": 175,
+    "peak_input": 206540,
+    "decreases": [
+     {
+      "before_index": 90,
+      "before": 179047,
+      "after": 177726
+     },
+     {
+      "before_index": 94,
+      "before": 182393,
+      "after": 136165
+     },
+     {
+      "before_index": 141,
+      "before": 204727,
+      "after": 160584
+     }
+    ],
+    "attributed": 72,
+    "tool_field_n": 72,
+    "tool_input_counts": {
+     "9972": 72
+    },
+    "first_input": 16278,
+    "first_tools": 9972,
+    "first_cached_tools": 9972,
+    "repeated_payloads": 0,
+    "non_200": 0,
+    "verifier_checks": [
+     0,
+     7
+    ]
+   },
+   "reasons": {
+    "initial": 1,
+    "reuse": 172,
+    "contract_changed": 1,
+    "retired": 2
+   },
+   "retired_at": [
+    95,
+    142
+   ],
+   "runtime_retries": 0,
+   "codex": {
+    "requests": 60,
+    "adjacent": 59,
+    "peak_input": 134671,
+    "decreases": [],
+    "attributed": 1,
+    "tool_field_n": 0,
+    "tool_input_counts": {},
+    "first_input": 8783,
+    "first_tools": null,
+    "first_cached_tools": null,
+    "repeated_payloads": 0,
+    "non_200": 0,
+    "verifier_checks": [
+     3,
+     7
+    ]
+   },
+   "diff": 116
+  },
+  {
+   "rank": 17,
+   "task": "ctr-optimization",
+   "scores": [
+    1,
+    1
+   ],
+   "selected": {
+    "edit": 4,
+    "exec": 145,
+    "read": 1,
+    "write": 5
+   },
+   "morphz": {
+    "requests": 167,
+    "adjacent": 166,
+    "peak_input": 176030,
+    "decreases": [
+     {
+      "before_index": 37,
+      "before": 59438,
+      "after": 59392
+     },
+     {
+      "before_index": 98,
+      "before": 120863,
+      "after": 119124
+     }
+    ],
+    "attributed": 61,
+    "tool_field_n": 61,
+    "tool_input_counts": {
+     "9972": 61
+    },
+    "first_input": 16462,
+    "first_tools": 9972,
+    "first_cached_tools": 9972,
+    "repeated_payloads": 0,
+    "non_200": 0
+   },
+   "reasons": {
+    "initial": 1,
+    "reuse": 165,
+    "contract_changed": 1
+   },
+   "retired_at": [],
+   "runtime_retries": 0,
+   "codex": {
+    "requests": 87,
+    "adjacent": 86,
+    "peak_input": 98024,
+    "decreases": [],
+    "attributed": 2,
+    "tool_field_n": 0,
+    "tool_input_counts": {},
+    "first_input": 8953,
+    "first_tools": null,
+    "first_cached_tools": null,
+    "repeated_payloads": 0,
+    "non_200": 0
+   },
+   "diff": 80
+  },
+  {
+   "rank": 13,
+   "task": "sglang-qwen-burst",
+   "scores": [
+    0,
+    0
+   ],
+   "selected": {
+    "context_tx": 2,
+    "exec": 147
+   },
+   "morphz": {
+    "requests": 150,
+    "adjacent": 149,
+    "peak_input": 210244,
+    "decreases": [
+     {
+      "before_index": 59,
+      "before": 210244,
+      "after": 63124
+     },
+     {
+      "before_index": 118,
+      "before": 208777,
+      "after": 110621
+     }
+    ],
+    "attributed": 54,
+    "tool_field_n": 54,
+    "tool_input_counts": {
+     "9972": 54
+    },
+    "first_input": 16414,
+    "first_tools": 9972,
+    "first_cached_tools": 9972,
+    "repeated_payloads": 0,
+    "non_200": 0,
+    "verifier_checks": [
+     1,
+     13
+    ]
+   },
+   "reasons": {
+    "initial": 1,
+    "reuse": 146,
+    "retired": 2,
+    "contract_changed": 1
+   },
+   "retired_at": [
+    60,
+    119
+   ],
+   "runtime_retries": 0,
+   "codex": {
+    "requests": 91,
+    "adjacent": 90,
+    "peak_input": 208532,
+    "decreases": [],
+    "attributed": 1,
+    "tool_field_n": 0,
+    "tool_input_counts": {},
+    "first_input": 8896,
+    "first_tools": null,
+    "first_cached_tools": null,
+    "repeated_payloads": 0,
+    "non_200": 0,
+    "verifier_checks": [
+     1,
+     13
+    ]
+   },
+   "diff": 59
+  },
+  {
+   "rank": 28,
+   "task": "freecad-spring-clip",
+   "scores": [
+    1,
+    1
+   ],
+   "selected": {
+    "edit": 1,
+    "exec": 27,
+    "list_files": 1,
+    "read": 3,
+    "recall": 3,
+    "write": 1
+   },
+   "morphz": {
+    "requests": 36,
+    "adjacent": 35,
+    "peak_input": 56945,
+    "decreases": [],
+    "attributed": 9,
+    "tool_field_n": 9,
+    "tool_input_counts": {
+     "9972": 9
+    },
+    "first_input": 16841,
+    "first_tools": 9972,
+    "first_cached_tools": 0,
+    "repeated_payloads": 0,
+    "non_200": 0
+   },
+   "reasons": {
+    "initial": 1,
+    "reuse": 35
+   },
+   "retired_at": [],
+   "runtime_retries": 0,
+   "codex": {
+    "requests": 20,
+    "adjacent": 19,
+    "peak_input": 24452,
+    "decreases": [],
+    "attributed": 1,
+    "tool_field_n": 0,
+    "tool_input_counts": {},
+    "first_input": 9330,
+    "first_tools": null,
+    "first_cached_tools": null,
+    "repeated_payloads": 0,
+    "non_200": 0
+   },
+   "diff": 16
+  },
+  {
+   "rank": 14,
+   "task": "react-lead-form",
+   "scores": [
+    1,
+    1
+   ],
+   "selected": {
+    "apply_patch": 5,
+    "edit": 1,
+    "exec": 21,
+    "read": 8,
+    "write": 11
+   },
+   "morphz": {
+    "requests": 47,
+    "adjacent": 46,
+    "peak_input": 99734,
+    "decreases": [],
+    "attributed": 1,
+    "tool_field_n": 1,
+    "tool_input_counts": {
+     "9972": 1
+    },
+    "first_input": 16900,
+    "first_tools": 9972,
+    "first_cached_tools": 9972,
+    "repeated_payloads": 0,
+    "non_200": 0
+   },
+   "reasons": {
+    "initial": 1,
+    "reuse": 46
+   },
+   "retired_at": [],
+   "runtime_retries": 0,
+   "codex": {
+    "requests": 35,
+    "adjacent": 34,
+    "peak_input": 62670,
+    "decreases": [],
+    "attributed": 1,
+    "tool_field_n": 0,
+    "tool_input_counts": {},
+    "first_input": 9390,
+    "first_tools": null,
+    "first_cached_tools": null,
+    "repeated_payloads": 0,
+    "non_200": 0
+   },
+   "diff": 12
+  },
+  {
+   "rank": 61,
+   "task": "payments-pipeline-fix",
+   "scores": [
+    0,
+    0
+   ],
+   "selected": {
+    "edit": 4,
+    "exec": 34,
+    "list_files": 1,
+    "read": 18,
+    "recall": 1,
+    "write": 3
+   },
+   "morphz": {
+    "requests": 57,
+    "adjacent": 56,
+    "peak_input": 95266,
+    "decreases": [],
+    "attributed": 8,
+    "tool_field_n": 8,
+    "tool_input_counts": {
+     "9972": 8
+    },
+    "first_input": 16280,
+    "first_tools": 9972,
+    "first_cached_tools": 0,
+    "repeated_payloads": 0,
+    "non_200": 0
+   },
+   "reasons": {
+    "initial": 1,
+    "reuse": 56
+   },
+   "retired_at": [],
+   "runtime_retries": 0,
+   "codex": {
+    "requests": 45,
+    "adjacent": 44,
+    "peak_input": 53503,
+    "decreases": [],
+    "attributed": 1,
+    "tool_field_n": 0,
+    "tool_input_counts": {},
+    "first_input": 8770,
+    "first_tools": null,
+    "first_cached_tools": null,
+    "repeated_payloads": 0,
+    "non_200": 0
+   },
+   "diff": 12
+  },
+  {
+   "rank": 22,
+   "task": "coq-block-bound",
+   "scores": [
+    1,
+    1
+   ],
+   "selected": {
+    "apply_patch": 5,
+    "edit": 1,
+    "exec": 12,
+    "read": 10
+   },
+   "morphz": {
+    "requests": 29,
+    "adjacent": 28,
+    "peak_input": 49647,
+    "decreases": [],
+    "attributed": 1,
+    "tool_field_n": 1,
+    "tool_input_counts": {
+     "9972": 1
+    },
+    "first_input": 16423,
+    "first_tools": 9972,
+    "first_cached_tools": 0,
+    "repeated_payloads": 0,
+    "non_200": 0
+   },
+   "reasons": {
+    "initial": 1,
+    "reuse": 28
+   },
+   "retired_at": [],
+   "runtime_retries": 0,
+   "codex": {
+    "requests": 19,
+    "adjacent": 18,
+    "peak_input": 24378,
+    "decreases": [],
+    "attributed": 1,
+    "tool_field_n": 0,
+    "tool_input_counts": {},
+    "first_input": 8911,
+    "first_tools": null,
+    "first_cached_tools": null,
+    "repeated_payloads": 0,
+    "non_200": 0
+   },
+   "diff": 10
+  },
+  {
+   "rank": 42,
+   "task": "sound-change-cascade",
+   "scores": [
+    1,
+    1
+   ],
+   "selected": {
+    "edit": 1,
+    "exec": 18,
+    "list_files": 1,
+    "read": 3,
+    "write": 2
+   },
+   "morphz": {
+    "requests": 23,
+    "adjacent": 22,
+    "peak_input": 57173,
+    "decreases": [],
+    "attributed": 1,
+    "tool_field_n": 1,
+    "tool_input_counts": {
+     "9972": 1
+    },
+    "first_input": 16607,
+    "first_tools": 9972,
+    "first_cached_tools": 9972,
+    "repeated_payloads": 0,
+    "non_200": 0
+   },
+   "reasons": {
+    "initial": 1,
+    "reuse": 22
+   },
+   "retired_at": [],
+   "runtime_retries": 0,
+   "codex": {
+    "requests": 13,
+    "adjacent": 12,
+    "peak_input": 34681,
+    "decreases": [],
+    "attributed": 1,
+    "tool_field_n": 0,
+    "tool_input_counts": {},
+    "first_input": 9101,
+    "first_tools": null,
+    "first_cached_tools": null,
+    "repeated_payloads": 0,
+    "non_200": 0
+   },
+   "diff": 10
+  },
+  {
+   "rank": 26,
+   "task": "production-planning",
+   "scores": [
+    1,
+    1
+   ],
+   "selected": {
+    "edit": 1,
+    "exec": 21,
+    "list_files": 1,
+    "read": 8,
+    "recall": 1,
+    "write": 3
+   },
+   "morphz": {
+    "requests": 32,
+    "adjacent": 31,
+    "peak_input": 78619,
+    "decreases": [],
+    "attributed": 1,
+    "tool_field_n": 1,
+    "tool_input_counts": {
+     "9972": 1
+    },
+    "first_input": 16828,
+    "first_tools": 9972,
+    "first_cached_tools": 0,
+    "repeated_payloads": 0,
+    "non_200": 0
+   },
+   "reasons": {
+    "initial": 1,
+    "reuse": 31
+   },
+   "retired_at": [],
+   "runtime_retries": 0,
+   "codex": {
+    "requests": 23,
+    "adjacent": 22,
+    "peak_input": 47156,
+    "decreases": [],
+    "attributed": 1,
+    "tool_field_n": 0,
+    "tool_input_counts": {},
+    "first_input": 9316,
+    "first_tools": null,
+    "first_cached_tools": null,
+    "repeated_payloads": 0,
+    "non_200": 0
+   },
+   "diff": 9
+  },
+  {
+   "rank": 27,
+   "task": "batched-eval-parity",
+   "scores": [
+    0,
+    0
+   ],
+   "selected": {
+    "apply_patch": 2,
+    "edit": 3,
+    "exec": 9,
+    "list_files": 1,
+    "read": 31,
+    "write": 5
+   },
+   "morphz": {
+    "requests": 31,
+    "adjacent": 30,
+    "peak_input": 102175,
+    "decreases": [],
+    "attributed": 7,
+    "tool_field_n": 7,
+    "tool_input_counts": {
+     "9972": 7
+    },
+    "first_input": 17001,
+    "first_tools": 9972,
+    "first_cached_tools": 0,
+    "repeated_payloads": 0,
+    "non_200": 0
+   },
+   "reasons": {
+    "initial": 1,
+    "reuse": 30
+   },
+   "retired_at": [],
+   "runtime_retries": 0,
+   "codex": {
+    "requests": 28,
+    "adjacent": 27,
+    "peak_input": 61347,
+    "decreases": [],
+    "attributed": 1,
+    "tool_field_n": 0,
+    "tool_input_counts": {},
+    "first_input": 9482,
+    "first_tools": null,
+    "first_cached_tools": null,
+    "repeated_payloads": 0,
+    "non_200": 0
+   },
+   "diff": 3
+  },
+  {
+   "rank": 9,
+   "task": "telecom-entity-resolution",
+   "scores": [
+    1,
+    1
+   ],
+   "selected": {
+    "edit": 2,
+    "exec": 44,
+    "read": 1,
+    "write": 2
+   },
+   "morphz": {
+    "requests": 50,
+    "adjacent": 49,
+    "peak_input": 153284,
+    "decreases": [],
+    "attributed": 1,
+    "tool_field_n": 1,
+    "tool_input_counts": {
+     "9972": 1
+    },
+    "first_input": 16598,
+    "first_tools": 9972,
+    "first_cached_tools": 9972,
+    "repeated_payloads": 0,
+    "non_200": 0
+   },
+   "reasons": {
+    "initial": 1,
+    "reuse": 49
+   },
+   "retired_at": [],
+   "runtime_retries": 0,
+   "codex": {
+    "requests": 48,
+    "adjacent": 47,
+    "peak_input": 112611,
+    "decreases": [],
+    "attributed": 1,
+    "tool_field_n": 0,
+    "tool_input_counts": {},
+    "first_input": 9078,
+    "first_tools": null,
+    "first_cached_tools": null,
+    "repeated_payloads": 0,
+    "non_200": 0
+   },
+   "diff": 2
+  },
+  {
+   "rank": 11,
+   "task": "vpp-loss-divergence",
+   "scores": [
+    1,
+    1
+   ],
+   "selected": {
+    "edit": 1,
+    "exec": 23,
+    "read": 8
+   },
+   "morphz": {
+    "requests": 30,
+    "adjacent": 29,
+    "peak_input": 83333,
+    "decreases": [],
+    "attributed": 10,
+    "tool_field_n": 10,
+    "tool_input_counts": {
+     "9972": 10
+    },
+    "first_input": 16381,
+    "first_tools": 9972,
+    "first_cached_tools": 9972,
+    "repeated_payloads": 0,
+    "non_200": 0
+   },
+   "reasons": {
+    "initial": 1,
+    "reuse": 29
+   },
+   "retired_at": [],
+   "runtime_retries": 0,
+   "codex": {
+    "requests": 28,
+    "adjacent": 27,
+    "peak_input": 65991,
+    "decreases": [],
+    "attributed": 1,
+    "tool_field_n": 0,
+    "tool_input_counts": {},
+    "first_input": 8872,
+    "first_tools": null,
+    "first_cached_tools": null,
+    "repeated_payloads": 0,
+    "non_200": 0
+   },
+   "diff": 2
+  },
+  {
+   "rank": 5,
+   "task": "embedding-drift-monitor",
+   "scores": [
+    1,
+    1
+   ],
+   "selected": {
+    "apply_patch": 2,
+    "edit": 2,
+    "exec": 11,
+    "git_status": 1,
+    "list_files": 1,
+    "read": 12,
+    "write": 1
+   },
+   "morphz": {
+    "requests": 23,
+    "adjacent": 22,
+    "peak_input": 49145,
+    "decreases": [],
+    "attributed": 1,
+    "tool_field_n": 1,
+    "tool_input_counts": {
+     "9972": 1
+    },
+    "first_input": 16341,
+    "first_tools": 9972,
+    "first_cached_tools": 9972,
+    "repeated_payloads": 0,
+    "non_200": 0
+   },
+   "reasons": {
+    "initial": 1,
+    "reuse": 22
+   },
+   "retired_at": [],
+   "runtime_retries": 0,
+   "codex": {
+    "requests": 22,
+    "adjacent": 21,
+    "peak_input": 32591,
+    "decreases": [],
+    "attributed": 1,
+    "tool_field_n": 0,
+    "tool_input_counts": {},
+    "first_input": 8838,
+    "first_tools": null,
+    "first_cached_tools": null,
+    "repeated_payloads": 0,
+    "non_200": 0
+   },
+   "diff": 1
+  },
+  {
+   "rank": 37,
+   "task": "roy-polymorph-cn",
+   "scores": [
+    0,
+    0
+   ],
+   "selected": {
+    "exec": 4,
+    "list_files": 1,
+    "read": 2
+   },
+   "morphz": {
+    "requests": 5,
+    "adjacent": 4,
+    "peak_input": 23389,
+    "decreases": [],
+    "attributed": 1,
+    "tool_field_n": 1,
+    "tool_input_counts": {
+     "9972": 1
+    },
+    "first_input": 16633,
+    "first_tools": 9972,
+    "first_cached_tools": 9972,
+    "repeated_payloads": 0,
+    "non_200": 0
+   },
+   "reasons": {
+    "initial": 1,
+    "reuse": 4
+   },
+   "retired_at": [],
+   "runtime_retries": 0,
+   "codex": {
+    "requests": 7,
+    "adjacent": 6,
+    "peak_input": 17357,
+    "decreases": [],
+    "attributed": 1,
+    "tool_field_n": 0,
+    "tool_input_counts": {},
+    "first_input": 9114,
+    "first_tools": null,
+    "first_cached_tools": null,
+    "repeated_payloads": 0,
+    "non_200": 0
+   },
+   "diff": -2
+  },
+  {
+   "rank": 12,
+   "task": "glycan-ms2-elucidation",
+   "scores": [
+    0,
+    0
+   ],
+   "selected": {
+    "exec": 7,
+    "read": 1,
+    "write": 1
+   },
+   "morphz": {
+    "requests": 9,
+    "adjacent": 8,
+    "peak_input": 26061,
+    "decreases": [],
+    "attributed": 1,
+    "tool_field_n": 1,
+    "tool_input_counts": {
+     "9972": 1
+    },
+    "first_input": 16665,
+    "first_tools": 9972,
+    "first_cached_tools": 9972,
+    "repeated_payloads": 0,
+    "non_200": 0
+   },
+   "reasons": {
+    "initial": 1,
+    "reuse": 8
+   },
+   "retired_at": [],
+   "runtime_retries": 0,
+   "codex": {
+    "requests": 12,
+    "adjacent": 11,
+    "peak_input": 21534,
+    "decreases": [],
+    "attributed": 1,
+    "tool_field_n": 0,
+    "tool_input_counts": {},
+    "first_input": 9164,
+    "first_tools": null,
+    "first_cached_tools": null,
+    "repeated_payloads": 0,
+    "non_200": 0
+   },
+   "diff": -3
+  },
+  {
+   "rank": 4,
+   "task": "wal-recovery-ordering",
+   "scores": [
+    1,
+    1
+   ],
+   "selected": {
+    "apply_patch": 2,
+    "exec": 5,
+    "git_status": 1,
+    "list_files": 1,
+    "read": 17
+   },
+   "morphz": {
+    "requests": 12,
+    "adjacent": 11,
+    "peak_input": 46300,
+    "decreases": [],
+    "attributed": 2,
+    "tool_field_n": 2,
+    "tool_input_counts": {
+     "9972": 2
+    },
+    "first_input": 16952,
+    "first_tools": 9972,
+    "first_cached_tools": 0,
+    "repeated_payloads": 0,
+    "non_200": 0
+   },
+   "reasons": {
+    "initial": 1,
+    "reuse": 11
+   },
+   "retired_at": [],
+   "runtime_retries": 0,
+   "codex": {
+    "requests": 16,
+    "adjacent": 15,
+    "peak_input": 29829,
+    "decreases": [],
+    "attributed": 1,
+    "tool_field_n": 0,
+    "tool_input_counts": {},
+    "first_input": 9427,
+    "first_tools": null,
+    "first_cached_tools": null,
+    "repeated_payloads": 0,
+    "non_200": 0
+   },
+   "diff": -4
+  },
+  {
+   "rank": 29,
+   "task": "retro-console-soc",
+   "scores": [
+    1,
+    1
+   ],
+   "selected": {
+    "edit": 6,
+    "exec": 45,
+    "list_files": 1,
+    "read": 2,
+    "write": 11
+   },
+   "morphz": {
+    "requests": 66,
+    "adjacent": 65,
+    "peak_input": 153781,
+    "decreases": [],
+    "attributed": 1,
+    "tool_field_n": 1,
+    "tool_input_counts": {
+     "9972": 1
+    },
+    "first_input": 16728,
+    "first_tools": 9972,
+    "first_cached_tools": 9972,
+    "repeated_payloads": 0,
+    "non_200": 0
+   },
+   "reasons": {
+    "initial": 1,
+    "reuse": 65
+   },
+   "retired_at": [],
+   "runtime_retries": 0,
+   "codex": {
+    "requests": 70,
+    "adjacent": 69,
+    "peak_input": 108363,
+    "decreases": [],
+    "attributed": 1,
+    "tool_field_n": 0,
+    "tool_input_counts": {},
+    "first_input": 9223,
+    "first_tools": null,
+    "first_cached_tools": null,
+    "repeated_payloads": 0,
+    "non_200": 0
+   },
+   "diff": -4
+  },
+  {
+   "rank": 25,
+   "task": "bun-sourcemap-leak",
+   "scores": [
+    0,
+    0
+   ],
+   "selected": {
+    "edit": 1,
+    "exec": 19,
+    "list_files": 1,
+    "read": 15,
+    "recall": 1,
+    "write": 2
+   },
+   "morphz": {
+    "requests": 29,
+    "adjacent": 28,
+    "peak_input": 51086,
+    "decreases": [],
+    "attributed": 1,
+    "tool_field_n": 1,
+    "tool_input_counts": {
+     "9972": 1
+    },
+    "first_input": 16720,
+    "first_tools": 9972,
+    "first_cached_tools": 9972,
+    "repeated_payloads": 0,
+    "non_200": 0
+   },
+   "reasons": {
+    "initial": 1,
+    "reuse": 28
+   },
+   "retired_at": [],
+   "runtime_retries": 0,
+   "codex": {
+    "requests": 35,
+    "adjacent": 34,
+    "peak_input": 39900,
+    "decreases": [],
+    "attributed": 1,
+    "tool_field_n": 0,
+    "tool_input_counts": {},
+    "first_input": 9200,
+    "first_tools": null,
+    "first_cached_tools": null,
+    "repeated_payloads": 0,
+    "non_200": 0
+   },
+   "diff": -6
+  },
+  {
+   "rank": 6,
+   "task": "mvcc-lsm-compaction",
+   "scores": [
+    0,
+    0
+   ],
+   "selected": {
+    "edit": 4,
+    "exec": 3,
+    "git_status": 1,
+    "list_files": 1,
+    "read": 12
+   },
+   "morphz": {
+    "requests": 8,
+    "adjacent": 7,
+    "peak_input": 32547,
+    "decreases": [],
+    "attributed": 1,
+    "tool_field_n": 1,
+    "tool_input_counts": {
+     "9972": 1
+    },
+    "first_input": 16345,
+    "first_tools": 9972,
+    "first_cached_tools": 0,
+    "repeated_payloads": 0,
+    "non_200": 0
+   },
+   "reasons": {
+    "initial": 1,
+    "reuse": 7
+   },
+   "retired_at": [],
+   "runtime_retries": 0,
+   "codex": {
+    "requests": 16,
+    "adjacent": 15,
+    "peak_input": 19534,
+    "decreases": [],
+    "attributed": 1,
+    "tool_field_n": 0,
+    "tool_input_counts": {},
+    "first_input": 8860,
+    "first_tools": null,
+    "first_cached_tools": null,
+    "repeated_payloads": 0,
+    "non_200": 0
+   },
+   "diff": -8
+  },
+  {
+   "rank": 8,
+   "task": "data-anonymization",
+   "scores": [
+    0,
+    0
+   ],
+   "selected": {
+    "exec": 17,
+    "list_files": 1,
+    "read": 3,
+    "recall": 1,
+    "write": 1
+   },
+   "morphz": {
+    "requests": 22,
+    "adjacent": 21,
+    "peak_input": 71203,
+    "decreases": [],
+    "attributed": 1,
+    "tool_field_n": 1,
+    "tool_input_counts": {
+     "9972": 1
+    },
+    "first_input": 16434,
+    "first_tools": 9972,
+    "first_cached_tools": 0,
+    "repeated_payloads": 0,
+    "non_200": 0
+   },
+   "reasons": {
+    "initial": 1,
+    "reuse": 21
+   },
+   "retired_at": [],
+   "runtime_retries": 0,
+   "codex": {
+    "requests": 30,
+    "adjacent": 29,
+    "peak_input": 47494,
+    "decreases": [],
+    "attributed": 1,
+    "tool_field_n": 0,
+    "tool_input_counts": {},
+    "first_input": 8906,
+    "first_tools": null,
+    "first_cached_tools": null,
+    "repeated_payloads": 0,
+    "non_200": 0
+   },
+   "diff": -8
+  },
+  {
+   "rank": 10,
+   "task": "session-window-debug",
+   "scores": [
+    1,
+    1
+   ],
+   "selected": {
+    "apply_patch": 1,
+    "edit": 1,
+    "exec": 5,
+    "git_status": 1,
+    "list_files": 2,
+    "read": 15,
+    "write": 1
+   },
+   "morphz": {
+    "requests": 15,
+    "adjacent": 14,
+    "peak_input": 43013,
+    "decreases": [],
+    "attributed": 1,
+    "tool_field_n": 1,
+    "tool_input_counts": {
+     "9972": 1
+    },
+    "first_input": 16396,
+    "first_tools": 9972,
+    "first_cached_tools": 9972,
+    "repeated_payloads": 0,
+    "non_200": 0
+   },
+   "reasons": {
+    "initial": 1,
+    "reuse": 14
+   },
+   "retired_at": [],
+   "runtime_retries": 0,
+   "codex": {
+    "requests": 25,
+    "adjacent": 24,
+    "peak_input": 32381,
+    "decreases": [],
+    "attributed": 1,
+    "tool_field_n": 0,
+    "tool_input_counts": {},
+    "first_input": 8873,
+    "first_tools": null,
+    "first_cached_tools": null,
+    "repeated_payloads": 0,
+    "non_200": 0
+   },
+   "diff": -10
+  },
+  {
+   "rank": 31,
+   "task": "freecad-impeller",
+   "scores": [
+    0,
+    0
+   ],
+   "selected": {
+    "exec": 10,
+    "list_files": 1,
+    "read": 1,
+    "recall": 4,
+    "write": 1
+   },
+   "morphz": {
+    "requests": 17,
+    "adjacent": 16,
+    "peak_input": 35272,
+    "decreases": [],
+    "attributed": 1,
+    "tool_field_n": 1,
+    "tool_input_counts": {
+     "9972": 1
+    },
+    "first_input": 16521,
+    "first_tools": 9972,
+    "first_cached_tools": 0,
+    "repeated_payloads": 0,
+    "non_200": 0
+   },
+   "reasons": {
+    "initial": 1,
+    "reuse": 16
+   },
+   "retired_at": [],
+   "runtime_retries": 0,
+   "codex": {
+    "requests": 29,
+    "adjacent": 28,
+    "peak_input": 33913,
+    "decreases": [],
+    "attributed": 1,
+    "tool_field_n": 0,
+    "tool_input_counts": {},
+    "first_input": 9011,
+    "first_tools": null,
+    "first_cached_tools": null,
+    "repeated_payloads": 0,
+    "non_200": 0
+   },
+   "diff": -12
+  }
+ ],
+ "diagnostics": {
+  "morphz": {
+   "duplicate_payloads": 0,
+   "non_200": 0,
+   "peak_input": 210244,
+   "adjacent": 1012,
+   "decreases": 7,
+   "attributed": 237,
+   "first_tools_n": 22
+  },
+  "codex": {
+   "duplicate_payloads": 0,
+   "non_200": 0,
+   "peak_input": 208532,
+   "adjacent": 737,
+   "decreases": 0,
+   "attributed": 23,
+   "first_tools_n": 0
+  }
+ },
+ "rank17_six_minute_counts": [
+  [
+   15,
+   11,
+   4,
+   0,
+   0,
+   0,
+   0,
+   6,
+   0,
+   0,
+   0,
+   0,
+   0,
+   4,
+   0,
+   0,
+   0,
+   0,
+   4,
+   0,
+   0,
+   0,
+   0,
+   0,
+   5,
+   0,
+   0,
+   0,
+   0,
+   0,
+   14,
+   0,
+   0,
+   0,
+   0,
+   0,
+   10,
+   28,
+   11,
+   30,
+   19,
+   1,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   5
+  ],
+  [
+   17,
+   3,
+   3,
+   2,
+   1,
+   0,
+   5,
+   2,
+   0,
+   0,
+   0,
+   5,
+   0,
+   0,
+   0,
+   3,
+   0,
+   4,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   6,
+   0,
+   0,
+   0,
+   3,
+   0,
+   0,
+   0,
+   5,
+   5,
+   0,
+   0,
+   6,
+   0,
+   3,
+   5,
+   0,
+   5,
+   0,
+   1,
+   0,
+   0,
+   0,
+   0,
+   3
+  ]
+ ],
+ "decomposition": {
+  "all": {
+   "mean": [
+    12277.412862669245,
+    6279.335638998682
+   ],
+   "count_term": 2551552.9189793402,
+   "per_request_term": 5377276.23102066,
+   "count_share": 0.3218070248088698
+  },
+  "both_pass": {
+   "mean": [
+    9226.281226415094,
+    5812.109113300492
+   ],
+   "count_term": 932380.2010623664,
+   "per_request_term": 1597832.5489376339,
+   "count_share": 0.36849873634632757
+  }
+ }
+}
