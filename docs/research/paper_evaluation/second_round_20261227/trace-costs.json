@@ -1,0 +1,1017 @@
+{
+ "reviewed": {
+  "8": {
+   "recall": {
+    "ordinals": [
+     9
+    ],
+    "count": 1,
+    "input": 46181,
+    "cached": 16431,
+    "uncached": 29750,
+    "output": 98,
+    "weighted": 31061.55
+   }
+  },
+  "13": {
+   "retire": {
+    "ordinals": [
+     59,
+     118
+    ],
+    "count": 2,
+    "input": 419021,
+    "cached": 410231,
+    "uncached": 8790,
+    "output": 436,
+    "weighted": 31481.55
+   },
+   "retired_output_half_or_more": {
+    "ordinals": [
+     60,
+     61,
+     63,
+     64,
+     67,
+     69,
+     71,
+     74,
+     75,
+     82,
+     86,
+     93,
+     100,
+     119,
+     120,
+     121,
+     123,
+     124,
+     125,
+     126,
+     129,
+     130,
+     137,
+     144
+    ],
+    "count": 24,
+    "input": 2899491,
+    "cached": 2294386,
+    "uncached": 605105,
+    "output": 6106,
+    "weighted": 750354.3
+   },
+   "retired_output_80pct_inspection_only": {
+    "ordinals": [
+     67,
+     120,
+     121,
+     123,
+     124,
+     137
+    ],
+    "count": 6,
+    "input": 739351,
+    "cached": 616211,
+    "uncached": 123140,
+    "output": 1450,
+    "weighted": 161200.55
+   },
+   "retired_output_80pct_with_test": {
+    "ordinals": [
+     119
+    ],
+    "count": 1,
+    "input": 110621,
+    "cached": 12288,
+    "uncached": 98333,
+    "output": 162,
+    "weighted": 99757.4
+   }
+  },
+  "17": {
+   "config_only": {
+    "ordinals": [
+     69,
+     72,
+     83,
+     84,
+     85,
+     94,
+     96,
+     105,
+     106,
+     108,
+     111,
+     114,
+     116,
+     117,
+     123,
+     125,
+     128,
+     129,
+     130,
+     131,
+     134,
+     135,
+     138,
+     143,
+     145,
+     151,
+     154
+    ],
+    "count": 27,
+    "input": 3556251,
+    "cached": 3469124,
+    "uncached": 87127,
+    "output": 4256,
+    "weighted": 281863.2
+   },
+   "config_and_latest": {
+    "ordinals": [
+     87,
+     90,
+     112,
+     120,
+     126,
+     133,
+     136,
+     139,
+     140,
+     141,
+     147,
+     149,
+     153
+    ],
+    "count": 13,
+    "input": 1835658,
+    "cached": 1807744,
+    "uncached": 27914,
+    "output": 2058,
+    "weighted": 128591.2
+   },
+   "config_and_other_work": {
+    "ordinals": [
+     68,
+     70,
+     71,
+     75,
+     76,
+     77,
+     81,
+     86,
+     88,
+     89,
+     91,
+     92,
+     93,
+     95,
+     97,
+     99,
+     102,
+     103,
+     107,
+     109,
+     110,
+     113,
+     115,
+     119,
+     121,
+     122,
+     124,
+     132,
+     137,
+     142,
+     146,
+     150,
+     152,
+     155
+    ],
+    "count": 34,
+    "input": 4215456,
+    "cached": 4121581,
+    "uncached": 93875,
+    "output": 7258,
+    "weighted": 336244.05
+   },
+   "change_config": {
+    "ordinals": [
+     64,
+     82,
+     156
+    ],
+    "count": 3,
+    "input": 355743,
+    "cached": 351761,
+    "uncached": 3982,
+    "output": 349,
+    "weighted": 23315.05
+   },
+   "background": {
+    "ordinals": [
+     98,
+     157,
+     160
+    ],
+    "count": 3,
+    "input": 451892,
+    "cached": 338176,
+    "uncached": 113716,
+    "output": 542,
+    "weighted": 133334.8
+   },
+   "other_work": {
+    "ordinals": [
+     65,
+     66,
+     67,
+     73,
+     74,
+     78,
+     79,
+     80,
+     100,
+     104,
+     118,
+     127,
+     144,
+     148,
+     158,
+     159
+    ],
+    "count": 16,
+    "input": 1927385,
+    "cached": 1899296,
+    "uncached": 28089,
+    "output": 5610,
+    "weighted": 151103.8
+   },
+   "no_tool": {
+    "ordinals": [
+     101,
+     161
+    ],
+    "count": 2,
+    "input": 289513,
+    "cached": 284530,
+    "uncached": 4983,
+    "output": 131,
+    "weighted": 19864.5
+   },
+   "status_only": {
+    "ordinals": [
+     69,
+     72,
+     83,
+     84,
+     85,
+     87,
+     90,
+     94,
+     96,
+     105,
+     106,
+     108,
+     111,
+     112,
+     114,
+     116,
+     117,
+     120,
+     123,
+     125,
+     126,
+     128,
+     129,
+     130,
+     131,
+     133,
+     134,
+     135,
+     136,
+     138,
+     139,
+     140,
+     141,
+     143,
+     145,
+     147,
+     149,
+     151,
+     153,
+     154
+    ],
+    "count": 40,
+    "input": 5391909,
+    "cached": 5276868,
+    "uncached": 115041,
+    "output": 6314,
+    "weighted": 410454.4
+   },
+   "status_only_94_155": {
+    "ordinals": [
+     94,
+     96,
+     105,
+     106,
+     108,
+     111,
+     112,
+     114,
+     116,
+     117,
+     120,
+     123,
+     125,
+     126,
+     128,
+     129,
+     130,
+     131,
+     133,
+     134,
+     135,
+     136,
+     138,
+     139,
+     140,
+     141,
+     143,
+     145,
+     147,
+     149,
+     151,
+     153,
+     154
+    ],
+    "count": 33,
+    "input": 4657307,
+    "cached": 4546779,
+    "uncached": 110528,
+    "output": 5393,
+    "weighted": 364831.95
+   }
+  },
+  "18": {
+   "retire": {
+    "ordinals": [
+     94,
+     141
+    ],
+    "count": 2,
+    "input": 387120,
+    "cached": 376439,
+    "uncached": 10681,
+    "output": 518,
+    "weighted": 32092.95
+   },
+   "read_only_all_lines_seen": {
+    "ordinals": [
+     21,
+     24,
+     29,
+     36,
+     58,
+     60,
+     61,
+     80,
+     81,
+     89,
+     92,
+     104,
+     109,
+     118,
+     133,
+     151,
+     159,
+     162
+    ],
+    "count": 18,
+    "input": 2753610,
+    "cached": 2693219,
+    "uncached": 60391,
+    "output": 5134,
+    "weighted": 220721.95
+   },
+   "read_only_all_lines_previously_retired": {
+    "ordinals": [
+     104,
+     118,
+     151
+    ],
+    "count": 3,
+    "input": 511319,
+    "cached": 473639,
+    "uncached": 37680,
+    "output": 476,
+    "weighted": 63741.95
+   },
+   "qwen3_same_revision": {
+    "ordinals": [
+     10,
+     103,
+     151
+    ],
+    "count": 3,
+    "input": 390178,
+    "cached": 351399,
+    "uncached": 38779,
+    "output": 624,
+    "weighted": 59468.95
+   },
+   "late_stream_probes": {
+    "ordinals": [
+     144,
+     147,
+     149,
+     153,
+     155,
+     157,
+     161,
+     163,
+     166,
+     167,
+     170,
+     172
+    ],
+    "count": 12,
+    "input": 2226302,
+    "cached": 2119326,
+    "uncached": 106976,
+    "output": 5895,
+    "weighted": 242417.3
+   }
+  },
+  "25": {
+   "recall": {
+    "ordinals": [
+     14
+    ],
+    "count": 1,
+    "input": 35386,
+    "cached": 34997,
+    "uncached": 389,
+    "output": 83,
+    "weighted": 2553.85
+   }
+  },
+  "26": {
+   "recall": {
+    "ordinals": [
+     16
+    ],
+    "count": 1,
+    "input": 45415,
+    "cached": 44114,
+    "uncached": 1301,
+    "output": 534,
+    "weighted": 6176.7
+   }
+  },
+  "28": {
+   "recall": {
+    "ordinals": [
+     3,
+     7,
+     17
+    ],
+    "count": 3,
+    "input": 78091,
+    "cached": 50514,
+    "uncached": 27577,
+    "output": 396,
+    "weighted": 32082.7
+   }
+  },
+  "31": {
+   "recall": {
+    "ordinals": [
+     3,
+     5,
+     9,
+     12
+    ],
+    "count": 4,
+    "input": 86155,
+    "cached": 66072,
+    "uncached": 20083,
+    "output": 621,
+    "weighted": 26491.6
+   }
+  },
+  "61": {
+   "recall": {
+    "ordinals": [
+     18
+    ],
+    "count": 1,
+    "input": 35356,
+    "cached": 33920,
+    "uncached": 1436,
+    "output": 223,
+    "weighted": 4247.0
+   }
+  }
+ },
+ "rebuilds": [
+  {
+   "rank": 13,
+   "ordinal": 60,
+   "reason": "retired",
+   "count": 1,
+   "input": 63124,
+   "cached": 12288,
+   "uncached": 50836,
+   "output": 119,
+   "weighted": 52045.4
+  },
+  {
+   "rank": 13,
+   "ordinal": 90,
+   "reason": "contract_changed",
+   "count": 1,
+   "input": 153718,
+   "cached": 0,
+   "uncached": 153718,
+   "output": 251,
+   "weighted": 154973.0
+  },
+  {
+   "rank": 13,
+   "ordinal": 119,
+   "reason": "retired",
+   "count": 1,
+   "input": 110621,
+   "cached": 12288,
+   "uncached": 98333,
+   "output": 162,
+   "weighted": 99757.4
+  },
+  {
+   "rank": 17,
+   "ordinal": 98,
+   "reason": "contract_changed",
+   "count": 1,
+   "input": 120863,
+   "cached": 12288,
+   "uncached": 108575,
+   "output": 253,
+   "weighted": 110454.4
+  },
+  {
+   "rank": 18,
+   "ordinal": 90,
+   "reason": "contract_changed",
+   "count": 1,
+   "input": 179047,
+   "cached": 12288,
+   "uncached": 166759,
+   "output": 1674,
+   "weighted": 175743.4
+  },
+  {
+   "rank": 18,
+   "ordinal": 95,
+   "reason": "retired",
+   "count": 1,
+   "input": 136165,
+   "cached": 0,
+   "uncached": 136165,
+   "output": 179,
+   "weighted": 137060.0
+  },
+  {
+   "rank": 18,
+   "ordinal": 142,
+   "reason": "retired",
+   "count": 1,
+   "input": 160584,
+   "cached": 12288,
+   "uncached": 148296,
+   "output": 267,
+   "weighted": 150245.4
+  }
+ ],
+ "growing_input_fixed_hits": {
+  "3": {
+   "morphz": {
+    "tasks": 19,
+    "runs": 37,
+    "requests": 281,
+    "uncached": 3699335
+   },
+   "codex": {
+    "tasks": 0,
+    "runs": 0,
+    "requests": 0,
+    "uncached": 0
+   }
+  },
+  "5": {
+   "morphz": {
+    "tasks": 15,
+    "runs": 22,
+    "requests": 232,
+    "uncached": 3465751
+   },
+   "codex": {
+    "tasks": 0,
+    "runs": 0,
+    "requests": 0,
+    "uncached": 0
+   }
+  },
+  "10": {
+   "morphz": {
+    "tasks": 8,
+    "runs": 10,
+    "requests": 155,
+    "uncached": 2807133
+   },
+   "codex": {
+    "tasks": 0,
+    "runs": 0,
+    "requests": 0,
+    "uncached": 0
+   }
+  }
+ },
+ "runs_at_least_five": {
+  "morphz": [
+   {
+    "rank": 5,
+    "first": 3,
+    "last": 9,
+    "hits_per_request": 17299,
+    "input_range": [
+     23689,
+     32270
+    ],
+    "previous_input": 17302,
+    "count": 7,
+    "input": 185619,
+    "cached": 121093,
+    "uncached": 64526,
+    "output": 3436,
+    "weighted": 87760.65
+   },
+   {
+    "rank": 8,
+    "first": 2,
+    "last": 15,
+    "hits_per_request": 16431,
+    "input_range": [
+     19841,
+     59681
+    ],
+    "previous_input": 16434,
+    "count": 14,
+    "input": 588487,
+    "cached": 230034,
+    "uncached": 358453,
+    "output": 7734,
+    "weighted": 408624.7
+   },
+   {
+    "rank": 8,
+    "first": 16,
+    "last": 22,
+    "hits_per_request": 59678,
+    "input_range": [
+     61077,
+     71203
+    ],
+    "previous_input": 59681,
+    "count": 7,
+    "input": 463881,
+    "cached": 417746,
+    "uncached": 46135,
+    "output": 3812,
+    "weighted": 86082.3
+   },
+   {
+    "rank": 10,
+    "first": 2,
+    "last": 7,
+    "hits_per_request": 16393,
+    "input_range": [
+     18250,
+     29869
+    ],
+    "previous_input": 16396,
+    "count": 6,
+    "input": 147671,
+    "cached": 98358,
+    "uncached": 49313,
+    "output": 4637,
+    "weighted": 77415.9
+   },
+   {
+    "rank": 11,
+    "first": 2,
+    "last": 16,
+    "hits_per_request": 16378,
+    "input_range": [
+     21632,
+     54075
+    ],
+    "previous_input": 16381,
+    "count": 15,
+    "input": 550915,
+    "cached": 245670,
+    "uncached": 305245,
+    "output": 2112,
+    "weighted": 328088.5
+   },
+   {
+    "rank": 11,
+    "first": 26,
+    "last": 30,
+    "hits_per_request": 77550,
+    "input_range": [
+     78841,
+     83333
+    ],
+    "previous_input": 77553,
+    "count": 5,
+    "input": 405995,
+    "cached": 387750,
+    "uncached": 18245,
+    "output": 2253,
+    "weighted": 48897.5
+   },
+   {
+    "rank": 12,
+    "first": 2,
+    "last": 6,
+    "hits_per_request": 16662,
+    "input_range": [
+     19219,
+     23822
+    ],
+    "previous_input": 16665,
+    "count": 5,
+    "input": 109127,
+    "cached": 83310,
+    "uncached": 25817,
+    "output": 1545,
+    "weighted": 37707.5
+   },
+   {
+    "rank": 13,
+    "first": 61,
+    "last": 79,
+    "hits_per_request": 63121,
+    "input_range": [
+     67909,
+     125634
+    ],
+    "previous_input": 63124,
+    "count": 19,
+    "input": 1873225,
+    "cached": 1199299,
+    "uncached": 673926,
+    "output": 5307,
+    "weighted": 760425.95
+   },
+   {
+    "rank": 13,
+    "first": 120,
+    "last": 138,
+    "hits_per_request": 110618,
+    "input_range": [
+     114535,
+     163027
+    ],
+    "previous_input": 110621,
+    "count": 19,
+    "input": 2697269,
+    "cached": 2101742,
+    "uncached": 595527,
+    "output": 5460,
+    "weighted": 727914.1
+   },
+   {
+    "rank": 17,
+    "first": 54,
+    "last": 63,
+    "hits_per_request": 73088,
+    "input_range": [
+     74377,
+     86716
+    ],
+    "previous_input": 73091,
+    "count": 10,
+    "input": 799354,
+    "cached": 730880,
+    "uncached": 68474,
+    "output": 2547,
+    "weighted": 117753.0
+   },
+   {
+    "rank": 17,
+    "first": 99,
+    "last": 116,
+    "hits_per_request": 116978,
+    "input_range": [
+     119124,
+     130980
+    ],
+    "previous_input": 120863,
+    "count": 18,
+    "input": 2252475,
+    "cached": 2105604,
+    "uncached": 146871,
+    "output": 3435,
+    "weighted": 269326.2
+   },
+   {
+    "rank": 18,
+    "first": 4,
+    "last": 8,
+    "hits_per_request": 18707,
+    "input_range": [
+     22984,
+     47152
+    ],
+    "previous_input": 18710,
+    "count": 5,
+    "input": 185496,
+    "cached": 93535,
+    "uncached": 91961,
+    "output": 816,
+    "weighted": 100717.75
+   },
+   {
+    "rank": 18,
+    "first": 96,
+    "last": 104,
+    "hits_per_request": 136162,
+    "input_range": [
+     140397,
+     155894
+    ],
+    "previous_input": 136165,
+    "count": 9,
+    "input": 1340215,
+    "cached": 1225458,
+    "uncached": 114757,
+    "output": 1703,
+    "weighted": 184544.9
+   },
+   {
+    "rank": 18,
+    "first": 143,
+    "last": 157,
+    "hits_per_request": 160581,
+    "input_range": [
+     165898,
+     182702
+    ],
+    "previous_input": 160584,
+    "count": 15,
+    "input": 2633863,
+    "cached": 2408715,
+    "uncached": 225148,
+    "output": 6646,
+    "weighted": 378813.75
+   },
+   {
+    "rank": 25,
+    "first": 2,
+    "last": 9,
+    "hits_per_request": 16717,
+    "input_range": [
+     18419,
+     30289
+    ],
+    "previous_input": 16720,
+    "count": 8,
+    "input": 198474,
+    "cached": 133736,
+    "uncached": 64738,
+    "output": 2463,
+    "weighted": 83739.8
+   },
+   {
+    "rank": 26,
+    "first": 23,
+    "last": 28,
+    "hits_per_request": 60079,
+    "input_range": [
+     64312,
+     70195
+    ],
+    "previous_input": 60082,
+    "count": 6,
+    "input": 404223,
+    "cached": 360474,
+    "uncached": 43749,
+    "output": 2420,
+    "weighted": 73872.7
+   },
+   {
+    "rank": 27,
+    "first": 23,
+    "last": 29,
+    "hits_per_request": 82088,
+    "input_range": [
+     86849,
+     96895
+    ],
+    "previous_input": 82091,
+    "count": 7,
+    "input": 644552,
+    "cached": 574616,
+    "uncached": 69936,
+    "output": 7193,
+    "weighted": 134631.8
+   },
+   {
+    "rank": 28,
+    "first": 2,
+    "last": 19,
+    "hits_per_request": 16838,
+    "input_range": [
+     18360,
+     37759
+    ],
+    "previous_input": 16841,
+    "count": 18,
+    "input": 503187,
+    "cached": 303084,
+    "uncached": 200103,
+    "output": 6463,
+    "weighted": 247572.2
+   },
+   {
+    "rank": 29,
+    "first": 24,
+    "last": 28,
+    "hits_per_request": 76598,
+    "input_range": [
+     78283,
+     86465
+    ],
+    "previous_input": 76601,
+    "count": 5,
+    "input": 419273,
+    "cached": 382990,
+    "uncached": 36283,
+    "output": 1884,
+    "weighted": 64852.5
+   },
+   {
+    "rank": 29,
+    "first": 48,
+    "last": 54,
+    "hits_per_request": 125622,
+    "input_range": [
+     127327,
+     133869
+    ],
+    "previous_input": 125625,
+    "count": 7,
+    "input": 912512,
+    "cached": 879354,
+    "uncached": 33158,
+    "output": 3110,
+    "weighted": 92675.7
+   },
+   {
+    "rank": 31,
+    "first": 2,
+    "last": 14,
+    "hits_per_request": 16518,
+    "input_range": [
+     17932,
+     32583
+    ],
+    "previous_input": 16521,
+    "count": 13,
+    "input": 293778,
+    "cached": 214734,
+    "uncached": 79044,
+    "output": 6068,
+    "weighted": 120120.7
+   },
+   {
+    "rank": 61,
+    "first": 3,
+    "last": 16,
+    "hits_per_request": 17132,
+    "input_range": [
+     22305,
+     33939
+    ],
+    "previous_input": 17135,
+    "count": 14,
+    "input": 394190,
+    "cached": 239848,
+    "uncached": 154342,
+    "output": 3559,
+    "weighted": 184129.4
+   }
+  ],
+  "codex": []
+ }
+}
