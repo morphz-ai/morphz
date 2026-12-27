@@ -174,6 +174,9 @@ export function CollaboratorConversationView({
   const [mentionActiveIndex, setMentionActiveIndex] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState("");
+  const [revealedByConversation, setRevealedByConversation] = useState<
+    Record<string, string>
+  >({});
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const isComposingRef = useRef(false);
   const positionsRef = useRef<Map<string, ExchangePosition>>(new Map());
@@ -907,6 +910,11 @@ export function CollaboratorConversationView({
 
     setSubmitting(true);
     setSubmitError("");
+    const sendToken = `send:${crypto.randomUUID()}`;
+    setRevealedByConversation((prev) => ({
+      ...prev,
+      [collaborator.conversationId]: sendToken,
+    }));
 
     const externalPrompt = buildExternalPrompt(trimmed, mentionCandidates);
 
@@ -933,6 +941,12 @@ export function CollaboratorConversationView({
               true,
               undefined,
               crypto.randomUUID(),
+              (inputId) => {
+                setRevealedByConversation((prev) => ({
+                  ...prev,
+                  [collaborator.conversationId]: inputId,
+                }));
+              },
             );
             setManualRefreshRev((n) => n + 1);
             return { kind: "morphz" as const, target };
@@ -959,6 +973,10 @@ export function CollaboratorConversationView({
               prev.conversationId === collaborator.conversationId
                 ? [...prev.items, created]
                 : [created],
+          }));
+          setRevealedByConversation((prev) => ({
+            ...prev,
+            [collaborator.conversationId]: `inv:${created.id}`,
           }));
           return { kind: "collaborator" as const, target };
         }),
@@ -1330,7 +1348,10 @@ export function CollaboratorConversationView({
           onOpen={(id) => onOpen?.(id)}
           onNotice={onNotice}
           positions={positionsRef.current}
-          revealInputId={null}
+          revealInputId={
+            revealedByConversation[collaborator.conversationId] ?? null
+          }
+          revealFollow={true}
           hasEarlierHistory={Boolean(currentHistory?.nextCursor)}
           onLoadEarlierHistory={loadEarlierHistory}
         />

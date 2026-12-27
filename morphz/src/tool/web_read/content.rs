@@ -1,7 +1,7 @@
 use super::{http, WebReadError, MAX_BODY_BYTES, MAX_URL_BYTES};
 use dom_smoothie::{dom_query::Document, Config, Readability, TextMode};
 use encoding_rs::{Encoding, UTF_8};
-use flate2::read::MultiGzDecoder;
+use flate2::read::{DeflateDecoder, MultiGzDecoder, ZlibDecoder};
 use pulldown_cmark::{Event, Options, Parser, Tag};
 use reqwest::Url;
 use std::io::Read;
@@ -28,37 +28,117 @@ pub(super) fn extract(
     bytes: Vec<u8>,
     media: &mime::Mime,
     final_url: &Url,
-    gzip: bool,
+    encoding: http::ContentEncoding,
 ) -> Result<Extracted, WebReadError> {
-    let bytes = decode_body(bytes, gzip, MAX_BODY_BYTES)?;
+    let bytes = decode_body(bytes, encoding, MAX_BODY_BYTES)?;
     extract_decoded(bytes, media, final_url)
 }
 
 pub(super) fn decode_body(
     bytes: Vec<u8>,
-    gzip: bool,
+    encoding: http::ContentEncoding,
     budget: usize,
 ) -> Result<Vec<u8>, WebReadError> {
-    if gzip {
-        let mut decoded = Vec::new();
-        MultiGzDecoder::new(bytes.as_slice())
-            .take((budget + 1) as u64)
-            .read_to_end(&mut decoded)
-            .map_err(|_| {
-                WebReadError::new(
-                    "WEB_READ_INVALID_ENCODING",
-                    "The gzip response could not be decoded.",
-                )
-            })?;
-        if decoded.len() > budget {
-            return Err(http::BODY_LIMIT);
+    match encoding {
+        http::ContentEncoding::Identity => {
+            if bytes.len() > budget {
+                Err(http::BODY_LIMIT)
+            } else {
+                Ok(bytes)
+            }
         }
-        Ok(decoded)
-    } else if bytes.len() > budget {
-        Err(http::BODY_LIMIT)
-    } else {
-        Ok(bytes)
+        http::ContentEncoding::Gzip => {
+            let mut decoded = Vec::new();
+            MultiGzDecoder::new(bytes.as_slice())
+                .take((budget + 1) as u64)
+                .read_to_end(&mut decoded)
+                .map_err(|_| {
+                    WebReadError::new(
+                        "WEB_READ_INVALID_ENCODING",
+                        "The gzip response could not be decoded.",
+                    )
+                })?;
+            if decoded.len() > budget {
+                return Err(http::BODY_LIMIT);
+            }
+            Ok(decoded)
+        }
+        http::ContentEncoding::Deflate => {
+            let mut decoded = Vec::new();
+            let zlib_res = ZlibDecoder::new(bytes.as_slice())
+                .take((budget + 1) as u64)
+                .read_to_end(&mut decoded);
+            if zlib_res.is_err() {
+                decoded.clear();
+                DeflateDecoder::new(bytes.as_slice())
+                    .take((budget + 1) as u64)
+                    .read_to_end(&mut decoded)
+                    .map_err(|_| {
+                        WebReadError::new(
+                            "WEB_READ_INVALID_ENCODING",
+                            "The deflate response could not be decoded.",
+                        )
+                    })?;
+            }
+            if decoded.len() > budget {
+                return Err(http::BODY_LIMIT);
+            }
+            Ok(decoded)
+        }
     }
+}
+
+fn is_markdown_source(media: &mime::Mime, final_url: &Url) -> bool {
+    let essence = media.essence_str();
+    if essence == "text/markdown" {
+        return true;
+    }
+    if essence == "text/plain" {
+        let path = final_url.path().to_ascii_lowercase();
+        return path.ends_with(".md") || path.ends_with(".markdown");
+    }
+    false
+}
+
+fn decode_text_tolerant(
+    bytes: &[u8],
+    is_html: bool,
+    media: &mime::Mime,
+) -> Result<String, WebReadError> {
+    let declared = media
+        .get_param(mime::CHARSET)
+        .map(|value| value.as_str().as_bytes())
+        .and_then(Encoding::for_label);
+    let html_declared = if declared.is_none() && is_html {
+        html_charset(bytes)
+    } else {
+        None
+    };
+    let explicit = declared.or(html_declared);
+    let encoding = explicit.unwrap_or(UTF_8);
+    // BOM takes precedence, and an undecodable body is not successful text.
+    let (decoded, _, invalid) = encoding.decode(bytes);
+    if decoded.len() > MAX_DECODED_BYTES {
+        return Err(http::BODY_LIMIT);
+    }
+    if !invalid && !decoded.contains('\0') {
+        return Ok(decoded.into_owned());
+    }
+    if explicit.is_none() && !bytes.contains(&0) {
+        let (gb_decoded, _, gb_invalid) = encoding_rs::GB18030.decode(bytes);
+        if gb_decoded.len() <= MAX_DECODED_BYTES && !gb_invalid && !gb_decoded.contains('\0') {
+            return Ok(gb_decoded.into_owned());
+        }
+        let total_chars = decoded.chars().count();
+        let bad_chars = decoded.chars().filter(|&ch| ch == '\u{FFFD}').count();
+        if total_chars > 0 && bad_chars.saturating_mul(50) <= total_chars && !decoded.contains('\0') {
+            return Ok(decoded.into_owned());
+        }
+    }
+    Err(WebReadError::new(
+        "WEB_READ_INVALID_TEXT",
+        "The body is not readable in its declared text encoding.",
+    ))
 }
 
 fn extract_decoded(
@@ -67,33 +147,20 @@ fn extract_decoded(
     final_url: &Url,
 ) -> Result<Extracted, WebReadError> {
     let is_html = matches!(media.essence_str(), "text/html" | "application/xhtml+xml");
-    let declared = media
-        .get_param(mime::CHARSET)
-        .map(|value| value.as_str().as_bytes())
-        .and_then(Encoding::for_label);
-    let encoding = declared
-        .or_else(|| is_html.then(|| html_charset(&bytes)).flatten())
-        .unwrap_or(UTF_8);
-    // BOM takes precedence, and an undecodable body is not successful text.
-    let (decoded, _, invalid) = encoding.decode(&bytes);
-    if decoded.len() > MAX_DECODED_BYTES {
-        return Err(http::BODY_LIMIT);
-    }
-    if invalid || decoded.contains('\0') {
-        return Err(WebReadError::new(
-            "WEB_READ_INVALID_TEXT",
-            "The body is not readable in its declared text encoding.",
-        ));
-    }
+    let decoded = decode_text_tolerant(&bytes, is_html, media)?;
     if !is_html {
-        let body = decoded.into_owned();
-        if body.trim().is_empty() {
+        if decoded.trim().is_empty() {
             return Err(NO_CONTENT);
         }
-        let boundaries = body.match_indices('\n').map(|(i, _)| i + 1).collect();
+        let is_markdown = is_markdown_source(media, final_url);
+        let boundaries = if is_markdown {
+            markdown_boundaries(&decoded)
+        } else {
+            decoded.match_indices('\n').map(|(i, _)| i + 1).collect()
+        };
         return Ok(Extracted {
-            body,
-            markdown: false,
+            body: decoded,
+            markdown: is_markdown,
             title: None,
             author: None,
             published_at: None,
@@ -101,6 +168,13 @@ fn extract_decoded(
         });
     }
     extract_html(&decoded, final_url)
+}
+
+fn normalize_heading_key(raw: &str) -> String {
+    raw.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
 }
 
 pub(super) fn section(
@@ -113,44 +187,62 @@ pub(super) fn section(
     if !extracted.markdown || heading.trim().is_empty() {
         return Err(WebReadError::new(
             "WEB_READ_HEADING_UNAVAILABLE",
-            "Headings are available only on extracted public HTML.",
+            "Headings are available only on extracted HTML or Markdown documents.",
         ));
     }
-    let mut found = None;
+    let mut headings: Vec<(usize, pulldown_cmark::HeadingLevel, String)> = Vec::new();
     let mut active = None;
-    let mut end = extracted.body.len();
     for (event, range) in Parser::new(&extracted.body).into_offset_iter() {
         match event {
             Event::Start(Tag::Heading { level, .. }) => {
-                if found.is_some_and(|(_, rank)| level <= rank) && end == extracted.body.len() {
-                    end = range.start;
-                }
                 active = Some((range.start, level, String::new()));
             }
             Event::Text(text) | Event::Code(text) if active.is_some() => {
                 active.as_mut().unwrap().2.push_str(&text)
             }
             Event::End(pulldown_cmark::TagEnd::Heading(_)) => {
-                if let Some((start, level, title)) = active.take() {
-                    if title.trim() == heading.trim() {
-                        if found.is_some() {
-                            return Err(WebReadError::new(
-                                "WEB_READ_HEADING_AMBIGUOUS",
-                                "The heading matches more than one section.",
-                            ));
-                        }
-                        found = Some((start, level));
-                    }
+                if let Some(entry) = active.take() {
+                    headings.push(entry);
                 }
             }
             _ => {}
         }
     }
-    let (start, _) = found.ok_or(WebReadError::new(
+    let wanted_exact = heading.trim();
+    let exact: Vec<usize> = headings
+        .iter()
+        .enumerate()
+        .filter_map(|(i, (_, _, title))| (title.trim() == wanted_exact).then_some(i))
+        .collect();
+    let matches = if !exact.is_empty() {
+        exact
+    } else {
+        let wanted_norm = normalize_heading_key(wanted_exact);
+        headings
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (_, _, title))| {
+                (normalize_heading_key(title) == wanted_norm).then_some(i)
+            })
+            .collect()
+    };
+    if matches.len() > 1 {
+        return Err(WebReadError::new(
+            "WEB_READ_HEADING_AMBIGUOUS",
+            "The heading matches more than one section.",
+        ));
+    }
+    let &match_index = matches.first().ok_or(WebReadError::new(
         "WEB_READ_HEADING_NOT_FOUND",
-        "No extracted heading exactly matches the requested section.",
+        "No extracted heading matches the requested section.",
     ))?;
-    extracted.body = extracted.body[start..end].trim().to_owned();
+    let (start, rank, _) = &headings[match_index];
+    let end = headings
+        .iter()
+        .skip(match_index + 1)
+        .find(|(_, level, _)| level <= rank)
+        .map_or(extracted.body.len(), |(pos, _, _)| *pos);
+    extracted.body = extracted.body[*start..end].trim().to_owned();
     extracted.boundaries = markdown_boundaries(&extracted.body);
     Ok(extracted)
 }
@@ -252,6 +344,16 @@ fn extract_html(html: &str, final_url: &Url) -> Result<Extracted, WebReadError> 
         }
     }
 
+    let fallback_title = doc.select_single("title").text().trim().to_owned();
+    let fallback_body_md = doc
+        .select("body")
+        .nodes()
+        .first()
+        .map(|node| node.md(Some(&["script", "style"])).to_string())
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
+
     let config = Config {
         max_elements_to_parse: MAX_DOM_NODES,
         strict_visibility: true,
@@ -262,7 +364,7 @@ fn extract_html(html: &str, final_url: &Url) -> Result<Extracted, WebReadError> 
     // Documentation is often a directly authored <main> with short parameter
     // paragraphs and tables. Prefer that explicit content root over article
     // scoring, which can mistake compact reference sections for page chrome.
-    let (body, title, author, published_at) = if structural.nodes().len() == 1
+    let (mut body, mut title, author, published_at) = if structural.nodes().len() == 1
         && !structural.select("pre, table").nodes().is_empty()
     {
         let markdown = structural.nodes()[0]
@@ -278,21 +380,31 @@ fn extract_html(html: &str, final_url: &Url) -> Result<Extracted, WebReadError> 
         };
         (markdown, title, metadata.byline, metadata.published_time)
     } else {
-        let mut reader = Readability::with_document(doc, Some(final_url.as_str()), Some(config))
-            .map_err(|_| NO_CONTENT)?;
-        let article = reader.parse().map_err(|_| NO_CONTENT)?;
-        (
-            article.text_content.to_string(),
-            article.title,
-            article.byline,
-            article.published_time,
-        )
+        match Readability::with_document(doc, Some(final_url.as_str()), Some(config))
+            .and_then(|mut reader| reader.parse())
+        {
+            Ok(article) => (
+                article.text_content.to_string(),
+                article.title,
+                article.byline,
+                article.published_time,
+            ),
+            Err(_) => (fallback_body_md.clone(), fallback_title.clone(), None, None),
+        }
     };
-    let body = body.trim().to_owned();
-    let has_content = Parser::new(&body).any(|event| {
-        matches!(event, Event::Text(ref value) | Event::Code(ref value) if !value.trim().is_empty())
-    });
-    if !has_content || is_shell_text(&body) {
+    body = body.trim().to_owned();
+    let has_readable_text = |text: &str| {
+        Parser::new(text).any(|event| {
+            matches!(event, Event::Text(ref value) | Event::Code(ref value) if !value.trim().is_empty())
+        }) && !is_shell_text(text)
+    };
+    if !has_readable_text(&body) && has_readable_text(&fallback_body_md) {
+        body = fallback_body_md;
+        if title.trim().is_empty() {
+            title = fallback_title;
+        }
+    }
+    if !has_readable_text(&body) {
         return Err(NO_CONTENT);
     }
     if body.len() > MAX_EXTRACTED_BYTES {

@@ -30,10 +30,12 @@ impl TestServer {
         let document_version = Arc::new(AtomicUsize::new(1));
         let seen = requests.clone();
         let version = document_version.clone();
+        let flaky_hits = Arc::new(AtomicUsize::new(0));
         let capture = tokio::spawn(async move {
             while let Ok((socket, _)) = listener.accept().await {
                 let requests = seen.clone();
                 let version = version.clone();
+                let flaky = flaky_hits.clone();
                 tokio::spawn(async move {
                     let mut socket = tokio::io::BufReader::new(socket);
                     let mut req = Vec::new();
@@ -155,6 +157,60 @@ impl TestServer {
                             let html = ARTICLE.replace("utf-8", "gb18030");
                             headers = "Content-Type: text/html\r\n".into();
                             encoding_rs::GB18030.encode(&html).0.to_vec()
+                        }
+                        "/dynamic-html" => {
+                            let v = version.load(Ordering::SeqCst);
+                            let html = if v == 3 {
+                                "<html><head><title>Dynamic</title></head><body><main><p>完全不同的新文章内容已经替换了原本的页面正文。</p><p>第二段也是全新的内容。</p></main></body></html>".to_string()
+                            } else {
+                                format!(
+                                    "<html><head><title>Dynamic</title><!-- ts={v} --></head><body><article><h1>动态页面</h1><p>第一段稳定正文内容足够长以供分页测试使用。</p><p>第二段稳定正文内容继续保持完全一致。</p><p>第三段稳定正文内容确保可以顺利续读。</p></article></body></html>"
+                                )
+                            };
+                            headers = "Content-Type: text/html; charset=utf-8\r\n".into();
+                            html.into_bytes()
+                        }
+                        "/docs.md" => {
+                            headers = "Content-Type: text/markdown; charset=utf-8\r\n".into();
+                            b"# Overview\n\nIntro paragraph.\n\n## Stateless Mode\n\nUse stateless requests here.\n\n### Sub Detail\n\nMore details.\n\n## Other\n\nIgnored section.\n".to_vec()
+                        }
+                        "/plain.md" => {
+                            headers = "Content-Type: text/plain; charset=utf-8\r\n".into();
+                            b"# Root\n\n## Install Guide\n\nRun cargo build.\n\n## Usage\n\nRun morphz.\n".to_vec()
+                        }
+                        "/flaky-503" => {
+                            let n = flaky.fetch_add(1, Ordering::SeqCst);
+                            if n == 0 {
+                                status = "503 Service Unavailable";
+                                b"temporarily unavailable".to_vec()
+                            } else {
+                                ARTICLE.as_bytes().to_vec()
+                            }
+                        }
+                        "/deflate" => {
+                            headers.push_str("Content-Encoding: deflate\r\n");
+                            let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), Compression::fast());
+                            encoder.write_all(ARTICLE.as_bytes()).unwrap();
+                            encoder.finish().unwrap()
+                        }
+                        "/feed.xml" => {
+                            headers = "Content-Type: application/xml; charset=utf-8\r\n".into();
+                            b"<?xml version=\"1.0\"?><rss><channel><title>Morphz Feed</title></channel></rss>".to_vec()
+                        }
+                        "/body-only" => {
+                            headers = "Content-Type: text/html; charset=utf-8\r\n".into();
+                            b"<html><head><title>Company</title></head><body><nav>Top Nav</nav><div class='hero'><div><span>Enterprise AI Platform</span></div></div><footer>Copyright</footer></body></html>".to_vec()
+                        }
+                        "/undeclared-gb18030" => {
+                            headers = "Content-Type: text/plain\r\n".into();
+                            encoding_rs::GB18030.encode("中文无声明编码测试内容").0.to_vec()
+                        }
+                        "/tiny-bad-utf8" => {
+                            headers = "Content-Type: text/plain\r\n".into();
+                            let mut bytes = "A".repeat(120).into_bytes();
+                            bytes.push(0xFF);
+                            bytes.extend_from_slice(b" tail");
+                            bytes
                         }
                         _ => {
                             status = "404 Not Found";
@@ -302,12 +358,23 @@ async fn continuations_use_one_snapshot_and_refuse_wrong_scope_and_tampering() {
     assert!(page["next_cursor"].is_null());
     let altered = cursor
         .split_once('.')
-        .map(|(id, rest)| format!("{id}.0.{}", rest.split_once('.').unwrap().1))
+        .map(|(id, rest)| {
+            let (_off, tail) = rest.split_once('.').unwrap();
+            format!("{id}.0.{tail}")
+        })
         .unwrap();
+    // Changing limit or switching auto <-> text on a cached continuation succeeds with zero extra requests.
+    let resized = read(
+        &tool,
+        serde_json::json!({"url": url, "cursor": cursor, "limit": 5, "view": "text"}),
+    )
+    .await;
+    assert_eq!(resized["text"], "第二行\n");
+    assert_eq!(server.request_count(), 1);
     for invalid in [
         serde_json::json!({"url": url, "cursor": altered, "limit": 4}),
-        serde_json::json!({"url": url, "cursor": cursor, "limit": 5}),
         serde_json::json!({"url": format!("{ORIGIN}/article"), "cursor": cursor, "limit": 4}),
+        serde_json::json!({"url": url, "cursor": "bad-cursor", "limit": 4}),
     ] {
         let error = tool.execute_result(&invalid.to_string()).await.unwrap_err();
         assert!(error.to_string().contains(BAD_CURSOR.code), "{error}");
@@ -617,7 +684,7 @@ fn markdown_pages_preserve_blocks_and_fragment_only_oversized_ones() {
     let body = "# 标题\n\n第一段正文。\n\n```rust\nlet a = 1;\n```\n\n第二段正文。";
     let parsed = content::extract(
         "<html><main><h1>标题</h1><p>第一段正文。</p><pre><code class='language-rust'>let a = 1;</code></pre><p>第二段正文。</p></main></html>".as_bytes().to_vec(),
-        &mime::TEXT_HTML, &Url::parse(ORIGIN).unwrap(), false,
+        &mime::TEXT_HTML, &Url::parse(ORIGIN).unwrap(), http::ContentEncoding::Identity,
     ).unwrap();
     let mut offset = 0;
     let mut parts = String::new();
@@ -637,7 +704,7 @@ fn markdown_pages_preserve_blocks_and_fragment_only_oversized_ones() {
         assert!(parts.contains(line), "{line}: {parts}");
     }
     let long = "界".repeat(MAX_PAGE_BYTES / 3 + 1);
-    let (end, fragment) = page_end(&long, &[], 0, READ_TEXT_MAX_CHARS).unwrap();
+    let (end, fragment) = page_end(&long, &[], 0, MAX_PAGE_BYTES).unwrap();
     assert_eq!(end, MAX_PAGE_BYTES);
     assert!(fragment);
 }
@@ -841,4 +908,115 @@ async fn concurrent_public_url_reads_do_not_fail_with_busy() {
         handle.await.unwrap().unwrap();
     }
     assert_eq!(server.request_count(), 16);
+}
+
+#[tokio::test]
+async fn continuation_recovers_after_cache_loss_and_detects_real_content_changes() {
+    let server = TestServer::spawn().await;
+    let url = format!("{ORIGIN}/dynamic-html");
+    let tool1 = server.tool();
+    let first = read(&tool1, serde_json::json!({"url": url, "limit": 24})).await;
+    assert_eq!(first["complete"], false);
+    assert_eq!(server.request_count(), 1);
+
+    // Simulate runtime restart with a brand-new empty SnapshotCache and a
+    // changed HTML comment timestamp (raw sha256 changes, extracted body does not).
+    server.document_version.store(2, Ordering::SeqCst);
+    let tool2 = server.tool();
+    let second = read(&tool2, first["next"].clone()).await;
+    assert_eq!(second["start_byte"], first["end_byte"]);
+    let mut combined = String::new();
+    combined.push_str(first["markdown"].as_str().unwrap());
+    combined.push_str(second["markdown"].as_str().unwrap());
+    let mut cursor = second["next"].clone();
+    while !cursor.is_null() {
+        let page = read(&tool2, cursor).await;
+        combined.push_str(page["markdown"].as_str().unwrap());
+        cursor = page["next"].clone();
+    }
+    assert!(combined.contains("第一段稳定正文内容"));
+    assert!(combined.contains("第二段稳定正文内容"));
+    assert!(combined.contains("第三段稳定正文内容"));
+    assert_eq!(server.request_count(), 2);
+
+    // If the extracted article body genuinely changes, refuse to splice mismatched offsets.
+    server.document_version.store(3, Ordering::SeqCst);
+    let tool3 = server.tool();
+    let err = tool3
+        .execute_result(&first["next"].to_string())
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("READ_VERSION_CHANGED"), "{err}");
+}
+
+#[tokio::test]
+async fn markdown_heading_flaky_503_deflate_xml_body_fallback_and_encodings_work() {
+    let server = TestServer::spawn().await;
+    let tool = server.tool();
+
+    // text/markdown and text/plain .md both support heading selection (case-insensitive).
+    let md = read(
+        &tool,
+        serde_json::json!({"url": format!("{ORIGIN}/docs.md"), "select": {"heading": "stateless mode"}}),
+    )
+    .await;
+    let md_body = md["markdown"].as_str().unwrap();
+    assert!(md_body.contains("Use stateless requests here."));
+    assert!(md_body.contains("More details."));
+    assert!(!md_body.contains("Ignored section."));
+
+    let plain_md = read(
+        &tool,
+        serde_json::json!({"url": format!("{ORIGIN}/plain.md"), "select": {"heading": "Install Guide"}}),
+    )
+    .await;
+    assert!(plain_md["markdown"].as_str().unwrap().contains("cargo build"));
+
+    // Transient 503 retries and succeeds.
+    let before = server.request_count();
+    let recovered = read(
+        &tool,
+        serde_json::json!({"url": format!("{ORIGIN}/flaky-503")}),
+    )
+    .await;
+    assert_eq!(recovered["title"], "耐心阅读");
+    assert_eq!(server.request_count(), before + 2);
+
+    // Deflate encoding and XML text support.
+    let deflated = read(
+        &tool,
+        serde_json::json!({"url": format!("{ORIGIN}/deflate")}),
+    )
+    .await;
+    assert_eq!(deflated["title"], "耐心阅读");
+
+    let xml = read(
+        &tool,
+        serde_json::json!({"url": format!("{ORIGIN}/feed.xml")}),
+    )
+    .await;
+    assert!(xml["text"].as_str().unwrap().contains("Morphz Feed"));
+
+    // Non-article HTML falls back to cleaned <body>.
+    let body_only = read(
+        &tool,
+        serde_json::json!({"url": format!("{ORIGIN}/body-only")}),
+    )
+    .await;
+    assert!(body_only["markdown"].as_str().unwrap().contains("Enterprise AI Platform"));
+
+    // Undeclared GB18030 and tiny invalid UTF-8 tail decode gracefully.
+    let gb = read(
+        &tool,
+        serde_json::json!({"url": format!("{ORIGIN}/undeclared-gb18030")}),
+    )
+    .await;
+    assert!(gb["text"].as_str().unwrap().contains("中文无声明编码测试内容"));
+
+    let lossy = read(
+        &tool,
+        serde_json::json!({"url": format!("{ORIGIN}/tiny-bad-utf8")}),
+    )
+    .await;
+    assert!(lossy["text"].as_str().unwrap().contains("tail"));
 }

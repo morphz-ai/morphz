@@ -2880,6 +2880,7 @@ function WorkspaceApp({
   const [revealedFollow, setRevealedFollow] = useState<Record<string, boolean>>(
     {},
   );
+  const [revealNonces, setRevealNonces] = useState<Record<string, number>>({});
   const [revealedInputs, setRevealedInputs] = useState<Record<string, string>>(
     {},
   );
@@ -5817,6 +5818,35 @@ function WorkspaceApp({
         ? old
         : { ...old, [conversationId]: follow },
     );
+    const hasSendableContent = Boolean(
+      draft.body.trim() ||
+        mergedComposerDraft.body.trim() ||
+        draft.attachments?.length ||
+        draft.browserFiles?.length ||
+        draft.browserWorkspace ||
+        draft.executionFiles?.length ||
+        draft.textQuotes?.length ||
+        currentLibraryRefs.length ||
+        effectiveLibraryRefsForBody.length,
+    );
+    const canStartSend = Boolean(
+      project &&
+        !selectedConversation?.archivedAt &&
+        !sending &&
+        !sendPending.current &&
+        !uploadingDrafts[contextKey] &&
+        !exchangeDraftLengthError(
+          draft,
+          !!(asAnnotation && artifact && draft.selection && draft.revision),
+        ) &&
+        hasSendableContent,
+    );
+    if (follow && canStartSend) {
+      setRevealNonces((old) => ({
+        ...old,
+        [conversationId]: (old[conversationId] ?? 0) + 1,
+      }));
+    }
     if (!asAnnotation && canAttachStagedFiles && project) {
       let awaitingStateCommit = false;
       if (stagedDraftAssociated) {
@@ -7540,6 +7570,7 @@ function WorkspaceApp({
       inputs: displayedInputs,
       messages: replies,
       loading: loadingConversationHistory,
+      followSignal: revealNonces[conversationId] ?? 0,
     },
     codeWorkspace,
     onCodeSupplement: client.boot!.capabilities.directedInput
@@ -9110,6 +9141,7 @@ function WorkspaceApp({
                     positions={exchangePositions.current}
                     revealInputId={revealedInputs[conversationId] ?? null}
                     revealFollow={revealedFollow[conversationId] ?? true}
+                    revealNonce={revealNonces[conversationId] ?? 0}
                     sourceJump={
                       sourceJump?.conversationId === conversationId &&
                       sourceJump.identity === client.boot?.csrfToken
@@ -9140,6 +9172,15 @@ function WorkspaceApp({
                       // advances. Hand focus to a stable control before that
                       // update, not after a reply that may outlive navigation.
                       input.current?.focus({ preventScroll: true });
+                      setRevealedFollow((old) =>
+                        old[conversationId] === true
+                          ? old
+                          : { ...old, [conversationId]: true },
+                      );
+                      setRevealNonces((old) => ({
+                        ...old,
+                        [conversationId]: (old[conversationId] ?? 0) + 1,
+                      }));
                       try {
                         await client.dispatchInput(id);
                       } catch (error) {
@@ -9182,11 +9223,26 @@ function WorkspaceApp({
                           t("shell.notice.originalMessageUnavailable"),
                         );
                       input.current?.focus({ preventScroll: true });
+                      setRevealedFollow((old) =>
+                        old[conversationId] === true
+                          ? old
+                          : { ...old, [conversationId]: true },
+                      );
+                      setRevealNonces((old) => ({
+                        ...old,
+                        [conversationId]: (old[conversationId] ?? 0) + 1,
+                      }));
                       await client.execute(
                         resendRecordedInput(original),
                         true,
                         undefined,
                         crypto.randomUUID(),
+                        (inputId) => {
+                          setRevealedInputs((old) => ({
+                            ...old,
+                            [conversationId]: inputId,
+                          }));
+                        },
                       );
                     }}
                   />

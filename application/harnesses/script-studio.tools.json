@@ -3738,6 +3738,11 @@
                 "type": "integer",
                 "minimum": 1,
                 "maximum": 9007199254740990
+              },
+              "operationId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
               }
             },
             "required": ["action", "appId", "version"],

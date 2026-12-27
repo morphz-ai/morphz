@@ -43,7 +43,6 @@ import { emptyScriptDraft } from "../packages/core/src/script-studio.js";
 import {
   parseCognitiveAppCommandResult,
   parseCognitiveAppCatalog,
-  parseCognitiveAppDescription,
   parseCognitiveAppReadResult,
 } from "../packages/core/src/cognitive-app-api.js";
 import { parseBrowserCommandFacts } from "../packages/cognitive-app-sdk/src/browser-wire.js";
@@ -898,17 +897,65 @@ for (const backend of ["sqlite", "postgres"] as const) {
               Reflect.has(catalog.versions[0]!, "operations"),
               false,
             );
-            const description = parseCognitiveAppDescription(
-              success(
-                await f.call({
-                  action: "describe",
-                  appId: definition.id,
-                  version: definition.version,
-                }),
-              ),
+            assert.equal(
+              Reflect.has(catalog.versions[0]!, "iconImage"),
+              false,
             );
-            assert.deepEqual(description.definition, definition);
-            assert.equal(description.definitionHash, definitionHash);
+            const summary = success(
+              await f.call({
+                action: "describe",
+                appId: definition.id,
+                version: definition.version,
+              }),
+            ) as {
+              disclosure: string;
+              definitionHash: string;
+              definition: {
+                id: string;
+                operations: Array<Record<string, unknown>>;
+              };
+            };
+            assert.equal(summary.disclosure, "summary");
+            assert.equal(summary.definition.id, definition.id);
+            assert.equal(summary.definitionHash, definitionHash);
+            assert.equal("iconImage" in summary.definition, false);
+            assert.equal(
+              summary.definition.operations.length,
+              definition.operations.length,
+            );
+            for (const op of summary.definition.operations) {
+              assert.equal("inputSchema" in op, false);
+              assert.equal("outputSchema" in op, false);
+            }
+            const opDetail = success(
+              await f.call({
+                action: "describe",
+                appId: definition.id,
+                version: definition.version,
+                operationId: "notes.create",
+              }),
+            ) as {
+              disclosure: string;
+              definitionHash: string;
+              operation: Record<string, unknown>;
+            };
+            assert.equal(opDetail.disclosure, "operation");
+            assert.equal(opDetail.definitionHash, definitionHash);
+            assert.equal(opDetail.operation.id, "notes.create");
+            assert.deepEqual(
+              opDetail.operation.inputSchema,
+              definition.operations.find((op) => op.id === "notes.create")!
+                .inputSchema,
+            );
+            assert.equal("outputSchema" in opDetail.operation, false);
+            const missingOp = (await f.call({
+              action: "describe",
+              appId: definition.id,
+              version: definition.version,
+              operationId: "notes.nonexistent",
+            })) as { ok: boolean; code?: string };
+            assert.equal(missingOp.ok, false);
+            assert.equal(missingOp.code, "not_found");
           },
         );
         await t.test(

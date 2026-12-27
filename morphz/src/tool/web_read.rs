@@ -20,14 +20,14 @@ use tokio::sync::Semaphore;
 
 pub(crate) const CAPABILITY: &str = "read_url";
 pub(super) const MAX_URL_BYTES: usize = 4_096;
-pub(super) const MAX_CURSOR_BYTES: usize = 96;
+pub(super) const MAX_CURSOR_BYTES: usize = 160;
 const MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
-const MAX_PAGE_BYTES: usize = 24 * 1024;
+const MAX_PAGE_BYTES: usize = 48 * 1024;
 const FETCH_TIMEOUT: Duration = Duration::from_secs(120);
-const CLIENT_TTL: Duration = Duration::from_secs(30);
-const SNAPSHOT_TTL: Duration = Duration::from_secs(300);
-const MAX_SNAPSHOTS: usize = 128;
-const MAX_SNAPSHOT_BYTES: usize = 64 * 1024 * 1024;
+const CLIENT_TTL: Duration = Duration::from_secs(300);
+const SNAPSHOT_TTL: Duration = Duration::from_secs(3600);
+const MAX_SNAPSHOTS: usize = 512;
+const MAX_SNAPSHOT_BYTES: usize = 128 * 1024 * 1024;
 const MAX_CONCURRENT_FETCHES: usize = 128;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,11 +116,10 @@ struct Scope {
     principal: Option<String>,
     context: String,
     session: String,
-    policy: String,
 }
 
 impl Scope {
-    fn current(context: &ApprovalContext, policy: String) -> Self {
+    fn current(context: &ApprovalContext) -> Self {
         Self {
             principal: super::CURRENT_PRINCIPAL_ID
                 .try_with(Clone::clone)
@@ -128,20 +127,47 @@ impl Scope {
                 .flatten(),
             context: context.context_id.clone(),
             session: context.session_id.clone(),
-            policy,
         }
     }
 }
 
+fn views_compatible(a: ReadView, b: ReadView) -> bool {
+    a == b
+        || matches!(
+            (a, b),
+            (ReadView::Auto, ReadView::Text) | (ReadView::Text, ReadView::Auto)
+        )
+}
+
+fn body_fingerprint(body: &str) -> String {
+    let full = resource_read::digest(body.as_bytes());
+    full[..16].to_owned()
+}
+
+fn is_valid_cursor_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 44
+        && URL_SAFE_NO_PAD
+            .decode(id)
+            .is_ok_and(|bytes| !bytes.is_empty() && bytes.len() <= 32)
+}
+
+fn is_valid_fingerprint(fp: &str) -> bool {
+    fp.len() == 16
+        && fp
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 struct Snapshot {
-    created: Instant,
+    last_used: Instant,
     scope: Scope,
     key: [u8; 32],
     requested_url: Url,
     final_url: Url,
     observed_at: DateTime<Utc>,
     content: content::Extracted,
-    limit: usize,
+    body_fingerprint: String,
     revision: String,
     heading: Option<String>,
     view: ReadView,
@@ -155,10 +181,10 @@ impl Snapshot {
             + self.final_url.as_str().len()
             + self.scope.context.capacity()
             + self.scope.session.capacity()
-            + self.scope.policy.capacity()
             + self.scope.principal.as_ref().map_or(0, String::capacity)
             + self.heading.as_ref().map_or(0, String::capacity)
             + self.revision.capacity()
+            + self.body_fingerprint.capacity()
             + self.content.title.as_ref().map_or(0, String::capacity)
             + self.content.author.as_ref().map_or(0, String::capacity)
             + self
@@ -169,9 +195,9 @@ impl Snapshot {
             + 512
     }
 
-    fn page(&self, id: &str, start: usize) -> Result<WebPage, WebReadError> {
+    fn page(&self, id: &str, start: usize, limit: usize) -> Result<WebPage, WebReadError> {
         let body = &self.content.body;
-        let (end, fragment) = page_end(body, &self.content.boundaries, start, self.limit)?;
+        let (end, fragment) = page_end(body, &self.content.boundaries, start, limit)?;
         let content = body[start..end].to_owned();
         let (markdown, text) = if self.content.markdown {
             (Some(content), None)
@@ -180,9 +206,14 @@ impl Snapshot {
         };
         let next_cursor = (end < body.len()).then(|| self.cursor(id, end));
         let reference = ResourceRef::new("url", self.requested_url.as_str()).pinned(&self.revision);
-        let next=next_cursor.as_ref().map(|cursor|serde_json::json!({
-            "ref":reference,"view":self.view,"select":{"limit":self.limit,"heading":self.heading},"cursor":cursor
-        }));
+        let next = next_cursor.as_ref().map(|cursor| {
+            serde_json::json!({
+                "ref": reference,
+                "view": self.view,
+                "select": {"limit": limit, "heading": self.heading},
+                "cursor": cursor
+            })
+        });
         Ok(WebPage {
             kind: "web_page",
             requested_url: self.requested_url.as_str().to_owned(),
@@ -212,7 +243,7 @@ impl Snapshot {
 
     fn cursor(&self, id: &str, offset: usize) -> String {
         let tag = URL_SAFE_NO_PAD.encode(self.cursor_mac(id, offset).finalize().into_bytes());
-        format!("{id}.{offset}.{tag}")
+        format!("{id}.{offset}.{tag}.{}", self.body_fingerprint)
     }
 }
 
@@ -274,8 +305,20 @@ pub(super) struct WebPage {
     next: Option<serde_json::Value>,
 }
 
-/// Ephemeral and demand-driven. No refetch on continuation and no background
-/// sweeper. An invalid cursor cannot be turned into a network request.
+enum ContinueLookup {
+    Hit(WebPage),
+    Refetch {
+        offset: usize,
+        body_fp: Option<String>,
+    },
+    Invalid,
+}
+
+/// Ephemeral LRU cache and demand-driven continuation recovery.
+/// Tampered, cross-scope, or malformed cursors never trigger a network request.
+/// If a valid cursor's cached snapshot was evicted or lost across restart,
+/// it transparently refetches and verifies the revision or extracted body
+/// fingerprint before resuming at the requested byte offset.
 #[derive(Default)]
 struct SnapshotCache {
     entries: VecDeque<(String, Snapshot)>,
@@ -293,7 +336,7 @@ impl SnapshotCache {
         while self
             .entries
             .front()
-            .is_some_and(|(_, snapshot)| snapshot.created.elapsed() >= SNAPSHOT_TTL)
+            .is_some_and(|(_, snapshot)| snapshot.last_used.elapsed() >= SNAPSHOT_TTL)
         {
             self.remove_oldest();
         }
@@ -316,43 +359,70 @@ impl SnapshotCache {
         Ok(())
     }
 
-    fn continue_page(
-        &mut self,
-        args: &WebReadArgs,
-        scope: &Scope,
-    ) -> Result<WebPage, WebReadError> {
+    fn lookup_continue(&mut self, args: &WebReadArgs, scope: &Scope) -> ContinueLookup {
         self.expire();
-        let cursor = args.cursor.as_deref().ok_or(BAD_CURSOR)?;
-        let mut parts = cursor.splitn(3, '.');
-        let id = parts.next().ok_or(BAD_CURSOR)?;
-        let offset = parts
-            .next()
-            .and_then(|offset| offset.parse().ok())
-            .ok_or(BAD_CURSOR)?;
-        let tag = URL_SAFE_NO_PAD
-            .decode(parts.next().ok_or(BAD_CURSOR)?)
-            .map_err(|_| BAD_CURSOR)?;
-        let (_, snapshot) = self
-            .entries
-            .iter()
-            .find(|(key, snapshot)| {
-                key == id
-                    && &snapshot.scope == scope
+        let Some(cursor) = args.cursor.as_deref() else {
+            return ContinueLookup::Invalid;
+        };
+        let mut parts = cursor.split('.');
+        let (Some(id), Some(offset_raw), Some(tag_raw)) =
+            (parts.next(), parts.next(), parts.next())
+        else {
+            return ContinueLookup::Invalid;
+        };
+        let body_fp = match (parts.next(), parts.next()) {
+            (None, _) => None,
+            (Some(fp), None) if is_valid_fingerprint(fp) => Some(fp.to_owned()),
+            _ => return ContinueLookup::Invalid,
+        };
+        if !is_valid_cursor_id(id) {
+            return ContinueLookup::Invalid;
+        }
+        let Ok(offset) = offset_raw.parse::<usize>() else {
+            return ContinueLookup::Invalid;
+        };
+        let Ok(tag) = URL_SAFE_NO_PAD.decode(tag_raw) else {
+            return ContinueLookup::Invalid;
+        };
+        if tag.len() != 32 {
+            return ContinueLookup::Invalid;
+        }
+        if let Some(index) = self.entries.iter().position(|(key, _)| key == id) {
+            let valid = {
+                let (_, snapshot) = &self.entries[index];
+                &snapshot.scope == scope
                     && snapshot.requested_url == args.url
-                    && snapshot.limit == args.limit
                     && snapshot.heading == args.heading
-                    && snapshot.view == args.view
+                    && views_compatible(snapshot.view, args.view)
                     && args
                         .revision
                         .as_ref()
                         .is_none_or(|r| r == &snapshot.revision)
-            })
-            .ok_or(BAD_CURSOR)?;
-        snapshot
-            .cursor_mac(id, offset)
-            .verify_slice(&tag)
-            .map_err(|_| BAD_CURSOR)?;
-        snapshot.page(id, offset)
+                    && body_fp
+                        .as_deref()
+                        .is_none_or(|fp| fp == snapshot.body_fingerprint)
+                    && snapshot
+                        .cursor_mac(id, offset)
+                        .verify_slice(&tag)
+                        .is_ok()
+            };
+            if !valid {
+                return ContinueLookup::Invalid;
+            }
+            let (key, mut snapshot) = self.entries.remove(index).unwrap();
+            snapshot.last_used = Instant::now();
+            let page = snapshot.page(&key, offset, args.limit);
+            self.entries.push_back((key, snapshot));
+            return match page {
+                Ok(page) => ContinueLookup::Hit(page),
+                Err(_) => ContinueLookup::Invalid,
+            };
+        }
+        if offset > 0 && (args.revision.is_some() || body_fp.is_some()) {
+            ContinueLookup::Refetch { offset, body_fp }
+        } else {
+            ContinueLookup::Invalid
+        }
     }
 }
 
@@ -387,13 +457,7 @@ impl WebReader {
     ) -> Result<Box<super::ToolExecutionResult>, resource_read::ReadError> {
         let policy_digest = permissions.policy_digest();
         let output = self
-            .read_scoped(
-                args,
-                context,
-                policy_digest.clone(),
-                max_attachment,
-                decoders,
-            )
+            .read_scoped(args, context, max_attachment, decoders)
             .await?;
         if permissions.policy_digest() != policy_digest {
             return Err(
@@ -407,21 +471,31 @@ impl WebReader {
         &self,
         args: WebReadArgs,
         context: &ApprovalContext,
-        policy_digest: String,
         max_attachment: usize,
         decoders: resource_read::Decoders,
     ) -> Result<Box<super::ToolExecutionResult>, resource_read::ReadError> {
-        let scope = Scope::current(context, policy_digest);
-        if args.is_continuation() {
-            let page = self
+        let scope = Scope::current(context);
+        let refetch_target = if args.is_continuation() {
+            match self
                 .cache
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .continue_page(&args, &scope)?;
-            return Ok(super::ToolExecutionResult::text(serde_json::to_string(
-                &page,
-            )?));
-        }
+                .lookup_continue(&args, &scope)
+            {
+                ContinueLookup::Hit(page) => {
+                    return Ok(super::ToolExecutionResult::text(serde_json::to_string(
+                        &page,
+                    )?));
+                }
+                ContinueLookup::Invalid => return Err(BAD_CURSOR.into()),
+                ContinueLookup::Refetch { offset, body_fp } => Some((offset, body_fp)),
+            }
+        } else {
+            None
+        };
+        let is_refetch = refetch_target.is_some();
+        let limit = args.limit;
+        let expected_revision = args.revision.clone();
         let decoded = tokio::time::timeout(FETCH_TIMEOUT, async {
             let permit = self.in_flight.clone().acquire_owned().await.map_err(|_| {
                 WebReadError::new(
@@ -431,59 +505,95 @@ impl WebReader {
             })?;
             #[cfg(test)]
             let fetched = if let Some(fixture) = &self.fixture {
-                self.fetch_for_read(fixture,&args,&decoders).await
+                self.fetch_for_read(fixture, &args, &decoders).await
             } else {
                 let client = self.client()?;
-                self.fetch_for_read(&client,&args,&decoders).await
+                self.fetch_for_read(&client, &args, &decoders).await
             }?;
             #[cfg(not(test))]
             let fetched = {
                 let client = self.client()?;
-                self.fetch_for_read(&client,&args,&decoders).await?
+                self.fetch_for_read(&client, &args, &decoders).await?
             };
-            let fetched=match fetched {
-                FetchForRead::Complete(fetched)=>fetched,
-                FetchForRead::Range(result)=>return Ok(WebDecoded::Other(result)),
+            let fetched = match fetched {
+                FetchForRead::Complete(fetched) => fetched,
+                FetchForRead::Range(result) => return Ok(WebDecoded::Other(result)),
             };
             // Keep the permit until the bounded parser actually stops even if
             // the caller abandons the async wait.
             tokio::task::spawn_blocking(move || {
                 let _permit = permit;
-                let media=fetched.media.essence_str();
-                let reference=ResourceRef::new("url",args.url.as_str());
-                let bytes=content::decode_body(fetched.body,fetched.gzip,http::body_budget(media))?;
-                let revision=format!("sha256:{}",resource_read::digest(&bytes));
-                let locked=reference.pinned(&revision);
-                if args.revision.as_ref().is_some_and(|v|v!=&revision){
+                let media = fetched.media.essence_str();
+                let reference = ResourceRef::new("url", args.url.as_str());
+                let bytes =
+                    content::decode_body(fetched.body, fetched.encoding, http::body_budget(media))?;
+                let revision = format!("sha256:{}", resource_read::digest(&bytes));
+                let locked = reference.pinned(&revision);
+                if !is_refetch && args.revision.as_ref().is_some_and(|v| v != &revision) {
                     return Err("READ_VERSION_CHANGED: the public URL no longer serves the requested revision".into());
                 }
                 if !http::web_text(media) {
-                    if args.heading.is_some(){return Err("READ_UNSUPPORTED_VIEW: heading selection is only for public HTML".into());}
-                    let mut name=fetched.final_url.path_segments().and_then(|mut p|p.next_back())
-                        .filter(|s|!s.is_empty()).unwrap_or("download").to_owned();
-                    if media=="application/zip" && !name.ends_with(".zip"){name.push_str(".zip");}
-                    let result=resource_read::read_pinned_bytes(&locked,&name,Some(media),&args.request,bytes,max_attachment,&decoders)?;
-                    let mut resource:serde_json::Value=serde_json::from_str(&result.text)?;
-                    resource["final_url"]=serde_json::json!(fetched.final_url.as_str());
-                    resource["observed_at"]=serde_json::json!(fetched.observed_at);
-                    return Ok(WebDecoded::Other(super::ToolExecutionResult::with_attachments(serde_json::to_string(&resource)?,result.model_attachments)));
+                    if args.heading.is_some() {
+                        return Err("READ_UNSUPPORTED_VIEW: heading selection is only for public HTML or Markdown".into());
+                    }
+                    let mut name = fetched
+                        .final_url
+                        .path_segments()
+                        .and_then(|mut p| p.next_back())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("download")
+                        .to_owned();
+                    if media == "application/zip" && !name.ends_with(".zip") {
+                        name.push_str(".zip");
+                    }
+                    let result = resource_read::read_pinned_bytes(
+                        &locked,
+                        &name,
+                        Some(media),
+                        &args.request,
+                        bytes,
+                        max_attachment,
+                        &decoders,
+                    )?;
+                    let mut resource: serde_json::Value = serde_json::from_str(&result.text)?;
+                    resource["final_url"] = serde_json::json!(fetched.final_url.as_str());
+                    resource["observed_at"] = serde_json::json!(fetched.observed_at);
+                    return Ok(WebDecoded::Other(
+                        super::ToolExecutionResult::with_attachments(
+                            serde_json::to_string(&resource)?,
+                            result.model_attachments,
+                        ),
+                    ));
                 }
-                args.request.select.only(&["heading","limit"])?;
-                if !matches!(args.view,ReadView::Auto|ReadView::Text|ReadView::Metadata) {
-                    return Err("READ_UNSUPPORTED_VIEW: public web text supports text and metadata".into());
+                args.request.select.only(&["heading", "limit"])?;
+                if !matches!(args.view, ReadView::Auto | ReadView::Text | ReadView::Metadata) {
+                    return Err(
+                        "READ_UNSUPPORTED_VIEW: public web text supports text and metadata".into(),
+                    );
                 }
                 let content = content::extract(
                     bytes,
                     &fetched.media,
                     &fetched.final_url,
-                    false,
+                    http::ContentEncoding::Identity,
                 )?;
-                let content=content::section(content,args.heading.as_deref())?;
-                if args.view==ReadView::Metadata {
-                    return Ok(WebDecoded::Other(resource_read::result(resource_read::observation(&locked,"metadata",serde_json::json!({
-                        "title":content.title,"author":content.author,"published_at":content.published_at,
-                        "final_url":fetched.final_url.as_str(),"observed_at":fetched.observed_at,"available_views":["text","metadata"],
-                    }),None))?));
+                let content = content::section(content, args.heading.as_deref())?;
+                if args.view == ReadView::Metadata {
+                    return Ok(WebDecoded::Other(resource_read::result(
+                        resource_read::observation(
+                            &locked,
+                            "metadata",
+                            serde_json::json!({
+                                "title": content.title,
+                                "author": content.author,
+                                "published_at": content.published_at,
+                                "final_url": fetched.final_url.as_str(),
+                                "observed_at": fetched.observed_at,
+                                "available_views": ["text", "metadata"],
+                            }),
+                            None,
+                        ),
+                    )?));
                 }
                 let mut key = [0; 32];
                 getrandom::fill(&mut key).map_err(|_| {
@@ -492,18 +602,19 @@ impl WebReader {
                         "Could not create a secure continuation.",
                     )
                 })?;
+                let fp = body_fingerprint(&content.body);
                 Ok::<_, resource_read::ReadError>(WebDecoded::Snapshot(Box::new(Snapshot {
-                    created: Instant::now(),
+                    last_used: Instant::now(),
                     scope,
                     key,
                     requested_url: args.url,
                     final_url: fetched.final_url,
                     observed_at: fetched.observed_at,
                     content,
-                    limit: args.limit,
+                    body_fingerprint: fp,
                     revision,
-                    heading:args.heading,
-                    view:args.view,
+                    heading: args.heading,
+                    view: args.view,
                 })))
             })
             .await
@@ -522,9 +633,24 @@ impl WebReader {
             WebDecoded::Snapshot(snapshot) => *snapshot,
             WebDecoded::Other(result) => return Ok(result),
         };
+        let start = if let Some((offset, body_fp)) = refetch_target {
+            let revision_matches = expected_revision.as_deref() == Some(snapshot.revision.as_str());
+            let body_matches = body_fp.as_deref() == Some(snapshot.body_fingerprint.as_str());
+            if !revision_matches && !body_matches {
+                return Err("READ_VERSION_CHANGED: the public URL content changed since the previous page; read the URL without cursor or revision to load the updated page".into());
+            }
+            if offset >= snapshot.content.body.len()
+                || !snapshot.content.body.is_char_boundary(offset)
+            {
+                return Err(BAD_CURSOR.into());
+            }
+            offset
+        } else {
+            0
+        };
         // Only cache snapshots which will actually have a continuation.
         let id = URL_SAFE_NO_PAD.encode(&snapshot.key[..16]);
-        let page = snapshot.page(&id, 0)?;
+        let page = snapshot.page(&id, start, limit)?;
         if page.next_cursor.is_some() {
             self.cache
                 .lock()

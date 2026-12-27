@@ -365,3 +365,306 @@ test("历史引用显示并打开当时标题与版本，Platform 交付回执�
   await expect(page.getByLabel("查看版本")).toHaveValue("1");
   await expect(page.locator(".object-paper")).toContainText("当时讨论的正文");
 });
+
+test("直接发送多行消息立即回底并保持跟随；划词加入对话保持阅读位置并显示活跃胶囊", async ({
+  page,
+}) => {
+  const inputs: PlatformHistory["inputs"] = [];
+  const messages: PlatformHistory["runtime"]["messages"] = [];
+  const deliveries: PlatformHistory["runtime"]["deliveries"] = [];
+  const presentation = await mockPlatformConversation(page, () => ({
+    inputs,
+    runtime: {
+      ...disconnectedRuntime,
+      configured: true,
+      connected: true,
+      model: "dialogue-follow-fixture",
+      deliveries,
+      messages,
+    },
+  }));
+  for (let i = 0; i < 20; i++) {
+    const id = `follow-fixture-${i}`;
+    const createdAt = new Date(Date.UTC(2026, 8, 10, 10, i)).toISOString();
+    inputs.push(presentation.input(id, `第 ${i} 轮问题`, createdAt));
+    deliveries.push({
+      inputId: id,
+      state: "completed",
+      error: null,
+      retryable: false,
+    });
+    messages.push({
+      id: `follow-reply-${i}`,
+      ...presentation.scope,
+      inputId: id,
+      rootId: null,
+      artifactId: null,
+      kind: "reply",
+      createdAt: new Date(Date.UTC(2026, 8, 10, 10, i, 2)).toISOString(),
+      text:
+        `第 ${i} 轮回复内容。\n\n` +
+        "这是一段用来支撑滚动位置回归验证的合成正文。".repeat(10),
+    });
+  }
+  let revision = 1;
+  await page.route(/\/api\/platform\/messages(?:\?.*)?$/, async (route) => {
+    const payload = route.request().postDataJSON() as {
+      commandId: string;
+      operation: {
+        body: string;
+        textQuotes?: PlatformHistory["inputs"][number]["textQuotes"];
+      };
+    };
+    const id = payload.commandId || randomUUID();
+    inputs.push({
+      ...presentation.input(id, payload.operation.body, new Date().toISOString()),
+      ...(payload.operation.textQuotes?.length
+        ? { textQuotes: payload.operation.textQuotes }
+        : {}),
+    });
+    deliveries.push({
+      inputId: id,
+      state: "running",
+      error: null,
+      retryable: false,
+      cancellable: true,
+    });
+    await route.fulfill({
+      json: { commandId: id, entityId: id, workspaceRevision: ++revision },
+    });
+  });
+
+  await page.goto("/");
+  await dialogue(page).click();
+  const scroll = page.locator(".conversation");
+  const composer = page.getByLabel("AI 输入内容");
+  await expect(scroll.locator(".conversation-message").first()).toBeVisible();
+
+  const waitBottom = async (label: string) => {
+    await expect(async () => {
+      const gap = await scroll.evaluate(
+        (el) => el.scrollHeight - el.clientHeight - el.scrollTop,
+      );
+      expect(gap, label).toBeLessThanOrEqual(4);
+    }).toPass({ timeout: 3000 });
+  };
+
+  // 1) Scroll up, type 5 lines and send via Enter -> jumps to bottom immediately and follows streamed reply
+  await scroll.hover();
+  await page.mouse.wheel(0, -1800);
+  await expect(page.locator(".new-exchange")).toBeVisible();
+  await composer.fill("第一行\n第二行\n第三行\n第四行\n第五行");
+  await composer.press("Enter");
+  await expect(page.locator(".new-exchange")).toHaveCount(0);
+  await waitBottom("Enter direct send jumps to bottom");
+  const sentId1 = inputs.at(-1)!.id;
+  messages.push({
+    id: `follow-stream-${sentId1}`,
+    ...presentation.scope,
+    inputId: sentId1,
+    rootId: null,
+    artifactId: null,
+    kind: "reply",
+    createdAt: new Date().toISOString(),
+    text: "流式回复开始。\n\n" + "持续输出的长段落内容。".repeat(25),
+  });
+  await presentation.refresh();
+  await waitBottom("Streaming reply keeps following bottom after Enter send");
+
+  // 2) Scroll up again, send 3-line message via Send button -> jumps to bottom immediately
+  await scroll.hover();
+  await page.mouse.wheel(0, -1800);
+  await expect(page.locator(".new-exchange")).toBeVisible();
+  await composer.fill("按钮发送第一行\n第二行\n第三行");
+  await page.locator("button.send").click();
+  await expect(page.locator(".new-exchange")).toHaveCount(0);
+  await waitBottom("Button direct send jumps to bottom");
+
+  // 3) Scroll up to an earlier reply, quote it in-place ("加入对话") -> preserves reading position and shows active pill
+  await scroll.evaluate((el) => {
+    el.scrollTop = 260;
+  });
+  await expect(page.locator(".new-exchange")).toBeVisible();
+  const anchorBefore = await scroll.evaluate((el) => el.scrollTop);
+  const selected = await page.evaluate(() => {
+    const paragraphs = [
+      ...document.querySelectorAll(".conversation .reply-content p"),
+    ];
+    const target = paragraphs.find((p) => {
+      const r = p.getBoundingClientRect();
+      return r.top > 120 && r.bottom < window.innerHeight - 160 && p.firstChild;
+    });
+    if (!target || !target.firstChild) return false;
+    const range = document.createRange();
+    range.setStart(target.firstChild, 0);
+    range.setEnd(
+      target.firstChild,
+      Math.min(6, target.firstChild.textContent?.length ?? 0),
+    );
+    const sel = window.getSelection();
+    sel?.removeAllRanges();
+    sel?.addRange(range);
+    document.dispatchEvent(new Event("selectionchange"));
+    return true;
+  });
+  expect(selected).toBe(true);
+  const addQuoteBtn = page.getByRole("button", { name: "加入对话" });
+  if (await addQuoteBtn.count()) {
+    await addQuoteBtn.first().click();
+    const quoteEditor = page.locator(".text-quote-editor textarea");
+    await expect(quoteEditor).toBeVisible();
+    await quoteEditor.fill("针对这段的原位追问");
+    await quoteEditor.press("Enter");
+    await expect(page.locator(".new-exchange")).toBeVisible();
+    await expect(page.locator(".new-exchange")).toHaveAttribute(
+      "data-return-state",
+      "active",
+    );
+    const anchorAfter = await scroll.evaluate((el) => el.scrollTop);
+    expect(Math.abs(anchorAfter - anchorBefore)).toBeLessThanOrEqual(4);
+
+    // 4) Subsequent plain direct send from main composer pulls straight back to bottom
+    await composer.fill("引用后的普通直接发送");
+    await composer.press("Enter");
+    await expect(page.locator(".new-exchange")).toHaveCount(0);
+    await waitBottom("Direct send after quote send jumps back to bottom");
+  }
+});
+
+test("主对话已在底部时连续发送（含 running→merged 与多行流式输出）全程自动跟随，上滚后仍立即显示返回最新", async ({
+  page,
+}) => {
+  const inputs: PlatformHistory["inputs"] = [];
+  const deliveries: PlatformHistory["runtime"]["deliveries"] = [];
+  const messages: PlatformHistory["runtime"]["messages"] = [];
+  const presentation = await mockPlatformConversation(page, () => ({
+    inputs,
+    runtime: {
+      ...disconnectedRuntime,
+      configured: true,
+      connected: true,
+      model: "dialogue-bottom-follow-fixture",
+      deliveries,
+      messages,
+    },
+  }));
+  for (let i = 0; i < 20; i++) {
+    const id = `bottom-seed-${i}`;
+    const createdAt = new Date(Date.UTC(2026, 8, 12, 10, i)).toISOString();
+    inputs.push(presentation.input(id, `历史问题 ${i}`, createdAt));
+    deliveries.push({
+      inputId: id,
+      state: "completed",
+      error: null,
+      retryable: false,
+    });
+    messages.push({
+      id: `bottom-reply-${i}`,
+      ...presentation.scope,
+      inputId: id,
+      rootId: null,
+      artifactId: null,
+      kind: "reply",
+      createdAt: new Date(Date.UTC(2026, 8, 12, 10, i, 2)).toISOString(),
+      text:
+        `历史回复 ${i}。\n\n` +
+        "用于填满对话视口以验证底部连续发送跟随的合成文本。".repeat(6),
+    });
+  }
+  let revision = 1;
+  await page.route(/\/api\/platform\/messages(?:\?.*)?$/, async (route) => {
+    const payload = route.request().postDataJSON() as {
+      commandId: string;
+      operation: { body: string };
+    };
+    const id = payload.commandId || randomUUID();
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    for (const d of deliveries) {
+      if (d.state === "running") {
+        d.state = "merged";
+        d.handoff = {
+          signalId: `sig-${id}`,
+          sourceThreadId: "th-source",
+          destinationThreadId: "th-dest",
+          destinationRootId: "root-dest",
+          destinationGeneration: 1,
+        };
+      }
+    }
+    inputs.push(
+      presentation.input(id, payload.operation.body, new Date().toISOString()),
+    );
+    deliveries.push({
+      inputId: id,
+      state: "running",
+      error: null,
+      retryable: false,
+      cancellable: true,
+    });
+    await route.fulfill({
+      json: { commandId: id, entityId: id, workspaceRevision: ++revision },
+    });
+  });
+
+  await page.goto("/");
+  await dialogue(page).click();
+  const scroll = page.locator(".conversation");
+  const composer = page.getByLabel("AI 输入内容");
+  await expect(scroll.locator(".conversation-message").first()).toBeVisible();
+
+  const waitBottom = async (label: string) => {
+    await expect(async () => {
+      const gap = await scroll.evaluate(
+        (el) => el.scrollHeight - el.clientHeight - el.scrollTop,
+      );
+      expect(gap, label).toBeLessThanOrEqual(4);
+    }).toPass({ timeout: 3000 });
+  };
+
+  await waitBottom("Initial load pinned to bottom");
+
+  // 1) First send from bottom -> running with ResponseWaiting
+  await composer.fill("不是晚安，打错了");
+  await composer.press("Enter");
+  await expect(page.locator(".new-exchange")).toHaveCount(0);
+  await waitBottom("First send stays pinned to bottom");
+
+  // 2) Second multi-line send while first is running -> first becomes merged (unmounts its ResponseWaiting)
+  await composer.fill("多行第二条消息\n第二行测试高度变化\n第三行测试合并状态跟随");
+  await composer.press("Enter");
+  await expect(page.locator(".new-exchange")).toHaveCount(0);
+  await waitBottom("Second merged send stays pinned to bottom");
+
+  // Simulate streaming reply chunks arriving while staying at bottom
+  const latestInputId = inputs.at(-1)!.id;
+  for (let chunk = 1; chunk <= 3; chunk++) {
+    const existing = messages.find((m) => m.id === "bottom-live-stream");
+    const delta = `第 ${chunk} 段流式内容。\n\n` + "连续输出正文。".repeat(12);
+    if (existing) existing.text += delta;
+    else
+      messages.push({
+        id: "bottom-live-stream",
+        ...presentation.scope,
+        inputId: latestInputId,
+        rootId: null,
+        artifactId: null,
+        kind: "reply",
+        createdAt: new Date().toISOString(),
+        text: delta,
+      });
+    await presentation.refresh();
+    await expect(page.locator(".new-exchange")).toHaveCount(0);
+    await waitBottom(`Streaming chunk ${chunk} stays pinned to bottom`);
+  }
+
+  // 3) Real upward wheel unpins immediately and shows return-to-latest pill
+  await scroll.hover();
+  await page.mouse.wheel(0, -600);
+  await expect(page.locator(".new-exchange")).toBeVisible();
+
+  // 4) Direct send from composer pulls straight back to bottom
+  await composer.fill("上滚后直接发送回到最新");
+  await composer.press("Enter");
+  await expect(page.locator(".new-exchange")).toHaveCount(0);
+  await waitBottom("Direct send after wheel-up jumps straight to bottom");
+});

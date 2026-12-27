@@ -378,6 +378,35 @@ test("JSON adapters reject false empty results, large bodies, and echoed credent
   }
 });
 
+test("transient 5xx search responses retry once, while 429 and 402 do not retry", async () => {
+  const key = "fixture-retry-key";
+  let hits = 0;
+  const search503 = createWebSearch(async () => {
+    hits++;
+    if (hits === 1) return new Response("bad gateway", { status: 503 });
+    return Response.json({
+      results: [
+        { url: "https://example.com/ok", title: "Recovered", snippet: "ok" },
+      ],
+    });
+  });
+  const ok = await search503("deepseek", key, "query", 1);
+  assert.equal(ok.status, "ok");
+  assert.equal(ok.hits.length, 1);
+  assert.equal(hits, 2);
+
+  for (const code of [429, 402] as const) {
+    let calls = 0;
+    const searchNoRetry = createWebSearch(async () => {
+      calls++;
+      return new Response("err", { status: code });
+    });
+    const res = await searchNoRetry("deepseek", key, "query", 1);
+    assert.equal(res.status, code === 429 ? "rate_limited" : "insufficient_credits");
+    assert.equal(calls, 1);
+  }
+});
+
 const invocation: HostInvocation = {
   job_id: "job-1",
   tool_call_id: "call-1",

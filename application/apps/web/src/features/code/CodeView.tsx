@@ -43,6 +43,10 @@ import {
 } from "../../execution-activity.js";
 import { ExecutionDialog } from "../../ExecutionDialog.js";
 import { SafeMarkdown } from "../../SafeMarkdown.js";
+import {
+  attachUserScrollUpTracker,
+  type UserScrollUpTracker,
+} from "../exchange/user-scroll-intent.js";
 import { ExecutionStatusIcon } from "../../ExecutionStatusIcon.js";
 import { SavedSteps, StepList } from "./CodeSteps.js";
 import {
@@ -432,6 +436,31 @@ export function CodeView({
   const [paging, setPaging] = useState(false);
   const [pageError, setPageError] = useState(false);
   const [following, setFollowing] = useState(true);
+  const lastFollowSignal = useRef(stream?.followSignal ?? 0);
+  const lastGeometry = useRef<{
+    scrollHeight: number;
+    clientHeight: number;
+    scrollTop: number;
+  } | null>(null);
+  const userScrollTracker = useRef<UserScrollUpTracker | null>(null);
+  const followToBottom = (node: HTMLElement) => {
+    node.scrollTop = node.scrollHeight;
+    lastGeometry.current = {
+      scrollHeight: node.scrollHeight,
+      clientHeight: node.clientHeight,
+      scrollTop: node.scrollTop,
+    };
+  };
+  useLayoutEffect(() => {
+    const signal = stream?.followSignal ?? 0;
+    if (signal > 0 && signal !== lastFollowSignal.current) {
+      lastFollowSignal.current = signal;
+      userScrollTracker.current?.clear();
+      setFollowing(true);
+      const node = viewport.current;
+      if (node) followToBottom(node);
+    }
+  }, [stream?.followSignal]);
   const [narrowPane, setNarrowPane] = useState(false);
   const [undoingRewind, setUndoingRewind] = useState(false);
   const [selectedVerifyIdx, setSelectedVerifyIdx] = useState(0);
@@ -498,14 +527,18 @@ export function CodeView({
     return () => ro.disconnect();
   }, [active]);
 
-  const stop = () => setFollowing(false);
+  const stop = () => {
+    lastGeometry.current = null;
+    setFollowing(false);
+  };
 
   function latest() {
+    userScrollTracker.current?.clear();
     setSelectionMode("auto");
     pick(undefined);
     setFollowing(true);
     const node = viewport.current;
-    if (node) node.scrollTop = node.scrollHeight;
+    if (node) followToBottom(node);
   }
 
   useLayoutEffect(() => {
@@ -513,7 +546,7 @@ export function CodeView({
     const content = list.current;
     if (!active || !following || !node || !content) return;
     const scroll = () => {
-      node.scrollTop = node.scrollHeight;
+      followToBottom(node);
     };
     scroll();
     const observer = new ResizeObserver(scroll);
@@ -601,6 +634,18 @@ export function CodeView({
 
   const hasPane = Boolean(workspace?.openedPane);
   const showNarrowPaneOnly = hasPane && narrowPane;
+  useEffect(() => {
+    const node = viewport.current;
+    if (!node || !active || showNarrowPaneOnly) return;
+    const tracker = attachUserScrollUpTracker(node);
+    userScrollTracker.current = tracker;
+    return () => {
+      tracker.dispose();
+      if (userScrollTracker.current === tracker) {
+        userScrollTracker.current = null;
+      }
+    };
+  }, [active, showNarrowPaneOnly]);
   const dirtyCount = workspace?.gitStatus?.entries.length ?? 0;
   const verifyCommands = workspace?.verifyCommands ?? [];
   const activeVerifyCmd = verifyCommands[selectedVerifyIdx] ?? verifyCommands[0] ?? null;
@@ -892,9 +937,52 @@ export function CodeView({
             ref={viewport}
             onScroll={(e) => {
               const node = e.currentTarget;
-              setFollowing(
-                node.scrollHeight - node.scrollTop - node.clientHeight < 24,
-              );
+              const trusted = e.nativeEvent.isTrusted;
+              const curTop = node.scrollTop;
+              const curClientHeight = node.clientHeight;
+              const curScrollHeight = node.scrollHeight;
+              const last = lastGeometry.current;
+              const lastClampBudget = last
+                ? Math.max(0, curClientHeight - last.clientHeight) +
+                  Math.max(0, last.scrollHeight - curScrollHeight)
+                : 0;
+              if (following && trusted && last) {
+                const layoutChanged =
+                  curScrollHeight !== last.scrollHeight ||
+                  curClientHeight !== last.clientHeight;
+                const movedUp = curTop < last.scrollTop - 1.5;
+                if (layoutChanged || !movedUp) {
+                  const tracker = userScrollTracker.current;
+                  const pointerDraggedUp =
+                    Boolean(tracker?.isPointerActive()) &&
+                    curTop < last.scrollTop - lastClampBudget - 1.5;
+                  const userInitiatedUp =
+                    Boolean(tracker?.hasRecentUpwardGesture(performance.now())) ||
+                    pointerDraggedUp;
+                  if (!userInitiatedUp) {
+                    if (curScrollHeight - curTop - curClientHeight > 1.5) {
+                      followToBottom(node);
+                    } else {
+                      lastGeometry.current = {
+                        scrollHeight: curScrollHeight,
+                        clientHeight: curClientHeight,
+                        scrollTop: curTop,
+                      };
+                    }
+                    return;
+                  }
+                }
+              }
+              const nextFollowing =
+                curScrollHeight - curTop - curClientHeight < 24;
+              setFollowing(nextFollowing);
+              lastGeometry.current = nextFollowing
+                ? {
+                    scrollHeight: curScrollHeight,
+                    clientHeight: curClientHeight,
+                    scrollTop: curTop,
+                  }
+                : null;
             }}
           >
             <div className="code-list" ref={list}>
