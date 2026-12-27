@@ -56,10 +56,15 @@ def outputs(db, receipts):
     return sorted(rows, key=lambda x: x[0]), retired
 
 
-def blocks(rows, retired):
+def blocks(rows, retired, *, by_event=False):
     """Match exact sequences in recorded output, not inferred file identities."""
     history = defaultdict(dict)
-    for i, text in rows:
+    for row in rows:
+        if by_event:
+            i, event, text = row
+        else:
+            i, text = row
+            event = i
         if text.startswith("[path=") and "[offset=" in text:
             text = text.split("\n", 2)[2]
         cleaned = (re.sub(r"^\s*\d+ \| ", "", line) for line in text.splitlines()
@@ -70,12 +75,12 @@ def blocks(rows, retired):
             key = tuple(body[j:j+5])
             if sum(map(len, key)) < 120:
                 continue
-            for previous, expiry in history[key].items():
+            for (previous, _), expiry in history[key].items():
                 if previous < i:
                     old.update(range(j, j+5))
                     if expiry >= i:
                         kept.update(range(j, j+5))
-            history[key][i] = retired.get(i, float("inf"))
+            history[key][i, event] = retired.get(event, float("inf"))
         yield (i, sum(map(len, body)), sum(len(body[j]) for j in old),
                sum(len(body[j]) for j in old-kept))
 

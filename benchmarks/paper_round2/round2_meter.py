@@ -89,6 +89,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         with s.lock:
             if s.left <= 0 or t < s.cooldown or s.stop.exists():
                 return self.send_error(429)
+            if getattr(s, "observer", None) and not s.observer.record(q, self.headers, row):
+                return self.send_error(409, "diagnostic scope mismatch")
             s.left -= 1
             row['ordinal'] = s.budget - s.left
             s.log.write(json.dumps(dict(row, phase='start'))+'\n')
@@ -144,7 +146,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 s.log.write(json.dumps(row)+'\n')
 
 
-def run():
+def run(observer=None):
     p = argparse.ArgumentParser()
     p.add_argument('dir', type=Path)
     p.add_argument('ledger', type=Path)
@@ -155,6 +157,7 @@ def run():
     args.dir.mkdir(mode=0o700)
     with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler) as s, args.ledger.open('x', buffering=1) as log:
         s.lock = threading.Lock()
+        s.observer = observer
         s.upstream = os.environ.pop('MORPHZ_EVAL_KEY')
         s.token = secrets.token_urlsafe(36)
         s.log, s.left, s.budget, s.cooldown = log, args.budget, args.budget, 0
