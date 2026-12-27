@@ -381,6 +381,10 @@ DSH 的 `packages/dsh-plugin/src/index.ts` 在 `agent/pre-step` 中只在每轮�
 
 ## 5. 验证与取舍
 
+[2026-12-27 原生调用和推理续接对照](research/native_continuation_20261227/README.md)
+分别检查了工具记录的表示方式和加密推理项的传回。两道修复题都通过了验收，
+尚未观察到稳定的请求数或成本优势。长轨迹中传回推理项后的计量差异仍需单独核对。
+
 [历史原生追加单题实验](morphz_provider_portable_prompt_cache_boundaries_v1.md) 证明过严格追加
 可以得到深层命中；当时没有采纳长期维护第二份模型可见历史的设计。
 [GPT-5.6 的 89 题配对实验](research/paper_evaluation/artifacts/me08_prefix_cache_ab_89adf73_all89_20260830/RESULT.md)

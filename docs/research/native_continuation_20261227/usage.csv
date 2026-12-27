@@ -1,0 +1,136 @@
+trial,step,arm,side,input,cached,output,reasoning,encrypted_returned,encrypted_sent,native_calls_sent,actions,checkpoint,tested
+decoder-preflight,1,A,main,8240,0,93,0,0,0,0,read read read,-,0
+decoder-A,1,A,main,8261,4736,63,0,0,0,,read read read,-,0
+decoder-A,2,A,main,9542,8258,333,13,1,0,,edit,-,0
+decoder-A,3,A,main,10269,9539,233,0,0,0,,exec,-,1
+decoder-A,4,A,main,10827,10266,114,0,0,0,,answer,-,0
+decoder-B,1,B,main,8246,4736,63,0,0,0,,read read read,-,0
+decoder-B,2,B,main,9608,8243,388,81,1,0,,edit,-,0
+decoder-B,3,B,main,10631,9605,252,0,0,0,,exec,-,1
+decoder-B,4,B,main,11474,10628,113,0,0,0,,answer,-,0
+decoder-C,1,C,main,8244,4736,93,0,0,0,,read read read,-,0
+decoder-C,2,C,main,9669,8241,397,98,1,0,,edit,-,0
+decoder-C,3,C,main,10771,9666,225,0,0,1,,exec,-,1
+decoder-C,4,C,main,11559,10768,112,0,0,1,,answer,-,0
+decoder-fork,1,C,main,8259,4736,63,0,0,0,0,read read read,-,0
+decoder-fork,2,C,main,9577,8256,332,43,1,0,3,edit,-,0
+decoder-fork,3,B,shadow,10569,9574,251,0,0,0,4,exec,edit,1
+decoder-fork,3,C,main,10614,9574,229,0,0,1,4,exec,edit,1
+decoder-fork,3,A,shadow,10248,8256,231,0,0,0,0,exec,edit,1
+decoder-fork,4,C,main,11176,10611,118,0,0,1,5,answer,test,0
+decoder-fork,4,A,shadow,10809,10245,108,0,0,0,0,answer,test,0
+decoder-fork,4,B,shadow,11131,10566,108,0,0,0,5,answer,test,0
+decoder-guard-A,1,A,main,8255,4736,93,0,0,0,,read read read,-,0
+decoder-guard-A,2,A,main,9574,8252,298,0,0,0,,edit,-,0
+decoder-guard-A,3,A,main,10274,9571,228,0,0,0,,exec,-,1
+decoder-guard-B,1,B,main,8268,0,93,0,0,0,,read read read,-,0
+decoder-guard-B,2,B,main,9699,8265,357,71,1,0,,edit,-,0
+decoder-guard-B,3,B,main,10685,9696,249,0,0,0,,exec,-,1
+decoder-guard-C,1,C,main,8252,4736,93,0,0,0,,read read read,-,0
+decoder-guard-C,2,C,main,9674,8249,375,81,1,0,,edit,-,0
+decoder-guard-C,3,C,main,10747,9671,237,0,0,1,,exec,-,1
+decoder-map,1,C,main,8248,4736,63,0,0,0,0,read read read,-,0
+decoder-map,2,C,main,9567,8245,339,50,1,0,3,edit,-,0
+plugin-A,1,A,main,8283,4736,92,0,0,0,0,read read read exec,-,0
+plugin-A,2,A,main,10731,8280,124,0,0,0,0,read read read read,-,0
+plugin-A,3,A,main,16268,8280,135,0,0,0,0,read read read read,-,0
+plugin-A,4,A,main,23843,16265,127,0,0,0,0,read read read read,-,0
+plugin-A,5,A,main,26709,23840,105,18,1,0,0,exec read read,-,1
+plugin-A,6,A,main,28567,23840,264,66,1,0,0,exec,-,0
+plugin-A,7,A,main,28784,23840,419,54,1,0,0,exec,-,0
+plugin-A,8,A,main,29972,28781,789,198,1,0,0,edit,-,0
+plugin-A,9,A,main,31010,29969,18,0,0,0,0,exec,-,1
+plugin-A,10,A,main,31527,31007,707,36,1,0,0,exec,-,0
+plugin-A,11,A,main,32608,31524,176,40,1,0,0,answer,-,0
+plugin-B,1,B,main,8291,4736,92,0,0,0,0,read read read exec,-,0
+plugin-B,2,B,main,10707,8288,123,0,0,0,4,read read read read,-,0
+plugin-B,3,B,main,14978,8288,157,0,0,0,8,read read read read read,-,0
+plugin-B,4,B,main,22876,14975,204,78,1,0,13,read read read read exec,-,1
+plugin-B,5,B,main,26415,14975,529,144,1,0,18,exec,-,0
+plugin-B,6,B,main,27073,14975,310,0,0,0,19,exec,-,0
+plugin-B,7,B,main,28053,27070,192,161,1,0,20,read,-,0
+plugin-B,8,B,main,28593,28050,187,156,1,0,21,read,-,0
+plugin-B,9,B,main,29355,28590,1062,535,2,0,22,edit,-,0
+plugin-B,10,B,main,30869,29352,18,0,0,0,23,exec,-,1
+plugin-B,11,B,main,31381,30866,594,61,1,0,24,exec,-,0
+plugin-B,12,B,main,32406,31378,266,235,1,0,25,read,-,0
+plugin-B,13,B,main,33017,32403,673,106,1,0,26,edit,-,0
+plugin-B,14,B,main,34575,33014,785,119,1,0,27,exec,-,1
+plugin-B,15,B,main,35762,34572,139,0,0,0,28,answer,-,0
+plugin-C,1,C,main,8286,4736,82,0,0,0,0,read read read exec,-,0
+plugin-C,2,C,main,10625,8283,117,0,0,0,4,read read search read,-,0
+plugin-C,3,C,main,16744,8283,160,0,0,0,8,read read read read read,-,0
+plugin-C,4,C,main,24434,16741,142,14,1,0,13,read read read read exec,-,1
+plugin-C,5,C,main,28474,24431,354,143,1,1,18,exec,-,0
+plugin-C,6,C,main,28938,24431,569,158,1,2,19,exec,-,0
+plugin-C,7,C,main,30039,28935,77,53,1,3,20,read,-,0
+plugin-C,8,C,main,30453,30036,746,201,1,4,21,edit,-,0
+plugin-C,9,C,main,32193,30450,18,0,0,5,22,exec,-,1
+plugin-C,10,C,main,32705,32190,928,57,1,5,23,exec,-,0
+plugin-C,11,C,main,34126,32702,287,256,1,6,24,read,-,0
+plugin-C,12,C,main,34975,34123,541,10,1,7,25,edit,-,0
+plugin-C,13,C,main,36479,34972,874,15,1,8,26,exec,-,1
+plugin-C,14,C,main,37879,36476,138,0,0,9,27,answer,-,0
+plugin-command-A,1,A,main,8308,4736,69,0,0,0,0,read read exec,-,0
+plugin-command-A,2,A,main,10379,8305,126,0,0,0,0,read read read read read,-,0
+plugin-command-A,3,A,main,14332,8305,119,0,0,0,0,read read read read,-,0
+plugin-command-A,4,A,main,18890,14329,156,0,0,0,0,read read read read read,-,0
+plugin-command-A,5,A,main,25509,18887,91,0,0,0,0,read exec read,-,1
+plugin-command-A,6,A,main,28828,18887,305,98,1,0,0,exec,-,0
+plugin-command-A,7,A,main,29067,18887,391,40,1,0,0,exec,-,0
+plugin-command-B,1,B,main,8282,4736,77,0,0,0,0,read search exec,-,0
+plugin-command-B,2,B,main,10889,8279,96,0,0,0,3,read read read read,-,0
+plugin-command-B,3,B,main,15631,8279,91,0,0,0,7,read read read,-,0
+plugin-command-B,4,B,main,19730,15628,153,0,0,0,10,read read read exec,-,1
+plugin-command-B,5,B,main,26512,19727,202,14,1,0,14,exec read read,-,0
+plugin-command-B,6,B,main,29173,19727,190,155,1,0,17,read,-,0
+plugin-command-B,7,B,main,29483,19727,188,152,1,0,18,read,-,0
+plugin-command-B,8,B,main,30013,29480,346,186,1,0,19,exec,-,0
+plugin-command-B,9,B,main,30726,30010,239,208,1,0,20,read,-,0
+plugin-command-B,10,B,main,31239,30723,706,391,1,0,21,exec,-,0
+plugin-fork,1,A,main,8293,4736,87,0,0,0,0,read read read exec,-,0
+plugin-fork,2,A,main,10623,8290,104,0,0,0,0,read read read,-,0
+plugin-fork,3,A,main,16208,8290,135,0,0,0,0,read read read read,-,0
+plugin-fork,4,A,main,23941,16205,105,0,0,0,0,read read read read,-,0
+plugin-fork,5,A,main,26673,23938,102,75,1,0,0,exec,-,1
+plugin-fork,6,A,main,27365,23938,280,127,1,0,0,exec,-,0
+plugin-fork,7,A,main,28053,27362,233,142,1,0,0,read,-,0
+plugin-fork,8,A,main,28558,28050,474,114,1,0,0,exec,-,0
+plugin-fork,9,A,main,30017,28555,166,134,1,0,0,read,-,0
+plugin-fork,10,A,main,30910,30014,89,58,1,0,0,read,-,0
+plugin-fork,11,A,main,32423,30907,773,147,1,0,0,edit,-,0
+plugin-fork,12,A,main,33516,32420,18,0,0,0,0,exec,-,1
+plugin-fork,13,A,main,34029,33513,689,9,1,0,0,exec,tested,0
+plugin-fork,14,A,main,35121,34026,192,54,1,0,0,answer,after_probe,0
+plugin-fork,13,B,shadow,34923,8290,762,29,1,0,23,exec,tested,0
+plugin-fork,13,C,shadow,34923,34920,759,51,1,7,23,exec,tested,0
+plugin-fork,14,C,shadow,36002,34920,183,152,1,8,24,read,after_probe,0
+plugin-fork,14,B,shadow,36002,35999,144,113,1,0,24,read,after_probe,0
+plugin-map-A,1,A,main,8292,4736,82,0,0,0,0,read read read exec,-,0
+plugin-map-B,1,B,main,8286,4736,87,0,0,0,0,read read read exec,-,0
+plugin-map-C,1,C,main,8286,4736,97,0,0,0,0,read read read exec,-,0
+plugin-pilot,1,C,main,8283,4736,92,0,0,0,0,read read read exec,-,0
+plugin-pilot,2,C,main,10772,8280,125,0,0,0,4,read read read exec,-,1
+plugin-pilot,3,C,main,15993,8280,156,0,0,0,8,read read read read read,-,0
+plugin-pilot,4,C,main,23244,8280,137,0,0,0,13,read read read read,-,0
+plugin-pilot,5,C,main,26211,23241,308,95,1,0,17,exec,-,0
+plugin-pilot,6,C,main,26683,23241,174,153,1,1,18,read,-,0
+plugin-pilot,7,C,main,27238,26680,690,118,1,2,19,edit,-,0
+plugin-pilot,8,C,main,28960,27235,18,0,0,3,20,exec,-,1
+plugin-pilot,9,C,main,29480,28957,567,20,1,3,21,exec,-,0
+plugin-pilot,10,C,main,30482,29477,125,106,1,4,22,read,-,0
+plugin-pilot,11,C,main,30941,30479,139,7,1,5,23,answer,-,0
+plugin-scope-A,1,A,main,8285,4736,87,0,0,0,0,read read read exec,-,0
+plugin-scope-A,2,A,main,10687,8282,98,0,0,0,0,read read read,-,0
+plugin-scope-A,3,A,main,14413,8282,160,0,0,0,0,read read read read read,-,0
+plugin-scope-A,4,A,main,22885,14410,115,0,0,0,0,read read read read,-,0
+plugin-scope-A,5,A,main,26241,22882,189,96,1,0,0,read search read list_skills,-,0
+boundary-first,1,shared,main,196,0,78,40,1,0,0,check,-,0
+boundary-inside,1,B,shadow,253,0,5,0,0,0,1,answer,-,0
+boundary-inside,1,C,shadow,295,0,5,0,0,1,1,answer,-,0
+boundary-user,1,C,shadow,298,0,5,0,0,1,1,answer,-,0
+boundary-user,1,B,shadow,256,0,5,0,0,0,1,answer,-,0
+boundary-developer,1,B,shadow,256,0,5,0,0,0,1,answer,-,0
+boundary-developer,1,C,shadow,298,0,5,0,0,1,1,answer,-,0
+boundary-plain,1,C,shadow,285,0,5,0,0,1,1,answer,-,0
+boundary-plain,1,B,shadow,243,0,5,0,0,0,1,answer,-,0
