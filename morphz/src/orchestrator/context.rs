@@ -61,6 +61,7 @@ pub(crate) mod cognitive_version;
 mod encoding;
 mod engine_core;
 mod exec_receipt;
+pub(crate) mod file_commit;
 mod hash_and_recall;
 mod read_receipt;
 mod recall_service;

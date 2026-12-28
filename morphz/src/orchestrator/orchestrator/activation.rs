@@ -2887,6 +2887,16 @@ impl Orchestrator {
         }
         pending.sort_by_key(|item| item.source_sequence());
         pending.dedup_by(|right, left| right.observation_id() == left.observation_id());
+        // Project only this newly admitted batch. Stored steps, including
+        // their original argument owner, remain immutable across restarts.
+        let files = crate::orchestrator::context::file_commit::FileViews::for_batch(
+            pending.iter().map(|item| match item {
+                PendingNewDelta::Observation { observation } => (*observation, None),
+                PendingNewDelta::ToolOutput {
+                    observation, call, ..
+                } => (*observation, Some(call)),
+            }),
+        );
         let mut new_deltas = Vec::with_capacity(pending.len());
         for item in pending {
             let delta = match item {
@@ -2898,14 +2908,14 @@ impl Orchestrator {
                 } => prompt_cache_structured_delta(
                     assistant_call,
                     &call,
-                    observation,
+                    &files.view(observation),
                     source_observation,
                     req.protocol,
                     &mut known_format_refs,
                     omit_default_chat_format,
                 ),
                 PendingNewDelta::Observation { observation } => prompt_cache_observation_delta(
-                    observation,
+                    &files.view(observation),
                     &mut known_format_refs,
                     omit_default_chat_format,
                     &mind,

@@ -5,6 +5,7 @@ last. Keep only message digests and synthetic canaries. No inference or pricing.
 """
 
 import argparse
+import hashlib
 import json
 import re
 import sqlite3
@@ -623,7 +624,7 @@ def check_application_write(binary, *, read_first):
         calls = [i for i in items if i.get("type") == "function_call"]
         require(len(calls) == 1 and json.loads(calls[0]["arguments"]) == write[1]
                 and "encrypted_content" in text and text.count(marker) == 1
-                and f'committed hunk matches native write {calls[0]["call_id"]} content' in text
+                and f'tool-call {calls[0]["call_id"]}] content' in text
                 and ("(session (same-as " in text) and (not read_first or note in text),
                 "missing native proof, unverified alias or repeated file")
         for label in ("continue", "restarted"):
@@ -631,9 +632,107 @@ def check_application_write(binary, *, read_first):
                 f.meter.restart_runtime()
             turn(label, [])
             text = json.dumps(inputs[-1])
-            require(marker in text and end in text and "committed hunk matches native" not in text
+            require(text.count(marker) == text.count(end) == 1
+                    and f'(tool-call (id {calls[0]["call_id"]}) (name write) (arguments ' in text
+                    and f'tool-call {calls[0]["call_id"]}] content' in text
                     and "encrypted_content" not in text, "cross-root dangling native reference")
         print(f"PASS application file, read_first={read_first}, new root and restart")
+
+
+def check_file_retirement(binary, retired):
+    """A retired endpoint cannot be referenced by the surviving evidence."""
+    marker, end = "FILE-RETIRE-167", "FILE-END-280"
+    content = marker + "\n" + "复核中文字行\n" * 200 + end + "\n"
+    write = ("write", {"path": "check.txt", "mode": "create", "content": content})
+    inputs = []
+    refs = {}
+
+    def answer(h, request, meta):
+        inputs.append(request["input"])
+        return respond(h, request, meta, opaque=True)
+
+    def retire():
+        # Use only references available to the model at this point.
+        first = inputs[1][len(inputs[0]):]
+        receipt, = [q["output"] for q in first if q.get("type") == "function_call_output"]
+        refs["tool_output"] = re.search(r"\(observation \(ref (@e\d+)\)", receipt)[1]
+        refs["file_change"] = re.search(r"\[file change (@e\d+)\]", receipt)[1]
+        return ("context_tx", {"transaction": (
+            f"(context-tx (base-version 0) (reason done) (retire {refs[retired]}))"
+        )})
+
+    with (
+        TemporaryDirectory() as tmp,
+        environment(binary, MODEL, "registered", Path(tmp), answer, max_requests=8) as env,
+    ):
+        f = Fixture(env, Path(tmp), None)
+        f.meter.plan = [write, READ, retire, READ, "done"]
+        msg = f.ipc({"id": "tidy", "text": "file task", "posture": "work", "annotations": "off"})
+        msg["activation"].update(dispatch_mode="parallel", reasoning_effort="high")
+        _, replies, _, state = run_turn(env, msg, timeout=45)
+        require(len(replies) == 1 and state["maintenance"] == 1 and len(inputs) == 5,
+                "incomplete write, maintenance or delivery")
+        require((Path(tmp) / "work/check.txt").read_text() == content, "lost committed bytes")
+        keep = refs["tool_output" if retired == "file_change" else "file_change"]
+        for items in inputs[3:]:
+            wire = json.dumps(items)
+            require(wire.count(marker) == wire.count(end) == 1 and "opaque-1" not in wire
+                    and f"(ref {keep})" in wire and f"(ref {refs[retired]})" not in wire
+                    and f"[file change {refs[retired]}]" not in wire
+                    and f"[body in {refs[retired]} " not in wire, "invalid evidence after retirement")
+            owner = re.search(r"\[body in (@e\d+) tool-call call_1\] content", wire)
+            require(owner and f"(ref {owner[1]})" in wire and "(topic chat/assistant_call)" in wire,
+                    "missing call owner after retirement")
+        require(inputs[4][:len(inputs[3])] == inputs[3], "changed the rebuilt prefix")
+        print(f"PASS retired {retired}, surviving receipt and visible arguments")
+
+
+def check_edit_evidence(binary, case):
+    """Prove exact edit positions and keep the diff if the arguments are insufficient."""
+    original = "A-ONLY-BEFORE\nthree\nZ-ONLY-BEFORE\nthree\n"
+    args = {"path": "changed.txt", "expected_sha256": hashlib.sha256(original.encode()).hexdigest()}
+    if case == "reversed":
+        expected = "AA-ONLY-AFTER\n追加\nthree\nZZ-ONLY-AFTER\nthree\n"
+        args["edits"] = [{"old_text": "Z-ONLY-BEFORE\n", "new_text": "ZZ-ONLY-AFTER\n"},
+                         {"old_text": "A-ONLY-BEFORE\n", "new_text": "AA-ONLY-AFTER\n追加\n"}]
+    elif case == "repeat":
+        expected = original.replace("three", "FOUR")
+        args["edits"] = [{"old_text": "three", "new_text": "FOUR", "replace_all": True}]
+    else:
+        expected = "CHANGED-ENTIRELY\n"
+        args.update(mode="overwrite", content=expected)
+    inputs = []
+
+    def answer(h, request, meta):
+        inputs.append(request["input"])
+        return respond(h, request, meta, opaque=True)
+
+    with (
+        TemporaryDirectory() as tmp,
+        environment(binary, MODEL, "registered", Path(tmp), answer, max_requests=6) as env,
+    ):
+        f = Fixture(env, Path(tmp), None)
+        path = Path(tmp) / "work" / args["path"]
+        path.write_text(original)
+        f.meter.plan = [("write" if case == "overwrite" else "edit", args), READ, "done"]
+        msg = f.ipc({"id": "test", "text": "edit", "posture": "work", "annotations": "off"})
+        msg["activation"].update(dispatch_mode="parallel", reasoning_effort="high")
+        _, replies, _, _ = run_turn(env, msg, timeout=45)
+        require(len(replies) == 1 and path.read_text() == expected and len(inputs) == 3
+                and all(b[:len(a)] == a for a, b in zip(inputs, inputs[1:])),
+                "unexpected result or changed prefix")
+        items = inputs[1][len(inputs[0]):]
+        shown = json.dumps(items)
+        require([json.loads(r["arguments"]) for r in items if r.get("type") == "function_call"]
+                == [args] and shown.count("[file change @e") == 1, "lost original call or receipt")
+        if case == "reversed":
+            require(shown.count("ZZ-ONLY-AFTER") == 1 and "edits[1] @@ -1,1 +1,2 @@" in shown
+                    and "edits[0] @@ -3,1 +4,1 @@" in shown, "wrong multi-edit mapping")
+        else:
+            require("[body in " not in shown and
+                    ("A-ONLY-BEFORE" in shown if case == "overwrite" else shown.count("FOUR") == 3),
+                    "argument projection lost necessary diff")
+        print(f"PASS edit evidence, {case}")
 
 
 def restart_after_callbacks(binary):
@@ -1788,6 +1887,10 @@ def main():
     restart_case(binary, retired=True)
     for read_first in (False, True):
         check_application_write(binary, read_first=read_first)
+    for retired in ("file_change", "tool_output"):
+        check_file_retirement(binary, retired)
+    for case in ("reversed", "repeat", "overwrite"):
+        check_edit_evidence(binary, case)
     restart_after_callbacks(binary)
     schedule_case(binary)
     for annotations in ("off", "on"):

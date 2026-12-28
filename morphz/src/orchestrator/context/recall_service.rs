@@ -1461,6 +1461,7 @@ impl ContextEngine {
             "full"
         };
         ContextObservation {
+            file_evidence: super::file_commit::Evidence::from_event(event),
             concurrent_assistant_reply: event.payload.get("concurrent_assistant_reply").cloned(),
             interrupted_assistant_reply: event.payload.get("interrupted_assistant_reply").cloned(),
             response_annotation_receipt: None,

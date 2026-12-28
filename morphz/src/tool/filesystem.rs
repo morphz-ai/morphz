@@ -121,6 +121,13 @@ impl Tool for WriteFileTool {
         &self,
         arguments: &str,
     ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+        Ok(self.execute_result(arguments).await?.text)
+    }
+
+    async fn execute_result(
+        &self,
+        arguments: &str,
+    ) -> Result<Box<ToolExecutionResult>, Box<dyn std::error::Error + Send + Sync>> {
         let args: WriteFileArgs = serde_json::from_str(arguments)?;
         let absolute_path = match self
             .permissions
@@ -135,9 +142,9 @@ impl Tool for WriteFileTool {
         {
             Ok(path) => path,
             Err(error) => {
-                return Ok(format!(
+                return Ok(ToolExecutionResult::text(format!(
                     "System error: the permission policy rejected the write path: {error}"
-                ))
+                )))
             }
         };
 
@@ -203,7 +210,7 @@ impl Tool for WriteFileTool {
                 args.content.clone(),
             )],
         );
-        publish_file_change(
+        let origin = background_tasks::publish_mutation(
             self.bus.as_ref(),
             FileChangeRecord {
                 path: &args.path,
@@ -214,16 +221,19 @@ impl Tool for WriteFileTool {
                 bytes_after: args.content.len(),
                 diff: &diff,
             },
+            file_commit::Body::write(&args),
         )
         .await?;
-        Ok(format!(
+        let mut output = ToolExecutionResult::text(format!(
             "File write succeeded: operation={} path={} bytes={} sha256={}\n{}",
             operation,
             args.path,
             args.content.len(),
             after_sha256,
             file_diff_preview(&diff)
-        ))
+        ));
+        output.file_commit = origin;
+        Ok(output)
     }
 }
 
@@ -1053,7 +1063,7 @@ impl EditFileTool {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 pub(in crate::tool) struct ExactEdit {
     pub(in crate::tool) old_text: String,
     pub(in crate::tool) new_text: String,
@@ -1071,6 +1081,7 @@ pub(in crate::tool) struct EditFileArgs {
 }
 
 pub(in crate::tool) struct PlannedReplacement {
+    index: usize,
     pub(in crate::tool) start: usize,
     pub(in crate::tool) end: usize,
     pub(in crate::tool) old_text: String,
@@ -1145,8 +1156,18 @@ impl Tool for EditFileTool {
         &self,
         arguments: &str,
     ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+        Ok(self.execute_result(arguments).await?.text)
+    }
+
+    async fn execute_result(
+        &self,
+        arguments: &str,
+    ) -> Result<Box<ToolExecutionResult>, Box<dyn std::error::Error + Send + Sync>> {
         if self.is_patch(arguments)? {
-            return self.execute_patch(arguments).await;
+            return self
+                .execute_patch(arguments)
+                .await
+                .map(ToolExecutionResult::text);
         }
         let args: EditFileArgs = serde_json::from_str(arguments)?;
         if args.edits.is_empty() {
@@ -1200,6 +1221,7 @@ impl Tool for EditFileTool {
                 .take(if edit.replace_all { usize::MAX } else { 1 })
             {
                 replacements.push(PlannedReplacement {
+                    index,
                     start,
                     end: start + edit.old_text.len(),
                     old_text: edit.old_text.clone(),
@@ -1247,7 +1269,7 @@ impl Tool for EditFileTool {
         atomic_write_text(&absolute_path, &updated, Some(snapshot.permissions.clone()))?;
         let after_sha256 = sha256_hex(updated.as_bytes());
         let diff = replacement_diff(&args.path, &hunks);
-        publish_file_change(
+        let origin = background_tasks::publish_mutation(
             self.bus.as_ref(),
             FileChangeRecord {
                 path: &args.path,
@@ -1258,16 +1280,25 @@ impl Tool for EditFileTool {
                 bytes_after: updated.len(),
                 diff: &diff,
             },
+            file_commit::Body::edit(&args, replacements.len(), || {
+                replacements
+                    .iter()
+                    .zip(&hunks)
+                    .map(|(r, (old_start, _, new_start, _, _))| (r.index, *old_start, *new_start))
+                    .collect()
+            }),
         )
         .await?;
-        Ok(format!(
+        let mut output = ToolExecutionResult::text(format!(
             "File edit succeeded: path={} replacements={} bytes={} sha256={}\n{}",
             args.path,
             replacements.len(),
             updated.len(),
             after_sha256,
             file_diff_preview(&diff)
-        ))
+        ));
+        output.file_commit = origin;
+        Ok(output)
     }
 }
 

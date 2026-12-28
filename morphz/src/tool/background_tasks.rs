@@ -931,35 +931,6 @@ pub(in crate::tool) fn file_diff_preview(text: &str) -> String {
     format!("{head}\n...[diff truncated; original length {original} characters]")
 }
 
-/// Reproduce a single committed hunk with the executor's own line and
-/// truncation rules. Callers must still compare the complete preview.
-pub(crate) fn single_change_preview(path: &str, line: usize, old: &str, new: &str) -> String {
-    file_diff_preview(&replacement_diff(
-        path,
-        &[(
-            line,
-            diff_line_count(old),
-            line,
-            old.to_owned(),
-            new.to_owned(),
-        )],
-    ))
-}
-
-/// Recognize only the exact preview emitted above, including the Unicode
-/// character boundary. A file containing marker-like prose is not sufficient.
-pub(crate) fn truncated_file_diff_original_length(diff: &str) -> Option<usize> {
-    let (head, marker) = diff.rsplit_once('\n')?;
-    let digits = marker
-        .strip_prefix("...[diff truncated; original length ")?
-        .strip_suffix(" characters]")?;
-    let original = digits.parse::<usize>().ok()?;
-    (original > DIFF_PREVIEW_CHARS
-        && original.to_string() == digits
-        && head.chars().count() == DIFF_PREVIEW_CHARS)
-        .then_some(original)
-}
-
 pub(in crate::tool) struct FileChangeRecord<'a> {
     pub(in crate::tool) path: &'a str,
     pub(in crate::tool) operation: &'a str,
@@ -974,8 +945,16 @@ pub(in crate::tool) async fn publish_file_change(
     bus: Option<&Arc<crate::event::InMemoryEventBus>>,
     change: FileChangeRecord<'_>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    publish_mutation(bus, change, None).await.map(|_| ())
+}
+
+pub(in crate::tool) async fn publish_mutation(
+    bus: Option<&Arc<crate::event::InMemoryEventBus>>,
+    change: FileChangeRecord<'_>,
+    body: Option<file_commit::Body>,
+) -> Result<Option<file_commit::Link>, Box<dyn std::error::Error + Send + Sync>> {
     let Some(bus) = bus else {
-        return Ok(());
+        return Ok(None);
     };
     let session_id = CURRENT_SESSION_ID
         .try_with(Clone::clone)
@@ -1018,18 +997,25 @@ pub(in crate::tool) async fn publish_file_change(
     ]
     .into_iter()
     .collect::<serde_json::Map<_, _>>();
+    let event_id = format!(
+        "file_change_{}",
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+    );
+    let origin = body.and_then(|body| {
+        file_commit::Link::current(&context_id, &session_id, &event_id, &change, body)
+    });
+    if let Some(link) = &origin {
+        payload.insert("file_commit_v1".into(), serde_json::json!(link));
+    }
     let causal_route = CURRENT_CAUSAL_ROUTE.try_with(Clone::clone).ok().flatten();
     extend_causal_route(&mut payload, causal_route.as_ref());
     bus.publish(Event::new(
-        format!(
-            "file_change_{}",
-            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
-        ),
+        event_id,
         "System-CodingTools".to_string(),
         TYPE_FILE_CHANGE.to_string(),
         "chat/file_change".to_string(),
         payload,
     ))
     .await?;
-    Ok(())
+    Ok(origin)
 }

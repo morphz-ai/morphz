@@ -201,6 +201,7 @@ mod core;
 mod dev_server;
 mod diagnostics;
 mod exec;
+pub(crate) mod file_commit;
 mod filesystem;
 mod git;
 mod messaging;
@@ -213,7 +214,7 @@ pub use self::background_scheduler::BackgroundTaskScheduler;
 pub(crate) use self::background_tasks::{
     active_background_task_count, active_background_task_count_for_root, background_task_snapshot,
     cancel_edge_background_task, edge_background_task_snapshot, is_sensitive_environment_name,
-    prefix_lines, single_change_preview, truncated_file_diff_original_length,
+    prefix_lines,
 };
 pub use self::background_tasks::{get_tasks_map, BackgroundTask, BackgroundTaskStatus};
 pub(crate) use self::core::{

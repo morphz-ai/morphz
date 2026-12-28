@@ -139,8 +139,7 @@ fn inline_result(delta: &PromptCacheStructuredDelta, tree: &SExpr) -> Option<SEx
         || delta.observation_id != format!("output_{work}_{id}")
         || !matches!(assistant, SExpr::List(p) if matches!(p.as_slice(), [_, SExpr::Atom(s)] if s.is_empty()))
         || !matches!(name, "read" | "search" | "edit" | "write" | "exec")
-        || (fields(call, ["id", "name", "arguments"]).is_none()
-            && !(name == "edit" && fields(call, ["id", "name", "arguments-from-diff"]).is_some()))
+        || fields(call, ["id", "name", "arguments"]).is_none()
         || atom(row, "seq")? != delta.source_sequence.to_string()
     {
         return None;

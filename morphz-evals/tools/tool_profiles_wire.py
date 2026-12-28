@@ -421,7 +421,11 @@ def check_large_receipts(work, db, requests, plans, content):
             "SELECT rowid, payload FROM events INDEXED BY idx_events_topic "
             "WHERE topic='chat/file_change' ORDER BY rowid LIMIT 3"
         ).fetchall()
-    require(len(changes) == 2, "expected one durable change per file")
+        results = conn.execute(
+            "SELECT rowid, payload FROM events INDEXED BY idx_events_topic "
+            "WHERE topic='chat/tool_output' ORDER BY rowid LIMIT 3"
+        ).fetchall()
+    require(len(changes) == len(results) == 2, "expected one durable change and result per file")
     for j, (path, (event, raw)) in enumerate(zip(("one.txt", "new.txt"), changes), 1):
         payload = json.loads(raw)
         require((work / path).read_text() == content and payload["path"] == path
@@ -448,15 +452,22 @@ def check_large_receipts(work, db, requests, plans, content):
             require(progress in receipt and anchor in receipt
                     and (cause in receipt or "(result-of source.tool-call)" in receipt),
                     "lost progress or the reference to its original call")
-        require(f"diff preview identical to @e{event}]" in receipt
-                and "diff truncated" in receipt and "arguments-from-diff" not in receipt,
-                "wrong preview reference or lost truncation status")
+        result_ref, raw_result = results[j - 1]
+        result = json.loads(raw_result)
+        origin = payload["file_commit_v1"]
+        require(origin == result["file_commit_v1"] and origin["job"] == result["execution_job_id"]
+                and origin["call"] == result["tool_call_id"] == calls[0]["call_id"]
+                and origin["attempt"] == result["attempt_id"]
+                and f"[file change @e{event}]" in receipt and "arguments-from-diff" not in receipt
+                and "diff truncated" in result["text"] and "START-AF45" in result["text"],
+                "missing durable proof or misdirected change reference")
         shown = json.dumps([v for v in additions if v.get("type") != "function_call"])
-        field = "content" if j == 2 else "edits[0].old_text/new_text"
-        link = f'committed hunk matches native {plan[0]} {calls[0]["call_id"]} {field}'
+        field = "content" if j == 2 else "edits[0]"
+        link = f'[body in @e{result_ref} tool-call {calls[0]["call_id"]}] {field}'
         require("START-AF45" not in shown and "END-6F60" not in shown
                 and shown.count(link) == 1 and f"ref @e{event})" in shown
-                and f"--- a/{path}" in shown and "diff truncated;" in shown
+                and f"ref @e{result_ref})" in shown and f"path={path}" in shown
+                and "file_commit_v1" not in shown and origin["job"] not in shown
                 and payload["diff"].splitlines()[2] in shown
                 and shown.count(hashlib.sha256(content.encode()).hexdigest()) == 1,
                 "missing metadata, duplicate hunk or wrong native reference")
@@ -722,20 +733,20 @@ def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT, o
                 outputs = [v for v in first if v.get("type") == "function_call_output"]
                 receipts = json.dumps([v for v in first if v.get("type") != "function_call"])
                 require(len(outputs) == 1 and calls[0]["call_id"] == outputs[0]["call_id"]
-                        and replacement not in receipts and receipts.count("--- a/one.txt") == 1
-                        and f'committed hunk matches native edit {calls[0]["call_id"]} edits[0].old_text/new_text' in receipts
+                        and replacement not in receipts and receipts.count("path=one.txt") == 1
+                        and f'tool-call {calls[0]["call_id"]}] edits[0]' in receipts
                         and "@@ -1,1 +1,1 @@" in receipts
                         and "arguments-from-diff" not in outputs[0]["output"]
-                        and "diff identical to @e" in outputs[0]["output"]
+                        and "[file change @e" in outputs[0]["output"]
                         and receipts.count(hashlib.sha256(replacement.encode()).hexdigest()) == 1
                         and "(tool-output (original-chars " in outputs[0]["output"],
                         "edit did not preserve a unique, noncircular reference to the committed bytes")
                 prefix = requests[1]["input"]
                 require(requests[2]["input"][:len(prefix)] == prefix, "edit prefix changed")
                 require((work / "new.txt").read_text() == "written\n"
-                        and bodies[2].count("--- a/new.txt") == 1
-                        and "+written" in bodies[2]
-                        and bodies[2].count("diff identical to @e") == 2,
+                        and bodies[2].count("path=new.txt") == 1
+                        and "written" in bodies[2]
+                        and bodies[2].count("[file change @e") == 2,
                         "write must reference only its own preceding change")
                 db = base / "trial.db"
                 with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:

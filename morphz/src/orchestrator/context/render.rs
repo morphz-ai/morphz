@@ -1454,8 +1454,10 @@ pub(in crate::orchestrator::context) fn render_context_for_tools(
     let mut inbox = Vec::with_capacity(1 + observations.len());
     inbox.push(atom("inbox"));
     let mut observation_state = vec![atom("observation-state")];
+    let files =
+        super::file_commit::FileViews::for_batch(observations.iter().map(|row| (row, None)));
     for observation in observations {
-        inbox.push(render_inbox_observation(observation));
+        inbox.push(render_inbox_observation(&files.view(observation)));
 
         // Observation payload and causal identity are immutable Event facts.
         // Mutable projection metadata lives after the long Inbox so changes

@@ -49,6 +49,10 @@ pub struct ToolExecutionResult {
     pub text: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub model_attachments: Vec<ModelAttachment>,
+    /// Set only by the executor that published the committed change. Never
+    /// accept provenance through the generic transport envelope.
+    #[serde(skip)]
+    pub(crate) file_commit: Option<super::file_commit::Link>,
 }
 
 impl ToolExecutionResult {
@@ -58,6 +62,7 @@ impl ToolExecutionResult {
         Box::new(Self {
             text: text.into(),
             model_attachments: Vec::new(),
+            file_commit: None,
         })
     }
 
@@ -68,6 +73,7 @@ impl ToolExecutionResult {
         Box::new(Self {
             text: text.into(),
             model_attachments,
+            file_commit: None,
         })
     }
 
