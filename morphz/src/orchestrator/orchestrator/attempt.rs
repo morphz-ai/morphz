@@ -2448,10 +2448,18 @@ impl Orchestrator {
                         s.thread_id != thread.id && s.source_turn_id != activation.root_turn_id)))
                 && (active_posture == SessionPosture::Work || thread.kind == ThreadKind::DialogueTurn)
                 && continuation.media.values().all(|m| m.owned_images)
-                && context.concurrent_activations.is_empty()
-                && context.background_tasks.is_empty();
+                && context.background_tasks.is_empty()
+                // A visible peer may be recorded as read-only activity, never
+                // as a second owner. The projection must prove the exact rows
+                // and the ordinary input binding before it can drop the tail.
+                && (context.concurrent_activations.is_empty()
+                    || (active_posture == SessionPosture::Work && ordinary_turn && allow_cross_turn
+                        && thread.kind == ThreadKind::DialogueTurn
+                        && context.concurrent_activations.iter().all(|peer|
+                            peer.session_id != session_id && peer.thread_kind == "dialogue_turn"
+                                && peer.pending_tools.is_empty())));
             let routing_scope = split_state.then(|| delta_provider_scope(&contract_inputs, &session_contract_digest));
-            let encode = |base: &Message, blocks: &[PromptCacheStructuredDelta], patch: Option<&PromptCacheStructuredDelta>, peers: Option<&IdleActivity>| {
+            let encode = |base: &Message, blocks: &[PromptCacheStructuredDelta], patch: Option<&PromptCacheStructuredDelta>, peers: Option<&SessionActivity>| {
                 if let Some(scope) = &routing_scope {
                     split_state_with_activity(base, blocks, receipt_tail.as_ref(), scope, patch, peers)
                 } else {

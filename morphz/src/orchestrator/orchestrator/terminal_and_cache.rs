@@ -21,7 +21,7 @@ mod delta_state;
 
 #[path = "delta_execution.rs"]
 mod delta_execution;
-pub(super) use delta_execution::{append_execution_message, bind_settled_batch, IdleActivity};
+pub(super) use delta_execution::{append_execution_message, bind_settled_batch, SessionActivity};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::orchestrator::orchestrator) enum TerminalDecision {
@@ -1866,7 +1866,7 @@ pub(super) fn split_state_with_activity(
     receipt_tail: Option<&ModelTextPart>,
     routing_scope: &str,
     patch: Option<&PromptCacheStructuredDelta>,
-    peers: Option<&IdleActivity>,
+    peers: Option<&SessionActivity>,
 ) -> Result<Message, DynError> {
     let current = deltas.iter().enumerate().filter_map(|(i, delta)| {
         if delta.kind != PromptCacheDeltaKind::TurnEntry {
@@ -1886,7 +1886,7 @@ pub(super) fn split_state_with_activity(
 /// Compute from the two views already parsed for admission. Never parse a
 /// second copy of a large Mind just to compress the volatile item.
 pub(super) struct EvaluationPatch {
-    pub(super) peers: Option<IdleActivity>,
+    pub(super) peers: Option<SessionActivity>,
     pub(super) stable_schedule: bool,
     unchanged_execution: Option<SExpr>,
     activity: Option<SExpr>,
@@ -1998,11 +1998,8 @@ fn evaluation_patch(
     Some(EvaluationPatch {
         stable_schedule: delta_execution::stable_schedule(base, view),
         unchanged_execution: delta_execution::unchanged_execution(base, view),
-        peers: if refreshed_directory {
-            IdleActivity::between(base, view)
-        } else {
-            None
-        },
+        // Reconstruct earlier activity even when all peers are now idle.
+        peers: SessionActivity::between(base, view),
         activity,
         evaluation,
         activation,
@@ -2310,7 +2307,7 @@ fn encode_delta_message<'a>(
     context_message: &Message,
     deltas: impl Iterator<Item = &'a PromptCacheStructuredDelta>,
     receipt_tail: Option<&ModelTextPart>,
-    split: Option<(&str, &[PromptCacheStructuredDelta], Option<&IdleActivity>)>,
+    split: Option<(&str, &[PromptCacheStructuredDelta], Option<&SessionActivity>)>,
 ) -> Result<Message, DynError> {
     let split_contract = split.map(|(contract, _, _)| contract);
     let context = segmented_model_text(context_message)

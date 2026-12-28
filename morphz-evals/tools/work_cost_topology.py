@@ -157,7 +157,7 @@ class Fixture:
         return wire
 
     @contextmanager
-    def overlap(self, effort, spawn=False):
+    def overlap(self, effort, spawn=False, *, label="peer"):
         # Hold actual model calls on the local endpoint. No fabricated thread
         # rows, clock sleeps for ordering, or guessed completion sequence.
         entered = threading.Barrier(3 if spawn else 2, timeout=25)
@@ -191,7 +191,7 @@ class Fixture:
             self.meter.plan = [call, hold, hold]
         try:
             msg = self.api(
-                f"sessions/{self.b}/io/messages", self.message("peer", effort)
+                f"sessions/{self.b}/io/messages", self.message(label, effort)
             )
             entered.wait()
             yield self.meter.rows[index:]
@@ -269,6 +269,44 @@ def peer_case(f, name, case, sharing):
         previous,
         resumed,
     )
+
+
+def check_shared_input_steps(f, name, shared):
+    """The whole previous input must survive a peer starting and finishing."""
+    def capture(q, meta):
+        inspect(q, meta)
+        body = json.dumps(q["input"])
+        meta["snapshots"] = body.count("(peer-state ")
+        meta["first"] = "ACTIVE_PEER_71" in body
+        meta["second"] = "ACTIVE_PEER_72" in body
+
+    f.meter.before_forward = capture
+    base = f.baseline(name)
+    with f.overlap("high", label="ACTIVE_PEER_71"):
+        (running,) = f.turn("first-overlap")
+    with f.overlap("high", label="ACTIVE_PEER_72"):
+        (changed,) = f.turn("second-overlap")
+    (idle,) = f.turn("after-completion")
+    f.meter.restart_runtime()
+    (resumed,) = f.turn("after-restart")
+    correlate(f.conn, f.meter.rows)
+    require(
+        running["first"] == shared and not running["second"]
+        and changed["first"] == shared and changed["second"] == shared
+        and resumed["first"] == shared and resumed["second"] == shared,
+        name + " visibility changed",
+    )
+    if shared:
+        require(running["snapshots"] == 1 and changed["snapshots"] == 2,
+                name + " concurrent branches not exercised")
+    else:
+        require(resumed["snapshots"] == 0, name + " exposed isolated activity")
+    before = base
+    for after in (running, changed, idle, resumed):
+        continuity(name, before, after)
+        require(after["parts"][:len(before["parts"])] == before["parts"],
+                name + " replaced last item")
+        before = after
 
 
 def split_family(family):
@@ -1153,7 +1191,9 @@ def run(binary, case, scope=None):
     ):
         sharing = scope if scope in ("shared", "isolated") else None
         f = Fixture(env, Path(tmp), sharing)
-        if case == "inherit":
+        if case == "input-steps":
+            check_shared_input_steps(f, name, sharing == "shared")
+        elif case == "inherit":
             inheritance_case(f, name, sharing == "shared")
         elif case == "maintenance-inherit":
             maintenance_inheritance_case(f, name)
@@ -1181,6 +1221,8 @@ CASES = (
     ("late-low",),
     ("effort",),
     ("effort", "shared"),
+    ("input-steps", "shared"),
+    ("input-steps", "isolated"),
     ("delegate", "blank"),
     ("delegate", "mind_only"),
     ("delegate", "current_session"),

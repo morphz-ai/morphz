@@ -2656,9 +2656,10 @@ impl Orchestrator {
                     deltas.push(delta);
                     continue;
                 }
-                // Split requests drop every superseded evaluation. In other
-                // layouts a retained entry can name a session which first
-                // became visible *after* the seed and has since gone private.
+                // Split requests drop superseded evaluations. SessionActivity
+                // rechecks retained peer rows against both seed and current
+                // visibility. Other layouts can retain an entire directory
+                // added after the seed, so check its scope here.
                 let retained_scope = if req.split_state {
                     None
                 } else {

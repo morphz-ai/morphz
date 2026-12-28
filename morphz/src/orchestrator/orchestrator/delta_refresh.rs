@@ -76,7 +76,8 @@ pub(in crate::orchestrator::orchestrator) fn schedule_permissions(
 
 /// (first adoption, continuing a previously proven branch). A background
 /// command may keep its own branch alive, never grant a new branch access.
-/// Only the replaceable evaluation tail can carry read-only peer work.
+/// Eligibility for cross-turn reuse does not authorize retaining peer work.
+/// The split layout separately proves read-only dialogue snapshots.
 pub(in crate::orchestrator::orchestrator) fn seed_turn_permissions(
     ordinary: bool,
     split_state: bool,
@@ -105,8 +106,8 @@ pub(in crate::orchestrator::orchestrator) fn seed_turn_permissions(
                     && job.session_id == session
                     && job.root_turn_id.as_deref() == Some(root))
         });
-    // Only the split transport discards *all* old evaluations. The current
-    // scheduler and pending tools replace the seed's read-only view.
+    // Split transport discards superseded evaluations. Pending tools and
+    // unproved scheduler rows require the full, current evaluation.
     let first = ordinary
         && jobs.iter().all(peer_job)
         && (peers.is_empty()

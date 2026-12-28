@@ -411,7 +411,14 @@ fn describe(
         // evaluate/thread and root-turn are still present.
         (None, false)
     } else {
-        let (row, scheduled) = one_thread(kernel, original.is_some())?;
+        let (row, scheduled) = one_thread(kernel, original.is_some()).or_else(|| {
+            // Only the canonical entry may still have read-only peers. The
+            // compact patch must have proved and projected them separately.
+            if tool || original.is_some() {
+                return None;
+            }
+            Some((delta_peers::owner(form)?, false))
+        })?;
         (Some(row), scheduled)
     };
     let scope = named_form(
@@ -576,143 +583,9 @@ fn describe(
     })
 }
 
-// Reuse only fields whose identity and value were proved in this request.
-// Turn entries are still persisted in full. No historical directory, grant,
-// activation id, or title is ever copied to an ordinary input/tool step.
-pub(in crate::orchestrator::orchestrator) struct IdleActivity {
-    active: SExpr,
-    peers: Vec<SExpr>,
-}
-
-impl IdleActivity {
-    pub(super) fn between(seed: &SExpr, current: &SExpr) -> Option<Self> {
-        let id = atom(seed, &["kernel", "active-session"])?;
-        let before = children(named_form(seed, "session-directory")?)?;
-        let after = children(named_form(current, "session-directory")?)?;
-        if before.len() != after.len() || before.len() < 2 {
-            return None;
-        }
-        let mut active = None;
-        let mut peers = Vec::new();
-        let mut seen = HashSet::new();
-        for (a, b) in before.iter().zip(after) {
-            let name = atom(a, &["id"])?;
-            if form_name(a)? != "session" || atom(b, &["id"])? != name || !seen.insert(name) {
-                return None;
-            }
-            if name == id {
-                active = Some(seed_field_patch(
-                    a,
-                    b,
-                    "patch-session",
-                    &["id", "last-activity", "active-activations"],
-                )?);
-            } else {
-                // Only the timestamp of an already visible, idle peer can move.
-                // Includes every unknown field, authority, order and membership.
-                if named_form(a, "active-activations").is_some()
-                    || atom(a, &["projection"])? != "full"
-                    || named_form(a, "principals").is_none()
-                {
-                    return None;
-                }
-                peer_time(a, b)?;
-                peers.push(a.clone());
-            }
-        }
-        Some(Self {
-            active: active?,
-            peers,
-        })
-    }
-
-    // Project only the time of a known row, once per transition. Each event is
-    // anchored on the fact immediately before its original TurnEntry. If the
-    // wire cannot represent it, keep the complete seed-relative directory.
-    fn project(
-        &self,
-        history: &[PromptCacheStructuredDelta],
-        parts: &mut [ModelTextPart],
-    ) -> Option<()> {
-        let (tail, facts) = parts.split_last_mut()?;
-        let mut current = crate::sexpr::parse(tail.text.trim()).ok()?;
-        let directory = named_form(&current, "session-directory")?;
-        let active = atom(&self.active, &["id"])?;
-        let mut times: Vec<_> = self
-            .peers
-            .iter()
-            .map(|p| atom(p, &["last-activity"]).map(str::to_owned))
-            .collect::<Option<_>>()?;
-        let mut additions = Vec::new();
-        let mut count = 0usize;
-        for (i, entry) in history.iter().enumerate() {
-            if entry.kind != PromptCacheDeltaKind::TurnEntry {
-                count += 1;
-                continue;
-            }
-            let form = crate::sexpr::parse(&entry.text).ok()?;
-            let rows = named_form(&form, "session-directory")?;
-            if i + 1 == history.len() && rows != directory {
-                return None;
-            }
-            let mut index = 0;
-            let mut owner = false;
-            let mut updates = Vec::new();
-            for row in children(rows)? {
-                if atom(row, &["id"])? == active {
-                    if owner {
-                        return None;
-                    }
-                    owner = true;
-                    continue;
-                }
-                let base = self.peers.get(index)?;
-                let time = peer_time(base, row)?;
-                if times[index] != time {
-                    times[index] = time.to_owned();
-                    updates.push(delta_pair(atom(base, &["id"])?, delta_atom(time)));
-                }
-                index += 1;
-            }
-            if !owner || index != self.peers.len() {
-                return None;
-            }
-            if !updates.is_empty() {
-                let prev = history.get(i.checked_sub(1)?)?;
-                if prev.kind == PromptCacheDeltaKind::TurnEntry {
-                    return None;
-                }
-                let mut text = String::new();
-                if additions.is_empty() {
-                    text.push_str("\n(peer-time-rule \"Apply peer-times in order to session-directory last-activity by id, including when evaluation inherits seed. No change to authority.\")");
-                }
-                text.push_str(&format!("\n{}", delta_list("peer-times", updates)));
-                additions.push((count.checked_sub(1)?, text));
-            }
-        }
-        if count != facts.len() || additions.is_empty() {
-            return None;
-        }
-        let SExpr::List(fields) = &mut current else {
-            return None;
-        };
-        let pos = crate::sexpr::find_sub_idx_in_list(fields, "session-directory")?;
-        fields[pos] = self.active.clone();
-        tail.text = format!("\n{current}");
-        // Insert before step projection, so the bound step stays last.
-        for (i, text) in additions {
-            facts[i].text.push_str(&text);
-        }
-        Some(())
-    }
-}
-
-fn peer_time<'a>(base: &SExpr, row: &'a SExpr) -> Option<&'a str> {
-    seed_field_patch(base, row, "time", &["last-activity"])?;
-    let t = atom(row, &["last-activity"])?;
-    chrono::DateTime::parse_from_rfc3339(t).ok()?;
-    Some(t)
-}
+#[path = "delta_peers.rs"]
+mod delta_peers;
+pub(in crate::orchestrator::orchestrator) use delta_peers::SessionActivity;
 
 // VerifiedMind already re-proves the entire chain against the current view.
 // Only a matching typed append can replace the explicit kernel.version.
@@ -744,8 +617,9 @@ fn inherit_version(history: &[PromptCacheStructuredDelta], tail: &mut ModelTextP
 pub(super) fn project_steps(
     parts: &mut [ModelTextPart],
     history: &[PromptCacheStructuredDelta],
-    peers: Option<&IdleActivity>,
+    peers: Option<&SessionActivity>,
 ) {
+    let mut snapshots = HashMap::new();
     if history
         .last()
         .is_some_and(|v| v.kind == PromptCacheDeltaKind::TurnEntry)
@@ -754,7 +628,7 @@ pub(super) fn project_steps(
             inherit_version(history, tail);
         }
         if let Some(rows) = peers {
-            rows.project(history, parts);
+            snapshots = rows.project(history, parts).unwrap_or_default();
         }
         delta_refresh::project_suffix_order(history, parts);
     }
@@ -762,7 +636,7 @@ pub(super) fn project_steps(
     let mut prior = None;
     let mut explained = false;
     let mut explained_start = false;
-    for pair in history.windows(2) {
+    for (index, pair) in history.windows(2).enumerate() {
         let [fact, entry] = pair else { unreachable!() };
         if fact.kind == PromptCacheDeltaKind::TurnEntry {
             continue;
@@ -785,6 +659,9 @@ pub(super) fn project_steps(
         }
         if prior.as_ref() != Some(&s.binding) {
             part.text.push_str(&format!("\n{}", s.binding));
+        }
+        if let Some(peer) = snapshots.remove(&(index + 1)) {
+            part.text.push_str(&format!("\n{peer}"));
         }
         part.text.push_str(&format!("\n{}", s.event));
         prior = Some(s.binding);
@@ -836,19 +713,22 @@ pub(in crate::orchestrator::orchestrator) fn append_execution_message(
         .text
         .starts_with("\n(current-response-annotations ");
     let end = parts.len().checked_sub(1 + usize::from(tail))?;
-    let current = crate::sexpr::parse(parts.get(end)?.text.trim()).ok()?;
+    let mut current = crate::sexpr::parse(parts.get(end)?.text.trim()).ok()?;
     let [.., fact, entry] = history else {
         return None;
     };
     let stamp = step(fact, entry)?;
+    let mut suffix = String::new();
+    if fact.kind == PromptCacheDeltaKind::Observation {
+        if let Some(peer) = delta_peers::verify_snapshot(history, &mut current)? {
+            suffix.push_str(&format!("\n{peer}"));
+        }
+    }
+    suffix.push_str(&format!("\n{}", stamp.event));
     if describe(fact, entry, &current, Some(&stamp))? != stamp {
         return None;
     }
-    if !parts
-        .get(end.checked_sub(1)?)?
-        .text
-        .ends_with(&format!("\n{}", stamp.event))
-    {
+    if !parts.get(end.checked_sub(1)?)?.text.ends_with(&suffix) {
         return None;
     }
     let receipt = if tail {
@@ -1203,20 +1083,26 @@ mod inheritance_tests {
     }
 
     #[test]
-    fn only_authorized_idle_peer_time_can_be_folded() {
+    fn peer_activity_requires_an_unchanged_authorized_directory() {
         let seed = row("2026-01-01T00:00:01Z");
         let now = row("2026-01-01T00:00:02Z");
-        assert!(IdleActivity::between(&seed, &now).is_some());
+        assert!(SessionActivity::between(&seed, &now).is_some());
         for (before, after) in [
             ("principals a", "principals b"),
             ("projection full", "projection metadata-only"),
             ("id p", "id q"),
-            ("principals a)", "principals a) (active-activations other)"),
+            (
+                "principals a)",
+                "principals a) (active-activations (invalid))",
+            ),
             ("principals a)", "principals a) (grant read)"),
             ("2026-01-01T00:00:02Z", "garbage"),
         ] {
             let changed = crate::sexpr::parse(&now.to_string().replace(before, after)).unwrap();
-            assert!(IdleActivity::between(&seed, &changed).is_none(), "{after}");
+            assert!(
+                SessionActivity::between(&seed, &changed).is_none(),
+                "{after}"
+            );
         }
     }
     #[test]
