@@ -9,6 +9,9 @@ use crate::llm::{PromptTokenAccuracy, PromptTokenCount};
 use crate::sexpr::SExpr;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
+#[path = "responses_work_file.rs"]
+mod file;
+
 type Key = [u8; 32];
 
 tokio::task_local! {
@@ -136,6 +139,7 @@ pub(crate) struct Work {
     call_event: String,
     // Durable assistant event + output event -> admitted observation.
     results: HashMap<String, (String, u64)>,
+    changes: HashMap<u64, u64>,
     turns: HashMap<String, Key>,
     headroom: u64,
     evaluation: Evaluation,
@@ -165,6 +169,7 @@ impl Work {
             activation: activation.id.clone(),
             call_event: format!("call_{model_attempt}"),
             results: results.collect(),
+            changes: HashMap::new(),
             turns: turns
                 .filter_map(|(id, text)| {
                     let turn = id
@@ -177,6 +182,11 @@ impl Work {
             headroom,
             evaluation,
         }
+    }
+
+    pub(crate) fn with_file_changes(mut self, changes: HashMap<u64, u64>) -> Self {
+        self.changes = changes;
+        self
     }
 
     pub(crate) async fn run<F: std::future::Future>(self, f: F) -> F::Output {
@@ -248,6 +258,7 @@ struct Receipt {
     sequence: u64,
     // Only remove a verified exact copy of the native invocation.
     inline: Option<Substitution>,
+    file: Option<Box<file::Attached>>,
 }
 
 #[derive(Clone)]
@@ -271,6 +282,9 @@ impl Group {
             work.results
                 .get(&format!("output_{}_{}", self.output.activation, r.id))
                 .is_some_and(|(event, seq)| event == &self.output.call_event && *seq == r.sequence)
+                && r.file
+                    .as_ref()
+                    .is_none_or(|f| work.changes.get(&r.sequence) == Some(&f.sequence))
         })
     }
 }
@@ -562,11 +576,24 @@ impl Batch {
                     }
                 }
                 let inline = inline_call(form, s, call, message);
+                // Only attach a new, independently authorized sibling. Never
+                // reach back into the previously acknowledged prefix.
+                let file = if i > start
+                    && inline.is_some()
+                    && matches!(call["name"].as_str(), Some("edit" | "write"))
+                {
+                    work.changes
+                        .get(&sequence)
+                        .and_then(|seq| file::Attached::bind(*seq, text(&input[i - 1])?, form, s))
+                } else {
+                    None
+                };
                 receipts.push(Receipt {
                     index: i,
                     id: id.to_string(),
                     sequence,
                     inline,
+                    file,
                 });
             }
         }
@@ -782,7 +809,11 @@ fn render(input: &mut Vec<Value>, groups: &[Group]) {
             let mut output = text(&input[receipt.index])
                 .expect("verified receipt")
                 .to_owned();
-            if let Some(inline) = &receipt.inline {
+            if let (Some(file), Some(inline)) = (&receipt.file, &receipt.inline) {
+                let change = &mut input[receipt.index - 1];
+                file.join(text(change).expect("verified change"), &mut output, inline);
+                *change = Value::Null;
+            } else if let Some(inline) = &receipt.inline {
                 inline.apply(&mut output);
             }
             sent.push(json!({"type":"function_call_output","call_id":receipt.id,"output":output}));
@@ -923,6 +954,7 @@ mod tests {
             turns: HashMap::new(),
             headroom: 5000,
             evaluation: Evaluation::Local,
+            changes: HashMap::new(),
             results: (1..n)
                 .map(|i| {
                     (

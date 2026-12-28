@@ -118,6 +118,52 @@ fn same_scope(a: &ContextObservation, b: &ContextObservation) -> bool {
         && (a.principal_id.is_none() || a.principal_id == b.principal_id)
 }
 
+impl<'a> Pair<'a> {
+    fn add(&mut self, link: &'a Link, row: &'a ContextObservation, call: Option<&'a ToolCall>) {
+        self.ambiguous |= !complete(row) || self.link.replace(link).is_some_and(|old| old != link);
+        self.ambiguous |= match row.kind.as_str() {
+            TYPE_FILE_CHANGE => row.id != link.event || self.change.replace(row).is_some(),
+            TYPE_TOOL_OUTPUT => self.result.replace((row, call)).is_some(),
+            _ => true,
+        };
+    }
+
+    fn verified(&self) -> Option<(&'a ContextObservation, &'a ContextObservation)> {
+        let change = self.change?;
+        let (output, _) = self.result?;
+        (!self.ambiguous
+            && change.sequence < output.sequence
+            && same_scope(change, output)
+            && verified_result(output, self.link?))
+        .then_some((change, output))
+    }
+}
+
+// Only typed, unambiguous local commits admitted to this context may share
+// a wire envelope. Their event IDs and lifetimes remain independent.
+pub(crate) fn receipt_changes(rows: &[ContextObservation]) -> HashMap<u64, u64> {
+    let mut jobs = HashMap::<&str, Pair>::new();
+    for row in rows {
+        if let Some(Evidence::Committed(link)) = row.file_evidence.as_deref() {
+            jobs.entry(&link.job).or_default().add(link, row, None);
+        }
+    }
+    jobs.into_values()
+        .filter_map(|pair| {
+            let (change, output) = pair.verified()?;
+            Some((output.sequence, change.sequence))
+        })
+        .collect()
+}
+
+fn verified_result(output: &ContextObservation, link: &Link) -> bool {
+    output.caused_by.as_deref() == Some(link.call.as_str())
+        && output.tool_name.as_deref() == Some(link.body.identity().0)
+        && output.tool_status.as_deref() == Some("success")
+        && output.output_empty == Some(false)
+        && output.id == format!("output_{}_{}", link.attempt, link.call)
+}
+
 #[derive(Default)]
 pub(crate) struct FileViews(HashMap<u64, String>);
 
@@ -141,14 +187,7 @@ impl FileViews {
                     }
                 }
                 Some(Evidence::Committed(link)) => {
-                    let pair = jobs.entry(&link.job).or_default();
-                    pair.ambiguous |=
-                        !complete(row) || pair.link.replace(link).is_some_and(|old| old != link);
-                    pair.ambiguous |= if row.kind == TYPE_FILE_CHANGE {
-                        pair.change.replace(row).is_some()
-                    } else {
-                        pair.result.replace((row, call)).is_some()
-                    };
+                    jobs.entry(&link.job).or_default().add(link, row, call);
                 }
                 _ => {}
             }
@@ -179,16 +218,11 @@ impl FileViews {
         };
         let bytes = link.bytes;
         if let Some((output, _)) = pair.result {
-            if output.caused_by.as_deref() != Some(link.call.as_str())
-                || output.tool_name.as_deref() != Some(name)
-                || output.tool_status.as_deref() != Some("success")
-                || output.output_empty != Some(false)
-                || output.id != format!("output_{}_{}", link.attempt, link.call)
-            {
+            if !verified_result(output, link) {
                 return;
             }
             if let Some(change) = pair.change {
-                if change.sequence >= output.sequence || !same_scope(change, output) {
+                if pair.verified().is_none() {
                     return;
                 }
                 self.0.insert(
@@ -314,6 +348,34 @@ mod tests {
             },
         };
         (obs(&change, None), obs(&output, Some("c".into())), call)
+    }
+
+    #[tokio::test]
+    async fn paired_envelope_requires_both_live_unambiguous_events_of_one_job() {
+        let (change, output, _) = rows().await;
+        let pair = [change.clone(), output.clone()];
+        assert_eq!(receipt_changes(&pair), HashMap::from([(11, 7)]));
+        assert!(receipt_changes(&pair[1..]).is_empty());
+        assert!(receipt_changes(&pair[..1]).is_empty());
+        assert!(receipt_changes(&[change.clone(), change.clone(), output]).is_empty());
+        for i in 0..6 {
+            let mut bad = pair.clone();
+            match i {
+                0 => bad[0].file_evidence = None,
+                1 => bad[1].session_id = Some("other".into()),
+                2 => bad[0].truncated = true,
+                3 => bad[1].caused_by = Some("other-call".into()),
+                4 => bad[0].id.push('x'),
+                _ => {
+                    let Some(Evidence::Committed(link)) = bad[1].file_evidence.as_deref_mut()
+                    else {
+                        unreachable!()
+                    };
+                    link.job.push('x');
+                }
+            }
+            assert!(receipt_changes(&bad).is_empty());
+        }
     }
 
     #[tokio::test]

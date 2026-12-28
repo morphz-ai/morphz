@@ -50,9 +50,14 @@ def run(binary, case):
 
     def retire():
         first = inputs[1][len(inputs[0]):]
-        target = next(v for v in first if v.get("type") == "function_call_output") \
-            if case == "tool_output" else first[-1]
-        ref = re.search(r"\(observation \(ref (@e\d+)\)", next(values([target])))[1]
+        receipt, = [v["output"] for v in first if v.get("type") == "function_call_output"]
+        result = re.search(r"\(observation \(ref (@e\d+)\)", receipt)[1]
+        attached = re.search(r"\(file-change \(ref (@e\d+)\)", receipt)
+        # Older versions send a separate observation following the native result.
+        change = attached[1] if attached else re.search(
+            r"\(observation \(ref (@e\d+)\)", next(values([first[-1]])))[1]
+        require(result != change, "file and tool evidence need different event IDs")
+        ref = result if case == "tool_output" else change
         return ("context_tx", {
             "transaction": f"(context-tx (base-version 0) (reason done) (retire {ref}))"
         })

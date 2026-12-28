@@ -173,7 +173,9 @@ def check_ordered_edits(db, work, requests, tools):
         prefix = before["input"]
         require(after["input"][:len(prefix)] == prefix, "ordered batch changed an earlier message")
     successful = json.dumps(requests[1]["input"])
-    require("(settled-outputs " in successful and successful.count("(kind file_change)") == 3,
+    # A multi-file operation cannot share one unambiguous local commit.
+    changes = successful.count("(kind file_change)") + successful.count("(file-change (ref ")
+    require("(settled-outputs " in successful and changes == 3,
             "missing diffs or unstable successful batch wake")
     require("exec not run:" in json.dumps(requests[-1]["input"]), "missing skip explanation")
 
@@ -466,7 +468,8 @@ def check_large_receipts(work, db, requests, plans, content):
         field = "content" if j == 2 else "edits[0]"
         link = f'[body in @e{result_ref} tool-call {calls[0]["call_id"]}] {field}'
         require("START-AF45" not in shown and "END-6F60" not in shown
-                and shown.count(link) == 1 and f"ref @e{event})" in shown
+                and shown.count(link) == 1 and f"(file-change (ref @e{event})" in receipt
+                and shown.count(f"(ref @e{event})") == 1
                 and f"ref @e{result_ref})" in shown and f"path={path}" in shown
                 and "file_commit_v1" not in shown and origin["job"] not in shown
                 and payload["diff"].splitlines()[2] in shown
@@ -739,6 +742,8 @@ def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT, o
                         and "@@ -1,1 +1,1 @@" in receipts
                         and "arguments-from-diff" not in outputs[0]["output"]
                         and "[file change @e" in outputs[0]["output"]
+                        and "(file-change (ref @e" in outputs[0]["output"]
+                        and receipts.count("(kind file_change)") == 0
                         and receipts.count(hashlib.sha256(replacement.encode()).hexdigest()) == 1
                         and "(tool-output (original-chars " in outputs[0]["output"],
                         "edit did not preserve a unique, noncircular reference to the committed bytes")
@@ -747,7 +752,8 @@ def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT, o
                 require((work / "new.txt").read_text() == "written\n"
                         and bodies[2].count("path=new.txt") == 1
                         and "written" in bodies[2]
-                        and bodies[2].count("[file change @e") == 2,
+                        and bodies[2].count("[file change @e") == 2
+                        and bodies[2].count("(file-change (ref @e") == 2,
                         "write must reference only its own preceding change")
                 db = base / "trial.db"
                 with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:

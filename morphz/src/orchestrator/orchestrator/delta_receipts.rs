@@ -6,11 +6,15 @@ use crate::response_annotations::{
     AcceptedFieldReceipt, AnnotationKind, AnnotationReceipt, ExecutionScope, Protocol, ReceiptState,
 };
 
+#[path = "delta_exec.rs"]
+mod exec;
+
 #[derive(Default)]
 pub(super) struct Sources {
     by_ref: HashMap<String, Option<Call>>,
     explained: bool,
     read_explained: bool,
+    executions: exec::Executions,
 }
 
 struct Call {
@@ -178,17 +182,25 @@ impl Sources {
         if delta.kind != PromptCacheDeltaKind::ToolOutput {
             return false;
         }
+        let command = exec::Success::read(tree);
         if tree.get_path(&["source", "ref"]).is_none() {
-            let Some(short) = inline_result(delta, tree) else {
+            let Some(mut short) = inline_result(delta, tree) else {
                 return false;
             };
+            if let Some(receipt) = command {
+                let _ = self.executions.project(&mut short, receipt, true);
+            }
             *tree = short;
             return true;
         }
         if !self.observe(delta, tree) || reference_result(tree, delta.source_sequence).is_none() {
             return false;
         }
-        super::delta_read::project(tree, &mut self.read_explained);
+        if let Some(receipt) = command {
+            let _ = self.executions.project(tree, receipt, false);
+        } else {
+            super::delta_read::project(tree, &mut self.read_explained);
+        }
         if !self.explained {
             let SExpr::List(fields) = tree else {
                 unreachable!()

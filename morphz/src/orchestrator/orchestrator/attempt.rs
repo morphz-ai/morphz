@@ -3358,9 +3358,13 @@ impl Orchestrator {
                     } else {
                         Evaluation::Transient
                     };
+                    // The regular one-shot view excludes just-delivered outputs.
+                    // Use the same admitted observations as the Delta encoder.
                     Work::new(
                         activation, &thread.id, &model_attempt_id, results, turns, headroom, evaluation,
-                    )
+                    ).with_file_changes(crate::orchestrator::context::file_commit::receipt_changes(
+                        &prompt_cache_context_observations,
+                    ))
                 });
             let request = self
                 .request_model_completion_with_policy(

@@ -688,6 +688,55 @@ def check_file_retirement(binary, retired):
         print(f"PASS retired {retired}, surviving receipt and visible arguments")
 
 
+def check_exec_retirement(binary, annotations):
+    """A boundary alias must not outlive its literal Observation."""
+    inputs = []
+
+    def answer(h, request, meta):
+        inputs.append(request["input"])
+        return respond(h, request, meta, opaque=True)
+
+    def literal(items):
+        # A prior call can be a structured observation after a rebase.
+        wire = json.dumps(items)
+        row = wire.split("(exec-completed ", 1)[0].rsplit("(observation ", 1)[-1]
+        ref = re.match(r"\(ref (@e\d+)\)", row)
+        require(ref and "(effective_boundary (sandbox_status " in wire,
+                "missing original execution boundary")
+        return ref[1]
+
+    def retire():
+        ref = literal(inputs[1])
+        return ("context_tx", {"transaction": (
+            f"(context-tx (base-version 0) (reason done) (retire {ref}))"
+        )})
+
+    with (
+        TemporaryDirectory() as tmp,
+        environment(binary, MODEL, "registered", Path(tmp), answer, max_requests=8) as env,
+    ):
+        f = Fixture(env, Path(tmp), None)
+        commands = [("exec", {"command": f"printf 'sample-{n}\\n'"}) for n in range(4)]
+        f.meter.plan = [*commands[:2], retire, *commands[2:], "done"]
+        msg = f.ipc({"id": "verify", "text": "exec", "posture": "work", "annotations": annotations})
+        msg["activation"].update(dispatch_mode="parallel", reasoning_effort="high")
+        _, replies, _, state = run_turn(env, msg, timeout=45)
+        require(len(replies) == 1 and state["maintenance"] == 1 and len(inputs) == 6,
+                "unexpected command, maintenance or reply count")
+        old, fresh = literal(inputs[1]), literal(inputs[4])
+        require(old != fresh, "reused retired reference")
+        for i, ref in [(2, old), (5, fresh)]:
+            wire = json.dumps(inputs[i])
+            require(f"(effective_boundary (same-as {ref}))" in wire
+                    and wire.count("(exec-completed (exit_code 0)") == 2
+                    and "(effective_boundary (sandbox_status " in wire, "lost boundary owner")
+        for items in inputs[3:]:
+            wire = json.dumps(items)
+            require(f"(same-as {old})" not in wire and f"(ref {old})" not in wire
+                    and "opaque-1" not in wire, "replayed retired command or boundary alias")
+        print(f"PASS exec permission references after retirement, annotations={annotations}")
+
+
 def check_assistant_retirement(binary, annotations, also=None):
     """Exercise a maintenance transaction independent of the reader's annotation settings."""
     note = "RETIRED-PROGRESS-483"
@@ -1951,6 +2000,7 @@ def main():
         check_file_retirement(binary, retired)
     for annotations in ("off", "on"):
         check_assistant_retirement(binary, annotations)
+        check_exec_retirement(binary, annotations)
     for also in ("chat/file_change", "chat/tool_output"):
         check_assistant_retirement(binary, "off", also)
     for case in ("reversed", "repeat", "overwrite"):
