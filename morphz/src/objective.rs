@@ -431,7 +431,7 @@ impl Tool for ObjectiveCreateTool {
                 self.supervisor.reconcile(existing.clone()).await?;
             }
             let current = self.supervisor.get(&existing.id).await?.unwrap_or(existing);
-            return Ok(serde_json::to_string_pretty(&json!({
+            return Ok(serde_json::to_string(&json!({
                 "status": "existing",
                 "created": false,
                 "objective_id": current.id,
@@ -562,7 +562,7 @@ impl Tool for ObjectiveCreateTool {
         }
         let current = self.supervisor.get(&created.id).await?.unwrap_or(created);
 
-        Ok(serde_json::to_string_pretty(&json!({
+        Ok(serde_json::to_string(&json!({
             "status": "created",
             "created": true,
             "objective_id": current.id,
@@ -876,7 +876,7 @@ impl Tool for ObjectiveUpdateTool {
                         args.evidence_refs.clone(),
                     )
                     .await?;
-                return Ok(serde_json::to_string_pretty(
+                return Ok(serde_json::to_string(
                     &crate::local_time::localized_runtime_json(match mutation {
                         ObjectiveMutation::Updated(updated) => json!({
                             "status": "completion_prepared",
@@ -939,7 +939,7 @@ impl Tool for ObjectiveUpdateTool {
                 mutation
             }
         };
-        Ok(serde_json::to_string_pretty(
+        Ok(serde_json::to_string(
             &crate::local_time::localized_runtime_json(match mutation {
                 ObjectiveMutation::Updated(updated) => json!({
                     "status": "committed",
@@ -1156,7 +1156,7 @@ impl Tool for ObjectiveAmendTool {
                 &active_principal_id,
             )
             .await?;
-        Ok(serde_json::to_string_pretty(
+        Ok(serde_json::to_string(
             &crate::local_time::localized_runtime_json(match mutation {
                 ObjectiveMutation::Updated(updated) => json!({
                     "status": "committed",

@@ -57,7 +57,7 @@ impl Tool for HarnessListTool {
         if value.as_object().is_none_or(|object| !object.is_empty()) {
             return Err("harness_list does not accept arguments".into());
         }
-        Ok(serde_json::to_string_pretty(&json!({
+        Ok(serde_json::to_string(&json!({
             "harnesses": self.registry.discovery_descriptors(),
             "selection": "For new work use harness_select with an exact id and version returned here. Historical bindings retain their original version and must not be rebound. Each Evaluation may have only one Primary Harness."
         }))?)
@@ -162,7 +162,7 @@ impl Tool for HarnessSelectTool {
                 )
                 .into());
             }
-            return Ok(serde_json::to_string_pretty(&json!({
+            return Ok(serde_json::to_string(&json!({
                 "status": "already_selected",
                 "binding": existing,
                 "guidance": "The current Evaluation already uses this Harness. Do not select it again; continue the work."
@@ -181,7 +181,7 @@ impl Tool for HarnessSelectTool {
             harness.as_ref(),
         )
         .await?;
-        Ok(serde_json::to_string_pretty(&json!({
+        Ok(serde_json::to_string(&json!({
             "status": "selected",
             "binding": binding,
             "reason": reason,
@@ -259,7 +259,10 @@ mod tests {
             })
             .await
             .unwrap();
-        assert!(selected.contains("\"status\": \"selected\""));
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&selected).unwrap()["status"],
+            "selected"
+        );
 
         // Installing an upgrade changes new-work discovery, never the
         // historical Evaluation that has already selected its exact package.

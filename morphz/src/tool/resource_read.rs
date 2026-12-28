@@ -818,15 +818,29 @@ pub(super) fn read_pinned_bytes(
             let selected = value
                 .pointer(pointer)
                 .ok_or("READ_RANGE: JSON Pointer did not match")?;
-            let text = serde_json::to_string_pretty(selected)?;
-            text_page(
-                reference,
-                &text,
-                &request.select,
-                "json",
-                json!({"pointer":pointer}),
-                request.result_chars,
-            )
+            // A JSON selection is a projection. A raw text read must keep
+            // every byte. Previously issued offsets address the indented
+            // projection, so only switch when no continuation is involved.
+            let page = |text: &str| {
+                text_page(
+                    reference,
+                    text,
+                    &request.select,
+                    "json",
+                    json!({"pointer":pointer}),
+                    request.result_chars,
+                )
+            };
+            if request.select.offset.unwrap_or(0) == 0 {
+                let compact = serde_json::to_string(selected)?;
+                if compact.len() <= PAGE_BUDGET {
+                    let result = page(&compact)?;
+                    if serde_json::from_str::<Value>(&result.text)?["complete"] == true {
+                        return Ok(result);
+                    }
+                }
+            }
+            page(&serde_json::to_string_pretty(selected)?)
         }
         (ReadView::Metadata, _) | (ReadView::Auto, Format::Unknown) => {
             request.select.only(&[])?;

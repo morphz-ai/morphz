@@ -4,7 +4,7 @@ use crate::session_io::{native::parse_tool_arguments, Data};
 use crate::sexpr::SExpr;
 use serde_json::{json, Value};
 
-fn tag(node: &SExpr) -> Option<&str> {
+pub(super) fn tag(node: &SExpr) -> Option<&str> {
     let SExpr::List(parts) = node else {
         return None;
     };
@@ -28,7 +28,7 @@ fn field<'a>(node: &'a SExpr, key: &str) -> Option<&'a SExpr> {
     found.next().is_none().then_some(value)
 }
 
-fn atom<'a>(node: &'a SExpr, key: &str) -> Option<&'a str> {
+pub(super) fn atom<'a>(node: &'a SExpr, key: &str) -> Option<&'a str> {
     let SExpr::Atom(value) = field(node, key)? else {
         return None;
     };

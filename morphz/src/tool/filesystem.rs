@@ -1784,7 +1784,7 @@ impl Tool for SearchTool {
                 break 'paths;
             }
         }
-        Ok(serde_json::to_string_pretty(&serde_json::json!({
+        Ok(serde_json::to_string(&serde_json::json!({
             "query": args.query,
             "count": results.len(),
             "visited": visited,

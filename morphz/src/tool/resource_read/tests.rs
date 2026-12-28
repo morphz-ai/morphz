@@ -1157,3 +1157,40 @@ async fn ocr_availability_is_reflected_honestly_in_schema_metadata_and_error_gui
         );
     }
 }
+
+#[tokio::test]
+async fn json_whole_view_is_compact_but_prior_offsets_and_raw_text_keep_their_layout() {
+    let root = tempfile::tempdir().unwrap();
+    let reader = tool(root.path());
+    let selected = json!({"key": ["a   b", "中文\n\t", 37, {"quote": "\""}]});
+    let original = format!("  {}\n", serde_json::to_string_pretty(&selected).unwrap());
+    std::fs::write(root.path().join("data.json"), &original).unwrap();
+    let full = observation(&reader, json!({"path":"data.json","view":"json"})).await;
+    assert_eq!(full["content"]["text"], selected.to_string());
+    assert_eq!(full["content"]["end"], selected.to_string().chars().count());
+    assert_eq!(full["complete"], true);
+    assert!(full["next"].is_null());
+    let raw = observation(&reader, json!({"path":"data.json","view":"text"})).await;
+    assert_eq!(raw["content"]["text"], original);
+
+    // Old continuations use character positions in the indented representation.
+    let mut part = observation(
+        &reader,
+        json!({"path":"data.json","view":"json","select":{"limit":17}}),
+    )
+    .await;
+    let mut assembled = String::new();
+    for _ in 0..16 {
+        assert_eq!(part["content"]["offset"], assembled.chars().count());
+        assembled.push_str(part["content"]["text"].as_str().unwrap());
+        assert_eq!(part["content"]["end"], assembled.chars().count());
+        if part["complete"] == true {
+            break;
+        }
+        let mut next = part["next"].clone();
+        next["select"]["limit"] = json!(256);
+        part = observation(&reader, next).await;
+    }
+    assert_eq!(part["complete"], true);
+    assert_eq!(assembled, serde_json::to_string_pretty(&selected).unwrap());
+}
