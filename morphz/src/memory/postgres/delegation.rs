@@ -439,9 +439,10 @@ impl DelegationStore for PostgresStore {
             );
         }
         if let Some(request_id) = delegation_return::request_id(&delegation, event) {
-            let route = sqlx::query_as::<_, delegation_return::Parent>(
-                &format!("{} FOR UPDATE OF t", delegation_return::LIVE_PARENT),
-            )
+            let route = sqlx::query_as::<_, delegation_return::Parent>(&format!(
+                "{} FOR UPDATE OF t",
+                delegation_return::LIVE_PARENT
+            ))
             .bind(request_id)
             .bind(id)
             .fetch_optional(&mut *tx)

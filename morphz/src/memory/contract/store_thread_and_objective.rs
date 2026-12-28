@@ -1454,7 +1454,10 @@ pub trait DelegationStore: Send + Sync {
         id: &str,
         event: crate::event::Event,
     ) -> Result<Option<crate::event::Event>, Box<dyn std::error::Error + Send + Sync>> {
-        Ok(self.commit_delegation_result(id, &event).await?.then_some(event))
+        Ok(self
+            .commit_delegation_result(id, &event)
+            .await?
+            .then_some(event))
     }
 }
 
