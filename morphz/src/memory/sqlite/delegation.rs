@@ -361,6 +361,19 @@ impl DelegationStore for SqliteStore {
         id: &str,
         event: &Event,
     ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
+        Ok(self
+            .commit_routed_delegation_result(id, event.clone())
+            .await?
+            .is_some())
+    }
+
+    async fn commit_routed_delegation_result(
+        &self,
+        id: &str,
+        mut result: Event,
+    ) -> Result<Option<Event>, Box<dyn std::error::Error + Send + Sync>> {
+        use crate::memory::delegation_return;
+        let event = &result;
         let mut tx = self.pool.begin().await?;
         let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
         // The first statement must be a write. Starting with SELECT creates a deferred read
@@ -386,7 +399,7 @@ impl DelegationStore for SqliteStore {
                     > 0;
             tx.commit().await?;
             return if exists {
-                Ok(false)
+                Ok(None)
             } else {
                 Err(format!("Delegation '{id}' 不存在").into())
             };
@@ -419,6 +432,17 @@ impl DelegationStore for SqliteStore {
                 format!("Delegation '{id}' 结果 Event 路由到错误的父 Context/Session").into(),
             );
         }
+        if let Some(request_id) = delegation_return::request_id(&delegation, event) {
+            let route = sqlx::query_as::<_, delegation_return::Parent>(
+                delegation_return::LIVE_PARENT,
+            )
+            .bind(request_id)
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?;
+            delegation_return::bind(&mut result, route);
+        }
+        let event = &result;
         if let Some(return_thread_id) = event.payload.get("thread_id").and_then(JsonValue::as_str) {
             let return_root_turn_id = event
                 .payload
@@ -485,7 +509,7 @@ impl DelegationStore for SqliteStore {
                 .await?;
             }
             tx.commit().await?;
-            return Ok(true);
+            return Ok(Some(result));
         }
         let thread = ensure_thread_in_transaction(
             &mut tx,
@@ -512,6 +536,6 @@ impl DelegationStore for SqliteStore {
         append_event_idempotent_in_transaction(&mut tx, event).await?;
         append_direct_thread_signal_in_transaction(&mut tx, event, &thread.id).await?;
         tx.commit().await?;
-        Ok(true)
+        Ok(Some(result))
     }
 }

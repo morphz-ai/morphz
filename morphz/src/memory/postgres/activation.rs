@@ -3183,11 +3183,20 @@ impl ActivationStore for PostgresStore {
                 }
             });
         if terminal_kind == ThreadLifecycle::Completed.as_str() {
-            let directed_input = sqlx::query_scalar::<_, i32>("SELECT 1 FROM thread_signals WHERE thread_id = $1 AND status = 'pending' AND kind = 'chat/steering' LIMIT 1")
-                .bind(thread_id).fetch_optional(&mut *tx).await?;
-            if directed_input.is_some() {
+            let pending_input = sqlx::query_scalar::<_, Option<String>>(
+                crate::memory::delegation_return::PENDING_INPUT,
+            )
+            .bind(thread_id)
+            .bind(thread_generation)
+            .fetch_one(&mut *tx)
+            .await?;
+            if let Some(kind) = pending_input {
                 tx.commit().await?;
-                return Ok(ActivationOutcomeCommit::DeferredByDirectedInput);
+                return Ok(if kind == "steering" {
+                    ActivationOutcomeCommit::DeferredByDirectedInput
+                } else {
+                    ActivationOutcomeCommit::DeferredByDelegationReturn
+                });
             }
             let open_group_ids = sqlx::query_scalar::<_, String>(
                 r#"SELECT id FROM thread_groups

@@ -390,6 +390,17 @@ fn atom<'a>(form: &'a SExpr, path: &[&str]) -> Option<&'a str> {
 }
 
 impl Batch {
+    fn input_only(activation: &str, call_event: &str, status: &Option<Arc<Status>>) -> Self {
+        Self {
+            activation: activation.to_owned(),
+            call_event: call_event.to_owned(),
+            items: vec![],
+            status: status.clone(),
+            bytes: status.as_ref().map_or(0, |s| s.bytes),
+            tokens: 0,
+        }
+    }
+
     fn status_visible(&self, work: &Work) -> bool {
         self.status.as_ref().is_some_and(|s| {
             work.turns.get(&self.activation) == Some(&s.proof)
@@ -549,14 +560,9 @@ impl Store {
                             next.groups.push(Group {
                                 start: same,
                                 end: same,
-                                output: Arc::new(Batch {
-                                    activation: old.pending.activation.clone(),
-                                    call_event: old.pending.call_event.clone(),
-                                    items: vec![],
-                                    status: old.pending.status.clone(),
-                                    bytes: old.pending.status.as_ref()?.bytes,
-                                    tokens: 0,
-                                }),
+                                output: Arc::new(Batch::input_only(
+                                    &old.pending.activation, &old.pending.call_event, &old.pending.status,
+                                )),
                                 include_status: true,
                                 receipts: vec![],
                             });
@@ -733,7 +739,7 @@ impl Events {
     }
 
     fn batch(self, d: &Dispatch, response: &Response) -> Option<Batch> {
-        if self.invalid || response.tool_calls.is_empty() {
+        if self.invalid {
             return None;
         }
         let items = self.output?;
@@ -759,6 +765,21 @@ impl Events {
         }
         if calls.next().is_some() {
             return None;
+        }
+        // A completed response can still lose terminal admission to a
+        // concurrent Signal. Preserve only the previously authorized input
+        // for this same Thread generation. Neither an uncommitted reply nor
+        // its opaque reasoning may become part of a later request.
+        if response.tool_calls.is_empty() {
+            // Ordinary finished threads should release their history as
+            // before, without displacing other threads from the bounded store.
+            let delegated = d.groups.iter().any(|g| {
+                g.output
+                    .items
+                    .iter()
+                    .any(|i| i["type"] == "function_call" && i["name"] == "delegate")
+            });
+            return delegated.then(|| Batch::input_only(&d.activation, &d.call_event, &d.status));
         }
         let bytes = serde_json::to_vec(&items).ok()?.len();
         Some(Batch {

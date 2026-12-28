@@ -2104,6 +2104,14 @@ impl Orchestrator {
                 tracing::info!(activation_id = %route.activation_id, event_code = "orchestrator.input.terminal_commit_deferred", "Directed input arrived before terminal commit; preserved the open Thread for its pending Signal");
                 (false, Vec::new(), Vec::new(), false, false)
             }
+            ActivationOutcomeCommit::DeferredByDelegationReturn => {
+                tracing::info!(
+                    activation_id = %route.activation_id,
+                    event_code = "orchestrator.delegation.terminal_deferred",
+                    "Preserved the open Thread to consume a concurrent child result"
+                );
+                (false, Vec::new(), Vec::new(), false, false)
+            }
             ActivationOutcomeCommit::DeferredByOpenThreadGroups { ref group_ids } => {
                 tracing::info!(
                     activation_id = %route.activation_id,

@@ -387,6 +387,19 @@ impl DelegationStore for PostgresStore {
     }
 
     async fn commit_delegation_result(&self, id: &str, event: &Event) -> Result<bool, StoreError> {
+        Ok(self
+            .commit_routed_delegation_result(id, event.clone())
+            .await?
+            .is_some())
+    }
+
+    async fn commit_routed_delegation_result(
+        &self,
+        id: &str,
+        mut result: Event,
+    ) -> Result<Option<Event>, StoreError> {
+        use crate::memory::delegation_return;
+        let event = &result;
         let mut tx = self.pool.begin().await?;
         let row = sqlx::query(&format!(
             r#"UPDATE delegations SET status = $4, result_event_id = $1,
@@ -409,7 +422,7 @@ impl DelegationStore for PostgresStore {
             .await?;
             tx.commit().await?;
             return if exists {
-                Ok(false)
+                Ok(None)
             } else {
                 Err(format!("Delegation '{id}' 不存在").into())
             };
@@ -425,6 +438,17 @@ impl DelegationStore for PostgresStore {
                 format!("Delegation '{id}' 结果 Event 路由到错误的父 Context/Session").into(),
             );
         }
+        if let Some(request_id) = delegation_return::request_id(&delegation, event) {
+            let route = sqlx::query_as::<_, delegation_return::Parent>(
+                &format!("{} FOR UPDATE OF t", delegation_return::LIVE_PARENT),
+            )
+            .bind(request_id)
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?;
+            delegation_return::bind(&mut result, route);
+        }
+        let event = &result;
         if let Some(return_thread_id) = event.payload.get("thread_id").and_then(JsonValue::as_str) {
             let return_root_turn_id = event
                 .payload
@@ -502,7 +526,7 @@ impl DelegationStore for PostgresStore {
                 .await?;
             }
             tx.commit().await?;
-            return Ok(true);
+            return Ok(Some(result));
         }
         let thread = ensure_thread_in_tx(
             &mut tx,
@@ -540,6 +564,6 @@ impl DelegationStore for PostgresStore {
             .await?;
         }
         tx.commit().await?;
-        Ok(true)
+        Ok(Some(result))
     }
 }

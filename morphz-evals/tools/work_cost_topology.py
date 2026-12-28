@@ -6,6 +6,7 @@ last. Keep only message digests and synthetic canaries. No inference or pricing.
 
 import argparse
 import json
+import re
 import sqlite3
 import threading
 import time
@@ -581,6 +582,7 @@ def restart_case(binary, *, retired=False):
 def restart_after_callbacks(binary):
     """Two later detached receipts must not replace the user's Work decision."""
     children = threading.Barrier(2, timeout=20)
+    settled = threading.Event()
     tasks = [
         ("delegate", {"task": task, "mode": "detached", "context_scope": "blank"})
         for task in ("Review inventory", "Review invoices")
@@ -595,6 +597,7 @@ def restart_after_callbacks(binary):
         else:
             if meta["posture"] == "chat" and not handler.server.restarted:
                 children.wait()
+                require(settled.wait(15), "original parent never settled")
             step = "ACK"
         return respond(handler, request, meta, step=step, index=index)
 
@@ -606,6 +609,7 @@ def restart_after_callbacks(binary):
         f.meter.restarted = False
         msg = f.ipc({"id": "assign", "text": "Run both reviews", "posture": None})
         _, _, start, _ = run_turn(env, msg, timeout=40)
+        settled.set()
         require([m["posture"] for m in start[:2]] == ["chat", "work"], "no promotion")
         for _ in range(300):
             decisions = f.conn.execute(
@@ -995,9 +999,158 @@ def require_thread_append(previous, current):
     )
 
 
+def check_selective_retirement(binary, annotations, retire):
+    """Same file reads, two optional retirements. Resolve refs only from provider input."""
+    keep, first, second = ("KEEP-296770", "TEMP-172343", "TEMP-321678")
+    files = {f"part{i}.txt": value for i, value in enumerate((keep, first, second))}
+    refs, calls, active = {}, {}, set()
+    plan = ["part0.txt", "part1.txt", READ]
+    if retire:
+        plan.append((0, first))
+    plan.extend([READ, "part2.txt", READ])
+    if retire:
+        plan.append((1, second))
+    plan.extend([READ, "done"])
+
+    def answer(handler, request, meta):
+        items = request["input"]
+        body = json.dumps(items)
+        native = [v["call_id"] for v in items if v.get("type") == "function_call"]
+        outputs = [v for v in items if v.get("type") == "function_call_output"]
+        require(sorted(native) == sorted(v["call_id"] for v in outputs), "unpaired calls")
+        for value in files.values():
+            require((value in body) == (value in active), "incorrect selective visibility")
+            if value not in active and value in calls:
+                require(calls[value] not in native, "retired call replayed")
+        for output in outputs:
+            for value in (first, second):
+                if value in output["output"]:
+                    refs[value] = re.search(r"\(observation \(ref (@e[0-9]+)\)", output["output"])[1]
+                    calls[value] = output["call_id"]
+        step = plan.pop(0)
+        if isinstance(step, str) and step in files:
+            active.add(files[step])
+            step = ("read", {"path": step})
+        elif step != READ and isinstance(step, tuple):
+            version, value = step
+            active.remove(value)
+            step = ("context_tx", {
+                "transaction": f"(context-tx (base-version {version}) (reason done) (retire {refs[value]}))"
+            })
+        meta["annotation_tail"] = "current-response-annotations" in json.dumps(items[-1])
+        return respond(handler, request, meta, step=step, opaque=True)
+
+    with TemporaryDirectory() as tmp, environment(
+        binary, MODEL, "registered", Path(tmp), answer, max_requests=LIMIT
+    ) as env:
+        f = Fixture(env, Path(tmp), None)
+        for path, value in files.items():
+            (Path(tmp) / "work" / path).write_text(value, encoding="utf-8")
+        msg = f.ipc({"id": "maintain", "text": "maintain", "posture": "work", "annotations": annotations})
+        msg["activation"].update(dispatch_mode="parallel", reasoning_effort="high")
+        _, replies, wire, state = run_turn(env, msg, timeout=35)
+        correlate(f.conn, wire)
+        require(len(replies) == 1 and not plan and state["maintenance"] == (2 if retire else 0),
+                "unexpected completion or maintenance count")
+        resets = [i for i, r in enumerate(wire, 1) if r["reason"] == "retired"]
+        require(resets == ([5, 9] if retire else []), "unexpected retirement boundaries")
+        changes = []
+        for i, (a, b) in enumerate(zip(wire, wire[1:]), 2):
+            if i in resets:
+                continue
+            if b["parts"][:len(a["parts"])] != a["parts"]:
+                require(i-1 in resets and annotations == "on" and a["annotation_tail"]
+                        and b["parts"][:len(a["parts"])-1] == a["parts"][:-1],
+                        "lost more than the replaceable post-retirement annotation")
+                changes.append(i)
+            else:
+                require_thread_append(a, b)
+        print(f"PASS annotations={annotations}, retirements={resets}, other tail changes={changes}")
+
+
+def check_return_to_owner(binary, variant):
+    """Hold a real parent inference open until every detached receipt commits."""
+    ready = threading.Event()
+    children = 2 if variant == "two" else 1
+    tasks = [
+        ("delegate", {"task": f"Review item {i}", "mode": "detached", "context_scope": "blank"})
+        for i in range(children)
+    ]
+    markers = [f"EVIDENCE-{i}-74694" for i in range(children)]
+    parent_step = 0
+
+    def answer(handler, request, meta):
+        nonlocal parent_step
+        rows = handler.server.rows
+        index = len(rows)
+        body = json.dumps(request["input"])
+        meta["evidence"] = [body.count(m) for m in markers]
+        meta["opaque_count"] = sum(bool(v.get("encrypted_content")) for v in request["input"])
+        require("PREMATURE-74694" not in body, "replayed an uncommitted answer")
+        if meta["cache_key"] != rows[0]["cache_key"]:
+            require(ready.wait(12), "parent never advanced after spawning")
+            require(not any(meta["evidence"]), "extra callback or crossed child contexts")
+            step = next(m for i, m in enumerate(markers) if f"Review item {i}" in body)
+        else:
+            parent_step += 1
+            if parent_step == 1:
+                step = READ
+            elif parent_step == 2:
+                step = tasks
+            elif parent_step == 3:
+                ready.set()
+                with closing(sqlite3.connect((Path(tmp) / "eval.sqlite").as_uri() +
+                                             "?mode=ro", uri=True)) as conn:
+                    deadline = time.monotonic() + 10
+                    while time.monotonic() < deadline:
+                        received = conn.execute(
+                            "SELECT result_event_id FROM delegations WHERE parent_session_id=? "
+                            "AND result_event_id IS NOT NULL LIMIT ?", (f.a, children + 1)
+                        ).fetchall()
+                        if len(received) == children:
+                            break
+                        time.sleep(0.05)
+                    else:
+                        raise AssertionError("children did not finish during parent inference")
+                # A list makes the fixture include an opaque item even when
+                # the model tried to return a terminal message without tools.
+                step = ["PREMATURE-74694"] if variant == "final" else READ
+            else:
+                require(meta["evidence"] == [1] * children, "missing or duplicate evidence")
+                step = READ if parent_step == 4 else "VERIFIED-74694"
+        return respond(handler, request, meta, step=step, index=index, opaque=True)
+
+    with TemporaryDirectory() as tmp, environment(
+        binary, MODEL, "registered", Path(tmp), answer, max_requests=LIMIT
+    ) as env:
+        f = Fixture(env, Path(tmp), None)
+        wire = f.turn("review")
+        correlate(f.conn, wire)
+        owner = wire[0]["thread"]
+        parent = [r for r in wire if r["thread"] == owner]
+        require(len(parent) == 5 and len(wire) == 5 + children, "unexpected callback or retry")
+        expected_history = [0, 1, 2, 2, 3] if variant == "final" else [0, 1, 2, 3, 4]
+        require([row["opaque_count"] for row in parent] == expected_history,
+                "lost committed reasoning or replayed the superseded response")
+        require(len({r["session"] for r in wire}) == 1 + children, "missing private child")
+        require(f.conn.execute(
+            "SELECT thread_id, payload->>'text' FROM events WHERE session_id=? "
+            "AND topic IN ('chat/reply','chat/progress') LIMIT 2", (f.a,),
+        ).fetchall() == [(owner, "VERIFIED-74694")], "missing or duplicate public result")
+        require(f.conn.execute(
+            "SELECT s.thread_id,s.status FROM delegations d JOIN thread_signals s "
+            "ON s.event_id=d.result_event_id WHERE d.parent_session_id=? LIMIT ?",
+            (f.a, children + 1),
+        ).fetchall() == [(owner, "acknowledged")] * children, "unconsumed return")
+        for previous, current in zip(parent, parent[1:]):
+            require_thread_append(previous, current)
+        print(f"PASS {variant}: {children} child results, 1 public reply, 4/4 full prefixes")
+
+
 def check_callback_history(binary):
-    """A detached child returns while the parent keeps using tools."""
+    """A detached child of a *finished* turn returns during unrelated work."""
     parent_ready, callback_ready, release = (threading.Event() for _ in range(3))
+    settled = threading.Event()
     marker = "CHILD-RESULT-74694"
     count = 0
 
@@ -1007,51 +1160,57 @@ def check_callback_history(binary):
         index = len(s.rows)
         meta["preview"] = marker in json.dumps(request["input"])
         if index == 1:
-            step = READ
-        elif index == 2:
             step = ("delegate", {"task": "Independent review", "mode": "detached",
                                  "context_scope": "blank"})
+        elif not settled.is_set() and meta["cache_key"] == s.rows[0]["cache_key"]:
+            step = "started"
         elif meta["preview"] and not callback_ready.is_set():
             callback_ready.set()
             require(release.wait(12), "parent never made progress")
             step = ("no_reply", {"mode": "silent"})
-        elif meta["cache_key"] != s.rows[0]["cache_key"]:
+        elif not settled.is_set():
+            child_started.set()
             require(parent_ready.wait(12), "parent never received the delegation receipt")
             step = marker
         else:
             count += 1
-            if count == 1:
+            if count == 3:
                 parent_ready.set()
                 require(callback_ready.wait(12), "child never returned")
-            if count == 4:
+            if count == 6:
                 release.set()
-                # A callback is the first terminal in the parent's Session.
-                # The child has its own Session and the parent is still here.
+                # The originating turn has already settled. The second
+                # terminal in its Session is the independent callback.
                 with closing(sqlite3.connect((Path(tmp) / "eval.sqlite").as_uri() +
                                              "?mode=ro", uri=True)) as conn:
                     deadline = time.monotonic() + 10
                     while time.monotonic() < deadline:
-                        if conn.execute(
+                        if len(conn.execute(
                             "SELECT 1 FROM events INDEXED BY idx_events_session_topic "
-                            "WHERE session_id=? AND topic='runtime/thread_terminal' LIMIT 1",
+                            "WHERE session_id=? AND topic='runtime/thread_terminal' LIMIT 2",
                             (f.a,),
-                        ).fetchone():
+                        ).fetchall()) == 2:
                             break
                         time.sleep(0.05)
                     else:
                         raise AssertionError("callback did not settle")
-            step = "done" if count == 5 else READ
+            step = "done" if count == 7 else READ
         return respond(handler, request, meta, step=step, index=index, opaque=True)
 
     with TemporaryDirectory() as tmp, environment(
         binary, MODEL, "registered", Path(tmp), answer, max_requests=LIMIT
     ) as env:
         f = Fixture(env, Path(tmp), None)
-        wire = f.turn("review")
+        child_started = threading.Event()
+        f.turn("original")
+        require(child_started.wait(10), "independent child never started")
+        settled.set()
+        wire_start = f.turn("unrelated")[0]
+        wire = f.meter.rows
         correlate(f.conn, wire)
-        parent = [r for r in wire if r["thread"] == wire[0]["thread"]]
-        require(len(parent) == 7 and len({r["thread"] for r in wire}) == 3,
-                "expected parent, detached child and separate callback")
+        parent = [r for r in wire if r["thread"] == wire_start["thread"]]
+        require(len(parent) == 7 and len({r["thread"] for r in wire}) == 4,
+                "expected old parent, new turn, detached child and separate callback")
         require([r["preview"] for r in parent] == [False]*3 + [True]*3 + [False],
                 "preview missing while visible or replayed after withdrawal")
         for previous, current in zip(parent, parent[1:-1]):
@@ -1144,6 +1303,10 @@ def check_scheduled_tool_history(binary):
             by_thread.setdefault(row["thread"], []).append(row)
         require(sorted(map(len, by_thread.values())) == [2, 2, 9], "incomplete scheduler fixture")
         parent = by_thread[wire[0]["thread"]]
+        require(f.conn.execute(
+            "SELECT thread_id FROM events WHERE session_id=? AND topic='chat/reply' LIMIT 2",
+            (f.a,),
+        ).fetchall() == [(parent[0]["thread"],)], "Scheduler child also delivered publicly")
         require(not parent[5]["satisfied"] and parent[6]["satisfied"], "missing group completion")
         require([p["opaque_count"] for p in parent] == [0, 1, 2, 3, 4, 5, 5, 6, 7],
                 "lost a parent step, borrowed a child step or fabricated a wait result")
@@ -1152,6 +1315,63 @@ def check_scheduled_tool_history(binary):
                 require_thread_append(previous, current)
         print("PASS parent and two children: 10/10 complete same-thread prefixes")
         return len(wire)
+
+
+def check_independent_delivery(binary):
+    """A detached Scheduler task owns its public result even while its creator runs."""
+    ready = threading.Event()
+    marker = "WORK-RESULT-C1046"
+    parent_steps = 0
+
+    def answer(handler, request, meta):
+        nonlocal parent_steps
+        rows = handler.server.rows
+        index = len(rows)
+        if meta["cache_key"] != rows[0]["cache_key"]:
+            require(ready.wait(12), "creator did not advance")
+            step = marker
+        else:
+            parent_steps += 1
+            if parent_steps == 1:
+                step = spawn_pair()
+                args = step[1]
+                del args["group"]
+                child = args["operations"][0]
+                del child["completion"]
+                child["lifetime"] = "detached"
+                args["operations"] = [child]
+            elif parent_steps == 2:
+                ready.set()
+                with closing(sqlite3.connect((Path(tmp) / "eval.sqlite").as_uri() +
+                                             "?mode=ro", uri=True)) as conn:
+                    deadline = time.monotonic() + 10
+                    while time.monotonic() < deadline:
+                        if conn.execute(
+                            "SELECT 1 FROM events WHERE session_id=? AND topic='chat/reply' "
+                            "AND payload->>'text'=? LIMIT 1", (f.a, marker)
+                        ).fetchone():
+                            break
+                        time.sleep(0.05)
+                    else:
+                        raise AssertionError("independent delivery stalled behind creator")
+                step = READ
+            else:
+                require(marker not in json.dumps(request["input"]),
+                        "already delivered result presented again for synthesis")
+                step = "PARENT-COMPLETED"
+        return respond(handler, request, meta, step=step, index=index, opaque=True)
+
+    with TemporaryDirectory() as tmp, environment(
+        binary, MODEL, "registered", Path(tmp), answer, max_requests=LIMIT
+    ) as env:
+        f = Fixture(env, Path(tmp), None)
+        wire = f.turn("check")
+        require(len(wire) == 4 and parent_steps == 3, "unexpected retry or extra delivery")
+        require(f.conn.execute(
+            "SELECT payload->>'text' FROM events WHERE session_id=? AND topic='chat/reply' "
+            "ORDER BY rowid LIMIT 3", (f.a,),
+        ).fetchall() == [(marker,), ("PARENT-COMPLETED",)], "independent delivery lost or repeated")
+        print("PASS detached Scheduler: independent result and creator reply each public once")
 
 
 def check_waiting_parent(binary):
@@ -1511,8 +1731,14 @@ def main():
     restart_case(binary, retired=True)
     restart_after_callbacks(binary)
     schedule_case(binary)
+    for annotations in ("off", "on"):
+        for retire in (False, True):
+            check_selective_retirement(binary, annotations, retire)
+    for variant in ("one", "two", "final"):
+        check_return_to_owner(binary, variant)
     check_callback_history(binary)
     check_scheduled_tool_history(binary)
+    check_independent_delivery(binary)
     family = check_waiting_parent(binary)
     pressure = check_final_budget(binary)
     print(
