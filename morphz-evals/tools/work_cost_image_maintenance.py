@@ -91,9 +91,18 @@ def run(binary, model, live, out, baseline):
     markers = [f"UNRELATED_ARCHIVE_{i}" for i in range(4)]
 
     def audit(q, row):
-        parts = [
-            p for item in q["input"] if item["role"] == "user" for p in item["content"]
-        ]
+        # Native calls and opaque reasoning have no role. Fresh image
+        # references can live in a tool receipt, retained ones in the Seed.
+        parts = []
+        for item in q["input"]:
+            if item.get("role") == "user":
+                parts.extend(item["content"])
+            elif item.get("type") == "function_call_output":
+                output = item["output"]
+                if isinstance(output, str):
+                    parts.append({"type": "input_text", "text": output})
+                else:
+                    parts.extend(output)
         seen, bound = [], []
         text = "".join(p.get("text", "") for p in parts)
         for i, part in enumerate(parts):
@@ -110,7 +119,7 @@ def run(binary, model, live, out, baseline):
             labels_ok=all(bound),
             marks=[i for i, m in enumerate(markers) if m in text],
             head=digest(q["input"][1]),
-            blocks=[p["type"] for p in q["input"][2]["content"]],
+            blocks=[p["type"] for p in q["input"][2].get("content", [])],
         )
         print(
             "photos",

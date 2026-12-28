@@ -2105,9 +2105,26 @@ impl Orchestrator {
                     )
                     .await?
                     {
+                        // Require the same ownership and generation as retained
+                        // images. A mixed or unbound attachment still needs an
+                        // explicit evaluation, even when its tool succeeded.
+                        let owned_images = call.function.name == "read"
+                            && view
+                                .activation
+                                .as_ref()
+                                .and_then(|a| a.thread_id.as_deref())
+                                .is_some_and(|id| {
+                                    crate::orchestrator::context::owned_image_step(
+                                        output, activation, id,
+                                    )
+                                });
                         continuation.media.insert(
                             output.id.clone(),
-                            (continuation.messages.len(), items.len()),
+                            DeltaMedia {
+                                index: continuation.messages.len(),
+                                count: items.len(),
+                                owned_images,
+                            },
                         );
                         continuation.messages.push(message);
                     }
@@ -2814,7 +2831,7 @@ impl Orchestrator {
                     && req
                         .media
                         .get(&output.id)
-                        .is_none_or(|&(_, count)| count as u64 != attachments)
+                        .is_none_or(|media| media.count as u64 != attachments)
                 {
                     return Ok(DeltaLookup::Start(DeltaReason::MissingMedia));
                 }
@@ -2950,7 +2967,7 @@ impl Orchestrator {
             // A mid-execution Seed already has the active row. Preserve
             // the proof in the logical TurnEntry for ordinary tool steps,
             // without resending an unchanged scheduler on other transports.
-            if req.media.is_empty()
+            if req.media.values().all(|m| m.owned_images)
                 && deltas
                     .last()
                     .is_some_and(|d| d.kind == PromptCacheDeltaKind::ToolOutput)

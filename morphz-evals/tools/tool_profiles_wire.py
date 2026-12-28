@@ -81,15 +81,33 @@ def check_image_order(db, requests):
         reasons = [row[0] for row in conn.execute(
             "SELECT json_extract(payload, '$.context_shadow.view.delta_reason') "
             "FROM events INDEXED BY idx_events_topic WHERE topic='runtime/model_usage' "
-            "ORDER BY rowid LIMIT 8"
+            "ORDER BY rowid LIMIT 11"
         )]
-    require(reasons == ["initial"] + ["reuse"] * 6, f"image placement broke Delta: {reasons}")
+    require(reasons == ["initial"] + ["reuse"] * 9, f"image placement broke Delta: {reasons}")
     images = [[url for _, url in image_items(q)] for q in requests]
-    require([len(row) for row in images] == [0, 1, 2, 2, 4, 4, 4]
+    require([len(row) for row in images] == [0, 1, 2, 2, 4, 4, 4, 4, 4, 4]
             and len(set(images[-1])) == 4, "lost or duplicated visible images")
-    for prev, curr in zip(requests, requests[1:]):
+    for i, (prev, curr) in enumerate(zip(requests, requests[1:]), 2):
         require(curr["input"][:len(prev["input"])] == prev["input"],
                 "image placement changed the previously sent input")
+        added = curr["input"][len(prev["input"]):]
+        calls = [v["call_id"] for v in added if v.get("type") == "function_call"]
+        outputs = [v for v in added if v.get("type") == "function_call_output"]
+        require(len(calls) == (2 if i == 5 else 1)
+                and sorted(calls) == sorted(v["call_id"] for v in outputs)
+                and any(v.get("encrypted_content") == f"opaque-{i-1}" for v in added),
+                f"image step {i} lost native continuation")
+        if i != 8:
+            require(any("(tool-step " in v["output"] for v in outputs),
+                    f"image step {i} lost its binding")
+        if i == 10:
+            require("image-follow-up" in outputs[0]["output"], "missing command result")
+        # Only inspect new items. The failed read's explicit evaluation
+        # survives as history after a later verified step supersedes it.
+        evaluations = [part for v in added if v.get("role") == "user"
+                       for part in v["content"] if part["type"] == "input_text"
+                       and "(operation set-active-evaluation)" in part["text"]]
+        require(len(evaluations) == int(i == 8), f"incorrect evaluation on image step {i}")
 
 
 def read_budget_fixture(work):
@@ -616,7 +634,9 @@ def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT, o
             plans[scenario] = [
                 ("read", {"path": f"{name}.png"}) for name in "ABA"
             ] + [[("read", {"path": "C.png"}), ("read", {"path": "D.png"})],
-                 ("read", {"path": "one.txt"}), ("read", {"path": "src/discovery-proof.rs"})]
+                 ("read", {"path": "one.txt"}), ("read", {"path": "src/discovery-proof.rs"}),
+                 ("read", {"path": "missing.png"}), ("read", {"path": "C.png"}),
+                 ("exec", {"command": "printf image-follow-up"})]
         if scenario == "argument-layout":
             # A malformed edit, with layout before a colon as in ME-08 #48.
             arg = ('{"path":"one.txt","edits":[{"old_text":"one","bad  field"'
@@ -692,7 +712,8 @@ def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT, o
                                      "WHERE id='mobile-ios-fixture'")
                 elif len(requests) == 3:
                     change_fixture_nodes(db, 5)
-            respond(handler, req, meta, opaque=waiting or scenario in ("background-steps", "device-restart"))
+            respond(handler, req, meta, opaque=waiting or scenario in (
+                "background-steps", "device-restart", "image-order"))
 
         server.script = capture
         thread = threading.Thread(target=server.serve_forever, daemon=True)

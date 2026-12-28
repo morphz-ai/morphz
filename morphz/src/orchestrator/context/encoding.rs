@@ -78,6 +78,21 @@ fn owned_image_read<'a>(
     .then_some(items)
 }
 
+/// Compact steps need a binding for every image, not just a visible
+/// observation or one image in a mixed attachment batch.
+pub(in crate::orchestrator) fn owned_image_step(
+    output: &Event,
+    activation: &ThreadActivationRecord,
+    thread_id: &str,
+) -> bool {
+    owned_image_read(output, activation, thread_id).is_some_and(|items| {
+        !items.is_empty()
+            && items
+                .iter()
+                .all(|item| crate::model_input::attachment_image_ref(item).is_some())
+    })
+}
+
 #[cfg(test)]
 fn active_test_thread() -> ThreadActivationRecord {
     serde_json::from_value(serde_json::json!({
@@ -169,12 +184,23 @@ fn retained_read_requires_the_physical_owner_and_current_generation() {
         serde_json::from_value(json!({
             "tool_name":"read","tool_status":"success","context_id":"ctx","session_id":"session",
             "root_turn_id":"root","thread_id":"thread","thread_generation":3,"principal_id":"alice",
-            "model_attachments":[{"media_type":"image/png"}]
+            "model_attachments":[{"media_type":"image/png","sha256":"a".repeat(64)}]
         }))
         .unwrap(),
     );
     let eligible = |e: &Event| owned_image_read(e, &current, "thread").is_some();
     assert!(eligible(&output));
+    assert!(owned_image_step(&output, &current, "thread"));
+    for items in [
+        json!([]),
+        json!([{"media_type":"image/png"}]),
+        json!([{"media_type":"image/png","sha256":"b".repeat(64)},
+               {"media_type":"application/pdf","sha256":"c".repeat(64)}]),
+    ] {
+        let mut changed = output.clone();
+        changed.payload.insert("model_attachments".into(), items);
+        assert!(!owned_image_step(&changed, &current, "thread"));
+    }
     for (field, other) in [
         ("tool_name", json!("computer_use")),
         ("tool_status", json!("failed")),
@@ -188,6 +214,7 @@ fn retained_read_requires_the_physical_owner_and_current_generation() {
         let mut changed = output.clone();
         changed.payload.insert(field.to_owned(), other);
         assert!(!eligible(&changed), "{field}");
+        assert!(!owned_image_step(&changed, &current, "thread"), "{field}");
         changed.payload.remove(field);
         assert!(!eligible(&changed), "missing {field}");
     }

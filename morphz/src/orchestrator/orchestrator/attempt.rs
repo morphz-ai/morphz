@@ -2447,7 +2447,8 @@ impl Orchestrator {
                     && allow_cross_turn && context.schedules.iter().all(|s|
                         s.thread_id != thread.id && s.source_turn_id != activation.root_turn_id)))
                 && (active_posture == SessionPosture::Work || thread.kind == ThreadKind::DialogueTurn)
-                && continuation.media.is_empty() && context.concurrent_activations.is_empty()
+                && continuation.media.values().all(|m| m.owned_images)
+                && context.concurrent_activations.is_empty()
                 && context.background_tasks.is_empty();
             let routing_scope = split_state.then(|| delta_provider_scope(&contract_inputs, &session_contract_digest));
             let encode = |base: &Message, blocks: &[PromptCacheStructuredDelta], patch: Option<&PromptCacheStructuredDelta>, peers: Option<&IdleActivity>| {
@@ -2519,7 +2520,7 @@ impl Orchestrator {
                 let critical = pressure.hard_limit.saturating_sub(pressure.maintenance_reserve);
                 let mut provisional = count.clone()
                     .filter(|_| pass == 0 && append_execution && established
-                        && candidate_messages.len() == 2
+                        && candidate_messages.len() == 2 + retained_images.len() + continuation.media.len()
                         && structured.prompt_cache_seed_event_id.is_some()
                         && structured.prompt_cache_seed_event_sequence.is_some()
                         && baseline.is_some_and(|f| f.tokens < critical))
@@ -3121,7 +3122,9 @@ impl Orchestrator {
             // and fallback intact. Remeasure the actual outgoing envelope.
             if append_execution && request_index == 0 && protocol_errors == 0
                 && prompt_cache_lineage_step_to_persist.is_some()
-                && full_fallback.is_some() && protocol_messages.len() == 2
+                // The admitted Delta includes all bound attachments. Never
+                // remove the evaluation across a correction or retry suffix.
+                && full_fallback.as_ref().is_some_and(|d| protocol_messages.len() == d.encoded_len)
             {
                 if let Some(projected) = append_execution_message(&protocol_messages[1], &continuation.structured_deltas, active_posture) {
                     protocol_messages[1] = projected;
@@ -3341,8 +3344,7 @@ impl Orchestrator {
                     });
                     // Only the actual post-admission projection can certify a
                     // final step. A late warning or fallback may have replaced it.
-                    let final_step = matches!(physical.messages.as_slice(), [_, delta]
-                        if delta.name.as_deref() == Some(crate::llm::MODEL_APPEND_DELTA_NAME));
+                    let final_step = physical.has_final_step();
                     use crate::provider::responses_work::{Evaluation, Work};
                     let evaluation = if final_step {
                         Evaluation::FinalStep

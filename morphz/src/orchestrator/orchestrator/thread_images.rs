@@ -7,7 +7,7 @@ use crate::model_input::{
 
 pub(super) fn fresh_hashes(
     context: &ContextView,
-    media: &HashMap<String, (usize, usize)>,
+    media: &HashMap<String, DeltaMedia>,
 ) -> HashSet<String> {
     context
         .thread_read_images
@@ -105,6 +105,27 @@ pub(super) struct PhysicalRequest {
 }
 
 impl PhysicalRequest {
+    /// Interleaving splits one verified append envelope around its images.
+    /// Only these typed fragments can extend it. A late evaluation, retry
+    /// suffix or fallback must keep its own status and authority.
+    pub fn has_final_step(&self) -> bool {
+        let [_, first, tail @ ..] = self.messages.as_slice() else {
+            return false;
+        };
+        first.role == "user"
+            && first.name.as_deref() == Some(crate::llm::MODEL_APPEND_DELTA_NAME)
+            && tail.iter().all(|m| {
+                m.role == "user"
+                    && matches!(
+                        m.name.as_deref(),
+                        Some(
+                            crate::llm::MODEL_APPEND_DELTA_NAME
+                                | crate::llm::MODEL_ATTACHMENT_MESSAGE_NAME
+                        )
+                    )
+            })
+    }
+
     pub fn plain(logical: &[Message], history: &[(String, Message)]) -> Self {
         let end = 2 + history.len();
         let retained = if !history.is_empty()
@@ -234,4 +255,40 @@ fn fragment(
     )?;
     m.name.clone_from(&template.name);
     Ok(m)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::llm::{
+        MODEL_APPEND_DELTA_NAME, MODEL_ATTACHMENT_MESSAGE_NAME, MODEL_DELTA_TAIL_NAME,
+    };
+
+    #[test]
+    fn final_step_requires_an_unbroken_admitted_projection() {
+        let msg = |name: Option<&str>| Message {
+            role: "user".into(),
+            content: "(tool-step @e7)".into(),
+            name: name.map(str::to_owned),
+            tool_calls: None,
+            tool_call_id: None,
+        };
+        let mut system = msg(None);
+        system.role = "system".into();
+        let step = msg(Some(MODEL_APPEND_DELTA_NAME));
+        let image = msg(Some(MODEL_ATTACHMENT_MESSAGE_NAME));
+        let request = |body: &[Message]| {
+            let mut messages = vec![system.clone()];
+            messages.extend_from_slice(body);
+            PhysicalRequest::plain(&messages, &[]).has_final_step()
+        };
+        assert!(request(std::slice::from_ref(&step)));
+        assert!(request(&[step.clone(), image.clone()]));
+        assert!(request(&[step.clone(), image.clone(), step.clone()]));
+        assert!(!request(std::slice::from_ref(&image)));
+        for suffix in [msg(None), msg(Some(MODEL_DELTA_TAIL_NAME))] {
+            assert!(!request(&[step.clone(), image.clone(), suffix.clone()]));
+            assert!(!request(&[suffix, image.clone(), step.clone()]));
+        }
+    }
 }

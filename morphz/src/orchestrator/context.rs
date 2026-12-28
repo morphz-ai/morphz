@@ -59,6 +59,7 @@ pub(in crate::orchestrator::context) type DynError = Box<dyn std::error::Error +
 mod attribution;
 pub(crate) mod cognitive_version;
 mod encoding;
+pub(super) use encoding::owned_image_step;
 mod engine_core;
 mod exec_receipt;
 pub(crate) mod file_commit;
