@@ -2205,13 +2205,20 @@ fn prompt_cache_transport_rebases_for_context_commit_but_not_delta_retirement() 
             source_sequence: 7,
             observation_id: "retired-output".to_string(),
             kind: PromptCacheDeltaKind::ToolOutput,
-            covered_assistant_call_id: None,
+            covered_assistant_call_id: Some("call-with-annotations-off".into()),
             text: "(context-delta (inbox-append (observation (ref @e7))))".to_string(),
         }],
     );
     let retire_delta = BTreeSet::from(["retired-output".to_string()]);
     assert!(!prompt_cache_seed_requires_rebase(&seed, &retire_delta));
     assert!(active_prompt_cache_seed_deltas(&seed, &retire_delta).is_empty());
+
+    let retire_call = BTreeSet::from(["call-with-annotations-off".to_string()]);
+    assert!(prompt_cache_seed_requires_rebase(&seed, &retire_call));
+    assert!(!prompt_cache_seed_requires_rebase(
+        &seed,
+        &BTreeSet::from(["another-call".into()])
+    ));
 
     let retire_seed = BTreeSet::from(["seed-output".to_string()]);
     assert!(prompt_cache_seed_requires_rebase(&seed, &retire_seed));

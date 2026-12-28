@@ -435,6 +435,9 @@ pub(in crate::orchestrator::context) struct SnapshotMindRecovery {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ContextObservation {
+    /// Derived from trusted execution Events, never from a recalled page or model input.
+    #[serde(skip)]
+    pub(crate) file_evidence: Option<Box<super::file_commit::Evidence>>,
     /// Verified, immutable public prefix at the time of a concurrent input.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub concurrent_assistant_reply: Option<serde_json::Value>,

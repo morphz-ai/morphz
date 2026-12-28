@@ -6,11 +6,12 @@ use std::collections::HashMap;
 
 #[path = "file_receipts.rs"]
 mod file_receipts;
+#[path = "receipt_json.rs"]
+mod receipt_json;
 
 #[derive(Default)]
 pub(super) struct ObservationFields {
     first: HashMap<String, String>,
-    files: file_receipts::Files,
 }
 
 impl ObservationFields {
@@ -21,7 +22,10 @@ impl ObservationFields {
         let mut changed = false;
         for row in rows.iter_mut().skip(1) {
             if key == "inbox" {
-                changed |= self.files.project(row, None);
+                changed |= file_receipts::project(row, None);
+                if let Some(receipt) = receipt_json::Receipt::identify(row) {
+                    changed |= receipt.project(row);
+                }
             }
             let Some(SExpr::Atom(reference)) = row.get_path(&["ref"]) else {
                 continue;
@@ -90,8 +94,15 @@ impl ObservationFields {
         let mut delta = parse(text).ok()?;
         // The original source and result are still paired here, even with
         // annotations disabled. Receipt aliases may remove those fields.
-        let files = self.files.append(&mut delta);
-        let projected = project(&mut delta);
+        let files = file_receipts::append(&mut delta);
+        let path = &["inbox-append", "observation"];
+        let receipt = delta
+            .get_path(path)
+            .and_then(receipt_json::Receipt::identify);
+        let mut projected = project(&mut delta);
+        if let (Some(receipt), Some(row)) = (receipt, delta.get_path_mut(path)) {
+            projected |= receipt.project(row);
+        }
         (self.compact(&mut delta, "inbox-append") || projected || files).then(|| delta.to_string())
     }
 

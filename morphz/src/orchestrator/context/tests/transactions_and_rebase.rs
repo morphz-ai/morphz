@@ -375,6 +375,7 @@ fn render_has_kernel_mind_and_inbox_without_fixed_cognitive_schema() {
     };
     let observations = vec![ContextObservation {
         concurrent_assistant_reply: None,
+        file_evidence: None,
         interrupted_assistant_reply: None,
         response_annotation_receipt: None,
         io_resources: Vec::new(),

@@ -1426,7 +1426,7 @@ impl ContextEngine {
         state: &MindState,
         metadata: ObservationMetadata,
     ) -> ContextObservation {
-        let text = event_text(event);
+        let text = super::replay_and_focus::observation_text(event);
         let total_chars = text.chars().count();
         let full_recall_chunk = is_full_recall_chunk(event, &text);
         let recalled = full_recall_chunk
@@ -1461,6 +1461,7 @@ impl ContextEngine {
             "full"
         };
         ContextObservation {
+            file_evidence: super::file_commit::Evidence::from_event(event),
             concurrent_assistant_reply: event.payload.get("concurrent_assistant_reply").cloned(),
             interrupted_assistant_reply: event.payload.get("interrupted_assistant_reply").cloned(),
             response_annotation_receipt: None,

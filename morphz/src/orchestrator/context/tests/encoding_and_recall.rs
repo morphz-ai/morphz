@@ -1633,6 +1633,7 @@ async fn accepted_receipt_owners_are_paged_without_truncating_visible_sources() 
 fn default_observation_projection_state_is_an_implicit_overlay() {
     let mut observation = ContextObservation {
         concurrent_assistant_reply: None,
+        file_evidence: None,
         interrupted_assistant_reply: None,
         response_annotation_receipt: None,
         io_resources: Vec::new(),

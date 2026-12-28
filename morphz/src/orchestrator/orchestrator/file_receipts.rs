@@ -4,12 +4,7 @@ use crate::session_io::{native::parse_tool_arguments, Data};
 use crate::sexpr::SExpr;
 use serde_json::{json, Value};
 
-#[derive(Default)]
-pub(super) struct Files {
-    previous: Option<Change>,
-}
-
-fn tag(node: &SExpr) -> Option<&str> {
+pub(super) fn tag(node: &SExpr) -> Option<&str> {
     let SExpr::List(parts) = node else {
         return None;
     };
@@ -19,7 +14,7 @@ fn tag(node: &SExpr) -> Option<&str> {
     Some(name)
 }
 
-fn atom<'a>(node: &'a SExpr, key: &str) -> Option<&'a str> {
+fn field<'a>(node: &'a SExpr, key: &str) -> Option<&'a SExpr> {
     let SExpr::List(items) = node else {
         return None;
     };
@@ -27,10 +22,17 @@ fn atom<'a>(node: &'a SExpr, key: &str) -> Option<&'a str> {
     let SExpr::List(pair) = found.next()? else {
         return None;
     };
-    let [_, SExpr::Atom(s)] = pair.as_slice() else {
+    let [_, value] = pair.as_slice() else {
         return None;
     };
-    found.next().is_none().then_some(s)
+    found.next().is_none().then_some(value)
+}
+
+pub(super) fn atom<'a>(node: &'a SExpr, key: &str) -> Option<&'a str> {
+    let SExpr::Atom(value) = field(node, key)? else {
+        return None;
+    };
+    Some(value)
 }
 
 fn full_text(row: &SExpr) -> Option<&str> {
@@ -42,75 +44,59 @@ fn full_text(row: &SExpr) -> Option<&str> {
     .then_some(text)
 }
 
-impl Files {
-    pub(super) fn append(&mut self, tree: &mut SExpr) -> bool {
-        if tag(tree) != Some("context-delta")
-            || atom(tree, "operation") != Some("append-inbox-observation")
-        {
-            return false;
-        }
-        let SExpr::List(parts) = tree else {
-            return false;
-        };
-        let (source, inbox) = match parts.as_mut_slice() {
-            [_, _, source, inbox] if tag(source) == Some("source") => {
-                (source.get_path_mut(&["tool-call"]), inbox)
-            }
-            [_, _, inbox] => (None, inbox),
-            _ => return false,
-        };
-        if tag(inbox) != Some("inbox-append") {
-            return false;
-        }
-        let SExpr::List(parts) = inbox else {
-            return false;
-        };
-        let [_, row] = parts.as_mut_slice() else {
-            return false;
-        };
-        self.project(row, source)
+pub(super) fn append(tree: &mut SExpr) -> bool {
+    if tag(tree) != Some("context-delta")
+        || atom(tree, "operation") != Some("append-inbox-observation")
+    {
+        return false;
     }
+    let SExpr::List(parts) = tree else {
+        return false;
+    };
+    let (source, inbox) = match parts.as_mut_slice() {
+        [_, _, source, inbox] if tag(source) == Some("source") => {
+            (source.get_path_mut(&["tool-call"]), inbox)
+        }
+        [_, _, inbox] => (None, inbox),
+        _ => return false,
+    };
+    if tag(inbox) != Some("inbox-append") {
+        return false;
+    }
+    let SExpr::List(parts) = inbox else {
+        return false;
+    };
+    let [_, row] = parts.as_mut_slice() else {
+        return false;
+    };
+    project(row, source)
+}
 
-    pub(super) fn project(&mut self, row: &mut SExpr, call: Option<&mut SExpr>) -> bool {
-        let previous = self.previous.take();
-        if tag(row) != Some("observation") {
-            return false;
-        }
-        if atom(row, "kind") == Some("file_change") {
-            self.previous = Change::capture(row);
-            return false;
-        }
-        if atom(row, "kind") != Some("tool_output")
-            || atom(row, "topic") != Some("chat/tool_output")
-            || atom(row, "actor") != Some("System-Executor")
-            || atom(row, "tool-status") != Some("success")
-            || atom(row, "output-empty") != Some("false")
-        {
-            return false;
-        }
-        let tool = atom(row, "tool");
-        if !matches!(tool, Some("read" | "edit" | "write")) {
-            return false;
-        }
-        let Some(raw) = full_text(row) else {
-            return false;
-        };
-        let short = if tool == Some("read") {
-            if raw.starts_with('{') {
-                directory(raw)
-            } else {
-                call.and_then(|source| line_range(raw, row, source))
-            }
-        } else {
-            previous.and_then(|change| change.receipt(raw, row, call))
-        };
-        let Some(short) = short else { return false };
-        let Some(SExpr::List(pair)) = row.get_path_mut(&["content", "text"]) else {
-            return false;
-        };
-        pair[1] = SExpr::Atom(short);
-        true
+pub(super) fn project(row: &mut SExpr, call: Option<&mut SExpr>) -> bool {
+    if tag(row) != Some("observation")
+        || atom(row, "tool") != Some("read")
+        || atom(row, "kind") != Some("tool_output")
+        || atom(row, "topic") != Some("chat/tool_output")
+        || atom(row, "actor") != Some("System-Executor")
+        || atom(row, "tool-status") != Some("success")
+        || atom(row, "output-empty") != Some("false")
+    {
+        return false;
     }
+    let Some(raw) = full_text(row) else {
+        return false;
+    };
+    let short = if raw.starts_with('{') {
+        directory(raw)
+    } else {
+        call.and_then(|source| line_range(raw, row, source))
+    };
+    let Some(short) = short else { return false };
+    let Some(SExpr::List(pair)) = row.get_path_mut(&["content", "text"]) else {
+        return false;
+    };
+    pair[1] = SExpr::Atom(short);
+    true
 }
 
 // Each child name and reference is derivable from its path only when the
@@ -248,162 +234,8 @@ fn line_range(raw: &str, row: &SExpr, call: &SExpr) -> Option<String> {
     rows.next().is_none().then_some(body)
 }
 
-struct Change {
-    sequence: u64,
-    session: String,
-    turn: String,
-    principal: Option<String>,
-    operation: String,
-    path: String,
-    sha: String,
-    diff: String,
-}
-
-impl Change {
-    fn capture(row: &SExpr) -> Option<Self> {
-        let sequence = atom(row, "seq")?.parse().ok()?;
-        if atom(row, "topic")? != "chat/file_change"
-            || atom(row, "actor")? != "System-CodingTools"
-            || atom(row, "ref")? != format!("@e{sequence}")
-        {
-            return None;
-        }
-        let (header, diff) = full_text(row)?.split_once('\n')?;
-        let (operation, rest) = header
-            .strip_prefix("File change committed: operation=")?
-            .split_once(" path=")?;
-        let (path, sha) = rest.rsplit_once(" sha256=")?;
-        if sha.len() != 64
-            || !sha.bytes().all(|b| b.is_ascii_hexdigit())
-            || !diff.starts_with(&format!("--- a/{path}\n+++ b/{path}\n@@ "))
-            || !diff.ends_with('\n')
-        {
-            return None;
-        }
-        Some(Self {
-            sequence,
-            session: atom(row, "session")?.to_owned(),
-            turn: atom(row, "turn")?.to_owned(),
-            principal: atom(row, "principal").map(str::to_owned),
-            operation: operation.into(),
-            path: path.into(),
-            sha: sha.into(),
-            diff: diff.into(),
-        })
-    }
-
-    fn receipt(&self, text: &str, row: &SExpr, call: Option<&mut SExpr>) -> Option<String> {
-        let (header, diff) = text.split_once('\n')?;
-        let seq = atom(row, "seq")?.parse::<u64>().ok()?;
-        if seq <= self.sequence
-            || atom(row, "ref")? != format!("@e{seq}")
-            || atom(row, "session")? != self.session
-            || atom(row, "turn")? != self.turn
-            || self
-                .principal
-                .as_deref()
-                .is_some_and(|p| Some(p) != atom(row, "principal"))
-            || diff != self.diff
-        {
-            return None;
-        }
-        let rest = header.strip_suffix(&format!(" sha256={}", self.sha))?;
-        let (prefix, bytes) = rest.rsplit_once(" bytes=")?;
-        bytes.parse::<usize>().ok()?;
-        let result = match (atom(row, "tool")?, self.operation.as_str()) {
-            ("edit", "edit") => {
-                let count = prefix
-                    .strip_prefix(&format!(
-                        "File edit succeeded: path={} replacements=",
-                        self.path
-                    ))?
-                    .parse()
-                    .ok()?;
-                if let Some(source) = call {
-                    self.reference_edits(source, row, count);
-                }
-                format!("Edit succeeded: replacements={count}")
-            }
-            ("write", "create" | "overwrite")
-                if prefix
-                    == format!(
-                        "File write succeeded: operation={} path={}",
-                        self.operation, self.path
-                    ) =>
-            {
-                format!("Write succeeded: operation={}", self.operation)
-            }
-            _ => return None,
-        };
-        Some(format!(
-            "{result} bytes={bytes} [path, sha256 and diff identical to @e{}]",
-            self.sequence
-        ))
-    }
-
-    // The diff formatter appends a newline even for a partial last line.
-    // Carry that distinction, and only reference an exact, ordered match.
-    fn reference_edits(&self, call: &mut SExpr, row: &SExpr, count: usize) -> Option<()> {
-        if atom(call, "name")? != "edit" || atom(call, "id")? != atom(row, "caused-by")? {
-            return None;
-        }
-        let raw = atom(call, "arguments")?;
-        let mut args = parse_tool_arguments(raw).ok()?;
-        if args.remove("path")?.string()? != self.path {
-            return None;
-        }
-        let Data::Array(edits) = args.get_mut("edits")? else {
-            return None;
-        };
-        if edits.len() != count || edits.is_empty() {
-            return None;
-        }
-        let mut rest = self.diff.splitn(3, '\n').nth(2)?;
-        for edit in edits {
-            let Data::Object(fields) = edit else {
-                return None;
-            };
-            if fields
-                .keys()
-                .any(|k| !matches!(k.as_str(), "old_text" | "new_text" | "replace_all"))
-            {
-                return None;
-            }
-            let (hunk, body) = rest.split_once('\n')?;
-            if !hunk.starts_with("@@ -") || !hunk.ends_with(" @@") {
-                return None;
-            }
-            rest = body;
-            for (key, sign) in [("old_text", '-'), ("new_text", '+')] {
-                let Data::String(text) = fields.remove(key)? else {
-                    return None;
-                };
-                rest = rest.strip_prefix(&crate::tool::prefix_lines(&text, sign))?;
-                if text.ends_with('\n') {
-                    fields.insert(format!("{key}_ends_in_lf"), Data::Boolean(true));
-                }
-            }
-        }
-        if !rest.is_empty() {
-            return None;
-        }
-        let projection = SExpr::List(vec![
-            SExpr::Atom("arguments-from-diff".into()),
-            SExpr::Atom(format!("@e{}", self.sequence)),
-            SExpr::Atom("same path, ordered -/+ hunks, final LF only if marked".into()),
-            SExpr::Atom(Data::Object(args).json()),
-        ]);
-        if projection.to_string().len() >= raw.len() {
-            return None;
-        }
-        *call.get_path_mut(&["arguments"])? = projection;
-        Some(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::super::ObservationFields;
     use super::*;
     use crate::sexpr::parse;
 
@@ -413,111 +245,6 @@ mod tests {
             tool => format!("(ref @e8) (seq 8) (kind tool_output) (topic chat/tool_output) (actor System-Executor) (tool-status success) (output-empty false) (caused-by c) (tool {tool})"),
         };
         format!("(observation (turn 1) (session s) {fields} (content (representation full) (total-chars {}) (text {})))",raw.chars().count(),SExpr::Atom(raw.into()))
-    }
-
-    fn delta(row: &str, source: &str) -> String {
-        format!(
-            "(context-delta (operation append-inbox-observation) {source} (inbox-append {row}))"
-        )
-    }
-
-    fn change(diff: &str) -> (String, String) {
-        let sha = "a".repeat(64);
-        let change = entry(
-            &format!("File change committed: operation=edit path=a b sha256={sha}\n{diff}"),
-            "change",
-        );
-        let result = entry(
-            &format!("File edit succeeded: path=a b replacements=1 bytes=242 sha256={sha}\n{diff}"),
-            "edit",
-        );
-        (change, result)
-    }
-
-    #[test]
-    fn diff_references_are_local_to_visible_rows_and_never_rewrite_the_first_one() {
-        let diff = "--- a/a b\n+++ b/a b\n@@ -1,1 +1,1 @@\n-before\n+after\n";
-        let (first, second) = change(diff);
-        let mut seed = parse(&format!("(context (inbox {first} {second}))")).unwrap();
-        ObservationFields::default().compact(&mut seed, "inbox");
-        let text = seed.to_string();
-        assert_eq!(text.matches(diff).count(), 1);
-        assert!(
-            text.contains("path, sha256 and diff identical to @e7]") && text.contains("(ref @e8)")
-        );
-        assert_eq!(text.matches(&"a".repeat(64)).count(), 1);
-        assert!(text.contains("replacements=1 bytes=242"));
-        let original = delta(&first, "");
-        let mut stream = ObservationFields::default();
-        let prefix = stream.append(&original).unwrap();
-        assert!(prefix.contains(diff));
-        let receipt = stream.append(&delta(&second, "")).unwrap();
-        assert!(receipt.contains("diff identical to @e7]"));
-        assert_eq!(
-            prefix,
-            ObservationFields::default().append(&original).unwrap()
-        );
-        assert!(ObservationFields::default()
-            .append(&delta(&second, ""))
-            .unwrap()
-            .contains(diff));
-        for altered in [
-            second.replace("(session s)", "(session another)"),
-            second.replace("(turn 1)", "(turn 2)"),
-            second.replace("success)", "failed)"),
-            second.replace("representation full", "representation preview"),
-            second.replace("sha256=a", "sha256=b"),
-            second.replace("path=a b", "path=a c"),
-            second.replace("+after", "+other"),
-            second.replace("chat/tool_output", "chat/user_message"),
-            second.replace("(ref @e8) (seq 8)", "(ref @e6) (seq 6)"),
-        ] {
-            let mut stream = ObservationFields::default();
-            stream.append(&original);
-            let projected = stream.append(&delta(&altered, "")).unwrap();
-            assert!(
-                projected.contains("--- a/") && !projected.contains("identical to"),
-                "{projected}"
-            );
-        }
-        let (a, b) = change(&format!(
-            "{diff}...[diff truncated; original length 8888 characters]"
-        ));
-        let mut stream = ObservationFields::default();
-        stream.append(&delta(&a, ""));
-        assert!(stream
-            .append(&delta(&b, ""))
-            .unwrap()
-            .contains("diff truncated"));
-    }
-
-    #[test]
-    fn only_exact_matching_edits_can_borrow_hunks_and_the_last_lf_is_explicit() {
-        let new = "abc()\\中".repeat(50);
-        let (a, b) = change(&format!(
-            "--- a/a b\n+++ b/a b\n@@ -1,1 +1,1 @@\n-before\n+{new}\n"
-        ));
-        let args = json!({"path":"a b","expected_sha256":"prior","edits":[{"old_text":"before\n","new_text":new}]});
-        let project = |args: Value| {
-            let source = format!(
-                "(source (tool-call (id c) (name edit) (arguments {})))",
-                SExpr::Atom(args.to_string())
-            );
-            let mut stream = ObservationFields::default();
-            stream.append(&delta(&a, ""));
-            stream.append(&delta(&b, &source)).unwrap()
-        };
-        let short = project(args.clone());
-        assert!(short.contains("arguments-from-diff @e7") && short.contains("prior"));
-        assert!(!short.contains("a b") && short.contains("same path"));
-        assert!(short.contains("old_text_ends_in_lf") && !short.contains("new_text_ends_in_lf"));
-        assert!(!short.contains("abc()"));
-        for field in ["new_text", "old_text_ends_in_lf"] {
-            let mut altered = args.clone();
-            altered["edits"][0][field] = json!("different");
-            let s = project(altered);
-            assert!(s.contains("different") && !s.contains("arguments-from-diff"));
-        }
     }
 
     #[test]

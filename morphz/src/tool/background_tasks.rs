@@ -920,16 +920,15 @@ pub(in crate::tool) fn replacement_diff(
     diff
 }
 
-pub(in crate::tool) fn bounded_text(text: &str, max_chars: usize) -> String {
-    if text.chars().count() <= max_chars {
+const DIFF_PREVIEW_CHARS: usize = 8_000;
+
+pub(in crate::tool) fn file_diff_preview(text: &str) -> String {
+    let original = text.chars().count();
+    if original <= DIFF_PREVIEW_CHARS {
         return text.to_string();
     }
-    let head = text.chars().take(max_chars).collect::<String>();
-    format!(
-        "{}\n...[diff truncated; original length {} characters]",
-        head,
-        text.chars().count()
-    )
+    let head = text.chars().take(DIFF_PREVIEW_CHARS).collect::<String>();
+    format!("{head}\n...[diff truncated; original length {original} characters]")
 }
 
 pub(in crate::tool) struct FileChangeRecord<'a> {
@@ -946,8 +945,16 @@ pub(in crate::tool) async fn publish_file_change(
     bus: Option<&Arc<crate::event::InMemoryEventBus>>,
     change: FileChangeRecord<'_>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    publish_mutation(bus, change, None).await.map(|_| ())
+}
+
+pub(in crate::tool) async fn publish_mutation(
+    bus: Option<&Arc<crate::event::InMemoryEventBus>>,
+    change: FileChangeRecord<'_>,
+    body: Option<file_commit::Body>,
+) -> Result<Option<file_commit::Link>, Box<dyn std::error::Error + Send + Sync>> {
     let Some(bus) = bus else {
-        return Ok(());
+        return Ok(None);
     };
     let session_id = CURRENT_SESSION_ID
         .try_with(Clone::clone)
@@ -984,24 +991,31 @@ pub(in crate::tool) async fn publish_file_change(
                 change.operation,
                 change.path,
                 change.after_sha256,
-                bounded_text(change.diff, 8_000)
+                file_diff_preview(change.diff)
             )),
         ),
     ]
     .into_iter()
     .collect::<serde_json::Map<_, _>>();
+    let event_id = format!(
+        "file_change_{}",
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+    );
+    let origin = body.and_then(|body| {
+        file_commit::Link::current(&context_id, &session_id, &event_id, &change, body)
+    });
+    if let Some(link) = &origin {
+        payload.insert("file_commit_v1".into(), serde_json::json!(link));
+    }
     let causal_route = CURRENT_CAUSAL_ROUTE.try_with(Clone::clone).ok().flatten();
     extend_causal_route(&mut payload, causal_route.as_ref());
     bus.publish(Event::new(
-        format!(
-            "file_change_{}",
-            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
-        ),
+        event_id,
         "System-CodingTools".to_string(),
         TYPE_FILE_CHANGE.to_string(),
         "chat/file_change".to_string(),
         payload,
     ))
     .await?;
-    Ok(())
+    Ok(origin)
 }

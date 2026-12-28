@@ -290,7 +290,7 @@ impl crate::tool::Tool for CoordinateTool {
                 },
             )
             .await?;
-        serde_json::to_string_pretty(&output).map_err(Into::into)
+        serde_json::to_string(&output).map_err(Into::into)
     }
 }
 
@@ -482,7 +482,7 @@ impl CognitiveEvaluationTransport for SdkEvaluationTransport {
             assignment.token_budget,
             serde_json::to_string(&assignment.peer_authority_ids)?,
             assignment.question,
-            serde_json::to_string_pretty(&assignment.shared_input)?,
+            serde_json::to_string(&assignment.shared_input)?,
         );
         let receipt = self
             .sdk

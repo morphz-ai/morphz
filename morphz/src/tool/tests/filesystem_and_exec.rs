@@ -885,6 +885,45 @@ async fn test_coding_tools_end_to_end_bugfix() {
     assert!(result.contains("1 passed"));
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn full_access_exec_does_not_require_a_writable_workspace_root() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().join("project");
+    std::fs::create_dir_all(root.join("output")).unwrap();
+    // A regular file makes mkdir fail even for a root test runner.
+    std::fs::write(root.join(".morphz"), b"untouched").unwrap();
+    let config = Arc::new(PermissionConfig {
+        mode: PermissionMode::FullAccess,
+        workspace_root: root.to_string_lossy().into_owned(),
+        ..PermissionConfig::default()
+    });
+    let tool = ExecuteCommandTool::new_with_configs(
+        Arc::new(crate::event::InMemoryEventBus::new()),
+        Arc::new(BackgroundTaskConfig {
+            artifact_dir: dir.path().join("artifacts").to_string_lossy().into_owned(),
+            ..BackgroundTaskConfig::default()
+        }),
+        config,
+        30,
+    );
+    let permissions = std::fs::metadata(&root).unwrap().permissions();
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let result = tool.execute(&serde_json::json!({
+        "command": r#"f=$(mktemp "$TMPDIR/morphz-test.XXXXXXXX") && printf ok > "$f" && mv "$f" output/receipt && printf '%s' "$TMPDIR""#
+    }).to_string()).await;
+    std::fs::set_permissions(&root, permissions).unwrap();
+    let receipt: serde_json::Value = serde_json::from_str(&result.unwrap()).unwrap();
+    assert_eq!(receipt["exit_code"], 0, "{receipt}");
+    assert_eq!(
+        receipt["output"],
+        std::env::temp_dir().to_string_lossy().as_ref()
+    );
+    assert_eq!(std::fs::read(root.join("output/receipt")).unwrap(), b"ok");
+    assert_eq!(std::fs::read(root.join(".morphz")).unwrap(), b"untouched");
+}
+
 #[cfg(target_os = "macos")]
 #[tokio::test]
 async fn failed_exec_explains_conditional_permission_request() {
@@ -905,7 +944,7 @@ async fn failed_exec_explains_conditional_permission_request() {
         jailed_security(workspace.path()),
         30,
     )
-    .execute(&serde_json::json!({ "command": "exit 7" }).to_string())
+    .execute(&serde_json::json!({ "command": "printf '%s' \"$TMPDIR\"; exit 7" }).to_string())
     .await
     .unwrap();
     let output: serde_json::Value = serde_json::from_str(&output).unwrap();
@@ -913,6 +952,10 @@ async fn failed_exec_explains_conditional_permission_request() {
     assert_eq!(
         output["exit_code"], 7,
         "unexpected sandbox result: {output}"
+    );
+    assert_eq!(
+        std::fs::canonicalize(output["output"].as_str().unwrap()).unwrap(),
+        workspace.path().join(".morphz/tmp").canonicalize().unwrap()
     );
     assert_eq!(
         output["effective_boundary"]["permission_request_available"],

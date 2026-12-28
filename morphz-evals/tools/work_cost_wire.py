@@ -13,6 +13,10 @@ from urllib.error import HTTPError
 from work_cost import digest, environment, require, run_turn
 
 
+class RawArguments(str):
+    """Exact JSON supplied by a fixture, including any token-significant layout."""
+
+
 def output_item(step, index):
     if isinstance(step, str):
         return {
@@ -29,7 +33,7 @@ def output_item(step, index):
         "status": "completed",
         "call_id": f"call_{index}",
         "name": name,
-        "arguments": json.dumps(args),
+        "arguments": args if isinstance(args, RawArguments) else json.dumps(args),
     }
 
 

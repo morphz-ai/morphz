@@ -503,6 +503,9 @@ pub enum ActivationOutcomeCommit {
     /// Human input won the same transactional boundary as terminal commit.
     /// Keep the Thread open so the pending Signal can be evaluated next.
     DeferredByDirectedInput,
+    /// A result arrived while the owner was evaluating. Do not expose the
+    /// obsolete terminal draft as progress or start a competing callback.
+    DeferredByDelegationReturn,
     Committed {
         /// Persisted Events whose authoritative Thread Signals were created in
         /// the same transaction. The Runtime only has to notify the live

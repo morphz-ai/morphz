@@ -1445,6 +1445,20 @@ pub trait DelegationStore: Send + Sync {
         id: &str,
         event: &crate::event::Event,
     ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>>;
+
+    /// Return the exact Event committed with its Signal. The Thread may have
+    /// ended since the model request, so only the Store can choose the route.
+    /// Backends without in-transaction routing preserve the original Event.
+    async fn commit_routed_delegation_result(
+        &self,
+        id: &str,
+        event: crate::event::Event,
+    ) -> Result<Option<crate::event::Event>, Box<dyn std::error::Error + Send + Sync>> {
+        Ok(self
+            .commit_delegation_result(id, &event)
+            .await?
+            .then_some(event))
+    }
 }
 
 /// Complete Session and scheduler authority required by a Runtime backend.

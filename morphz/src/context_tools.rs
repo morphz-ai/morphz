@@ -145,7 +145,7 @@ impl Tool for ContextTxTool {
                 },
             )
             .await?;
-        Ok(serde_json::to_string_pretty(&serde_json::json!({
+        Ok(serde_json::to_string(&serde_json::json!({
             "status": "committed",
             "transaction_id": commit.transaction_id,
             "before_version": commit.before_version,
@@ -302,7 +302,7 @@ impl Tool for RecallTool {
                     view_manifest: Some(view_manifest),
                 })
                 .await?;
-            return Ok(serde_json::to_string_pretty(&page)?);
+            return Ok(serde_json::to_string(&page)?);
         }
 
         if let Some(event_id) = args.event_id {
@@ -369,7 +369,7 @@ impl Tool for RecallTool {
                     }
                 }
             }
-            return Ok(serde_json::to_string_pretty(&page)?);
+            return Ok(serde_json::to_string(&page)?);
         }
 
         let query = args.query.unwrap_or_default();
@@ -437,7 +437,7 @@ impl Tool for RecallTool {
                 item
             })
             .collect::<Vec<_>>();
-        Ok(serde_json::to_string_pretty(&serde_json::json!({
+        Ok(serde_json::to_string(&serde_json::json!({
             "query": query,
             "start_time": page_start_time.map(crate::local_time::format_utc_for_local),
             "end_time": page_end_time.map(crate::local_time::format_utc_for_local),
@@ -579,7 +579,7 @@ fn event_search(
             "suggested_recall": {"event_id": event_reference, "offset": match_offset - before, "limit": preview_chars},
         }));
     }
-    Ok(serde_json::to_string_pretty(&serde_json::json!({
+    Ok(serde_json::to_string(&serde_json::json!({
         "context_delivery": "event-search",
         "event_id": event_reference,
         "document_id": event.id,

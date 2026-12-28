@@ -474,12 +474,20 @@ pub(in crate::orchestrator::context) fn event_belongs_to_activation(
             == Some(activation.root_turn_id.as_str())
 }
 
+const UNAVAILABLE_PREVIEW: &str = "[event unavailable]";
+
+impl ConcurrentActivationView {
+    pub(crate) fn is_scheduler_metadata_only(&self) -> bool {
+        self.root_preview == UNAVAILABLE_PREVIEW && self.pending_tools.is_empty()
+    }
+}
+
 pub(in crate::orchestrator::context) fn bounded_event_preview(
     event: Option<&Event>,
     max_chars: usize,
 ) -> String {
     event.map_or_else(
-        || "[event unavailable]".to_string(),
+        || UNAVAILABLE_PREVIEW.to_string(),
         |event| preview_text(&event_text(event), max_chars).0,
     )
 }
@@ -802,6 +810,15 @@ pub(in crate::orchestrator::context) fn event_principal(event: &Event) -> Option
 }
 
 pub(in crate::orchestrator::context) fn event_text(event: &Event) -> String {
+    render_event_text(event, false)
+}
+
+/// Recall and search keep the original source text and character offsets.
+pub(super) fn observation_text(event: &Event) -> String {
+    render_event_text(event, true)
+}
+
+fn render_event_text(event: &Event, for_model: bool) -> String {
     // Recall previews are display-only. Full/Delta Context uses the typed
     // renderer above, while recall/search must still see all original values.
     if let Some(message) = crate::session_io::event_message(event) {
@@ -879,7 +896,18 @@ pub(in crate::orchestrator::context) fn event_text(event: &Event) -> String {
     event
         .payload
         .get("tool_calls")
-        .map(ToString::to_string)
+        .map(|calls| {
+            if for_model
+                && event.event_type == crate::event::TYPE_AGENT_CALL
+                && event.topic == "chat/assistant_call"
+            {
+                let mut projected = calls.clone();
+                crate::llm::project_tool_calls(&mut projected);
+                projected.to_string()
+            } else {
+                calls.to_string()
+            }
+        })
         .unwrap_or_else(|| "[event has no text payload]".to_string())
 }
 

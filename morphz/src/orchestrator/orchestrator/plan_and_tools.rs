@@ -3058,7 +3058,9 @@ impl Orchestrator {
         let (checks, independent): (Vec<_>, Vec<_>) = selected_tool_calls
             .into_iter()
             .map(|mut call| {
-                let wait = edit_barrier::take_flag(&mut call);
+                // The flag is only a same-response dependency. No writers
+                // means ordinary scheduling. Rejected writers still count.
+                let wait = edit_barrier::take_flag(&mut call).map(|wait| wait && !edits.is_empty());
                 (call, wait)
             })
             .partition(|(_, wait)| *wait == Ok(true));
@@ -3877,6 +3879,14 @@ impl Orchestrator {
                                                         ]
                                                         .into_iter()
                                                         .collect::<serde_json::Map<_, _>>();
+                                                        if let Some(origin) = output.file_commit.filter(|link| {
+                                                            tool_status == "success"
+                                                                && claimed_execution_job.as_ref().is_some_and(|job| job.id == link.job)
+                                                                && link.attempt == attempt_id && link.call == call.id
+                                                                && link.body.identity().0 == call.func_name
+                                                        }) {
+                                                            payload.insert("file_commit_v1".into(), json!(origin));
+                                                        }
                                                         if call.func_name == "recall" && tool_status == "success" {
                                                             if let Some(span) = crate::context_tools::recall_page_span(&output_text) {
                                                                 payload.insert("recall_page".into(), span);

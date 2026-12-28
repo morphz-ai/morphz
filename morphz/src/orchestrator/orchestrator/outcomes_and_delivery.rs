@@ -2104,6 +2104,14 @@ impl Orchestrator {
                 tracing::info!(activation_id = %route.activation_id, event_code = "orchestrator.input.terminal_commit_deferred", "Directed input arrived before terminal commit; preserved the open Thread for its pending Signal");
                 (false, Vec::new(), Vec::new(), false, false)
             }
+            ActivationOutcomeCommit::DeferredByDelegationReturn => {
+                tracing::info!(
+                    activation_id = %route.activation_id,
+                    event_code = "orchestrator.delegation.terminal_deferred",
+                    "Preserved the open Thread to consume a concurrent child result"
+                );
+                (false, Vec::new(), Vec::new(), false, false)
+            }
             ActivationOutcomeCommit::DeferredByOpenThreadGroups { ref group_ids } => {
                 tracing::info!(
                     activation_id = %route.activation_id,
@@ -2364,7 +2372,7 @@ impl Orchestrator {
             context_view_manifest,
             provider_continuation,
             prompt_cache_transport_seed: _,
-            prompt_cache_lineage_step: _,
+            prompt_cache_lineage_step,
         } = evidence;
         let route = self
             .activation_route(attempt_id)
@@ -2440,6 +2448,9 @@ impl Orchestrator {
         }
         if state.waiting_on_delegation {
             payload.push(("waiting_on_delegation".to_string(), json!(true)));
+        }
+        if let Some(step) = prompt_cache_lineage_step {
+            payload.push(("prompt_cache_lineage_step".to_string(), json!(step)));
         }
         if let Some(bundle) = annotation_bundle {
             append_response_annotation_bundle(&mut payload, bundle, false);

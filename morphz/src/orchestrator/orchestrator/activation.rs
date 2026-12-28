@@ -78,7 +78,10 @@ pub(super) fn isolate_bound_lineage(
             })
     };
     let mut branch = events.iter().filter(|e| {
-        root(e) == Some(root_id) && e.event_type == TYPE_AGENT_CALL && references_seed(e)
+        root(e) == Some(root_id)
+            && e.topic == "chat/assistant_call"
+            && e.event_type == TYPE_AGENT_CALL
+            && references_seed(e)
     });
     let Some(first) = branch.next() else {
         return false;
@@ -1998,7 +2001,7 @@ impl Orchestrator {
             .map(|observation| (observation.id.as_str(), observation))
             .collect::<HashMap<_, _>>();
         for event in &events {
-            if event.topic != "chat/assistant_call" {
+            if event.topic != "chat/assistant_call" || retired_observation_ids.contains(&event.id) {
                 continue;
             }
             let Some(attempt_id) = event
@@ -2102,9 +2105,26 @@ impl Orchestrator {
                     )
                     .await?
                     {
+                        // Require the same ownership and generation as retained
+                        // images. A mixed or unbound attachment still needs an
+                        // explicit evaluation, even when its tool succeeded.
+                        let owned_images = call.function.name == "read"
+                            && view
+                                .activation
+                                .as_ref()
+                                .and_then(|a| a.thread_id.as_deref())
+                                .is_some_and(|id| {
+                                    crate::orchestrator::context::owned_image_step(
+                                        output, activation, id,
+                                    )
+                                });
                         continuation.media.insert(
                             output.id.clone(),
-                            (continuation.messages.len(), items.len()),
+                            DeltaMedia {
+                                index: continuation.messages.len(),
+                                count: items.len(),
+                                owned_images,
+                            },
                         );
                         continuation.messages.push(message);
                     }
@@ -2450,6 +2470,42 @@ impl Orchestrator {
                 }
             }
         }
+        // An adopted branch needs the observations at their original position,
+        // including those preceding a completed wait. Do not import a sibling's
+        // pending wait just because it used the same seed. Only a subsequent
+        // assistant event on that root and seed can close the gap.
+        if !is_same_root && events.iter().any(|e| e.topic == "runtime/thread_waiting") {
+            let mut resumed = HashMap::new();
+            for e in events.iter().rev() {
+                if e.topic == "chat/assistant_call" {
+                    if let (Some(root), Some(step)) = (
+                        e.payload.get("root_turn_id").and_then(|v| v.as_str()),
+                        e.payload.get("prompt_cache_lineage_step"),
+                    ) {
+                        if step["seed_event_id"] == seed_event.id
+                            && step["seed_event_sequence"] == seed_sequence
+                            && step["root_turn_id"] == root
+                        {
+                            resumed
+                                .entry(root.to_owned())
+                                .or_insert(e.sequence.unwrap_or(0));
+                        }
+                    }
+                }
+            }
+            events.retain(|e| {
+                e.topic != "runtime/thread_waiting"
+                    || e.payload
+                        .get("root_turn_id")
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|root| {
+                            root == req.root_turn_id
+                                || resumed
+                                    .get(root)
+                                    .is_some_and(|&last| e.sequence.is_some_and(|seq| seq < last))
+                        })
+            });
+        }
         // The Session lineage is the only source for executable tool history.
         // Read a bounded Context proof only when a version would otherwise
         // be missing. The same owner and database snapshot must see it.
@@ -2546,7 +2602,13 @@ impl Orchestrator {
 
         for event in events
             .iter()
-            .filter(|event| event.topic == "chat/assistant_call")
+            .filter(|event| {
+                event.topic == "chat/assistant_call"
+                    || (req.split_state
+                        && event.topic == "runtime/thread_waiting"
+                        && event.actor == "Runtime"
+                        && event.event_type == TYPE_AGENT_CALL)
+            })
             .filter(|event| event.sequence.unwrap_or(0) > seed_sequence)
         {
             let Some(step) = event
@@ -2562,6 +2624,25 @@ impl Orchestrator {
                 continue;
             }
             if step.version != PROMPT_CACHE_TRANSPORT_SEED_VERSION {
+                return Ok(DeltaLookup::Start(DeltaReason::InvalidHistory));
+            }
+            // A lifecycle event can restore the already evaluated step only.
+            // It is neither a native call nor evidence of a tool result.
+            if event.topic == "runtime/thread_waiting"
+                && (step.root_turn_id.is_empty()
+                    || event.payload.get("root_turn_id").and_then(|v| v.as_str())
+                        != Some(step.root_turn_id.as_str())
+                    || event.payload.get("attempt_id").and_then(|v| v.as_str())
+                        != Some(step.activation_id.as_str())
+                    || !step.appended_deltas.last().is_some_and(|last| {
+                        last.kind == PromptCacheDeltaKind::TurnEntry
+                            && last.observation_id
+                                == format!(
+                                    "turn-entry:{}:{}",
+                                    step.root_turn_id, step.activation_id
+                                )
+                    }))
+            {
                 return Ok(DeltaLookup::Start(DeltaReason::InvalidHistory));
             }
             for delta in step.appended_deltas {
@@ -2590,7 +2671,9 @@ impl Orchestrator {
                     delta.kind,
                     PromptCacheDeltaKind::ToolOutput | PromptCacheDeltaKind::Observation
                 ) {
-                    if req.retired_observation_ids.contains(&delta.observation_id) {
+                    if req.retired_observation_ids.contains(&delta.observation_id)
+                        || delta.covers_retired_call(req.retired_observation_ids)
+                    {
                         return Ok(DeltaLookup::Start(DeltaReason::Retired));
                     }
                     let Some(obs) = observations.get(delta.observation_id.as_str()) else {
@@ -2748,13 +2831,18 @@ impl Orchestrator {
                     && req
                         .media
                         .get(&output.id)
-                        .is_none_or(|&(_, count)| count as u64 != attachments)
+                        .is_none_or(|media| media.count as u64 != attachments)
                 {
                     return Ok(DeltaLookup::Start(DeltaReason::MissingMedia));
                 }
                 if crate::session_io::response::is_annotations_event(output) {
                     delivered_output_ids.insert(output.id.clone());
                     continue;
+                }
+                if req.retired_observation_ids.contains(&event.id) {
+                    // A late result cannot authorize replay of a retired call.
+                    // Keep the result as an ordinary visible observation.
+                    return Ok(DeltaLookup::Start(DeltaReason::Retired));
                 }
                 if !emitted_obs_ids.insert(output.id.clone()) {
                     delivered_output_ids.insert(output.id.clone());
@@ -2823,6 +2911,16 @@ impl Orchestrator {
         }
         pending.sort_by_key(|item| item.source_sequence());
         pending.dedup_by(|right, left| right.observation_id() == left.observation_id());
+        // Project only this newly admitted batch. Stored steps, including
+        // their original argument owner, remain immutable across restarts.
+        let files = crate::orchestrator::context::file_commit::FileViews::for_batch(
+            pending.iter().map(|item| match item {
+                PendingNewDelta::Observation { observation } => (*observation, None),
+                PendingNewDelta::ToolOutput {
+                    observation, call, ..
+                } => (*observation, Some(call)),
+            }),
+        );
         let mut new_deltas = Vec::with_capacity(pending.len());
         for item in pending {
             let delta = match item {
@@ -2834,14 +2932,14 @@ impl Orchestrator {
                 } => prompt_cache_structured_delta(
                     assistant_call,
                     &call,
-                    observation,
+                    &files.view(observation),
                     source_observation,
                     req.protocol,
                     &mut known_format_refs,
                     omit_default_chat_format,
                 ),
                 PendingNewDelta::Observation { observation } => prompt_cache_observation_delta(
-                    observation,
+                    &files.view(observation),
                     &mut known_format_refs,
                     omit_default_chat_format,
                     &mind,
@@ -2869,7 +2967,7 @@ impl Orchestrator {
             // A mid-execution Seed already has the active row. Preserve
             // the proof in the logical TurnEntry for ordinary tool steps,
             // without resending an unchanged scheduler on other transports.
-            if req.media.is_empty()
+            if req.media.values().all(|m| m.owned_images)
                 && deltas
                     .last()
                     .is_some_and(|d| d.kind == PromptCacheDeltaKind::ToolOutput)

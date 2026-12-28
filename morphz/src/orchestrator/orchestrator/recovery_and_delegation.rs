@@ -2462,13 +2462,13 @@ impl Orchestrator {
         // Retry only PostgreSQL's explicit transaction aborts, never an
         // ambiguous commit or a bus dispatch. The model has already finished.
         let mut backoff = 5u64;
-        loop {
+        let result_event = loop {
             match session_store
-                .commit_delegation_result(&delegation.id, &result_event)
+                .commit_routed_delegation_result(&delegation.id, result_event.clone())
                 .await
             {
-                Ok(true) => break,
-                Ok(false) => return Ok(false),
+                Ok(Some(committed)) => break committed,
+                Ok(None) => return Ok(false),
                 Err(e)
                     if delegation.context_scope == "cognitive_sealed"
                         && backoff <= 320
@@ -2485,7 +2485,7 @@ impl Orchestrator {
                 }
                 Err(e) => return Err(e),
             }
-        }
+        };
         let should_dispatch = match return_route.as_ref() {
             Some(route) => session_store
                 .get_thread(&route.thread_id)

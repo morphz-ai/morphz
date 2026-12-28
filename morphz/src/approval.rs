@@ -1210,7 +1210,7 @@ impl ApprovalProvider for AiAutoReviewProvider {
         request: &ApprovalRequest,
     ) -> Result<ApprovalDecision, Box<dyn std::error::Error + Send + Sync>> {
         let evidence = self.evidence(request).await?;
-        let payload = serde_json::to_string_pretty(&json!({
+        let payload = serde_json::to_string(&json!({
             "approval_request": request,
             "evidence": evidence,
         }))?;
@@ -1385,6 +1385,7 @@ mod tests {
     struct ContextBoundReviewClient {
         bound_request: Mutex<Option<ModelRequestContext>>,
         requested_model: Mutex<Option<Option<String>>>,
+        payload: Mutex<Option<String>>,
     }
 
     struct MutableApprovalStore {
@@ -1538,12 +1539,16 @@ mod tests {
         async fn create_completion_bound_stream(
             &self,
             binding: &crate::llm::ModelAttemptBinding,
-            _messages: Vec<Message>,
+            messages: Vec<Message>,
             _tools: Vec<ToolDefinition>,
             _measurement: Option<crate::llm::PromptTokenCount>,
             stream: crate::llm::ModelStreamSender,
         ) -> Result<Response, Box<dyn std::error::Error + Send + Sync>> {
             assert_eq!(binding.auth_account_id, "review-account");
+            assert_eq!(messages.len(), 2);
+            assert_eq!(messages[0].content, AUTO_REVIEW_SYSTEM_PROMPT);
+            assert_eq!(messages[1].role, "user");
+            *self.payload.lock().unwrap() = Some(messages[1].content.clone());
             stream
                 .send(crate::llm::ModelStreamEvent::Started)
                 .map_err(|_| "automatic-review stream receiver was dropped")?;
@@ -1852,6 +1857,8 @@ mod tests {
                 .await
                 .unwrap(),
         );
+        let intent = "inspect  \"one\"\n  item only";
+        store.append(user_message("root-1", intent)).await.unwrap();
         let client = Arc::new(ContextBoundReviewClient::default());
         let reviewer = AiAutoReviewProvider::following_request_model(
             client.clone(),
@@ -1859,10 +1866,21 @@ mod tests {
         );
         let mut request = human_request("context-bound-review");
         request.model_alias = Some("gemini-session-route".to_string());
+        request.justification = "read  first line\n  then \"two\"".into();
 
         let decision = reviewer.review(&request).await.unwrap();
 
         assert!(matches!(decision, ApprovalDecision::AllowOnce { .. }));
+        let payload = client.payload.lock().unwrap().take().unwrap();
+        let expected = json!({
+            "approval_request": request,
+            "evidence": {
+                "causal_user_intent": intent,
+                "recent_user_intents": [intent],
+                "evidence_cutoff_sequence": 1,
+            }
+        });
+        assert_eq!(payload, serde_json::to_string(&expected).unwrap());
         let bound = client.bound_request.lock().unwrap().clone().unwrap();
         assert_eq!(bound.context_id, request.context_id);
         assert_eq!(bound.session_id, request.session_id);

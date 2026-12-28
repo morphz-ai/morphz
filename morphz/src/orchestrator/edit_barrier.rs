@@ -19,7 +19,7 @@ pub(super) fn project(tools: &mut [ToolDefinition]) {
     {
         properties.insert("after_edits".into(), json!({
             "type": "boolean",
-            "description": "Set true to run a check only after all edit/write calls in this response succeed. Requires at least one and no dry_run. Otherwise calls run independently."
+            "description": "If true, wait for all edit/write calls in this response to succeed (no dry runs). Without edits, run normally."
         }));
     }
 }
@@ -68,7 +68,7 @@ pub(super) fn ready(
     attempt: &str,
 ) -> Result<(), &'static str> {
     if edits.is_empty() {
-        return Err("exec.after_edits requires an edit or write in the same response");
+        return Ok(());
     }
     let Some(group) = group else {
         return Err("Missing action group for exec.after_edits");
@@ -112,6 +112,7 @@ mod tests {
             )
         };
         let outputs = [(output("b", "write"), true), (output("a", "edit"), true)];
+        assert!(ready(&[], &[], None, "attempt").is_ok());
         let ok = |out: &[(Event, bool)]| ready(&writes, out, Some("batch"), "attempt").is_ok();
         assert!(ok(&outputs));
         assert!(!ok(&outputs[..1]));

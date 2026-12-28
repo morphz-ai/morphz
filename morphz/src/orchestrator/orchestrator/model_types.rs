@@ -1570,8 +1570,8 @@ pub(in crate::orchestrator::orchestrator) fn response_protocol_correction_prompt
 ) -> String {
     let rejected_output = response
         .map(response_protocol_snapshot)
-        .and_then(|snapshot| serde_json::to_string_pretty(&snapshot).ok())
-        .unwrap_or_else(|| "{\n  \"content\": \"\",\n  \"tool_calls\": []\n}".to_string());
+        .and_then(|snapshot| serde_json::to_string(&snapshot).ok())
+        .unwrap_or_else(|| r#"{"content":"","tool_calls":[]}"#.to_string());
     let continuation = if has_provider_continuation {
         "The Runtime also restored the Provider-native reasoning continuation immediately before this instruction. Continue from it; do not restart the analysis."
     } else {

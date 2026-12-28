@@ -201,6 +201,7 @@ mod core;
 mod dev_server;
 mod diagnostics;
 mod exec;
+pub(crate) mod file_commit;
 mod filesystem;
 mod git;
 mod messaging;
@@ -257,7 +258,7 @@ pub(in crate::tool) use self::background_scheduler::WakeSuppression;
 pub(in crate::tool) use self::background_tasks::isolate_injected_secret_output;
 pub(in crate::tool) use self::background_tasks::{
     atomic_write_text, background_check_due_payload, background_check_due_payload_from_job,
-    background_execution_snapshot, bounded_text, diff_line_count, drain_exec_output_monitors,
+    background_execution_snapshot, diff_line_count, drain_exec_output_monitors, file_diff_preview,
     mark_background_task_terminal, monitor_pipe, prune_background_task_history,
     publish_file_change, read_text_snapshot, replacement_diff, sha256_hex,
     terminate_local_background_process, ExecutionBuffer, FileChangeRecord,

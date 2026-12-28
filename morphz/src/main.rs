@@ -5281,9 +5281,10 @@ async fn run_once(
         )
         .await?;
     let root_turn_id = receipt.event_id;
-    let mut observed_event_ids = std::collections::HashSet::new();
+    let mut observed_event_ids = RecentConsoleEventIds::default();
     let mut durable_sequence = 0_u64;
     let mut pending_durable_drain = true;
+    let mut pending_delivery = false;
     loop {
         if pending_durable_drain {
             pending_durable_drain = false;
@@ -5302,6 +5303,9 @@ async fn run_once(
                 for event in terminal_events {
                     if let Some(sequence) = event.sequence {
                         durable_sequence = durable_sequence.max(sequence);
+                    }
+                    if event.topic == "runtime/thread_result" {
+                        pending_delivery = true;
                     }
                     if !observed_event_ids.insert(event.id.clone()) {
                         continue;
@@ -5340,6 +5344,17 @@ async fn run_once(
                     break;
                 }
             }
+            // A committed group reply has its own root. If live delivery was
+            // missed, follow the original Thread's delivery link, without
+            // walking other roots or interpreting a pending result as a reply.
+            if pending_delivery {
+                if let Some(reply) =
+                    committed_console_reply(&runtime, &session_id, &root_turn_id).await?
+                {
+                    println!("{reply}");
+                    return Ok(());
+                }
+            }
         }
         tokio::select! {
             event = events.recv() => {
@@ -5355,24 +5370,13 @@ async fn run_once(
                 if event_session != session_id {
                     continue;
                 }
-                if event
-                    .payload
-                    .get("root_turn_id")
-                    .and_then(serde_json::Value::as_str)
-                    .is_some_and(|root| root != root_turn_id)
-                {
+                let target = ConsoleTarget::from_event(&event);
+                let untargeted_notice = matches!(target, ConsoleTarget::Root(None))
+                    && !matches!(kind, ConsoleMessageKind::Final | ConsoleMessageKind::NoReply);
+                if !untargeted_notice && !target.matches(&root_turn_id) {
                     continue;
                 }
                 match kind {
-                    ConsoleMessageKind::Final | ConsoleMessageKind::NoReply
-                        if event
-                            .payload
-                            .get("root_turn_id")
-                            .and_then(serde_json::Value::as_str)
-                            != Some(root_turn_id.as_str()) =>
-                    {
-                        continue;
-                    }
                     ConsoleMessageKind::Final => {
                         println!("{text}");
                         return Ok(());
@@ -5426,7 +5430,7 @@ async fn run_interactive(
     let session_id = session.id().to_string();
     let session_id_clone = session_id.clone();
 
-    let (reply_tx, mut reply_rx) = tokio::sync::mpsc::unbounded_channel::<ConsoleMessage>();
+    let (reply_tx, mut reply_rx) = tokio::sync::mpsc::unbounded_channel::<PendingConsoleMessage>();
     let waiting_for_reply = Arc::new(std::sync::Mutex::new(false));
     let event_waiting_for_reply = Arc::clone(&waiting_for_reply);
     let event_session_id = session_id.clone();
@@ -5701,7 +5705,7 @@ async fn run_interactive(
                 let _ = writeln!(stdout, "Console 状态锁已损坏，退出 Morphz。");
                 std::process::exit(1);
             };
-            while let Ok(message) = reply_rx.try_recv() {
+            while let Ok(PendingConsoleMessage { message, .. }) = reply_rx.try_recv() {
                 print_console_notification(&message);
             }
             *waiting = true;
@@ -5714,7 +5718,7 @@ async fn run_interactive(
             );
             let sdk = MorphzSdk::new(console_runtime.clone());
             let principal = sdk.default_principal();
-            if let Err(error) = rt.block_on(sdk.send_message(
+            let root_turn_id = match rt.block_on(sdk.send_message(
                 &principal,
                 SendMessageCommand {
                     initial_posture: None,
@@ -5738,12 +5742,15 @@ async fn run_interactive(
                     target_id: None,
                 },
             )) {
-                if let Ok(mut waiting) = waiting_for_reply.lock() {
-                    *waiting = false;
+                Ok(receipt) => receipt.event_id,
+                Err(error) => {
+                    if let Ok(mut waiting) = waiting_for_reply.lock() {
+                        *waiting = false;
+                    }
+                    let _ = writeln!(stdout, "发送消息失败: {error}");
+                    continue;
                 }
-                let _ = writeln!(stdout, "发送消息失败: {error}");
-                continue;
-            }
+            };
 
             // Wait for the reply before continuing the loop. Progress notifications are not task
             // timeouts; the user may interrupt the entire process with Ctrl+C at any time.
@@ -5754,6 +5761,7 @@ async fn run_interactive(
                 match rt.block_on(wait_for_session_activity(
                     &mut reply_rx,
                     &sess_id_to_wait,
+                    &root_turn_id,
                     notice_interval,
                 )) {
                     Some(ConsoleWaitOutcome::Final(reply)) => {
@@ -5780,7 +5788,7 @@ async fn run_interactive(
 
             if let Ok(mut waiting) = waiting_for_reply.lock() {
                 *waiting = false;
-                while let Ok(message) = reply_rx.try_recv() {
+                while let Ok(PendingConsoleMessage { message, .. }) = reply_rx.try_recv() {
                     match message.2 {
                         ConsoleMessageKind::Approval => {
                             if let Err(error) = rt.block_on(prompt_for_human_approval(
@@ -5831,6 +5839,80 @@ enum ConsoleMessageKind {
 
 type ConsoleMessage = (String, String, ConsoleMessageKind);
 
+// Events can arrive before send_message returns its receipt. A direct reply
+// belongs to its input root. A scheduled delivery is published on another
+// root and explicitly names the completed Threads it covers.
+enum ConsoleTarget {
+    Root(Option<String>),
+    Delivery(Vec<String>),
+}
+
+impl ConsoleTarget {
+    fn from_event(event: &morphz::event::Event) -> Self {
+        let field = |key: &str| event.payload.get(key).and_then(serde_json::Value::as_str);
+        if event.topic == "chat/reply" && field("delivery_kind") == Some("thread_delivery") {
+            if matches!(event.actor.as_str(), "Runtime-Delivery" | "Agent-Morphz")
+                && field("thread_kind") == Some("delivery")
+                && field("disposition") == Some("deliver")
+            {
+                let threads = event
+                    .payload
+                    .get("covers")
+                    .and_then(serde_json::Value::as_array)
+                    .and_then(|ids| {
+                        ids.iter()
+                            .map(|id| id.as_str().map(str::to_owned))
+                            .collect()
+                    });
+                if let Some(threads) = threads {
+                    return Self::Delivery(threads);
+                }
+            }
+            return Self::Root(None);
+        }
+        Self::Root(field("root_turn_id").map(str::to_owned))
+    }
+
+    fn matches(&self, input: &str) -> bool {
+        match self {
+            Self::Root(root) => root.as_deref() == Some(input),
+            Self::Delivery(ids) => ids.contains(&morphz::memory::stable_thread_id(input)),
+        }
+    }
+}
+
+async fn committed_console_reply(
+    runtime: &MorphzRuntime,
+    session_id: &str,
+    input: &str,
+) -> Result<Option<String>, AppError> {
+    let Some(thread) = runtime.session_thread_by_root(session_id, input).await? else {
+        return Ok(None);
+    };
+    let Some(id) = thread.delivery_event_id else {
+        return Ok(None);
+    };
+    let events = runtime
+        .query_events(QueryFilter {
+            session_id: Some(session_id.to_owned()),
+            event_id: Some(id),
+            topic: Some("chat/reply".to_owned()),
+            top_k: Some(1),
+            ..Default::default()
+        })
+        .await?;
+    Ok(events
+        .first()
+        .filter(|event| ConsoleTarget::from_event(event).matches(input))
+        .and_then(console_message_from_event)
+        .map(|(_, text, _)| text))
+}
+
+struct PendingConsoleMessage {
+    target: ConsoleTarget,
+    message: ConsoleMessage,
+}
+
 #[derive(Default)]
 struct RecentConsoleEventIds {
     ids: std::collections::HashSet<String>,
@@ -5857,7 +5939,7 @@ fn forward_console_event(
     event: &morphz::event::Event,
     session_id: &str,
     waiting_for_reply: &std::sync::Mutex<bool>,
-    reply_tx: &tokio::sync::mpsc::UnboundedSender<ConsoleMessage>,
+    reply_tx: &tokio::sync::mpsc::UnboundedSender<PendingConsoleMessage>,
 ) -> bool {
     let Some(message) = console_message_from_event(event) else {
         return true;
@@ -5870,7 +5952,12 @@ fn forward_console_event(
         .map(|waiting| *waiting)
         .unwrap_or(true);
     if waiting {
-        reply_tx.send(message).is_ok()
+        reply_tx
+            .send(PendingConsoleMessage {
+                target: ConsoleTarget::from_event(event),
+                message,
+            })
+            .is_ok()
     } else {
         print_idle_console_message(&message);
         true
@@ -5959,70 +6046,62 @@ fn console_message_from_event(event: &morphz::event::Event) -> Option<ConsoleMes
 }
 
 async fn wait_for_session_activity(
-    reply_rx: &mut tokio::sync::mpsc::UnboundedReceiver<ConsoleMessage>,
+    reply_rx: &mut tokio::sync::mpsc::UnboundedReceiver<PendingConsoleMessage>,
     session_id: &str,
+    root_turn_id: &str,
     notice_interval: Option<std::time::Duration>,
 ) -> Option<ConsoleWaitOutcome> {
-    if notice_interval.is_none() {
-        while let Some((sess, text, kind)) = reply_rx.recv().await {
-            if sess != session_id {
-                continue;
-            }
-            match kind {
-                ConsoleMessageKind::Final => return Some(ConsoleWaitOutcome::Final(text)),
-                ConsoleMessageKind::NoReply => return Some(ConsoleWaitOutcome::NoReply),
-                ConsoleMessageKind::Approval => return Some(ConsoleWaitOutcome::Approval(text)),
-                ConsoleMessageKind::Message => print_agent_message(&text),
-                ConsoleMessageKind::Coordination => print_session_coordination(&text),
-                ConsoleMessageKind::Progress => print_agent_progress(&text),
-                ConsoleMessageKind::ToolCall => print_tool_call_activity(&text),
-            }
-        }
-        return None;
-    }
-
-    let notice_interval = notice_interval.expect("checked above");
-    let mut notice = tokio::time::interval(notice_interval);
-    notice.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    notice.tick().await;
+    let mut notice = notice_interval.map(|period| {
+        let start = tokio::time::Instant::now() + period;
+        let mut ticks = tokio::time::interval_at(start, period);
+        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        (period, ticks)
+    });
     loop {
-        tokio::select! {
-            item = reply_rx.recv() => {
-                let (sess, text, kind) = item?;
-                if sess != session_id {
+        let PendingConsoleMessage { target, message } = match &mut notice {
+            None => reply_rx.recv().await?,
+            Some((period, ticks)) => tokio::select! {
+                item = reply_rx.recv() => item?,
+                _ = ticks.tick() => {
+                    let mut stdout = std::io::stdout();
+                    let _ = writeln!(
+                        stdout,
+                        "\n[仍在等待 Agent 或后台任务] 本次已等待约 {} 秒；可按 Ctrl+C 中断。",
+                        period.as_secs()
+                    );
+                    let _ = stdout.flush();
                     continue;
                 }
-                match kind {
-                    ConsoleMessageKind::Final => return Some(ConsoleWaitOutcome::Final(text)),
-                    ConsoleMessageKind::NoReply => return Some(ConsoleWaitOutcome::NoReply),
-                    ConsoleMessageKind::Approval => return Some(ConsoleWaitOutcome::Approval(text)),
-                    ConsoleMessageKind::Message => print_agent_message(&text),
-                    ConsoleMessageKind::Coordination => print_session_coordination(&text),
-                    ConsoleMessageKind::Progress => print_agent_progress(&text),
-                    ConsoleMessageKind::ToolCall => print_tool_call_activity(&text),
-                }
+            },
+        };
+        if message.0 != session_id {
+            continue;
+        }
+        // A detached delegation's callback can finish in the same Session.
+        // Only the submitted input's own terminal event ends this wait.
+        match message.2 {
+            ConsoleMessageKind::Final if target.matches(root_turn_id) => {
+                return Some(ConsoleWaitOutcome::Final(message.1));
             }
-            _ = notice.tick() => {
-                let mut stdout = std::io::stdout();
-                let _ = writeln!(
-                    stdout,
-                    "\n[仍在等待 Agent 或后台任务] 本次已等待约 {} 秒；可按 Ctrl+C 中断。",
-                    notice_interval.as_secs()
-                );
-                let _ = stdout.flush();
+            ConsoleMessageKind::NoReply if target.matches(root_turn_id) => {
+                return Some(ConsoleWaitOutcome::NoReply);
             }
+            ConsoleMessageKind::Approval => return Some(ConsoleWaitOutcome::Approval(message.1)),
+            _ => print_console_notification(&message),
         }
     }
 }
 
 #[cfg(test)]
 async fn wait_for_session_reply(
-    reply_rx: &mut tokio::sync::mpsc::UnboundedReceiver<ConsoleMessage>,
+    reply_rx: &mut tokio::sync::mpsc::UnboundedReceiver<PendingConsoleMessage>,
     session_id: &str,
+    root_turn_id: &str,
     notice_interval: Option<std::time::Duration>,
 ) -> Option<String> {
     loop {
-        match wait_for_session_activity(reply_rx, session_id, notice_interval).await? {
+        match wait_for_session_activity(reply_rx, session_id, root_turn_id, notice_interval).await?
+        {
             ConsoleWaitOutcome::Final(text) => return Some(text),
             ConsoleWaitOutcome::NoReply => return Some(String::new()),
             ConsoleWaitOutcome::Approval(_) => continue,
@@ -6966,22 +7045,125 @@ mod tests {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(35)).await;
-            tx.send((
-                "session-a".to_string(),
-                "late reply".to_string(),
-                ConsoleMessageKind::Final,
-            ))
+            tx.send(super::PendingConsoleMessage {
+                target: super::ConsoleTarget::Root(Some("input".to_string())),
+                message: (
+                    "session-a".to_string(),
+                    "late reply".to_string(),
+                    ConsoleMessageKind::Final,
+                ),
+            })
             .unwrap();
         });
 
         let reply = tokio::time::timeout(
             Duration::from_millis(250),
-            wait_for_session_reply(&mut rx, "session-a", Some(Duration::from_millis(10))),
+            wait_for_session_reply(
+                &mut rx,
+                "session-a",
+                "input",
+                Some(Duration::from_millis(10)),
+            ),
         )
         .await
         .expect("waiter should remain alive after multiple notice ticks");
 
         assert_eq!(reply.as_deref(), Some("late reply"));
+    }
+
+    #[tokio::test]
+    async fn console_wait_matches_only_the_scheduled_delivery_covering_the_submitted_thread() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let waiting = std::sync::Mutex::new(true);
+        let mine = morphz::memory::stable_thread_id("input");
+        for (i, (actor, session, covers)) in [
+            (
+                "Runtime-Delivery",
+                "session-a",
+                serde_json::json!(["other"]),
+            ),
+            ("Runtime-Delivery", "session-b", serde_json::json!([mine])),
+            ("User", "session-a", serde_json::json!([mine])),
+            (
+                "Runtime-Delivery",
+                "session-a",
+                serde_json::json!([null, mine]),
+            ),
+            (
+                "Runtime-Delivery",
+                "session-a",
+                serde_json::json!(["other", mine]),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let event = Event::new(
+                format!("delivery_reply_{i}"),
+                actor.into(),
+                "agent_call".into(),
+                "chat/reply".into(),
+                serde_json::json!({
+                    "session_id": session, "text": format!("reply-{i}"),
+                    "root_turn_id": format!("delivery_reply_{i}"),
+                    "delivery_kind":"thread_delivery", "thread_kind":"delivery",
+                    "disposition":"deliver", "covers":covers,
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            );
+            assert!(super::forward_console_event(
+                &event,
+                "session-a",
+                &waiting,
+                &tx
+            ));
+        }
+        drop(tx);
+        let reply = wait_for_session_reply(&mut rx, "session-a", "input", None).await;
+        assert_eq!(reply.as_deref(), Some("reply-4"));
+    }
+
+    #[tokio::test]
+    async fn console_wait_ignores_a_sibling_terminal_even_before_input_receipt() {
+        for interval in [None, Some(Duration::from_secs(5))] {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let waiting = std::sync::Mutex::new(true);
+            for (i, (topic, root)) in [
+                ("chat/no_reply", "delegation_result_1"),
+                ("chat/reply", "parallel"),
+                ("chat/no_reply", ""),
+                ("chat/reply", "input"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let mut fields = serde_json::Map::from_iter([
+                    ("session_id".to_string(), serde_json::json!("session-a")),
+                    ("text".to_string(), serde_json::json!(root)),
+                ]);
+                if !root.is_empty() {
+                    fields.insert("root_turn_id".to_string(), serde_json::json!(root));
+                }
+                let event = Event::new(
+                    format!("e{i}"),
+                    "Agent-Morphz".into(),
+                    "agent_call".into(),
+                    topic.into(),
+                    fields,
+                );
+                assert!(super::forward_console_event(
+                    &event,
+                    "session-a",
+                    &waiting,
+                    &tx
+                ));
+            }
+            drop(tx);
+            let reply = wait_for_session_reply(&mut rx, "session-a", "input", interval).await;
+            assert_eq!(reply.as_deref(), Some("input"));
+        }
     }
 
     #[tokio::test]
@@ -7009,8 +7191,12 @@ mod tests {
             ConsoleMessageKind::NoReply
         );
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        tx.send(terminal).unwrap();
-        let reply = wait_for_session_reply(&mut rx, "session-a", None).await;
+        tx.send(super::PendingConsoleMessage {
+            target: super::ConsoleTarget::Root(Some("input".to_string())),
+            message: terminal,
+        })
+        .unwrap();
+        let reply = wait_for_session_reply(&mut rx, "session-a", "input", None).await;
         assert_eq!(reply.as_deref(), Some(""));
     }
 

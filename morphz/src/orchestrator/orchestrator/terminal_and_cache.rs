@@ -582,6 +582,15 @@ pub(in crate::orchestrator::orchestrator) struct PromptCacheStructuredDelta {
 }
 
 impl PromptCacheStructuredDelta {
+    /// The tool result may still be visible after its assistant event
+    /// retires. Even with annotations off, its source can include assistant
+    /// text, native arguments and a continuation from that event.
+    pub(super) fn covers_retired_call(&self, retired: &BTreeSet<String>) -> bool {
+        self.covered_assistant_call_id
+            .as_ref()
+            .is_some_and(|id| retired.contains(id))
+    }
+
     pub(super) fn is_valid_cached_form(&self) -> bool {
         self.valid_in_visibility(None)
     }
@@ -673,8 +682,8 @@ impl PromptCacheTransportSeed {
     }
 }
 
-/// Persisted incremental delta step on `chat/assistant_call` events that reuse
-/// an earlier canonical Context seed across attempts or user turns.
+/// Incremental step on an assistant call or the Runtime's explicit wait
+/// boundary. A wait can restore its own branch but cannot establish a seed.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub(in crate::orchestrator::orchestrator) struct PromptCacheLineageStep {
     pub(in crate::orchestrator::orchestrator) version: u8,
@@ -685,12 +694,19 @@ pub(in crate::orchestrator::orchestrator) struct PromptCacheLineageStep {
     pub(in crate::orchestrator::orchestrator) appended_deltas: Vec<PromptCacheStructuredDelta>,
 }
 
+/// Request-local only. Neither the bytes nor the right to project a step
+/// may be recovered from the prompt-cache lineage.
+#[derive(Debug)]
+pub(super) struct DeltaMedia {
+    pub(super) index: usize,
+    pub(super) count: usize,
+    pub(super) owned_images: bool,
+}
+
 #[derive(Debug, Default)]
 pub(in crate::orchestrator::orchestrator) struct ToolContinuationEnvelope {
     pub(in crate::orchestrator::orchestrator) messages: Vec<Message>,
-    /// Output ID -> (native message index, validated attachment count).
-    /// Request-local only. Never load media from the cache lineage.
-    pub(super) media: HashMap<String, (usize, usize)>,
+    pub(super) media: HashMap<String, DeltaMedia>,
     pub(in crate::orchestrator::orchestrator) delivered_output_ids: HashSet<String>,
     pub(in crate::orchestrator::orchestrator) delivered_output_sequence_upper_bound: u64,
     pub(in crate::orchestrator::orchestrator) structured_deltas: Vec<PromptCacheStructuredDelta>,
@@ -715,8 +731,8 @@ impl ToolContinuationEnvelope {
         request.extend(retained_images.iter().map(|(_, m)| m.clone()));
         if !self.media.is_empty() {
             request.extend(deltas.iter().filter_map(|delta| {
-                let &(index, _) = self.media.get(&delta.observation_id)?;
-                Some(self.messages[index].clone())
+                let media = self.media.get(&delta.observation_id)?;
+                Some(self.messages[media.index].clone())
             }));
         }
         request
@@ -733,10 +749,13 @@ impl ToolContinuationEnvelope {
             .filter(|m| m.name.as_deref() == Some(crate::llm::MODEL_ATTACHMENT_MESSAGE_NAME))
             .count()
             != self.media.len()
-            || self.media.iter().any(|(id, &(index, count))| {
+            || self.media.iter().any(|(id, media)| {
                 !self.delivered_output_ids.contains(id)
-                    || count == 0
-                    || self.messages.get(index).and_then(|m| m.name.as_deref())
+                    || media.count == 0
+                    || self
+                        .messages
+                        .get(media.index)
+                        .and_then(|m| m.name.as_deref())
                         != Some(crate::llm::MODEL_ATTACHMENT_MESSAGE_NAME)
             })
         {
@@ -783,7 +802,7 @@ pub(in crate::orchestrator::orchestrator) struct SessionDeltaCacheRequest<'a> {
     pub(in crate::orchestrator::orchestrator) retired_observation_ids: &'a BTreeSet<String>,
     pub(super) mind_source_labels: Option<&'a HashMap<String, String>>,
     pub(in crate::orchestrator::orchestrator) context_observations: &'a [ContextObservation],
-    pub(super) media: &'a HashMap<String, (usize, usize)>,
+    pub(super) media: &'a HashMap<String, DeltaMedia>,
     pub(in crate::orchestrator::orchestrator) protocol: ResponseAnnotationProtocol,
     pub(in crate::orchestrator::orchestrator) current_context_message: &'a Message,
     pub(in crate::orchestrator::orchestrator) context_message_prefix: &'a str,
@@ -2413,6 +2432,10 @@ pub(in crate::orchestrator::orchestrator) fn prompt_cache_seed_requires_rebase(
     !seed
         .context_observation_ids
         .is_disjoint(retired_observation_ids)
+        || seed
+            .initial_deltas
+            .iter()
+            .any(|delta| delta.covers_retired_call(retired_observation_ids))
 }
 
 pub(in crate::orchestrator::orchestrator) fn active_prompt_cache_seed_deltas(
@@ -2693,7 +2716,10 @@ pub(in crate::orchestrator::orchestrator) fn prompt_cache_structured_delta(
             vec![
                 delta_pair("id", delta_atom(&call.id)),
                 delta_pair("name", delta_atom(&call.function.name)),
-                delta_pair("arguments", delta_atom(&call.function.arguments)),
+                delta_pair(
+                    "arguments",
+                    delta_atom(&crate::llm::model_tool_arguments(&call.function.arguments)),
+                ),
             ],
         ),
     ];
