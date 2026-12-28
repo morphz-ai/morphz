@@ -257,6 +257,7 @@ struct Change {
     path: String,
     sha: String,
     diff: String,
+    truncated_original_chars: Option<usize>,
 }
 
 impl Change {
@@ -276,10 +277,14 @@ impl Change {
         if sha.len() != 64
             || !sha.bytes().all(|b| b.is_ascii_hexdigit())
             || !diff.starts_with(&format!("--- a/{path}\n+++ b/{path}\n@@ "))
-            || !diff.ends_with('\n')
         {
             return None;
         }
+        let truncated_original_chars = if diff.ends_with('\n') {
+            None
+        } else {
+            Some(crate::tool::truncated_file_diff_original_length(diff)?)
+        };
         Some(Self {
             sequence,
             session: atom(row, "session")?.to_owned(),
@@ -289,6 +294,7 @@ impl Change {
             path: path.into(),
             sha: sha.into(),
             diff: diff.into(),
+            truncated_original_chars,
         })
     }
 
@@ -319,7 +325,8 @@ impl Change {
                     ))?
                     .parse()
                     .ok()?;
-                if let Some(source) = call {
+                // A matching preview proves nothing about the omitted hunks.
+                if let (None, Some(source)) = (self.truncated_original_chars, call) {
                     self.reference_edits(source, row, count);
                 }
                 format!("Edit succeeded: replacements={count}")
@@ -335,6 +342,12 @@ impl Change {
             }
             _ => return None,
         };
+        if let Some(original) = self.truncated_original_chars {
+            return Some(format!(
+                "{result} bytes={bytes} [path, sha256 and diff preview identical to @e{}] [diff truncated, original length {original} characters]",
+                self.sequence
+            ));
+        }
         Some(format!(
             "{result} bytes={bytes} [path, sha256 and diff identical to @e{}]",
             self.sequence
@@ -489,6 +502,47 @@ mod tests {
             .append(&delta(&b, ""))
             .unwrap()
             .contains("diff truncated"));
+    }
+
+    #[test]
+    fn exact_large_previews_share_only_the_visible_diff_never_the_arguments() {
+        let header = "--- a/a b\n+++ b/a b\n@@ -1,1 +1,1 @@\n-before\n+";
+        let head = format!("{header}{}", "文".repeat(8_000 - header.len()));
+        let marker = "\n...[diff truncated; original length 9187 characters]";
+        let preview = format!("{head}{marker}");
+        let project = |a: &str, b: &str| {
+            let mut stream = ObservationFields::default();
+            let first = delta(a, "");
+            let prefix = stream.append(&first).unwrap();
+            let source = r#"(source (tool-call (id c) (name edit) (arguments "{\"path\":\"a b\",\"edits\":[{\"old_text\":\"before\",\"new_text\":\"TAIL-701\"}]}")))"#;
+            let receipt = stream.append(&delta(b, source)).unwrap();
+            assert_eq!(prefix, ObservationFields::default().append(&first).unwrap());
+            assert!(receipt.contains("TAIL-701") && !receipt.contains("arguments-from-diff"));
+            receipt
+        };
+        let (a, b) = change(&preview);
+        let receipt = project(&a, &b);
+        assert!(receipt.contains("diff preview identical to @e7"));
+        assert!(receipt.contains("diff truncated, original length 9187 characters"));
+        assert!(!receipt.contains(&head));
+        for other in [
+            b.replace("9187", "9188"),
+            b.replacen("文", "字", 1),
+            b.replace("(turn 1)", "(turn 2)"),
+            b.replace("sha256=a", "sha256=b"),
+        ] {
+            let result = project(&a, &other);
+            assert!(result.contains("diff truncated") && !result.contains("identical to"));
+        }
+        for invalid in [
+            format!("{header}short{marker}"),
+            preview.replace("9187", "8000"),
+            preview.replace("9187", "09187"),
+            preview.replace("characters]", "bytes]"),
+        ] {
+            let (left, right) = change(&invalid);
+            assert!(!project(&left, &right).contains("identical to"));
+        }
     }
 
     #[test]

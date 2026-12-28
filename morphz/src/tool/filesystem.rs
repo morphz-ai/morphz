@@ -222,7 +222,7 @@ impl Tool for WriteFileTool {
             args.path,
             args.content.len(),
             after_sha256,
-            bounded_text(&diff, 8_000)
+            file_diff_preview(&diff)
         ))
     }
 }
@@ -1266,7 +1266,7 @@ impl Tool for EditFileTool {
             replacements.len(),
             updated.len(),
             after_sha256,
-            bounded_text(&diff, 8_000)
+            file_diff_preview(&diff)
         ))
     }
 }

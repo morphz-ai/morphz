@@ -213,7 +213,7 @@ pub use self::background_scheduler::BackgroundTaskScheduler;
 pub(crate) use self::background_tasks::{
     active_background_task_count, active_background_task_count_for_root, background_task_snapshot,
     cancel_edge_background_task, edge_background_task_snapshot, is_sensitive_environment_name,
-    prefix_lines,
+    prefix_lines, truncated_file_diff_original_length,
 };
 pub use self::background_tasks::{get_tasks_map, BackgroundTask, BackgroundTaskStatus};
 pub(crate) use self::core::{
@@ -257,7 +257,7 @@ pub(in crate::tool) use self::background_scheduler::WakeSuppression;
 pub(in crate::tool) use self::background_tasks::isolate_injected_secret_output;
 pub(in crate::tool) use self::background_tasks::{
     atomic_write_text, background_check_due_payload, background_check_due_payload_from_job,
-    background_execution_snapshot, bounded_text, diff_line_count, drain_exec_output_monitors,
+    background_execution_snapshot, diff_line_count, drain_exec_output_monitors, file_diff_preview,
     mark_background_task_terminal, monitor_pipe, prune_background_task_history,
     publish_file_change, read_text_snapshot, replacement_diff, sha256_hex,
     terminate_local_background_process, ExecutionBuffer, FileChangeRecord,

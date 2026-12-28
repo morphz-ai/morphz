@@ -414,6 +414,39 @@ def check_restart_directory(requests):
             "native continuation did not resume on the new root")
 
 
+def check_large_receipts(work, db, requests, plans, content):
+    """Both files have the same preview. Match each to its own receipt."""
+    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
+        changes = conn.execute(
+            "SELECT rowid, payload FROM events INDEXED BY idx_events_topic "
+            "WHERE topic='chat/file_change' ORDER BY rowid LIMIT 3"
+        ).fetchall()
+    require(len(changes) == 2, "expected one durable change per file")
+    for j, (path, (event, raw)) in enumerate(zip(("one.txt", "new.txt"), changes), 1):
+        payload = json.loads(raw)
+        require((work / path).read_text() == content and payload["path"] == path
+                and "END-6F60" in payload["diff"] and "END-6F60" not in payload["text"]
+                and "diff truncated" in payload["text"], "the full durable diff was lost")
+        previous = requests[j - 1]["input"]
+        current = requests[j]["input"]
+        require(current[:len(previous)] == previous, "changed a previous file receipt")
+        additions = current[len(previous):]
+        calls = [v for v in additions if v.get("type") == "function_call"]
+        outputs = [v for v in additions if v.get("type") == "function_call_output"]
+        require(len(calls) == len(outputs) == 1 and calls[0]["call_id"] == outputs[0]["call_id"]
+                and calls[0]["name"] == plans[j - 1][0]
+                and json.loads(calls[0]["arguments"]) == plans[j - 1][1],
+                "cannot borrow arguments from partial hunks")
+        receipt = outputs[0]["output"]
+        require(f"diff preview identical to @e{event}]" in receipt
+                and "diff truncated" in receipt and "arguments-from-diff" not in receipt,
+                "wrong preview reference or lost truncation status")
+        shown = json.dumps([v for v in additions if v.get("type") != "function_call"])
+        require(shown.count("START-AF45") == 1 and "END-6F60" not in shown
+                and shown.count(hashlib.sha256(content.encode()).hexdigest()) == 1,
+                "missing or duplicate model-facing preview")
+
+
 def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT, one_shot=False):
     with tempfile.TemporaryDirectory() as temp, http.server.ThreadingHTTPServer(
         ("127.0.0.1", 0), Meter
@@ -502,6 +535,14 @@ def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT, o
                 ("read", {"path": "src/discovery-proof.rs"}),
             ],
         }
+        if scenario == "large-receipts":
+            content = ("START-AF45\n" + "".join(
+                f'v_{i:05} = "item {i:05} has value"\n' for i in range(255)) + "END-6F60\n")
+            plans[scenario] = [
+                ("edit", {"path": "one.txt", "expected_sha256": GUARD,
+                          "edits": [{"old_text": OLD, "new_text": content}]}),
+                ("write", {"path": "new.txt", "mode": "create", "content": content}),
+            ]
         if scenario == "read-budget":
             plans[scenario] = read_budget_fixture(work)
         if scenario == "work-budget":
@@ -685,6 +726,8 @@ def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT, o
                         ).fetchone()
                         require(event and replacement in json.loads(event[0])["text"],
                                 f"missing full original diff in {topic}")
+            elif scenario == "large-receipts":
+                check_large_receipts(work, base / "trial.db", requests, plans[scenario], content)
             elif scenario == "ordered-edits":
                 check_ordered_edits(base / "trial.db", work, requests, tools)
             elif scenario == "exec-receipt":
@@ -782,6 +825,7 @@ def main():
     fixture(binary, scenario="delegate")
     fixture(binary, scenario="directory")
     fixture(binary, scenario="edit-receipt")
+    fixture(binary, scenario="large-receipts")
     fixture(binary, scenario="ordered-edits")
     fixture(binary, scenario="exec-receipt")
     fixture(binary, scenario="background-steps")

@@ -920,16 +920,29 @@ pub(in crate::tool) fn replacement_diff(
     diff
 }
 
-pub(in crate::tool) fn bounded_text(text: &str, max_chars: usize) -> String {
-    if text.chars().count() <= max_chars {
+const DIFF_PREVIEW_CHARS: usize = 8_000;
+
+pub(in crate::tool) fn file_diff_preview(text: &str) -> String {
+    let original = text.chars().count();
+    if original <= DIFF_PREVIEW_CHARS {
         return text.to_string();
     }
-    let head = text.chars().take(max_chars).collect::<String>();
-    format!(
-        "{}\n...[diff truncated; original length {} characters]",
-        head,
-        text.chars().count()
-    )
+    let head = text.chars().take(DIFF_PREVIEW_CHARS).collect::<String>();
+    format!("{head}\n...[diff truncated; original length {original} characters]")
+}
+
+/// Recognize only the exact preview emitted above, including the Unicode
+/// character boundary. A file containing marker-like prose is not sufficient.
+pub(crate) fn truncated_file_diff_original_length(diff: &str) -> Option<usize> {
+    let (head, marker) = diff.rsplit_once('\n')?;
+    let digits = marker
+        .strip_prefix("...[diff truncated; original length ")?
+        .strip_suffix(" characters]")?;
+    let original = digits.parse::<usize>().ok()?;
+    (original > DIFF_PREVIEW_CHARS
+        && original.to_string() == digits
+        && head.chars().count() == DIFF_PREVIEW_CHARS)
+        .then_some(original)
 }
 
 pub(in crate::tool) struct FileChangeRecord<'a> {
@@ -984,7 +997,7 @@ pub(in crate::tool) async fn publish_file_change(
                 change.operation,
                 change.path,
                 change.after_sha256,
-                bounded_text(change.diff, 8_000)
+                file_diff_preview(change.diff)
             )),
         ),
     ]
