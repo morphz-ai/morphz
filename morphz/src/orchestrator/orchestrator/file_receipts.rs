@@ -19,7 +19,7 @@ fn tag(node: &SExpr) -> Option<&str> {
     Some(name)
 }
 
-fn atom<'a>(node: &'a SExpr, key: &str) -> Option<&'a str> {
+fn field<'a>(node: &'a SExpr, key: &str) -> Option<&'a SExpr> {
     let SExpr::List(items) = node else {
         return None;
     };
@@ -27,10 +27,37 @@ fn atom<'a>(node: &'a SExpr, key: &str) -> Option<&'a str> {
     let SExpr::List(pair) = found.next()? else {
         return None;
     };
-    let [_, SExpr::Atom(s)] = pair.as_slice() else {
+    let [_, value] = pair.as_slice() else {
         return None;
     };
-    found.next().is_none().then_some(s)
+    found.next().is_none().then_some(value)
+}
+
+fn atom<'a>(node: &'a SExpr, key: &str) -> Option<&'a str> {
+    let SExpr::Atom(value) = field(node, key)? else {
+        return None;
+    };
+    Some(value)
+}
+
+// ObservationFields emits only direct references to the first literal in
+// this append stream. No history lookup or transitive alias resolution.
+fn same_field(previous: &SExpr, current: &SExpr, sequence: u64) -> bool {
+    let alias = |value: &SExpr| -> Option<u64> {
+        let SExpr::List(items) = value else {
+            return None;
+        };
+        let [SExpr::Atom(kind), SExpr::Atom(event)] = items.as_slice() else {
+            return None;
+        };
+        let n = event.strip_prefix("@e")?.parse().ok()?;
+        (kind == "same-as" && n > 0 && *event == format!("@e{n}")).then_some(n)
+    };
+    match (previous, current) {
+        (SExpr::Atom(a), SExpr::Atom(b)) => a == b,
+        (SExpr::Atom(_), _) => alias(current) == Some(sequence),
+        _ => previous == current && alias(previous).is_some_and(|n| n < sequence),
+    }
 }
 
 fn full_text(row: &SExpr) -> Option<&str> {
@@ -250,9 +277,9 @@ fn line_range(raw: &str, row: &SExpr, call: &SExpr) -> Option<String> {
 
 struct Change {
     sequence: u64,
-    session: String,
+    session: SExpr,
     turn: String,
-    principal: Option<String>,
+    principal: Option<SExpr>,
     operation: String,
     path: String,
     sha: String,
@@ -263,6 +290,8 @@ struct Change {
 impl Change {
     fn capture(row: &SExpr) -> Option<Self> {
         let sequence = atom(row, "seq")?.parse().ok()?;
+        // Receipt projection runs before aliases are introduced.
+        atom(row, "session")?;
         Self::capture_at(row, sequence)
     }
 
@@ -291,9 +320,12 @@ impl Change {
         };
         Some(Self {
             sequence,
-            session: atom(row, "session")?.to_owned(),
+            session: field(row, "session")?.clone(),
             turn: atom(row, "turn")?.to_owned(),
-            principal: atom(row, "principal").map(str::to_owned),
+            principal: match row.get_path(&["principal"]) {
+                Some(_) => Some(field(row, "principal")?.clone()),
+                None => None,
+            },
             operation: operation.into(),
             path: path.into(),
             sha: sha.into(),
@@ -307,12 +339,12 @@ impl Change {
         let seq = atom(row, "seq")?.parse::<u64>().ok()?;
         if seq <= self.sequence
             || atom(row, "ref")? != format!("@e{seq}")
-            || atom(row, "session")? != self.session
+            || field(row, "session")? != &self.session
             || atom(row, "turn")? != self.turn
             || self
                 .principal
-                .as_deref()
-                .is_some_and(|p| Some(p) != atom(row, "principal"))
+                .as_ref()
+                .is_some_and(|p| Some(p) != field(row, "principal"))
             || diff != self.diff
         {
             return None;
@@ -448,8 +480,6 @@ pub(crate) fn native_change(
         || atom(event, "seq").is_some_and(|n| n != seq.to_string())
         || atom(row, "ref")? != format!("@e{sequence}")
         || atom(event, "turn")? != atom(row, "turn")?
-        || atom(event, "session")? != atom(row, "session")?
-        || atom(event, "principal").is_some_and(|v| Some(v) != atom(row, "principal"))
         || atom(row, "tool-status")? != "success"
         || atom(row, "actor").is_some_and(|a| a != "System-Executor")
         || atom(row, "caused-by").is_some_and(|cause| cause != id)
@@ -458,6 +488,14 @@ pub(crate) fn native_change(
         return None;
     }
     let change = Change::capture_at(event, seq)?;
+    if !same_field(&change.session, field(row, "session")?, seq)
+        || change
+            .principal
+            .as_ref()
+            .is_some_and(|p| !field(row, "principal").is_some_and(|q| same_field(p, q, seq)))
+    {
+        return None;
+    }
     let body = row
         .get_path(&["tool-output"])
         .or_else(|| row.get_path(&["content"]))?;

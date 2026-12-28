@@ -586,6 +586,56 @@ def restart_case(binary, *, retired=False):
         return len(f.meter.rows)
 
 
+def check_application_write(binary, *, read_first):
+    """Exercise long session aliases and the loss of native state at a new root."""
+    marker = "APP-FILE-START-306"
+    end = "APP-FILE-END-855"
+    content = marker + "\n" + "复核中文字行\n" * 200 + end + "\n"
+    write = ("write", {"path": "check.txt", "mode": "create", "content": content})
+    note = "APP-NOTE-726"
+    inputs = []
+
+    def answer(h, request, meta):
+        inputs.append(request["input"])
+        return respond(h, request, meta, opaque=True)
+
+    with (
+        TemporaryDirectory() as tmp,
+        environment(binary, MODEL, "registered", Path(tmp), answer, max_requests=10) as env,
+    ):
+        f = Fixture(env, Path(tmp), None)
+
+        def turn(label, plan):
+            f.meter.plan = plan
+            msg = f.ipc({"text": label, "id": label, "posture": "work", "annotations": "off"})
+            msg["activation"].update(dispatch_mode="parallel", reasoning_effort="high")
+            _, replies, _, _ = run_turn(env, msg, timeout=35)
+            require(len(replies) == 1 and not f.meter.plan, "incomplete file turn")
+
+        turn("create", [READ, [note, write], READ] if read_first else [write, READ])
+        require((Path(tmp) / "work/check.txt").read_text() == content,
+                "application write did not commit")
+        require(len(inputs) == 3 + read_first
+                and all(b[:len(a)] == a for a, b in zip(inputs, inputs[1:])),
+                "appended read changed the preceding write")
+        items = inputs[-2][len(inputs[-3]):]
+        text = json.dumps(items)
+        calls = [i for i in items if i.get("type") == "function_call"]
+        require(len(calls) == 1 and json.loads(calls[0]["arguments"]) == write[1]
+                and "encrypted_content" in text and text.count(marker) == 1
+                and f'committed hunk matches native write {calls[0]["call_id"]} content' in text
+                and ("(session (same-as " in text) and (not read_first or note in text),
+                "missing native proof, unverified alias or repeated file")
+        for label in ("continue", "restarted"):
+            if label == "restarted":
+                f.meter.restart_runtime()
+            turn(label, [])
+            text = json.dumps(inputs[-1])
+            require(marker in text and end in text and "committed hunk matches native" not in text
+                    and "encrypted_content" not in text, "cross-root dangling native reference")
+        print(f"PASS application file, read_first={read_first}, new root and restart")
+
+
 def restart_after_callbacks(binary):
     """Two later detached receipts must not replace the user's Work decision."""
     children = threading.Barrier(2, timeout=20)
@@ -1736,6 +1786,8 @@ def main():
         )
     restart_case(binary)
     restart_case(binary, retired=True)
+    for read_first in (False, True):
+        check_application_write(binary, read_first=read_first)
     restart_after_callbacks(binary)
     schedule_case(binary)
     for annotations in ("off", "on"):

@@ -1078,6 +1078,33 @@ mod tests {
             sent.contains("committed hunk matches native write c1 content") && sent.contains(&sha)
         );
         assert!(!sent.contains("事实-71"));
+        // Application sessions use longer identities than the short CLI
+        // fixture. The first occurrence may be this change or an earlier
+        // observation in the same stream. Never follow a different alias.
+        for (owner, reply, compact) in [
+            ("long-session", "(same-as @e7)", true),
+            ("(same-as @e2)", "(same-as @e2)", true),
+            ("(same-as @e2)", "(same-as @e3)", false),
+            ("(same-as @e7)", "(same-as @e7)", false),
+            ("(same-as @e8)", "(same-as @e8)", false),
+            ("long-session", "(same-as @e6)", false),
+            ("long-session", "(same-as @e07)", false),
+            ("(same-as @e2)", "long-session", false),
+        ] {
+            let mut next = canonical.clone();
+            next["input"][1]["content"] =
+                json!(change.replace("(session s)", &format!("(session {owner})")));
+            next["input"][2]["content"] =
+                json!(receipt.replace("(session s)", &format!("(session {reply})")));
+            prepare(&store, admitted(), &mut next);
+            let item = text(next["input"].as_array().unwrap().last().unwrap()).unwrap();
+            assert_eq!(
+                item.contains("committed hunk matches native"),
+                compact,
+                "{owner} to {reply}"
+            );
+            assert_eq!(item.contains("事实-71"), !compact);
+        }
         let mut incomplete = canonical.clone();
         incomplete["input"][2]["content"] =
             json!(receipt.replace(&format!("(original-chars {}) ", raw.chars().count()), ""));
