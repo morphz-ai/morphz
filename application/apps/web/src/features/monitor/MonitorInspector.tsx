@@ -4,6 +4,7 @@ import { useRailPopover } from './useRailPopover.js';
 import { formatTime } from "../../i18n/format.js";
 import { t, useLocale } from "../../i18n/index.js";
 import { Tooltip } from "../../ui/Tooltip.js";
+import { formatContextCapacity } from "../../../../../packages/core/src/context-usage.js";
 import {
   monitorCacheRatio,
   type MonitorTokensSnapshot,
@@ -211,13 +212,13 @@ function MemoryCard({ conversationId }: { conversationId?: string }) {
   const { data, failed, retry } = useMonitorMemory(conversationId);
   if (failed) return <p>{t('monitor.memoryReadFailed')}<Button variant="ghost" size="xs" onClick={() => void retry()}>{t('monitor.retry')}</Button></p>;
   if (!data) return <p>{t('monitor.memoryLoading')}</p>;
-  const { memRatio, memTone, hardLimit } = contextGauge(data);
+  const { memRatio, memTone, hardLimit, estimated } = contextGauge(data);
   const used = data.pressure.estimatedTokens;
   const limit = hardLimit > 0 ? hardLimit : null;
   return <div className="monitor-memory-line">
     <ContextRing ratio={memRatio} tone={memTone} label={limit && used != null ? `${Math.round(memRatio*100)}%` : '—'}/>
     <div><Tooltip label={`${used == null ? '—' : display(used)} / ${limit == null ? '—' : display(limit)} Token`}>
-      <b>{formatCompact(used)} / {formatCompact(limit)}</b>
+      <b>{used == null ? '—' : `${estimated ? '≈ ' : ''}${formatContextCapacity(used)}`} / {limit == null ? '—' : formatContextCapacity(limit)}</b>
     </Tooltip>
       <div>{t('monitor.memoryMeta', { frames: display(data.pressure.activeFrames), observations: display(data.pressure.activeObservations) })}</div>
     </div>

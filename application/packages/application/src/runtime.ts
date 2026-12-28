@@ -18983,6 +18983,9 @@ export class RuntimeBridge {
 
     if (request.tab === "context") {
       const limit = request.limit ?? 30;
+      const workingSetPath = selectedSessionId
+        ? `/api/admin/contexts/${encodedCtx}/working-set?limit=${limit}&session_id=${encodeURIComponent(selectedSessionId)}`
+        : `/api/admin/contexts/${encodedCtx}/working-set?limit=${limit}`;
       const [budgetRaw, wsRaw] = await Promise.all([
         this.monitorAdminFetchJson<Record<string, unknown>>(
           budgetPath,
@@ -18990,7 +18993,7 @@ export class RuntimeBridge {
           signal,
         ),
         this.monitorAdminFetchJson<Record<string, unknown>>(
-          `/api/admin/contexts/${encodedCtx}/working-set?limit=${limit}`,
+          workingSetPath,
           undefined,
           signal,
         ),
@@ -19071,6 +19074,63 @@ export class RuntimeBridge {
         );
       }
 
+      const effectiveSessionId =
+        selectedSessionId ?? str(wsRaw.active_session_id);
+      const budgetModel = str(budgetRaw.model);
+      const rawTokenScope = str(pressure.token_scope);
+      const rawTokenAccuracy = str(pressure.token_accuracy);
+      const rawEstimatedTokens = optNum(pressure.estimated_tokens);
+      const needsAuthoritativeUsage =
+        Boolean(effectiveSessionId && budgetModel) &&
+        (rawTokenScope === "context-components" ||
+          rawTokenAccuracy !== "exact" ||
+          rawEstimatedTokens === null);
+      let resolvedTokens = rawEstimatedTokens;
+      let resolvedAccuracy = rawTokenAccuracy;
+      let resolvedModel = str(pressure.token_model);
+      let resolvedLevel = str(pressure.level) ?? "normal";
+      if (needsAuthoritativeUsage && effectiveSessionId && budgetModel) {
+        const [eventsRaw, recordsRaw] = await Promise.all([
+          this.monitorAdminFetchJson<Record<string, unknown>>(
+            attemptMeasurementsPath(contextId, effectiveSessionId),
+            undefined,
+            signal,
+          ).catch(() => ({ events: [] })),
+          this.monitorAdminFetchJson<Record<string, unknown>>(
+            usageRecordsPath(contextId, effectiveSessionId),
+            undefined,
+            signal,
+          ).catch(() => ({ records: [] })),
+        ]);
+        const usage = latestContextUsage(
+          contextUsageSnapshot(
+            arr(eventsRaw.events).slice(0, contextUsagePageSize),
+            arr(recordsRaw.records).slice(0, contextUsagePageSize),
+          ),
+          { contextId, sessionId: effectiveSessionId, model: budgetModel },
+        );
+        if (usage) {
+          resolvedTokens = usage.inputTokens;
+          resolvedAccuracy = usage.accuracy;
+          resolvedModel = usage.physicalModel;
+          const hard = optNum(budgetRaw.effective_hard_token_limit);
+          const soft = optNum(budgetRaw.soft_token_limit);
+          const reserve = optNum(budgetRaw.maintenance_reserve_tokens) ?? 0;
+          if (hard !== null && hard > 0) {
+            const criticalAt = Math.max(0, hard - reserve);
+            const noticeAt = soft !== null ? Math.floor((soft * 3) / 4) : null;
+            resolvedLevel =
+              resolvedTokens >= criticalAt
+                ? "critical"
+                : soft !== null && resolvedTokens >= soft
+                  ? "warning"
+                  : noticeAt !== null && resolvedTokens >= noticeAt
+                    ? "notice"
+                    : "normal";
+          }
+        }
+      }
+
       const snapshot: MonitorContextSnapshot = {
         tab: "context",
         generatedAt: nowIso,
@@ -19082,17 +19142,20 @@ export class RuntimeBridge {
           softLimit: optNum(budgetRaw.soft_token_limit),
           criticalLimit: optNum(budgetRaw.critical_token_limit),
           maintenanceReserve: optNum(budgetRaw.maintenance_reserve_tokens),
+          windowTokens: optNum(budgetRaw.physical_context_window_tokens),
+          outputTokens: optNum(budgetRaw.max_output_tokens),
+          physicalInputTokens: optNum(budgetRaw.physical_prompt_token_limit),
           provider: str(budgetRaw.provider),
           model: str(budgetRaw.model),
           capacitySource: str(budgetRaw.capacity_source),
         },
         pressure: {
-          estimatedTokens: optNum(pressure.estimated_tokens),
-          level: str(pressure.level) ?? "normal",
+          estimatedTokens: resolvedTokens,
+          level: resolvedLevel,
           activeFrames: num(pressure.active_frames),
           activeObservations: num(pressure.active_observations),
-          tokenAccuracy: str(pressure.token_accuracy),
-          tokenModel: str(pressure.token_model),
+          tokenAccuracy: resolvedAccuracy,
+          tokenModel: resolvedModel,
         },
         workingSet: {
           activeWindowSecs: optNum(ws.active_window_secs),

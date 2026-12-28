@@ -239,6 +239,9 @@ export type MonitorContextSnapshot = {
     softLimit: number | null;
     criticalLimit: number | null;
     maintenanceReserve: number | null;
+    windowTokens?: number | null;
+    outputTokens?: number | null;
+    physicalInputTokens?: number | null;
     provider: string | null;
     model: string | null;
     capacitySource: string | null;

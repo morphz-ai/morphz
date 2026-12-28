@@ -10,6 +10,10 @@ import {
   RefreshCw,
   Square,
 } from "lucide-react";
+import {
+  contextCapacityPresentation,
+  formatContextCapacity,
+} from "../../../../../packages/core/src/context-usage.js";
 import type {
   MonitorContextSnapshot,
   MonitorControlAction,
@@ -304,13 +308,33 @@ export function OscilloscopeChart({
 }
 
 export function contextGauge(context?: MonitorContextSnapshot) {
-  const hardLimit = context?.budget.effectiveHardLimit ?? 0;
-  const estTokens = context?.pressure.estimatedTokens ?? 0;
-  const memRatio = hardLimit > 0 ? estTokens / hardLimit : 0;
-  const level = context?.pressure.level.toLowerCase() ?? '';
-  const memTone = /crit|high/.test(level) || memRatio >= 0.88 ? 'critical' :
-    /soft|warn/.test(level) || memRatio >= 0.72 ? 'warn' : 'ok';
-  return { hardLimit, estTokens, memRatio, memTone } as const;
+  const used = context?.pressure.estimatedTokens ?? null;
+  const capacity = contextCapacityPresentation(
+    {
+      inputTokens: context?.budget.effectiveHardLimit ?? null,
+      windowTokens: context?.budget.windowTokens ?? null,
+      outputTokens: context?.budget.outputTokens ?? null,
+      physicalInputTokens: context?.budget.physicalInputTokens ?? null,
+    },
+    used,
+  );
+  const hardLimit =
+    capacity.totalTokens ?? context?.budget.effectiveHardLimit ?? 0;
+  const estTokens = used ?? 0;
+  const memRatio = hardLimit > 0 && used !== null ? used / hardLimit : 0;
+  const level = context?.pressure.level.toLowerCase() ?? "";
+  const memTone =
+    /crit|high/.test(level) || memRatio >= 0.88
+      ? "critical"
+      : /soft|warn/.test(level) || memRatio >= 0.72
+        ? "warn"
+        : "ok";
+  const estimated = Boolean(
+    used !== null &&
+      context?.pressure.tokenAccuracy &&
+      context.pressure.tokenAccuracy !== "exact",
+  );
+  return { hardLimit, estTokens, memRatio, memTone, estimated } as const;
 }
 
 export function ContextRing({
@@ -468,7 +492,7 @@ function WorkspaceMonitor({ client, projectId, conversationId, active, onNotice 
     }
   };
 
-  const { hardLimit, estTokens, memRatio, memTone } = contextGauge(cockpit?.context);
+  const { hardLimit, estTokens, memRatio, memTone, estimated } = contextGauge(cockpit?.context);
 
   const activeModels = useMemo(() => {
     const seen = new Set<string>();
@@ -664,7 +688,11 @@ function WorkspaceMonitor({ client, projectId, conversationId, active, onNotice 
             <ContextRing
               ratio={memRatio}
               tone={memTone}
-              label={hardLimit > 0 ? `${Math.round(memRatio * 100)}%` : "—"}
+              label={
+                hardLimit > 0 && cockpit?.context.pressure.estimatedTokens != null
+                  ? `${Math.round(memRatio * 100)}%`
+                  : "—"
+              }
             />
             <div className="monitor-ring-info">
               <div className="monitor-ring-title-row">
@@ -675,8 +703,12 @@ function WorkspaceMonitor({ client, projectId, conversationId, active, onNotice 
                 </span>
               </div>
               <div className="monitor-ring-usage">
-                <strong>{formatCompact(estTokens)}</strong>
-                <span> / {formatCompact(hardLimit)} tok</span>
+                <strong>
+                  {cockpit?.context.pressure.estimatedTokens == null
+                    ? "—"
+                    : `${estimated ? "≈ " : ""}${formatContextCapacity(estTokens)}`}
+                </strong>
+                <span> / {hardLimit > 0 ? formatContextCapacity(hardLimit) : "—"} tok</span>
               </div>
               <div className="monitor-ring-meta">
                 <span>{t("monitor.frames")} {formatNumber(cockpit?.context.pressure.activeFrames)}</span>

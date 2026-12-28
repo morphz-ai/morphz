@@ -721,7 +721,7 @@ test('右栏布局持久化、拖排、按需水位及驾驶舱固定和速率�
   await expect(cards).toHaveCount(6);
   await expect(panel.locator('.monitor-grip')).toHaveCount(0);
   await expect(panel.locator('.monitor-mini-headline span')).toHaveText(/^(最近 \d+ 次调用)$/);
-  await expect(panel.locator('.monitor-memory-line b')).toHaveText('196.6K / 262.1K');
+  await expect(panel.locator('.monitor-memory-line b')).toHaveText('192K / 256K');
   await expect(panel.locator('.monitor-memory-line')).not.toContainText('估算');
   const usage = panel.locator('[data-metric=usage]');
   const cache = panel.locator('[data-metric=cache]');

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
+import { registerHooks } from "node:module";
 import test from "node:test";
 import { WebSocketServer } from "ws";
 import { platformRuntimeHostFixture } from "./platform-runtime-host-fixture.js";
@@ -24,6 +25,17 @@ import {
   phasePresentation,
   type LiveThreadTelemetry,
 } from "../apps/web/src/features/monitor/monitor-live-state.js";
+const monitorStyles = registerHooks({
+  load(url, context, next) {
+    return url.endsWith(".css")
+      ? { format: "module", source: "export {};", shortCircuit: true }
+      : next(url, context);
+  },
+});
+const { contextGauge } =
+  await import("../apps/web/src/features/monitor/ActivityMonitor.js").finally(
+    () => monitorStyles.deregister(),
+  );
 import { type AccessContext } from "../packages/core/src/model.js";
 import { deriveRuntimePrincipalId } from "../packages/application/src/runtime-principal.js";
 import { formatRuntimeSessionTitle } from "../packages/platform/src/store.js";
@@ -57,6 +69,9 @@ async function startMonitorMockRuntime(
     customDelegationsPayload?: unknown;
     tokenBudgetBySession?: Record<string, { model: string; provider?: string }>;
     defaultTokenBudget?: { model: string; provider?: string };
+    workingSetPressurePatch?: Record<string, unknown>;
+    attemptStateEvents?: Array<Record<string, unknown>>;
+    modelUsageRecordsForSession?: Array<Record<string, unknown>>;
   } = {},
 ) {
   const gatewayToken = "gw-" + randomUUID();
@@ -329,6 +344,7 @@ async function startMonitorMockRuntime(
           active_observations: 12,
           token_accuracy: "exact",
           token_model: "gpt-6.2-sol",
+          ...(options.workingSetPressurePatch ?? {}),
         },
         working_set: {
           active_window_secs: 604800,
@@ -383,6 +399,17 @@ async function startMonitorMockRuntime(
             principal_ids: ["morphz:service:abc"],
           },
         ],
+      });
+    }
+
+    if (
+      path === `/api/admin/contexts/${defaultCtx}/model-usage` &&
+      parsed.searchParams.has("session_id") &&
+      options.modelUsageRecordsForSession !== undefined
+    ) {
+      return reply(200, {
+        next_before_sequence: null,
+        records: options.modelUsageRecordsForSession,
       });
     }
 
@@ -481,6 +508,18 @@ async function startMonitorMockRuntime(
           },
         ],
         next_before_sequence: null,
+      });
+    }
+
+    if (
+      path === `/api/admin/contexts/${defaultCtx}/events` &&
+      parsed.searchParams.get("topic") === "runtime/model_attempt_state"
+    ) {
+      return reply(200, {
+        context_id: defaultCtx,
+        events: options.attemptStateEvents ?? [],
+        scanned_count: (options.attemptStateEvents ?? []).length,
+        scan_exhaustive: true,
       });
     }
 
@@ -2338,4 +2377,191 @@ test("活动监视器优先显示当前执行模型或会话选中模型，而�
     await mock.close();
     await fixture.close();
   }
+});
+
+test("monitor context recovers authoritative full-work-prompt usage when working-set degrades and forwards session_id", async () => {
+  const nsBase = "mon-ctx-" + randomUUID().slice(0, 8);
+
+  // Full-work-prompt exact receipt, estimate-only, and empty fallback
+  for (const mode of ["exact", "estimate-only", "fallback"] as const) {
+    const ns = `${nsBase}-${mode}`;
+    const ctxId = `mw-context-${ns}`;
+    const attemptStateEvents: Array<Record<string, unknown>> = [];
+    const modelUsageRecordsForSession: Array<Record<string, unknown>> = [];
+    const mock = await startMonitorMockRuntime(ns, {
+      workingSetPressurePatch: {
+        token_scope: "context-components",
+        estimated_tokens: 152000,
+        token_accuracy: "heuristic-estimate",
+        token_model: null,
+      },
+      attemptStateEvents,
+      modelUsageRecordsForSession,
+    });
+    const fixture = await platformRuntimeHostFixture({
+      url: mock.url,
+      token: mock.gatewayToken,
+      operatorToken: mock.operatorToken,
+      identityMode: "trusted_gateway",
+      namespace: ns,
+    });
+    try {
+      const boundSid = await fixture.runtime.preparePlatformTaskSession(
+        fixture.projectId,
+      );
+      if (mode !== "fallback") {
+        attemptStateEvents.push({
+          topic: "runtime/model_attempt_state",
+          timestamp: "2026-12-28T10:00:00.000Z",
+          sequence: 500,
+          payload: {
+            context_id: ctxId,
+            session_id: boundSid,
+            attempt_id: "att-1",
+            state: "running",
+            context_token_budget: { model: "gpt-6.2-sol" },
+            pressure: {
+              token_scope: "full-work-prompt",
+              token_model: "gpt-6.2-sol",
+              token_accuracy: "usage-calibrated-estimate",
+              estimated_tokens: 224460,
+            },
+          },
+        });
+      }
+      if (mode === "exact") {
+        modelUsageRecordsForSession.push({
+          timestamp: "2026-12-28T10:00:02.000Z",
+          sequence: 501,
+          context_id: ctxId,
+          session_id: boundSid,
+          attempt_id: "att-1",
+          model: "gpt-6.2-sol",
+          model_binding: {
+            requested_alias: "gpt-6.2-sol",
+            physical_model: "gpt-6.2-sol",
+          },
+          usage: { input_tokens: 224460 },
+        });
+      }
+      const snap = (await fixture.session().monitorRead({
+        tab: "context",
+        projectId: fixture.projectId,
+        conversationId: fixture.projectId,
+      })) as Extract<MonitorSnapshot, { tab: "context" }>;
+      assert.ok(
+        mock.requests.some(
+          (r) =>
+            r.path.endsWith("/working-set") &&
+            r.query.includes(`session_id=${encodeURIComponent(boundSid)}`),
+        ),
+        "/working-set should carry session_id when conversationId is provided",
+      );
+      if (mode === "fallback") {
+        assert.equal(snap.pressure.estimatedTokens, 152000);
+        assert.equal(snap.pressure.tokenAccuracy, "heuristic-estimate");
+      } else {
+        assert.equal(snap.pressure.estimatedTokens, 224460);
+        assert.equal(
+          snap.pressure.tokenAccuracy,
+          mode === "exact" ? "exact" : "usage-calibrated-estimate",
+        );
+        assert.equal(snap.pressure.level, "warning");
+      }
+      assert.equal(snap.pressure.activeFrames, 3);
+      assert.equal(snap.pressure.activeObservations, 12);
+    } finally {
+      await mock.close();
+      await fixture.close();
+    }
+  }
+
+  // 3) contextGauge matches Composer reserved-output denominator and estimated flag
+  const gaugeEstimated = contextGauge({
+    tab: "context",
+    generatedAt: "2026-12-28T10:00:00.000Z",
+    contextId: "mw-context-gauge",
+    contextVersion: 1,
+    activeSessionId: "sess_1",
+    budget: {
+      effectiveHardLimit: 229376,
+      softLimit: 196608,
+      criticalLimit: 212992,
+      maintenanceReserve: 16384,
+      windowTokens: 262144,
+      outputTokens: 32768,
+      physicalInputTokens: 229376,
+      provider: "development",
+      model: "gpt-6.2-sol",
+      capacitySource: "model_profile",
+    },
+    pressure: {
+      estimatedTokens: 224460,
+      level: "warning",
+      activeFrames: 10,
+      activeObservations: 5,
+      tokenAccuracy: "usage-calibrated-estimate",
+      tokenModel: "gpt-6.2-sol",
+    },
+    workingSet: {
+      activeWindowSecs: 604800,
+      maxSessions: 16,
+      fullSessionCount: 1,
+      metadataOnlySessionCount: 0,
+      excluded: {
+        archived: 0,
+        isolated: 0,
+        outsideWindow: 0,
+        overCount: 0,
+        retired: 0,
+        tokenBudget: 0,
+      },
+    },
+    sessions: [],
+  });
+  assert.equal(gaugeEstimated.hardLimit, 262144);
+  assert.equal(gaugeEstimated.estimated, true);
+  assert.equal(Math.round(gaugeEstimated.memRatio * 100), 86);
+  const gaugeExact = contextGauge({
+    tab: "context",
+    generatedAt: "2026-12-28T10:00:00.000Z",
+    contextId: "mw-context-gauge",
+    contextVersion: 1,
+    activeSessionId: "sess_1",
+    budget: {
+      effectiveHardLimit: 262144,
+      softLimit: 196608,
+      criticalLimit: 235929,
+      maintenanceReserve: 16384,
+      provider: "development",
+      model: "gpt-6.2-sol",
+      capacitySource: "model_profile",
+    },
+    pressure: {
+      estimatedTokens: 196608,
+      level: "normal",
+      activeFrames: 10,
+      activeObservations: 5,
+      tokenAccuracy: "exact",
+      tokenModel: "gpt-6.2-sol",
+    },
+    workingSet: {
+      activeWindowSecs: 604800,
+      maxSessions: 16,
+      fullSessionCount: 1,
+      metadataOnlySessionCount: 0,
+      excluded: {
+        archived: 0,
+        isolated: 0,
+        outsideWindow: 0,
+        overCount: 0,
+        retired: 0,
+        tokenBudget: 0,
+      },
+    },
+    sessions: [],
+  });
+  assert.equal(gaugeExact.hardLimit, 262144);
+  assert.equal(gaugeExact.estimated, false);
+  assert.equal(Math.round(gaugeExact.memRatio * 100), 75);
 });
