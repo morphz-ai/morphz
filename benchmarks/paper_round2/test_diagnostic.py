@@ -366,3 +366,100 @@ class NativeWireAuditTests(unittest.TestCase):
         for change in (dict(usage=True),dict(response=True),dict(sha="x")):
             with self.assertRaises(AssertionError):
                 split_cut(attempts[:-1]+[dict(blocked[-1],**change)],wire)
+
+
+class ReleaseDiagnosticTests(unittest.TestCase):
+    def test_release_gaps_do_not_include_model_time(self):
+        from .diagnostic_release import intervals
+        events=[dict(started=t,elapsed=d) for t,d in [(1,9),(72,8),(80,5)]]
+        self.assertEqual(intervals(events),dict(span_s=84,response_s=22,between_s=62,
+                                                gaps_60s=[dict(after=1,seconds=62)]))
+        with self.assertRaises(AssertionError):
+            intervals(events[::-1])
+
+    def test_release_aggregate_rejects_duplicates_and_interrupted_cases(self):
+        from .diagnostic_release import aggregate
+        from .trace_costs import usage
+        rows=[dict(input=110,cached=70,output=4),dict(input=120,cached=110,output=3)]
+        one=dict(rank=11,score=1,checks=[5,5],full=usage(rows),ex_first=usage(rows[1:]))
+        two=dict(one,rank=18,score=0,checks=[3,7])
+        batch=aggregate([one,two])
+        self.assertEqual(batch["checks"],[8,12])
+        self.assertEqual(batch["full"],usage(rows*2))
+        self.assertEqual(batch["ex_first"],usage(rows[1:]*2))
+        for invalid in (one,dict(two,score=None,checks=None),dict(two,ex_first=usage(rows))):
+            with self.assertRaises(AssertionError):
+                aggregate([one,invalid])
+
+    def test_interrupted_stream_excludes_probe_and_never_invents_zero_usage(self):
+        from .diagnostic_release import interrupt_boundary
+        attempts,wire=[],[]
+        for i,done in enumerate((True,False),1):
+            fields=dict(input=30,cached=10,output=4,reasoning=0) if done else dict(
+                input=None,cached=None,output=None,reasoning=None)
+            attempts.append(dict(sha=str(i),status=200,usage=done,response=done,
+                                 model_match=True,high=True,tool_count=11,**fields))
+            req=dict(request=i,digest=str(i),requested="gpt-6.3-astra",requested_effort="high")
+            wire.append(dict(req,phase="start"))
+            wire.append(dict(req,phase="end",http=200,model=req["requested"],effort="high",
+                             status="completed" if done else "in_progress",**fields))
+        probe=dict(sha="probe",status=400,usage=False,response=False,no_effort=True,tool_count=0)
+        sent,local=interrupt_boundary(attempts+[probe],wire)
+        self.assertEqual((len(sent),local),(2,[probe]))
+        self.assertIsNone(sent[-1]["input"])
+        with self.assertRaises(AssertionError):
+            interrupt_boundary(attempts,wire[:-1])
+        with self.assertRaises(AssertionError):
+            interrupt_boundary([attempts[0],dict(attempts[1],input=0)],wire[:-1]+[dict(wire[-1],input=0)])
+        for update in (dict(status="completed"),dict(effort="medium"),dict(native18={})):
+            with self.assertRaises(AssertionError):
+                interrupt_boundary(attempts,wire[:-1]+[dict(wire[-1],**update)])
+        for update in (dict(status=429),dict(sha="2"),dict(usage=True),dict(no_effort=False)):
+            with self.assertRaises(AssertionError):
+                interrupt_boundary(attempts+[dict(probe,**update)],wire)
+
+    def test_observe_pairs_and_encrypted_presence_only_on_wire(self):
+        from .diagnostic_release import observed
+        common=dict(expected_profile=True,tool_count=11,model="gpt-6.3-astra",effort="high",
+                    tools=["tools"],route={"prompt_cache_key":["key"]})
+        first=[["a",10,None]]
+        shapes=[dict(common,items=first,full_previous=None,digest="x",native_encrypted=0),
+                dict(common,items=first+[["b",1,"function_call"],["c",2,"function_call_output"],
+                                         ["d",3,"reasoning"]],previous_count=1,full_previous=True,
+                     digest="y",native_encrypted=1)]
+        rows=[dict(ordinal=1,digest="x"),dict(ordinal=2,digest="y")]
+        summary=observed(rows,shapes)
+        self.assertEqual(summary["with_both"],1)
+        self.assertEqual(summary["with_encrypted"],1)
+        self.assertEqual(summary["retained_all"],1)
+        self.assertEqual(summary["count_imbalance"],0)
+        changed=dict(shapes[1],previous_count=4,full_previous=False,digest="w",
+                     items=[["other",30,None]]+shapes[1]["items"][1:])
+        three=observed(rows+[dict(ordinal=3,digest="w")],shapes+[changed])
+        self.assertEqual(three["with_both"],2)
+        self.assertEqual(three["new_pair_requests"],1)
+        self.assertEqual(three["no_new_pairs"],[3])
+        self.assertEqual(three["added_reasoning"],[2])
+        for edit in (dict(full_previous=False),dict(digest="z"),dict(native_encrypted=2)):
+            with self.assertRaises(AssertionError):
+                observed(rows,[shapes[0],dict(shapes[1],**edit)])
+        with self.assertRaises(AssertionError):
+            observed([rows[0],dict(rows[1],outbound_digest="z")],shapes)
+
+    def test_repeated_test_with_intervening_native_write(self):
+        from .diagnostic_release import command_summary
+        steps=[dict(ordinal=i,calls=[dict(tool="edit",ok=True,dry_run=False)] if i==3 else [])
+               for i in range(1,5)]
+        commands=[dict(ordinal=i,group=2,flags=["suite"]) for i in (1,1,2,4)]
+        result=command_summary(commands,steps)
+        self.assertEqual(result["repeat_suite"],[2,4])
+        self.assertEqual(result["repeat_suite_since_write"],[2])
+
+    def test_wait_markers_are_distinct_from_tests(self):
+        from .diagnostic_command_counts import classify
+        self.assertNotIn("suite",classify("python -m pytest --version"))
+        self.assertIn("suite",classify("python3 -m unittest tests"))
+        tags=classify("sleep 5 && tail run.log")
+        self.assertIn("wait_reference",tags)
+        self.assertIn("process_or_tail",tags)
+        self.assertIn("status_reference",tags)

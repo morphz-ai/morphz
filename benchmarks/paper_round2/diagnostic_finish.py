@@ -11,6 +11,17 @@ def finish(n):
     if n not in (11, 18, 13, 17):
         raise ValueError("trial outside diagnostic scope")
     tag = f"d-{n}-morphz"
+    trials = terminal(tag)
+    if trials["sha256"]["receipts"]:
+        try:
+            trials["events"] = trial(n)
+        except (ValueError, KeyError, IndexError, TypeError) as err:
+            trials["partial_events"] = type(err).__name__
+    return trials
+
+
+def terminal(tag):
+    """Read one named trial. The caller must first check membership in its locked plan."""
     root = Path("trials") / tag
     result = read(root/"result.json")
     if not result or result.get("trial_name") != tag:
@@ -46,11 +57,8 @@ def finish(n):
                   model=row.get("returned"), effort=row.get("effort"),
                   input=u.get("input_tokens"), cached=(u.get("input_tokens_details") or {}).get("cached_tokens"),
                   output=u.get("output_tokens"), reasoning=(u.get("output_tokens_details") or {}).get("reasoning_tokens"),
-                  tool_input=tools.get("input_tokens"), tool_count=len(row["tools"])))
-        try:
-            trials["events"] = trial(n)
-        except (ValueError, KeyError, IndexError, TypeError) as err:
-            trials["partial_events"] = type(err).__name__
+                  tool_input=tools.get("input_tokens"), tool_count=len(row["tools"]),
+                  health_probe=bool(row.get("health_probe"))))
     return trials
 
 

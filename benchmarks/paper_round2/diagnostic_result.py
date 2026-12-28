@@ -16,9 +16,15 @@ def totals(rows):
 
 def verify(root, docs, n):
     assert n in RANKS
-    tag = f"d-{n}-morphz"
     data = read(root / f"evidence-{n}.json")
     plan = read(root/"plan.json")
+    tag = f"d-{n}-morphz"
+    if plan.get("variant") in ("b293","b293-recovery","b293-parallel"):
+        assert plan["commit"]=="b293de2176c2eef68254dbe439aee8ef8bf1037a"
+        prefix = "r293" if plan["variant"]=="b293" else "r293b"
+        assert plan["transport"]=="unmodified" and plan["labels"]==prefix and "arm" not in plan
+        assert n in plan["ranks"] and (prefix=="r293" or n in (17,13))
+        tag = f"{prefix}-{n}-morphz"
     arm = plan.get("arm")
     if arm is not None:
         assert arm in ("B","C") and n==18 and plan["phase"]=="transport-only"
@@ -40,6 +46,7 @@ def verify(root, docs, n):
         assert req["digest"] == meta["digest"] == w["digest"]
         if arm is None:
             assert r["sha"] == w["digest"]
+            assert not {"runtime_digest","native18"}.intersection(req.keys() | w.keys())
         else:
             assert r["sha"] == req["runtime_digest"] == w["runtime_digest"]
             assert req["native18"]["arm"] == w["native18"]["arm"] == arm

@@ -1,0 +1,1685 @@
+{
+ "complete": true,
+ "unique_responses": 4087,
+ "window": {
+  "boot": 1798380468,
+  "stop_observed": 1798416893,
+  "cpu": 8,
+  "ram_gib": 32,
+  "hourly_estimate": 2.616945,
+  "estimated_cny": 26.48,
+  "first_sample": 1798387605.084426,
+  "last_sample": 1798416784.821265,
+  "samples": 1943,
+  "errors": 0,
+  "missing": 4,
+  "min_disk_gib": 52.74,
+  "min_available_gib": 15.78,
+  "peak_container_memory_gib": 9.55,
+  "sampled_labels": {
+   "p1-19-morphz": {
+    "cpu_usec": 123245355,
+    "throttled_usec": 11047032
+   },
+   "p1-19-codex": {
+    "cpu_usec": 222866706,
+    "throttled_usec": 10381678
+   },
+   "p1-30-codex": {
+    "cpu_usec": 151731188,
+    "throttled_usec": 2180335
+   },
+   "p1-30-morphz": {
+    "cpu_usec": 146616984,
+    "throttled_usec": 1719347
+   },
+   "p1-24-codex": {
+    "cpu_usec": 109594823,
+    "throttled_usec": 22607130
+   },
+   "p1-38-codex": {
+    "cpu_usec": 150432795,
+    "throttled_usec": 89856773
+   },
+   "p1-24-morphz": {
+    "cpu_usec": 39532349,
+    "throttled_usec": 5017419
+   },
+   "p1-38-morphz": {
+    "cpu_usec": 71113196,
+    "throttled_usec": 26134965
+   },
+   "p1-32-codex": {
+    "cpu_usec": 49187942,
+    "throttled_usec": 0
+   },
+   "p1-40-codex": {
+    "cpu_usec": 581772687,
+    "throttled_usec": 7053
+   },
+   "p1-32-morphz": {
+    "cpu_usec": 46107637,
+    "throttled_usec": 0
+   },
+   "fix1-38-morphz": {
+    "cpu_usec": 128080184,
+    "throttled_usec": 29258206
+   },
+   "p1-50-codex": {
+    "cpu_usec": 44258500,
+    "throttled_usec": 0
+   },
+   "fix1-24-morphz": {
+    "cpu_usec": 121696521,
+    "throttled_usec": 26542819
+   },
+   "p1-50-morphz": {
+    "cpu_usec": 30567960,
+    "throttled_usec": 0
+   },
+   "p1-54-codex": {
+    "cpu_usec": 20196748,
+    "throttled_usec": 2945150
+   },
+   "p1-40-morphz": {
+    "cpu_usec": 364377548,
+    "throttled_usec": 1625269
+   },
+   "p1-57-morphz": {
+    "cpu_usec": 138975830,
+    "throttled_usec": 8242799
+   },
+   "p1-49-morphz": {
+    "cpu_usec": 8257580,
+    "throttled_usec": 0
+   },
+   "p1-49-codex": {
+    "cpu_usec": 8969885,
+    "throttled_usec": 0
+   },
+   "p1-52-codex": {
+    "cpu_usec": 12306493,
+    "throttled_usec": 0
+   },
+   "p1-41-morphz": {
+    "cpu_usec": 54115379,
+    "throttled_usec": 3855653
+   },
+   "p1-52-morphz": {
+    "cpu_usec": 13007350,
+    "throttled_usec": 0
+   },
+   "p1-41-codex": {
+    "cpu_usec": 49895609,
+    "throttled_usec": 6090313
+   },
+   "p1-54-morphz": {
+    "cpu_usec": 17784403,
+    "throttled_usec": 2393889
+   },
+   "p1-57-codex": {
+    "cpu_usec": 326813314,
+    "throttled_usec": 8998910
+   },
+   "p1-58-codex": {
+    "cpu_usec": 43494238,
+    "throttled_usec": 4304976
+   },
+   "p1-58-morphz": {
+    "cpu_usec": 36812040,
+    "throttled_usec": 2806012
+   },
+   "p1-60-codex": {
+    "cpu_usec": 36128171,
+    "throttled_usec": 10342831
+   },
+   "fix1-52-morphz": {
+    "cpu_usec": 16749911,
+    "throttled_usec": 0
+   },
+   "p1-60-morphz": {
+    "cpu_usec": 38788465,
+    "throttled_usec": 7804836
+   },
+   "p1-21-morphz": {
+    "cpu_usec": 39857432,
+    "throttled_usec": 4243106
+   },
+   "p1-21-codex": {
+    "cpu_usec": 54133527,
+    "throttled_usec": 4680332
+   },
+   "p1-36-codex": {
+    "cpu_usec": 84067707,
+    "throttled_usec": 14379780
+   },
+   "p1-36-morphz": {
+    "cpu_usec": 74586351,
+    "throttled_usec": 4671777
+   },
+   "p1-43-morphz": {
+    "cpu_usec": 105523411,
+    "throttled_usec": 352369
+   },
+   "p1-43-codex": {
+    "cpu_usec": 129870650,
+    "throttled_usec": 1558956
+   },
+   "p1-44-codex": {
+    "cpu_usec": 127779759,
+    "throttled_usec": 590460
+   },
+   "p1-45-morphz": {
+    "cpu_usec": 169339872,
+    "throttled_usec": 0
+   },
+   "p1-44-morphz": {
+    "cpu_usec": 134214645,
+    "throttled_usec": 510705
+   },
+   "p1-45-codex": {
+    "cpu_usec": 145373006,
+    "throttled_usec": 0
+   },
+   "p1-47-morphz": {
+    "cpu_usec": 276151607,
+    "throttled_usec": 1425099
+   },
+   "p1-48-codex": {
+    "cpu_usec": 388623589,
+    "throttled_usec": 25516617
+   },
+   "p1-55-morphz": {
+    "cpu_usec": 212054772,
+    "throttled_usec": 3610244
+   },
+   "p1-55-codex": {
+    "cpu_usec": 213400430,
+    "throttled_usec": 3124553
+   },
+   "p1-39-morphz": {
+    "cpu_usec": 56785003,
+    "throttled_usec": 0
+   },
+   "p1-46-codex": {
+    "cpu_usec": 58897655,
+    "throttled_usec": 0
+   },
+   "fix1-39-morphz": {
+    "cpu_usec": 57707542,
+    "throttled_usec": 6723320
+   },
+   "p1-39-codex": {
+    "cpu_usec": 82834404,
+    "throttled_usec": 0
+   },
+   "p1-46-morphz": {
+    "cpu_usec": 71910946,
+    "throttled_usec": 0
+   },
+   "fix1-21-morphz": {
+    "cpu_usec": 32148785,
+    "throttled_usec": 584713
+   },
+   "fix1-41-morphz": {
+    "cpu_usec": 47220742,
+    "throttled_usec": 4283209
+   },
+   "p1-47-codex": {
+    "cpu_usec": 84848007,
+    "throttled_usec": 0
+   },
+   "p1-48-morphz": {
+    "cpu_usec": 580067708,
+    "throttled_usec": 30252636
+   },
+   "p1-59-morphz": {
+    "cpu_usec": 1665686840,
+    "throttled_usec": 960990
+   },
+   "p1-51-morphz": {
+    "cpu_usec": 41512207,
+    "throttled_usec": 0
+   },
+   "p1-51-codex": {
+    "cpu_usec": 32853727,
+    "throttled_usec": 0
+   },
+   "p1-59-codex": {
+    "cpu_usec": 3447777463,
+    "throttled_usec": 880016
+   },
+   "p1-63-morphz": {
+    "cpu_usec": 2614205197,
+    "throttled_usec": 0
+   },
+   "p1-63-codex": {
+    "cpu_usec": 2771680935,
+    "throttled_usec": 0
+   }
+  },
+  "resources_sha256": "d43d1c88b7db53237a21c885d7b4b7a667eff8d2910adcb10d64f89fa9ce3ff7",
+  "closure_sha256": "b70b14b76d89ce0681c6964ea5fe5850aabe08e3d2e0e05e839acb787b581ae0"
+ },
+ "interrupted": {
+  "24": 28,
+  "38": 27,
+  "39": 15,
+  "52": 23
+ },
+ "tasks": {
+  "4": {
+   "stage": "previous",
+   "maintenance": null,
+   "morphz": {
+    "requests": 12,
+    "observed": true,
+    "passed": true,
+    "charged": 126425.35,
+    "paired": 126425.35,
+    "started": "2026-12-26T19:57:56.317122Z",
+    "elapsed": 697.392,
+    "reasoning": 3603,
+    "write": null
+   },
+   "codex": {
+    "requests": 16,
+    "observed": true,
+    "passed": true,
+    "charged": 96894.05,
+    "paired": 96894.05,
+    "started": "2026-12-26T19:57:52.889961Z",
+    "elapsed": 695.279,
+    "reasoning": 3584,
+    "write": null
+   }
+  },
+  "5": {
+   "stage": "previous",
+   "maintenance": null,
+   "morphz": {
+    "requests": 23,
+    "observed": true,
+    "passed": true,
+    "charged": 170672.75,
+    "paired": 170672.75,
+    "started": "2026-12-26T19:58:01.476160Z",
+    "elapsed": 370.307,
+    "reasoning": 2329,
+    "write": null
+   },
+   "codex": {
+    "requests": 22,
+    "observed": true,
+    "passed": true,
+    "charged": 100437.85,
+    "paired": 100437.85,
+    "started": "2026-12-26T20:04:16.393718Z",
+    "elapsed": 356.497,
+    "reasoning": 2211,
+    "write": null
+   }
+  },
+  "6": {
+   "stage": "previous",
+   "maintenance": null,
+   "morphz": {
+    "requests": 8,
+    "observed": true,
+    "passed": false,
+    "charged": 75051.9,
+    "paired": 75051.9,
+    "started": "2026-12-26T20:09:41.206833Z",
+    "elapsed": 389.385,
+    "reasoning": 438,
+    "write": null
+   },
+   "codex": {
+    "requests": 16,
+    "observed": true,
+    "passed": false,
+    "charged": 43100.2,
+    "paired": 43100.2,
+    "started": "2026-12-26T20:09:36.351888Z",
+    "elapsed": 417.793,
+    "reasoning": 427,
+    "write": null
+   }
+  },
+  "8": {
+   "stage": "previous",
+   "maintenance": null,
+   "morphz": {
+    "requests": 22,
+    "observed": true,
+    "passed": false,
+    "charged": 511691.0,
+    "paired": 511691.0,
+    "started": "2026-12-26T20:16:16.397967Z",
+    "elapsed": 787.644,
+    "reasoning": 2875,
+    "write": null
+   },
+   "codex": {
+    "requests": 30,
+    "observed": true,
+    "passed": false,
+    "charged": 150097.35,
+    "paired": 150097.35,
+    "started": "2026-12-26T20:10:21.246627Z",
+    "elapsed": 740.185,
+    "reasoning": 2442,
+    "write": null
+   }
+  },
+  "9": {
+   "stage": "previous",
+   "maintenance": null,
+   "morphz": {
+    "requests": 50,
+    "observed": true,
+    "passed": true,
+    "charged": 486337.5,
+    "paired": 486337.5,
+    "started": "2026-12-26T20:16:41.292174Z",
+    "elapsed": 865.38,
+    "reasoning": 4566,
+    "write": null
+   },
+   "codex": {
+    "requests": 48,
+    "observed": true,
+    "passed": true,
+    "charged": 364686.65,
+    "paired": 364686.65,
+    "started": "2026-12-26T20:22:46.334225Z",
+    "elapsed": 738.777,
+    "reasoning": 3115,
+    "write": null
+   }
+  },
+  "10": {
+   "stage": "previous",
+   "maintenance": null,
+   "morphz": {
+    "requests": 15,
+    "observed": true,
+    "passed": true,
+    "charged": 150462.55,
+    "paired": 150462.55,
+    "started": "2026-12-26T20:31:11.326859Z",
+    "elapsed": 335.005,
+    "reasoning": 4955,
+    "write": null
+   },
+   "codex": {
+    "requests": 25,
+    "observed": true,
+    "passed": true,
+    "charged": 118015.4,
+    "paired": 118015.4,
+    "started": "2026-12-26T20:29:31.399595Z",
+    "elapsed": 421.687,
+    "reasoning": 4258,
+    "write": null
+   }
+  },
+  "11": {
+   "stage": "previous",
+   "maintenance": null,
+   "morphz": {
+    "requests": 30,
+    "observed": true,
+    "passed": true,
+    "charged": 453792.8,
+    "paired": 453792.8,
+    "started": "2026-12-26T20:35:11.351965Z",
+    "elapsed": 455.228,
+    "reasoning": 1626,
+    "write": null
+   },
+   "codex": {
+    "requests": 28,
+    "observed": true,
+    "passed": true,
+    "charged": 154727.85,
+    "paired": 154727.85,
+    "started": "2026-12-26T20:36:41.332307Z",
+    "elapsed": 399.722,
+    "reasoning": 2133,
+    "write": null
+   }
+  },
+  "12": {
+   "stage": "previous",
+   "maintenance": null,
+   "morphz": {
+    "requests": 9,
+    "observed": true,
+    "passed": false,
+    "charged": 53370.75,
+    "paired": 53370.75,
+    "started": "2026-12-26T20:39:36.403379Z",
+    "elapsed": 127.826,
+    "reasoning": 338,
+    "write": null
+   },
+   "codex": {
+    "requests": 12,
+    "observed": true,
+    "passed": false,
+    "charged": 45171.65,
+    "paired": 45171.65,
+    "started": "2026-12-26T20:36:51.315294Z",
+    "elapsed": 158.041,
+    "reasoning": 471,
+    "write": null
+   }
+  },
+  "13": {
+   "stage": "previous",
+   "maintenance": null,
+   "morphz": {
+    "requests": 150,
+    "observed": true,
+    "passed": false,
+    "charged": 3091511.7,
+    "paired": 3091511.7,
+    "started": "2026-12-26T20:41:51.455158Z",
+    "elapsed": 2342.458,
+    "reasoning": 17530,
+    "write": null
+   },
+   "codex": {
+    "requests": 91,
+    "observed": true,
+    "passed": false,
+    "charged": 931087.95,
+    "paired": 931087.95,
+    "started": "2026-12-26T20:42:51.421130Z",
+    "elapsed": 1432.738,
+    "reasoning": 9166,
+    "write": null
+   }
+  },
+  "14": {
+   "stage": "previous",
+   "maintenance": null,
+   "morphz": {
+    "requests": 47,
+    "observed": true,
+    "passed": true,
+    "charged": 360449.6,
+    "paired": 360449.6,
+    "started": "2026-12-26T20:57:51.442732Z",
+    "elapsed": 1135.894,
+    "reasoning": 13973,
+    "write": null
+   },
+   "codex": {
+    "requests": 35,
+    "observed": true,
+    "passed": true,
+    "charged": 237539.4,
+    "paired": 237539.4,
+    "started": "2026-12-26T20:43:26.406637Z",
+    "elapsed": 857.135,
+    "reasoning": 6024,
+    "write": null
+   }
+  },
+  "15": {
+   "stage": "previous",
+   "maintenance": null,
+   "morphz": {
+    "requests": 81,
+    "observed": false,
+    "passed": false,
+    "charged": 1599859.65,
+    "paired": 1599859.65,
+    "started": "2026-12-27T02:10:54.704267Z",
+    "elapsed": 2100.598,
+    "reasoning": 7842,
+    "write": null
+   },
+   "codex": {
+    "requests": 98,
+    "observed": false,
+    "passed": false,
+    "charged": 806687.05,
+    "paired": 806687.05,
+    "started": "2026-12-27T02:45:59.824102Z",
+    "elapsed": 2398.318,
+    "reasoning": 6587,
+    "write": null
+   }
+  },
+  "17": {
+   "stage": "previous",
+   "maintenance": null,
+   "morphz": {
+    "requests": 167,
+    "observed": true,
+    "passed": true,
+    "charged": 1517583.55,
+    "paired": 1517583.55,
+    "started": "2026-12-26T21:17:11.535642Z",
+    "elapsed": 17466.427,
+    "reasoning": 14683,
+    "write": null
+   },
+   "codex": {
+    "requests": 87,
+    "observed": true,
+    "passed": true,
+    "charged": 426037.0,
+    "paired": 426037.0,
+    "started": "2026-12-26T21:21:01.438974Z",
+    "elapsed": 17384.654,
+    "reasoning": 5821,
+    "write": null
+   }
+  },
+  "18": {
+   "stage": "previous",
+   "maintenance": null,
+   "morphz": {
+    "requests": 176,
+    "observed": true,
+    "passed": false,
+    "charged": 2777437.3,
+    "paired": 2777437.3,
+    "started": "2026-12-26T22:00:56.253118Z",
+    "elapsed": 3354.682,
+    "reasoning": 43237,
+    "write": null
+   },
+   "codex": {
+    "requests": 60,
+    "observed": true,
+    "passed": false,
+    "charged": 537886.6,
+    "paired": 537886.6,
+    "started": "2026-12-26T21:42:47.692422Z",
+    "elapsed": 1084.872,
+    "reasoning": 14569,
+    "write": null
+   }
+  },
+  "19": {
+   "stage": "continuation",
+   "maintenance": [],
+   "morphz": {
+    "requests": 31,
+    "observed": true,
+    "passed": true,
+    "charged": 183059.4,
+    "paired": 183059.4,
+    "started": "2026-12-27T16:06:48.544465Z",
+    "elapsed": 511.179,
+    "reasoning": 1789,
+    "write": null
+   },
+   "codex": {
+    "requests": 41,
+    "observed": true,
+    "passed": true,
+    "charged": 189461.9,
+    "paired": 189461.9,
+    "started": "2026-12-27T16:15:25.653504Z",
+    "elapsed": 561.34,
+    "reasoning": 1764,
+    "write": null
+   }
+  },
+  "21": {
+   "stage": "continuation",
+   "maintenance": [],
+   "morphz": {
+    "requests": 16,
+    "observed": true,
+    "passed": true,
+    "charged": 132299.35,
+    "paired": 132299.35,
+    "started": "2026-12-27T19:13:49.379203Z",
+    "elapsed": 265.203,
+    "reasoning": 605,
+    "write": null
+   },
+   "codex": {
+    "requests": 19,
+    "observed": true,
+    "passed": true,
+    "charged": 68608.15,
+    "paired": 68608.15,
+    "started": "2026-12-27T19:18:24.857094Z",
+    "elapsed": 284.247,
+    "reasoning": 538,
+    "write": null
+   }
+  },
+  "22": {
+   "stage": "previous",
+   "maintenance": null,
+   "morphz": {
+    "requests": 29,
+    "observed": true,
+    "passed": true,
+    "charged": 149833.0,
+    "paired": 149833.0,
+    "started": "2026-12-26T23:01:39.265048Z",
+    "elapsed": 490.885,
+    "reasoning": 5379,
+    "write": null
+   },
+   "codex": {
+    "requests": 19,
+    "observed": true,
+    "passed": true,
+    "charged": 67378.65,
+    "paired": 67378.65,
+    "started": "2026-12-26T22:56:54.600944Z",
+    "elapsed": 280.924,
+    "reasoning": 933,
+    "write": null
+   }
+  },
+  "24": {
+   "stage": "continuation",
+   "maintenance": [],
+   "morphz": {
+    "requests": 46,
+    "observed": true,
+    "passed": false,
+    "charged": 772943.2,
+    "paired": 772943.2,
+    "started": "2026-12-27T17:58:03.893541Z",
+    "elapsed": 1295.79,
+    "reasoning": 5361,
+    "write": null
+   },
+   "codex": {
+    "requests": 50,
+    "observed": true,
+    "passed": false,
+    "charged": 423621.85,
+    "paired": 423621.85,
+    "started": "2026-12-27T16:50:25.713320Z",
+    "elapsed": 1503.385,
+    "reasoning": 4254,
+    "write": null
+   }
+  },
+  "25": {
+   "stage": "previous",
+   "maintenance": null,
+   "morphz": {
+    "requests": 29,
+    "observed": true,
+    "passed": false,
+    "charged": 231045.1,
+    "paired": 231045.1,
+    "started": "2026-12-26T23:09:54.444838Z",
+    "elapsed": 669.204,
+    "reasoning": 12518,
+    "write": null
+   },
+   "codex": {
+    "requests": 35,
+    "observed": true,
+    "passed": false,
+    "charged": 155916.45,
+    "paired": 155916.45,
+    "started": "2026-12-26T23:21:07.882810Z",
+    "elapsed": 575.878,
+    "reasoning": 7963,
+    "write": null
+   }
+  },
+  "26": {
+   "stage": "previous",
+   "maintenance": null,
+   "morphz": {
+    "requests": 32,
+    "observed": true,
+    "passed": true,
+    "charged": 271513.4,
+    "paired": 271513.4,
+    "started": "2026-12-26T23:36:47.972721Z",
+    "elapsed": 592.785,
+    "reasoning": 7851,
+    "write": null
+   },
+   "codex": {
+    "requests": 23,
+    "observed": true,
+    "passed": true,
+    "charged": 126210.4,
+    "paired": 126210.4,
+    "started": "2026-12-26T23:30:47.608058Z",
+    "elapsed": 356.6,
+    "reasoning": 2473,
+    "write": null
+   }
+  },
+  "27": {
+   "stage": "previous",
+   "maintenance": null,
+   "morphz": {
+    "requests": 31,
+    "observed": true,
+    "passed": false,
+    "charged": 377126.95,
+    "paired": 377126.95,
+    "started": "2026-12-26T23:46:45.186243Z",
+    "elapsed": 698.205,
+    "reasoning": 5230,
+    "write": null
+   },
+   "codex": {
+    "requests": 28,
+    "observed": true,
+    "passed": false,
+    "charged": 205433.65,
+    "paired": 205433.65,
+    "started": "2026-12-26T23:58:27.194389Z",
+    "elapsed": 607.716,
+    "reasoning": 4902,
+    "write": null
+   }
+  },
+  "28": {
+   "stage": "previous",
+   "maintenance": null,
+   "morphz": {
+    "requests": 36,
+    "observed": true,
+    "passed": true,
+    "charged": 374186.05,
+    "paired": 374186.05,
+    "started": "2026-12-27T00:14:27.350939Z",
+    "elapsed": 604.227,
+    "reasoning": 6917,
+    "write": null
+   },
+   "codex": {
+    "requests": 20,
+    "observed": true,
+    "passed": true,
+    "charged": 79347.0,
+    "paired": 79347.0,
+    "started": "2026-12-27T00:08:38.612770Z",
+    "elapsed": 345.012,
+    "reasoning": 2020,
+    "write": null
+   }
+  },
+  "29": {
+   "stage": "previous",
+   "maintenance": null,
+   "morphz": {
+    "requests": 66,
+    "observed": true,
+    "passed": true,
+    "charged": 685042.55,
+    "paired": 685042.55,
+    "started": "2026-12-27T00:24:35.366315Z",
+    "elapsed": 1421.172,
+    "reasoning": 8954,
+    "write": null
+   },
+   "codex": {
+    "requests": 70,
+    "observed": true,
+    "passed": true,
+    "charged": 519450.2,
+    "paired": 519450.2,
+    "started": "2026-12-27T00:48:20.210826Z",
+    "elapsed": 1347.486,
+    "reasoning": 6333,
+    "write": null
+   }
+  },
+  "30": {
+   "stage": "continuation",
+   "maintenance": [],
+   "morphz": {
+    "requests": 19,
+    "observed": true,
+    "passed": true,
+    "charged": 202261.15,
+    "paired": 202261.15,
+    "started": "2026-12-27T16:42:08.059937Z",
+    "elapsed": 907.076,
+    "reasoning": 9848,
+    "write": null
+   },
+   "codex": {
+    "requests": 31,
+    "observed": true,
+    "passed": false,
+    "charged": 191666.25,
+    "paired": 191666.25,
+    "started": "2026-12-27T16:26:13.306320Z",
+    "elapsed": 945.994,
+    "reasoning": 8369,
+    "write": null
+   }
+  },
+  "31": {
+   "stage": "previous",
+   "maintenance": null,
+   "morphz": {
+    "requests": 17,
+    "observed": true,
+    "passed": false,
+    "charged": 150271.85,
+    "paired": 150271.85,
+    "started": "2026-12-27T01:10:51.446960Z",
+    "elapsed": 324.701,
+    "reasoning": 2852,
+    "write": null
+   },
+   "codex": {
+    "requests": 29,
+    "observed": true,
+    "passed": false,
+    "charged": 114056.55,
+    "paired": 114056.55,
+    "started": "2026-12-27T01:16:19.919079Z",
+    "elapsed": 439.896,
+    "reasoning": 2681,
+    "write": null
+   }
+  },
+  "32": {
+   "stage": "continuation",
+   "maintenance": [],
+   "morphz": {
+    "requests": 23,
+    "observed": true,
+    "passed": false,
+    "charged": 232521.85,
+    "paired": 232521.85,
+    "started": "2026-12-27T17:41:40.435938Z",
+    "elapsed": 684.211,
+    "reasoning": 7276,
+    "write": null
+   },
+   "codex": {
+    "requests": 32,
+    "observed": true,
+    "passed": false,
+    "charged": 270301.85,
+    "paired": 270301.85,
+    "started": "2026-12-27T17:28:49.309737Z",
+    "elapsed": 759.08,
+    "reasoning": 8429,
+    "write": null
+   }
+  },
+  "36": {
+   "stage": "continuation",
+   "maintenance": [],
+   "morphz": {
+    "requests": 27,
+    "observed": true,
+    "passed": true,
+    "charged": 248046.65,
+    "paired": 248046.65,
+    "started": "2026-12-27T19:33:18.215705Z",
+    "elapsed": 713.89,
+    "reasoning": 6741,
+    "write": null
+   },
+   "codex": {
+    "requests": 31,
+    "observed": true,
+    "passed": true,
+    "charged": 201357.0,
+    "paired": 201357.0,
+    "started": "2026-12-27T19:23:17.387139Z",
+    "elapsed": 595.287,
+    "reasoning": 6311,
+    "write": null
+   }
+  },
+  "37": {
+   "stage": "previous",
+   "maintenance": null,
+   "morphz": {
+    "requests": 5,
+    "observed": true,
+    "passed": false,
+    "charged": 36439.4,
+    "paired": 36439.4,
+    "started": "2026-12-27T01:23:43.559049Z",
+    "elapsed": 100.015,
+    "reasoning": 39,
+    "write": null
+   },
+   "codex": {
+    "requests": 7,
+    "observed": true,
+    "passed": false,
+    "charged": 35698.95,
+    "paired": 35698.95,
+    "started": "2026-12-27T01:25:27.315405Z",
+    "elapsed": 124.836,
+    "reasoning": 359,
+    "write": null
+   }
+  },
+  "38": {
+   "stage": "continuation",
+   "maintenance": [],
+   "morphz": {
+    "requests": 35,
+    "observed": true,
+    "passed": true,
+    "charged": 400521.2,
+    "paired": 400521.2,
+    "started": "2026-12-27T17:46:15.279441Z",
+    "elapsed": 701.683,
+    "reasoning": 1809,
+    "write": null
+   },
+   "codex": {
+    "requests": 57,
+    "observed": true,
+    "passed": true,
+    "charged": 396987.15,
+    "paired": 396987.15,
+    "started": "2026-12-27T16:57:20.696664Z",
+    "elapsed": 1312.17,
+    "reasoning": 3031,
+    "write": null
+   }
+  },
+  "39": {
+   "stage": "continuation",
+   "maintenance": [],
+   "morphz": {
+    "requests": 15,
+    "observed": true,
+    "passed": true,
+    "charged": 116474.7,
+    "paired": 116474.7,
+    "started": "2026-12-27T21:00:08.370376Z",
+    "elapsed": 226.73,
+    "reasoning": 457,
+    "write": null
+   },
+   "codex": {
+    "requests": 20,
+    "observed": true,
+    "passed": true,
+    "charged": 117879.95,
+    "paired": 117879.95,
+    "started": "2026-12-27T21:04:04.874755Z",
+    "elapsed": 420.936,
+    "reasoning": 483,
+    "write": null
+   }
+  },
+  "40": {
+   "stage": "continuation",
+   "maintenance": [],
+   "morphz": {
+    "requests": 50,
+    "observed": true,
+    "passed": true,
+    "charged": 429065.05,
+    "paired": 429065.05,
+    "started": "2026-12-27T18:19:46.215729Z",
+    "elapsed": 1030.315,
+    "reasoning": 8004,
+    "write": null
+   },
+   "codex": {
+    "requests": 57,
+    "observed": true,
+    "passed": true,
+    "charged": 299963.6,
+    "paired": 299963.6,
+    "started": "2026-12-27T17:28:57.002118Z",
+    "elapsed": 1024.122,
+    "reasoning": 8111,
+    "write": null
+   }
+  },
+  "41": {
+   "stage": "continuation",
+   "maintenance": [],
+   "morphz": {
+    "requests": 27,
+    "observed": true,
+    "passed": true,
+    "charged": 189100.15,
+    "paired": 189100.15,
+    "started": "2026-12-27T18:37:10.407185Z",
+    "elapsed": 423.122,
+    "reasoning": 2641,
+    "write": null
+   },
+   "codex": {
+    "requests": 21,
+    "observed": true,
+    "passed": true,
+    "charged": 61960.8,
+    "paired": 61960.8,
+    "started": "2026-12-27T18:44:22.778831Z",
+    "elapsed": 256.409,
+    "reasoning": 1062,
+    "write": null
+   }
+  },
+  "42": {
+   "stage": "previous",
+   "maintenance": null,
+   "morphz": {
+    "requests": 23,
+    "observed": true,
+    "passed": true,
+    "charged": 143629.95,
+    "paired": 143629.95,
+    "started": "2026-12-27T01:30:55.577300Z",
+    "elapsed": 392.869,
+    "reasoning": 4372,
+    "write": null
+   },
+   "codex": {
+    "requests": 13,
+    "observed": true,
+    "passed": true,
+    "charged": 68991.85,
+    "paired": 68991.85,
+    "started": "2026-12-27T01:27:35.877985Z",
+    "elapsed": 195.977,
+    "reasoning": 1224,
+    "write": null
+   }
+  },
+  "43": {
+   "stage": "continuation",
+   "maintenance": [],
+   "morphz": {
+    "requests": 15,
+    "observed": true,
+    "passed": false,
+    "charged": 84050.8,
+    "paired": 84050.8,
+    "started": "2026-12-27T19:45:17.744618Z",
+    "elapsed": 203.162,
+    "reasoning": 198,
+    "write": null
+   },
+   "codex": {
+    "requests": 22,
+    "observed": true,
+    "passed": false,
+    "charged": 82067.55,
+    "paired": 82067.55,
+    "started": "2026-12-27T19:49:24.402025Z",
+    "elapsed": 278.919,
+    "reasoning": 346,
+    "write": null
+   }
+  },
+  "44": {
+   "stage": "continuation",
+   "maintenance": [],
+   "morphz": {
+    "requests": 18,
+    "observed": true,
+    "passed": false,
+    "charged": 177712.05,
+    "paired": 177712.05,
+    "started": "2026-12-27T20:06:35.917781Z",
+    "elapsed": 666.524,
+    "reasoning": 8038,
+    "write": null
+   },
+   "codex": {
+    "requests": 43,
+    "observed": true,
+    "passed": true,
+    "charged": 210588.95,
+    "paired": 210588.95,
+    "started": "2026-12-27T19:54:11.945458Z",
+    "elapsed": 738.061,
+    "reasoning": 7012,
+    "write": null
+   }
+  },
+  "45": {
+   "stage": "continuation",
+   "maintenance": [],
+   "morphz": {
+    "requests": 54,
+    "observed": true,
+    "passed": true,
+    "charged": 616949.2,
+    "paired": 616949.2,
+    "started": "2026-12-27T20:00:09.969719Z",
+    "elapsed": 910.083,
+    "reasoning": 2290,
+    "write": null
+   },
+   "codex": {
+    "requests": 74,
+    "observed": true,
+    "passed": true,
+    "charged": 503815.7,
+    "paired": 503815.7,
+    "started": "2026-12-27T20:15:30.415192Z",
+    "elapsed": 1065.713,
+    "reasoning": 2909,
+    "write": null
+   }
+  },
+  "46": {
+   "stage": "continuation",
+   "maintenance": [],
+   "morphz": {
+    "requests": 35,
+    "observed": true,
+    "passed": true,
+    "charged": 253926.1,
+    "paired": 253926.1,
+    "started": "2026-12-27T21:11:13.080756Z",
+    "elapsed": 477.41,
+    "reasoning": 501,
+    "write": null
+   },
+   "codex": {
+    "requests": 30,
+    "observed": true,
+    "passed": true,
+    "charged": 173861.3,
+    "paired": 173861.3,
+    "started": "2026-12-27T20:53:06.721070Z",
+    "elapsed": 414.771,
+    "reasoning": 407,
+    "write": null
+   }
+  },
+  "47": {
+   "stage": "continuation",
+   "maintenance": [],
+   "morphz": {
+    "requests": 40,
+    "observed": true,
+    "passed": true,
+    "charged": 272174.1,
+    "paired": 272174.1,
+    "started": "2026-12-27T21:19:17.128554Z",
+    "elapsed": 685.494,
+    "reasoning": 347,
+    "write": null
+   },
+   "codex": {
+    "requests": 43,
+    "observed": true,
+    "passed": true,
+    "charged": 177163.1,
+    "paired": 177163.1,
+    "started": "2026-12-27T21:30:49.071855Z",
+    "elapsed": 909.268,
+    "reasoning": 576,
+    "write": null
+   }
+  },
+  "48": {
+   "stage": "continuation",
+   "maintenance": [],
+   "morphz": {
+    "requests": 107,
+    "observed": true,
+    "passed": true,
+    "charged": 859306.15,
+    "paired": 859306.15,
+    "started": "2026-12-27T21:46:05.643502Z",
+    "elapsed": 1035.954,
+    "reasoning": 3751,
+    "write": null
+   },
+   "codex": {
+    "requests": 85,
+    "observed": true,
+    "passed": true,
+    "charged": 581181.25,
+    "paired": 581181.25,
+    "started": "2026-12-27T20:22:04.280639Z",
+    "elapsed": 1494.709,
+    "reasoning": 4312,
+    "write": null
+   }
+  },
+  "49": {
+   "stage": "continuation",
+   "maintenance": [],
+   "morphz": {
+    "requests": 8,
+    "observed": true,
+    "passed": false,
+    "charged": 29596.8,
+    "paired": 29596.8,
+    "started": "2026-12-27T18:31:37.347404Z",
+    "elapsed": 123.098,
+    "reasoning": 775,
+    "write": null
+   },
+   "codex": {
+    "requests": 9,
+    "observed": true,
+    "passed": false,
+    "charged": 40054.85,
+    "paired": 40054.85,
+    "started": "2026-12-27T18:33:47.023702Z",
+    "elapsed": 132.889,
+    "reasoning": 1255,
+    "write": null
+   }
+  },
+  "50": {
+   "stage": "continuation",
+   "maintenance": [],
+   "morphz": {
+    "requests": 24,
+    "observed": true,
+    "passed": false,
+    "charged": 209095.1,
+    "paired": 209095.1,
+    "started": "2026-12-27T18:05:10.616676Z",
+    "elapsed": 488.247,
+    "reasoning": 5935,
+    "write": null
+   },
+   "codex": {
+    "requests": 35,
+    "observed": true,
+    "passed": false,
+    "charged": 311447.5,
+    "paired": 311447.5,
+    "started": "2026-12-27T17:53:11.170971Z",
+    "elapsed": 710.669,
+    "reasoning": 7889,
+    "write": null
+   }
+  },
+  "51": {
+   "stage": "continuation",
+   "maintenance": [],
+   "morphz": {
+    "requests": 33,
+    "observed": true,
+    "passed": false,
+    "charged": 266760.05,
+    "paired": 266760.05,
+    "started": "2026-12-27T22:18:16.641172Z",
+    "elapsed": 581.301,
+    "reasoning": 1768,
+    "write": null
+   },
+   "codex": {
+    "requests": 29,
+    "observed": true,
+    "passed": false,
+    "charged": 216070.85,
+    "paired": 216070.85,
+    "started": "2026-12-27T22:28:06.660028Z",
+    "elapsed": 680.244,
+    "reasoning": 2014,
+    "write": null
+   }
+  },
+  "52": {
+   "stage": "continuation",
+   "maintenance": [],
+   "morphz": {
+    "requests": 39,
+    "observed": true,
+    "passed": false,
+    "charged": 353994.3,
+    "paired": 353994.3,
+    "started": "2026-12-27T19:05:45.657829Z",
+    "elapsed": 474.389,
+    "reasoning": 7666,
+    "write": null
+   },
+   "codex": {
+    "requests": 25,
+    "observed": true,
+    "passed": true,
+    "charged": 137114.0,
+    "paired": 137114.0,
+    "started": "2026-12-27T18:36:08.472391Z",
+    "elapsed": 379.433,
+    "reasoning": 959,
+    "write": null
+   }
+  },
+  "53": {
+   "stage": "previous",
+   "maintenance": null,
+   "morphz": {
+    "requests": 88,
+    "observed": true,
+    "passed": false,
+    "charged": 1113909.95,
+    "paired": 1113909.95,
+    "started": "2026-12-26T18:31:56.758239Z",
+    "elapsed": 1741.214,
+    "reasoning": 12928,
+    "write": null
+   },
+   "codex": {
+    "requests": 57,
+    "observed": true,
+    "passed": false,
+    "charged": 359153.55,
+    "paired": 359153.55,
+    "started": "2026-12-26T19:01:07.320673Z",
+    "elapsed": 1020.574,
+    "reasoning": 6308,
+    "write": null
+   }
+  },
+  "54": {
+   "stage": "continuation",
+   "maintenance": [],
+   "morphz": {
+    "requests": 12,
+    "observed": true,
+    "passed": true,
+    "charged": 70218.7,
+    "paired": 70218.7,
+    "started": "2026-12-27T18:46:32.472002Z",
+    "elapsed": 233.773,
+    "reasoning": 766,
+    "write": null
+   },
+   "codex": {
+    "requests": 13,
+    "observed": true,
+    "passed": true,
+    "charged": 61905.8,
+    "paired": 61905.8,
+    "started": "2026-12-27T18:14:30.840202Z",
+    "elapsed": 325.147,
+    "reasoning": 582,
+    "write": null
+   }
+  },
+  "55": {
+   "stage": "continuation",
+   "maintenance": [],
+   "morphz": {
+    "requests": 14,
+    "observed": true,
+    "passed": true,
+    "charged": 71914.1,
+    "paired": 71914.1,
+    "started": "2026-12-27T20:33:24.600553Z",
+    "elapsed": 275.071,
+    "reasoning": 320,
+    "write": null
+   },
+   "codex": {
+    "requests": 20,
+    "observed": true,
+    "passed": true,
+    "charged": 113743.0,
+    "paired": 113743.0,
+    "started": "2026-12-27T20:39:45.036411Z",
+    "elapsed": 302.18,
+    "reasoning": 728,
+    "write": null
+   }
+  },
+  "57": {
+   "stage": "continuation",
+   "maintenance": [],
+   "morphz": {
+    "requests": 34,
+    "observed": true,
+    "passed": true,
+    "charged": 159299.15,
+    "paired": 159299.15,
+    "started": "2026-12-27T18:20:03.688011Z",
+    "elapsed": 686.349,
+    "reasoning": 9646,
+    "write": null
+   },
+   "codex": {
+    "requests": 40,
+    "observed": true,
+    "passed": true,
+    "charged": 166173.2,
+    "paired": 166173.2,
+    "started": "2026-12-27T18:48:47.855424Z",
+    "elapsed": 720.022,
+    "reasoning": 7074,
+    "write": null
+   }
+  },
+  "58": {
+   "stage": "continuation",
+   "maintenance": [],
+   "morphz": {
+    "requests": 18,
+    "observed": true,
+    "passed": true,
+    "charged": 140508.5,
+    "paired": 140508.5,
+    "started": "2026-12-27T18:59:29.006113Z",
+    "elapsed": 436.324,
+    "reasoning": 1854,
+    "write": null
+   },
+   "codex": {
+    "requests": 28,
+    "observed": true,
+    "passed": true,
+    "charged": 163118.45,
+    "paired": 163118.45,
+    "started": "2026-12-27T18:50:35.582499Z",
+    "elapsed": 525.996,
+    "reasoning": 2092,
+    "write": null
+   }
+  },
+  "59": {
+   "stage": "continuation",
+   "maintenance": [],
+   "morphz": {
+    "requests": 52,
+    "observed": true,
+    "passed": true,
+    "charged": 525736.95,
+    "paired": 525736.95,
+    "started": "2026-12-27T22:04:19.082638Z",
+    "elapsed": 830.133,
+    "reasoning": 6290,
+    "write": null
+   },
+   "codex": {
+    "requests": 78,
+    "observed": true,
+    "passed": true,
+    "charged": 597747.85,
+    "paired": 597747.85,
+    "started": "2026-12-27T22:39:32.117845Z",
+    "elapsed": 1102.539,
+    "reasoning": 6379,
+    "write": null
+   }
+  },
+  "60": {
+   "stage": "continuation",
+   "maintenance": [],
+   "morphz": {
+    "requests": 20,
+    "observed": true,
+    "passed": true,
+    "charged": 132508.2,
+    "paired": 132508.2,
+    "started": "2026-12-27T19:06:53.158304Z",
+    "elapsed": 264.07,
+    "reasoning": 1010,
+    "write": null
+   },
+   "codex": {
+    "requests": 22,
+    "observed": true,
+    "passed": true,
+    "charged": 123554.8,
+    "paired": 123554.8,
+    "started": "2026-12-27T19:00:53.674291Z",
+    "elapsed": 280.281,
+    "reasoning": 719,
+    "write": null
+   }
+  },
+  "61": {
+   "stage": "previous",
+   "maintenance": null,
+   "morphz": {
+    "requests": 57,
+    "observed": true,
+    "passed": false,
+    "charged": 500969.9,
+    "paired": 500969.9,
+    "started": "2026-12-26T19:18:12.138185Z",
+    "elapsed": 1098.814,
+    "reasoning": 12199,
+    "write": null
+   },
+   "codex": {
+    "requests": 45,
+    "observed": true,
+    "passed": false,
+    "charged": 187850.1,
+    "paired": 187850.1,
+    "started": "2026-12-26T19:36:34.477996Z",
+    "elapsed": 634.421,
+    "reasoning": 4947,
+    "write": null
+   }
+  },
+  "63": {
+   "stage": "continuation",
+   "maintenance": [],
+   "morphz": {
+    "requests": 33,
+    "observed": true,
+    "passed": true,
+    "charged": 381896.65,
+    "paired": 381896.65,
+    "started": "2026-12-27T22:58:01.118385Z",
+    "elapsed": 2306.225,
+    "reasoning": 22938,
+    "write": null
+   },
+   "codex": {
+    "requests": 77,
+    "observed": true,
+    "passed": true,
+    "charged": 337931.25,
+    "paired": 337931.25,
+    "started": "2026-12-27T23:36:32.866529Z",
+    "elapsed": 2176.757,
+    "reasoning": 14586,
+    "write": null
+   }
+  }
+ },
+ "groups": {
+  "previous": {
+   "pairs": 23,
+   "cost_pairs": 23,
+   "missing_or_pending": [
+    15
+   ],
+   "morphz": {
+    "passes": 12,
+    "paired": 13808754.85,
+    "per_success": 1150729.5708333333,
+    "completed": 1203,
+    "reasoning": 197234,
+    "write": null,
+    "attempt_seconds": 38562.317,
+    "spent_including_recovery": 15408614.5,
+    "spent_per_valid_success": 1284051.2083333333
+   },
+   "codex": {
+    "passes": 12,
+    "paired": 5125169.3,
+    "per_success": 427097.44166666665,
+    "completed": 914,
+    "reasoning": 100951,
+    "write": null,
+    "attempt_seconds": 33015.018,
+    "spent_including_recovery": 5931856.35,
+    "spent_per_valid_success": 494321.3625
+   }
+  },
+  "continuation": {
+   "pairs": 27,
+   "cost_pairs": 27,
+   "missing_or_pending": [],
+   "morphz": {
+    "passes": 19,
+    "paired": 7511939.6,
+    "per_success": 395365.2421052631,
+    "completed": 845,
+    "reasoning": 118624,
+    "write": null,
+    "attempt_seconds": 17436.806,
+    "spent_including_recovery": 10078468.2,
+    "spent_per_valid_success": 530445.6947368421
+   },
+   "codex": {
+    "passes": 20,
+    "paired": 6219347.9,
+    "per_success": 310967.395,
+    "completed": 1032,
+    "reasoning": 102191,
+    "write": null,
+    "attempt_seconds": 19900.568,
+    "spent_including_recovery": 6219347.9,
+    "spent_per_valid_success": 310967.395
+   }
+  },
+  "formal": {
+   "pairs": 50,
+   "cost_pairs": 50,
+   "missing_or_pending": [
+    15
+   ],
+   "morphz": {
+    "passes": 31,
+    "paired": 21320694.45,
+    "per_success": 687764.3370967741,
+    "completed": 2048,
+    "reasoning": 315858,
+    "write": null,
+    "attempt_seconds": 55999.123,
+    "spent_including_recovery": 25487082.700000003,
+    "spent_per_valid_success": 822163.9580645162
+   },
+   "codex": {
+    "passes": 32,
+    "paired": 11344517.2,
+    "per_success": 354516.1625,
+    "completed": 1946,
+    "reasoning": 203142,
+    "write": null,
+    "attempt_seconds": 52915.586,
+    "spent_including_recovery": 12151204.25,
+    "spent_per_valid_success": 379725.1328125
+   }
+  }
+ }
+}

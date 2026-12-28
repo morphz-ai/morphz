@@ -1,0 +1,135 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1090" height="464" viewBox="0 0 1090 464" role="img">
+<title>ME-08 正式批次按题号顺序累计的加权用量</title>
+<rect width="1090" height="464" fill="#ffffff"/>
+<g font-family="PingFang SC, Microsoft YaHei, sans-serif" fill="#183047" font-size="15">
+<text x="30" y="38" font-size="23" font-weight="600">同题进度下的累计加权用量</text>
+<text x="30" y="68" fill="#42586e">单位为百万加权 token。每个点对应双方都完成的一题，包含失败作答和缺分作答。</text>
+<path d="M72 372.0 H940" stroke="#dce5ea"/>
+<text x="55" y="377.0" text-anchor="end">0</text>
+<path d="M72 317.6 H940" stroke="#dce5ea"/>
+<text x="55" y="322.6" text-anchor="end">5</text>
+<path d="M72 263.2 H940" stroke="#dce5ea"/>
+<text x="55" y="268.2" text-anchor="end">10</text>
+<path d="M72 208.8 H940" stroke="#dce5ea"/>
+<text x="55" y="213.8" text-anchor="end">15</text>
+<path d="M72 154.4 H940" stroke="#dce5ea"/>
+<text x="55" y="159.4" text-anchor="end">20</text>
+<path d="M72 100.0 H940" stroke="#dce5ea"/>
+<text x="55" y="105.0" text-anchor="end">25</text>
+<text x="72.0" y="399" text-anchor="middle">0</text>
+<text x="242.2" y="399" text-anchor="middle">10</text>
+<text x="412.4" y="399" text-anchor="middle">20</text>
+<text x="582.6" y="399" text-anchor="middle">30</text>
+<text x="752.8" y="399" text-anchor="middle">40</text>
+<text x="940.0" y="399" text-anchor="middle">51</text>
+<rect x="208.2" width="85.1" y="100" height="272" fill="#4467aa" opacity=".08"/>
+<path d="M250.7 201 V120 H305.3" fill="none" stroke="#506998"/>
+<text x="313.3" y="126" fill="#354f7d">第 13 至 18 题入组的五对任务，含第 15 题双侧评分超时</text>
+<polyline fill="none" stroke="#00685F" stroke-width="3" points="72.0,372.0 89.0,370.6 106.0,368.8 123.1,368.0 140.1,362.4 157.1,357.1 174.1,355.5 191.1,350.5 208.2,349.9 225.2,316.3 242.2,312.4 259.2,295.0 276.2,278.5 293.3,248.2 310.3,246.3 327.3,244.8 344.3,243.2 361.3,234.8 378.4,232.3 395.4,229.3 412.4,225.2 429.4,221.1 446.4,213.7 463.5,211.5 480.5,209.8 497.5,207.3 514.5,204.6 531.5,204.2 548.5,199.9 565.6,198.6 582.6,193.9 599.6,191.9 616.6,190.3 633.6,189.4 650.7,187.5 667.7,180.7 684.7,178.0 701.7,175.0 718.7,165.7 735.8,165.3 752.8,163.1 769.8,160.2 786.8,156.3 803.8,144.2 820.9,143.4 837.9,142.7 854.9,140.9 871.9,139.4 888.9,133.7 906.0,132.2 923.0,126.8 940.0,122.6"/>
+<text x="955" y="127.6" fill="#00685F" font-weight="600">Morphz 22.92</text>
+<circle cx="89.0" cy="370.6" r="2.5" fill="#00685F"><title>第 4 题完成后，Morphz 累计 126,425.35</title></circle>
+<circle cx="106.0" cy="368.8" r="2.5" fill="#00685F"><title>第 5 题完成后，Morphz 累计 297,098.10</title></circle>
+<circle cx="123.1" cy="368.0" r="2.5" fill="#00685F"><title>第 6 题完成后，Morphz 累计 372,150.00</title></circle>
+<circle cx="140.1" cy="362.4" r="2.5" fill="#00685F"><title>第 8 题完成后，Morphz 累计 883,841.00</title></circle>
+<circle cx="157.1" cy="357.1" r="2.5" fill="#00685F"><title>第 9 题完成后，Morphz 累计 1,370,178.50</title></circle>
+<circle cx="174.1" cy="355.5" r="2.5" fill="#00685F"><title>第 10 题完成后，Morphz 累计 1,520,641.05</title></circle>
+<circle cx="191.1" cy="350.5" r="2.5" fill="#00685F"><title>第 11 题完成后，Morphz 累计 1,974,433.85</title></circle>
+<circle cx="208.2" cy="349.9" r="2.5" fill="#00685F"><title>第 12 题完成后，Morphz 累计 2,027,804.60</title></circle>
+<circle cx="225.2" cy="316.3" r="2.5" fill="#00685F"><title>第 13 题完成后，Morphz 累计 5,119,316.30</title></circle>
+<circle cx="242.2" cy="312.4" r="2.5" fill="#00685F"><title>第 14 题完成后，Morphz 累计 5,479,765.90</title></circle>
+<circle cx="259.2" cy="295.0" r="2.5" fill="#00685F"><title>第 15 题完成后，Morphz 累计 7,079,625.55</title></circle>
+<circle cx="276.2" cy="278.5" r="2.5" fill="#00685F"><title>第 17 题完成后，Morphz 累计 8,597,209.10</title></circle>
+<circle cx="293.3" cy="248.2" r="2.5" fill="#00685F"><title>第 18 题完成后，Morphz 累计 11,374,646.40</title></circle>
+<circle cx="310.3" cy="246.3" r="2.5" fill="#00685F"><title>第 19 题完成后，Morphz 累计 11,557,705.80</title></circle>
+<circle cx="327.3" cy="244.8" r="2.5" fill="#00685F"><title>第 21 题完成后，Morphz 累计 11,690,005.15</title></circle>
+<circle cx="344.3" cy="243.2" r="2.5" fill="#00685F"><title>第 22 题完成后，Morphz 累计 11,839,838.15</title></circle>
+<circle cx="361.3" cy="234.8" r="2.5" fill="#00685F"><title>第 24 题完成后，Morphz 累计 12,612,781.35</title></circle>
+<circle cx="378.4" cy="232.3" r="2.5" fill="#00685F"><title>第 25 题完成后，Morphz 累计 12,843,826.45</title></circle>
+<circle cx="395.4" cy="229.3" r="2.5" fill="#00685F"><title>第 26 题完成后，Morphz 累计 13,115,339.85</title></circle>
+<circle cx="412.4" cy="225.2" r="2.5" fill="#00685F"><title>第 27 题完成后，Morphz 累计 13,492,466.80</title></circle>
+<circle cx="429.4" cy="221.1" r="2.5" fill="#00685F"><title>第 28 题完成后，Morphz 累计 13,866,652.85</title></circle>
+<circle cx="446.4" cy="213.7" r="2.5" fill="#00685F"><title>第 29 题完成后，Morphz 累计 14,551,695.40</title></circle>
+<circle cx="463.5" cy="211.5" r="2.5" fill="#00685F"><title>第 30 题完成后，Morphz 累计 14,753,956.55</title></circle>
+<circle cx="480.5" cy="209.8" r="2.5" fill="#00685F"><title>第 31 题完成后，Morphz 累计 14,904,228.40</title></circle>
+<circle cx="497.5" cy="207.3" r="2.5" fill="#00685F"><title>第 32 题完成后，Morphz 累计 15,136,750.25</title></circle>
+<circle cx="514.5" cy="204.6" r="2.5" fill="#00685F"><title>第 36 题完成后，Morphz 累计 15,384,796.90</title></circle>
+<circle cx="531.5" cy="204.2" r="2.5" fill="#00685F"><title>第 37 题完成后，Morphz 累计 15,421,236.30</title></circle>
+<circle cx="548.5" cy="199.9" r="2.5" fill="#00685F"><title>第 38 题完成后，Morphz 累计 15,821,757.50</title></circle>
+<circle cx="565.6" cy="198.6" r="2.5" fill="#00685F"><title>第 39 题完成后，Morphz 累计 15,938,232.20</title></circle>
+<circle cx="582.6" cy="193.9" r="2.5" fill="#00685F"><title>第 40 题完成后，Morphz 累计 16,367,297.25</title></circle>
+<circle cx="599.6" cy="191.9" r="2.5" fill="#00685F"><title>第 41 题完成后，Morphz 累计 16,556,397.40</title></circle>
+<circle cx="616.6" cy="190.3" r="2.5" fill="#00685F"><title>第 42 题完成后，Morphz 累计 16,700,027.35</title></circle>
+<circle cx="633.6" cy="189.4" r="2.5" fill="#00685F"><title>第 43 题完成后，Morphz 累计 16,784,078.15</title></circle>
+<circle cx="650.7" cy="187.5" r="2.5" fill="#00685F"><title>第 44 题完成后，Morphz 累计 16,961,790.20</title></circle>
+<circle cx="667.7" cy="180.7" r="2.5" fill="#00685F"><title>第 45 题完成后，Morphz 累计 17,578,739.40</title></circle>
+<circle cx="684.7" cy="178.0" r="2.5" fill="#00685F"><title>第 46 题完成后，Morphz 累计 17,832,665.50</title></circle>
+<circle cx="701.7" cy="175.0" r="2.5" fill="#00685F"><title>第 47 题完成后，Morphz 累计 18,104,839.60</title></circle>
+<circle cx="718.7" cy="165.7" r="2.5" fill="#00685F"><title>第 48 题完成后，Morphz 累计 18,964,145.75</title></circle>
+<circle cx="735.8" cy="165.3" r="2.5" fill="#00685F"><title>第 49 题完成后，Morphz 累计 18,993,742.55</title></circle>
+<circle cx="752.8" cy="163.1" r="2.5" fill="#00685F"><title>第 50 题完成后，Morphz 累计 19,202,837.65</title></circle>
+<circle cx="769.8" cy="160.2" r="2.5" fill="#00685F"><title>第 51 题完成后，Morphz 累计 19,469,597.70</title></circle>
+<circle cx="786.8" cy="156.3" r="2.5" fill="#00685F"><title>第 52 题完成后，Morphz 累计 19,823,592.00</title></circle>
+<circle cx="803.8" cy="144.2" r="2.5" fill="#00685F"><title>第 53 题完成后，Morphz 累计 20,937,501.95</title></circle>
+<circle cx="820.9" cy="143.4" r="2.5" fill="#00685F"><title>第 54 题完成后，Morphz 累计 21,007,720.65</title></circle>
+<circle cx="837.9" cy="142.7" r="2.5" fill="#00685F"><title>第 55 题完成后，Morphz 累计 21,079,634.75</title></circle>
+<circle cx="854.9" cy="140.9" r="2.5" fill="#00685F"><title>第 57 题完成后，Morphz 累计 21,238,933.90</title></circle>
+<circle cx="871.9" cy="139.4" r="2.5" fill="#00685F"><title>第 58 题完成后，Morphz 累计 21,379,442.40</title></circle>
+<circle cx="888.9" cy="133.7" r="2.5" fill="#00685F"><title>第 59 题完成后，Morphz 累计 21,905,179.35</title></circle>
+<circle cx="906.0" cy="132.2" r="2.5" fill="#00685F"><title>第 60 题完成后，Morphz 累计 22,037,687.55</title></circle>
+<circle cx="923.0" cy="126.8" r="2.5" fill="#00685F"><title>第 61 题完成后，Morphz 累计 22,538,657.45</title></circle>
+<circle cx="940.0" cy="122.6" r="2.5" fill="#00685F"><title>第 63 题完成后，Morphz 累计 22,920,554.10</title></circle>
+<polyline fill="none" stroke="#96430F" stroke-width="3" points="72.0,372.0 89.0,370.9 106.0,369.9 123.1,369.4 140.1,367.8 157.1,363.8 174.1,362.5 191.1,360.8 208.2,360.3 225.2,350.2 242.2,347.6 259.2,338.8 276.2,334.2 293.3,328.3 310.3,326.3 327.3,325.5 344.3,324.8 361.3,320.2 378.4,318.5 395.4,317.1 412.4,314.9 429.4,314.0 446.4,308.4 463.5,306.3 480.5,305.0 497.5,302.1 514.5,299.9 531.5,299.5 548.5,295.2 565.6,293.9 582.6,290.7 599.6,290.0 616.6,289.2 633.6,288.3 650.7,286.1 667.7,280.6 684.7,278.7 701.7,276.8 718.7,270.4 735.8,270.0 752.8,266.6 769.8,264.3 786.8,262.8 803.8,258.9 820.9,258.2 837.9,256.9 854.9,255.1 871.9,253.4 888.9,246.9 906.0,245.5 923.0,243.5 940.0,239.8"/>
+<text x="955" y="244.8" fill="#96430F" font-weight="600">Codex 12.15</text>
+<circle cx="89.0" cy="370.9" r="2.5" fill="#96430F"><title>第 4 题完成后，Codex 累计 96,894.05</title></circle>
+<circle cx="106.0" cy="369.9" r="2.5" fill="#96430F"><title>第 5 题完成后，Codex 累计 197,331.90</title></circle>
+<circle cx="123.1" cy="369.4" r="2.5" fill="#96430F"><title>第 6 题完成后，Codex 累计 240,432.10</title></circle>
+<circle cx="140.1" cy="367.8" r="2.5" fill="#96430F"><title>第 8 题完成后，Codex 累计 390,529.45</title></circle>
+<circle cx="157.1" cy="363.8" r="2.5" fill="#96430F"><title>第 9 题完成后，Codex 累计 755,216.10</title></circle>
+<circle cx="174.1" cy="362.5" r="2.5" fill="#96430F"><title>第 10 题完成后，Codex 累计 873,231.50</title></circle>
+<circle cx="191.1" cy="360.8" r="2.5" fill="#96430F"><title>第 11 题完成后，Codex 累计 1,027,959.35</title></circle>
+<circle cx="208.2" cy="360.3" r="2.5" fill="#96430F"><title>第 12 题完成后，Codex 累计 1,073,131.00</title></circle>
+<circle cx="225.2" cy="350.2" r="2.5" fill="#96430F"><title>第 13 题完成后，Codex 累计 2,004,218.95</title></circle>
+<circle cx="242.2" cy="347.6" r="2.5" fill="#96430F"><title>第 14 题完成后，Codex 累计 2,241,758.35</title></circle>
+<circle cx="259.2" cy="338.8" r="2.5" fill="#96430F"><title>第 15 题完成后，Codex 累计 3,048,445.40</title></circle>
+<circle cx="276.2" cy="334.2" r="2.5" fill="#96430F"><title>第 17 题完成后，Codex 累计 3,474,482.40</title></circle>
+<circle cx="293.3" cy="328.3" r="2.5" fill="#96430F"><title>第 18 题完成后，Codex 累计 4,012,369.00</title></circle>
+<circle cx="310.3" cy="326.3" r="2.5" fill="#96430F"><title>第 19 题完成后，Codex 累计 4,201,830.90</title></circle>
+<circle cx="327.3" cy="325.5" r="2.5" fill="#96430F"><title>第 21 题完成后，Codex 累计 4,270,439.05</title></circle>
+<circle cx="344.3" cy="324.8" r="2.5" fill="#96430F"><title>第 22 题完成后，Codex 累计 4,337,817.70</title></circle>
+<circle cx="361.3" cy="320.2" r="2.5" fill="#96430F"><title>第 24 题完成后，Codex 累计 4,761,439.55</title></circle>
+<circle cx="378.4" cy="318.5" r="2.5" fill="#96430F"><title>第 25 题完成后，Codex 累计 4,917,356.00</title></circle>
+<circle cx="395.4" cy="317.1" r="2.5" fill="#96430F"><title>第 26 题完成后，Codex 累计 5,043,566.40</title></circle>
+<circle cx="412.4" cy="314.9" r="2.5" fill="#96430F"><title>第 27 题完成后，Codex 累计 5,249,000.05</title></circle>
+<circle cx="429.4" cy="314.0" r="2.5" fill="#96430F"><title>第 28 题完成后，Codex 累计 5,328,347.05</title></circle>
+<circle cx="446.4" cy="308.4" r="2.5" fill="#96430F"><title>第 29 题完成后，Codex 累计 5,847,797.25</title></circle>
+<circle cx="463.5" cy="306.3" r="2.5" fill="#96430F"><title>第 30 题完成后，Codex 累计 6,039,463.50</title></circle>
+<circle cx="480.5" cy="305.0" r="2.5" fill="#96430F"><title>第 31 题完成后，Codex 累计 6,153,520.05</title></circle>
+<circle cx="497.5" cy="302.1" r="2.5" fill="#96430F"><title>第 32 题完成后，Codex 累计 6,423,821.90</title></circle>
+<circle cx="514.5" cy="299.9" r="2.5" fill="#96430F"><title>第 36 题完成后，Codex 累计 6,625,178.90</title></circle>
+<circle cx="531.5" cy="299.5" r="2.5" fill="#96430F"><title>第 37 题完成后，Codex 累计 6,660,877.85</title></circle>
+<circle cx="548.5" cy="295.2" r="2.5" fill="#96430F"><title>第 38 题完成后，Codex 累计 7,057,865.00</title></circle>
+<circle cx="565.6" cy="293.9" r="2.5" fill="#96430F"><title>第 39 题完成后，Codex 累计 7,175,744.95</title></circle>
+<circle cx="582.6" cy="290.7" r="2.5" fill="#96430F"><title>第 40 题完成后，Codex 累计 7,475,708.55</title></circle>
+<circle cx="599.6" cy="290.0" r="2.5" fill="#96430F"><title>第 41 题完成后，Codex 累计 7,537,669.35</title></circle>
+<circle cx="616.6" cy="289.2" r="2.5" fill="#96430F"><title>第 42 题完成后，Codex 累计 7,606,661.20</title></circle>
+<circle cx="633.6" cy="288.3" r="2.5" fill="#96430F"><title>第 43 题完成后，Codex 累计 7,688,728.75</title></circle>
+<circle cx="650.7" cy="286.1" r="2.5" fill="#96430F"><title>第 44 题完成后，Codex 累计 7,899,317.70</title></circle>
+<circle cx="667.7" cy="280.6" r="2.5" fill="#96430F"><title>第 45 题完成后，Codex 累计 8,403,133.40</title></circle>
+<circle cx="684.7" cy="278.7" r="2.5" fill="#96430F"><title>第 46 题完成后，Codex 累计 8,576,994.70</title></circle>
+<circle cx="701.7" cy="276.8" r="2.5" fill="#96430F"><title>第 47 题完成后，Codex 累计 8,754,157.80</title></circle>
+<circle cx="718.7" cy="270.4" r="2.5" fill="#96430F"><title>第 48 题完成后，Codex 累计 9,335,339.05</title></circle>
+<circle cx="735.8" cy="270.0" r="2.5" fill="#96430F"><title>第 49 题完成后，Codex 累计 9,375,393.90</title></circle>
+<circle cx="752.8" cy="266.6" r="2.5" fill="#96430F"><title>第 50 题完成后，Codex 累计 9,686,841.40</title></circle>
+<circle cx="769.8" cy="264.3" r="2.5" fill="#96430F"><title>第 51 题完成后，Codex 累计 9,902,912.25</title></circle>
+<circle cx="786.8" cy="262.8" r="2.5" fill="#96430F"><title>第 52 题完成后，Codex 累计 10,040,026.25</title></circle>
+<circle cx="803.8" cy="258.9" r="2.5" fill="#96430F"><title>第 53 题完成后，Codex 累计 10,399,179.80</title></circle>
+<circle cx="820.9" cy="258.2" r="2.5" fill="#96430F"><title>第 54 题完成后，Codex 累计 10,461,085.60</title></circle>
+<circle cx="837.9" cy="256.9" r="2.5" fill="#96430F"><title>第 55 题完成后，Codex 累计 10,574,828.60</title></circle>
+<circle cx="854.9" cy="255.1" r="2.5" fill="#96430F"><title>第 57 题完成后，Codex 累计 10,741,001.80</title></circle>
+<circle cx="871.9" cy="253.4" r="2.5" fill="#96430F"><title>第 58 题完成后，Codex 累计 10,904,120.25</title></circle>
+<circle cx="888.9" cy="246.9" r="2.5" fill="#96430F"><title>第 59 题完成后，Codex 累计 11,501,868.10</title></circle>
+<circle cx="906.0" cy="245.5" r="2.5" fill="#96430F"><title>第 60 题完成后，Codex 累计 11,625,422.90</title></circle>
+<circle cx="923.0" cy="243.5" r="2.5" fill="#96430F"><title>第 61 题完成后，Codex 累计 11,813,273.00</title></circle>
+<circle cx="940.0" cy="239.8" r="2.5" fill="#96430F"><title>第 63 题完成后，Codex 累计 12,151,204.25</title></circle>
+<text x="30" y="441" fill="#42586e">横轴为按原题号递增的累计交付题数。各版本混合展示，预试、另列中断和独立诊断不计入曲线。</text>
+</g></svg>

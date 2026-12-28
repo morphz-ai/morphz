@@ -127,6 +127,9 @@ def compare(root, m, docs, ranks):
     variant = read(root/"plan.json").get("variant")
     locks = {None: (docs/"diagnostic-eaa2.lock.json", RANKS),
              "3104": (root/"diagnostic-3104.lock.json", RANKS[:3]),
+             "b293": (root/"diagnostic-b293.lock.json", RANKS),
+             "b293-recovery": (root/"diagnostic-b293.lock.json", (17,13)),
+             "b293-parallel": (root/"diagnostic-b293.lock.json", (13,)),
              "13bb": (root/"diagnostic-13bb.lock.json", (18,))}
     lock_file, allowed = locks[variant]
     lock = read(lock_file)
@@ -253,7 +256,8 @@ def join_actions(root, m, docs, comparison):
 
 if __name__ == "__main__":
     root, m, docs = map(Path,sys.argv[1:4])
-    ranks = list(map(int,sys.argv[4:])) or [n for n in RANKS if (root/f"result-{n}.json").is_file()]
+    order = read(root/"plan.json").get("ranks",RANKS)
+    ranks = list(map(int,sys.argv[4:])) or [n for n in order if (root/f"result-{n}.json").is_file()]
     assert ranks, "no completed trials"
     comparison = compare(root,m,docs,ranks)
     if 18 in ranks and (root/"actions-18-base.json").exists():
