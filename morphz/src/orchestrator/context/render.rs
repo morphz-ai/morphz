@@ -2571,6 +2571,7 @@ fn context_tx_contract_sexpr(compact_operations: bool) -> SExpr {
                 "frame-retirement-policy",
                 vec![
                     pair("observation-retire", atom("immediate")),
+                    pair("root-input", atom("The current root-input is a valid source. Retiring it rejects the entire transaction, even when paired with a reply.")),
                     pair("capacity-policy", atom("space-estimate gives approximate tokens. aim-if-safe is advisory. Release absorbed Inbox evidence or consolidate redundant Mind facts as needed. Preserve unique facts and active work.")),
                     pair("ordinary-frame-retire", atom("organizing-window")),
                     pair("ordinary-frame-immediate-token-relief", atom("0")),

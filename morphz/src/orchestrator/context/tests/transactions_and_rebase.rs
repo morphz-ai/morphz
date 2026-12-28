@@ -1,6 +1,35 @@
 use super::*;
 
 #[test]
+fn context_tx_contract_states_the_delivery_fence_in_work_and_chat() {
+    use crate::orchestrator::context::render::{
+        render_chat_protocol, render_protocol_with_options,
+    };
+
+    for card in [false, true] {
+        for protocol in [
+            render_protocol_with_options(card),
+            render_chat_protocol(card),
+        ] {
+            let policy = protocol
+                .get_path(&["context-tx-contract", "frame-retirement-policy"])
+                .unwrap();
+            let guard = policy.get_path(&["root-input"]).unwrap().to_string();
+            assert!(guard.contains("current root-input is a valid source"));
+            assert!(guard.contains("rejects the entire transaction"));
+            assert!(guard.contains("even when paired with a reply"));
+            assert_eq!(
+                policy
+                    .get_path(&["observation-retire"])
+                    .unwrap()
+                    .to_string(),
+                "immediate"
+            );
+        }
+    }
+}
+
+#[test]
 fn stale_revise_of_unchanged_frame_is_rebased() {
     let state = MindState {
         version: 7,
