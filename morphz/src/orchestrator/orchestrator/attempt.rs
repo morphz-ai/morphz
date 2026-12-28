@@ -3318,10 +3318,6 @@ impl Orchestrator {
                 && (full_fallback.is_some() || prompt_cache_transport_seed_to_persist.is_some())
                 && effective_phase != "critical-maintenance")
                 .then(|| {
-                    let local = local_work_history(
-                        session_id, &activation.root_turn_id,
-                        &context.background_tasks, &context.concurrent_activations,
-                    );
                     let results = continuation.structured_deltas.iter().filter_map(|d| {
                         if !d.kind.is_tool_output() {
                             return None;
@@ -3350,11 +3346,15 @@ impl Orchestrator {
                     use crate::provider::responses_work::{Evaluation, Work};
                     let evaluation = if final_step {
                         Evaluation::FinalStep
-                    } else if local {
-                        Evaluation::Local
                     } else if local_work_history(session_id, &activation.root_turn_id,
                         &context.background_tasks, &[]) {
-                        Evaluation::with_peers(session_id, &context.concurrent_activations)
+                        Evaluation::attached_group(&thread, &context).unwrap_or_else(|| {
+                            if context.concurrent_activations.is_empty() {
+                                Evaluation::Local
+                            } else {
+                                Evaluation::with_peers(session_id, &context.concurrent_activations)
+                            }
+                        })
                     } else {
                         Evaluation::Transient
                     };

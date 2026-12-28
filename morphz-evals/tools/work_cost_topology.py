@@ -276,7 +276,63 @@ def split_family(family):
     return start, child, continuation
 
 
+def inspect_parent_calls(request, meta):
+    """Keep the verified receipt digest, never its arguments, in the test meter."""
+    inspect(request, meta)
+    items = request["input"]
+    for pos, call in enumerate(items):
+        if call.get("type") != "function_call" or call["name"] not in ("schedule_tx", "delegate"):
+            continue
+        name = call["name"]
+        require("native_parent" not in meta and pos + 1 < len(items), "unexpected native batch")
+        output = items[pos + 1]
+        require(output.get("type") == "function_call_output"
+                and output["call_id"] == call["call_id"], "wrong parent receipt")
+        source = (f'(tool-call (id {call["call_id"]}) (name {name}) '
+                  f'(arguments {json.dumps(call["arguments"])}))')
+        require(source in output["output"], "receipt lacks exact original invocation")
+        # digest is order-sensitive. Use the Runtime's wire key order.
+        receipt = digest({
+            "content": [{"text": output["output"], "type": "input_text"}], "role": "user"
+        })
+        meta["native_parent"] = name, pos, receipt
+        if name == "delegate":
+            require(pos + 2 < len(items) and "(topic chat/delegate)" in json.dumps(items[pos+2]),
+                    "missing delegation request event")
+
+
+def check_parent_followup(name, before, after, tool, *, waiting=None):
+    """A user followup must see the same evidence, without inheriting native calls."""
+    require(before["thread"] != after["thread"], "followup must be a new root")
+    seen, pos, receipt = before["native_parent"]
+    require(seen == tool and "native_parent" not in after and pos + 2 < before["stable"],
+            "native call crossed roots or group result missing")
+    require(before["received"]["properties"] == after["received"]["properties"]
+            and before["session"] == after["session"] and after["reason"] == "reuse",
+            "followup changed route, session or seed")
+    # Native rendering puts call/output together. In the original Inbox the
+    # delegation request precedes the tool receipt and the child's return.
+    suffix = before["parts"][pos+2:before["stable"]]
+    if tool == "delegate":
+        require(len(suffix) == 2, "missing delegation request or child result")
+        suffix = [suffix[0], receipt, suffix[1]]
+    else:
+        # The previous live evaluation belongs to the old parent alone.
+        # Verify it survived the wake in full, then keep only the receipt
+        # and the exact group result across the new user root.
+        require(waiting["stable"] == pos + 2 and len(waiting["parts"]) == pos + 3
+                and before["parts"][:pos+3] == waiting["parts"] and len(suffix) == 2,
+                "parent lost its running state or the completed group")
+        suffix = [receipt, suffix[1]]
+    canonical = before["parts"][:pos] + suffix
+    require(after["parts"][:len(canonical)] == canonical,
+            name + " changed the tool receipt or reordered its wake")
+    print(f"{name} across roots: {pos}/{before['stable']} physical items, "
+          f"{len(canonical)}/{len(canonical)} canonical items")
+
+
 def delegate_case(f, name, scope):
+    f.meter.before_forward = inspect_parent_calls
     base = f.baseline(name, note=True)
     family = f.turn(
         "peer",
@@ -307,7 +363,7 @@ def delegate_case(f, name, scope):
     require(saved == (scope,), "wrong delegation boundary")
     continuity(name + "/entry", base, start)
     continuity(name + "/return", start, continuation)
-    return continuity(name + "/resume", continuation, resumed)
+    return check_parent_followup(name + "/resume", continuation, resumed, "delegate")
 
 
 def spawn_case(f, name, warm):
@@ -924,6 +980,21 @@ def check_surface(binary):
         return len(calls)
 
 
+def require_thread_append(previous, current):
+    """Compare whole input items, including the final status, on one route."""
+    prefix = previous["parts"]
+    require(
+        previous["thread"] == current["thread"]
+        and previous["session"] == current["session"]
+        and previous["received"]["properties"] == current["received"]["properties"],
+        "changed thread, session or request properties",
+    )
+    require(
+        len(current["parts"]) > len(prefix) and current["parts"][:len(prefix)] == prefix,
+        "expected a strict extension of the previous request",
+    )
+
+
 def check_callback_history(binary):
     """A detached child returns while the parent keeps using tools."""
     parent_ready, callback_ready, release = (threading.Event() for _ in range(3))
@@ -984,8 +1055,7 @@ def check_callback_history(binary):
         require([r["preview"] for r in parent] == [False]*3 + [True]*3 + [False],
                 "preview missing while visible or replayed after withdrawal")
         for previous, current in zip(parent, parent[1:-1]):
-            require(current["parts"][:len(previous["parts"])] == previous["parts"],
-                    "concurrent callback broke an unchanged parent prefix")
+            require_thread_append(previous, current)
         # The callback preview is no longer admitted. Remove it but preserve
         # all local input through the request immediately before it appeared.
         prefix = parent[2]["parts"]
@@ -993,30 +1063,101 @@ def check_callback_history(binary):
                 "withdrawing a peer discarded earlier local history")
 
 
+def spawn_pair():
+    return (
+        "schedule_tx",
+        {
+            "group": {"policy": "all"},
+            "operations": [
+                {
+                    "op": "spawn",
+                    "client_id": label,
+                    "intent": "Count " + label,
+                    "lifetime": "attached",
+                    "completion": {"required": True},
+                }
+                for label in ("One", "Two")
+            ],
+            "_morphz": {
+                "intent": "Count",
+                "execution": {"title": "Count", "progress": "Counting"},
+            },
+        },
+    )
+
+
+def check_scheduled_tool_history(binary):
+    """Two active children, four parent reads, a durable wait and two more reads."""
+    ready = threading.Barrier(3, timeout=25)
+    issued = threading.Event()
+    parent_step = 0
+
+    def answer(handler, request, meta):
+        nonlocal parent_step
+        rows = handler.server.rows
+        n = len(rows)
+        items = request["input"]
+        meta["opaque_count"] = sum(bool(v.get("encrypted_content")) for v in items)
+        meta["satisfied"] = "(status satisfied)" in json.dumps(items[-1])
+        if n == 1:
+            step = spawn_pair()
+        elif meta["cache_key"] != rows[0]["cache_key"]:
+            if not meta["file"]:
+                ready.wait()
+                require(issued.wait(20), "parent did not issue its wait")
+                # Complete only after the actual wait was committed.
+                with closing(sqlite3.connect((Path(tmp) / "eval.sqlite").as_uri() +
+                                             "?mode=ro", uri=True)) as conn:
+                    deadline = time.monotonic() + 10
+                    while time.monotonic() < deadline:
+                        if conn.execute(
+                            "SELECT 1 FROM events INDEXED BY idx_events_session_topic "
+                            "WHERE session_id=? AND topic='runtime/thread_waiting' LIMIT 1",
+                            (f.a,),
+                        ).fetchone():
+                            break
+                        time.sleep(0.05)
+                    else:
+                        raise AssertionError("wait was not committed")
+                step = READ
+            else:
+                step = "child-return"
+        else:
+            parent_step += 1
+            if parent_step == 1:
+                ready.wait()
+            if parent_step == 5:
+                issued.set()
+                step = ("no_reply", {"mode": "wait", "wait_secs": 60})
+            else:
+                step = "done" if parent_step == 8 else READ
+        return respond(handler, request, meta, step=step, index=n, opaque=True)
+
+    with TemporaryDirectory() as tmp, environment(
+        binary, MODEL, "registered", Path(tmp), answer, max_requests=LIMIT
+    ) as env:
+        f = Fixture(env, Path(tmp), None)
+        wire = f.turn("review")
+        correlate(f.conn, wire)
+        by_thread = {}
+        for row in wire:
+            by_thread.setdefault(row["thread"], []).append(row)
+        require(sorted(map(len, by_thread.values())) == [2, 2, 9], "incomplete scheduler fixture")
+        parent = by_thread[wire[0]["thread"]]
+        require(not parent[5]["satisfied"] and parent[6]["satisfied"], "missing group completion")
+        require([p["opaque_count"] for p in parent] == [0, 1, 2, 3, 4, 5, 5, 6, 7],
+                "lost a parent step, borrowed a child step or fabricated a wait result")
+        for chain in by_thread.values():
+            for previous, current in zip(chain, chain[1:]):
+                require_thread_append(previous, current)
+        print("PASS parent and two children: 10/10 complete same-thread prefixes")
+        return len(wire)
+
+
 def check_waiting_parent(binary):
     """Both children read files. Parent waits for their summary in a later activation."""
     ready = threading.Barrier(3, timeout=25)
     waiting = False
-
-    def inspect_parent(request, meta):
-        inspect(request, meta)
-        # The next user turn is a different root. A native schedule call
-        # cannot cross that boundary. Verify its entire source and receipt
-        # in the canonical observation instead, at exactly the same position.
-        items = request["input"]
-        for pos, call in enumerate(items[:-1]):
-            if call.get("type") != "function_call" or call["name"] != "schedule_tx":
-                continue
-            output = items[pos + 1]
-            require(output.get("type") == "function_call_output"
-                    and output["call_id"] == call["call_id"], "wrong schedule receipt")
-            source = (f'(tool-call (id {call["call_id"]}) (name schedule_tx) '
-                      f'(arguments {json.dumps(call["arguments"])}))')
-            require(source in output["output"], "receipt lacks exact original schedule")
-            # digest is order-sensitive. Use the Runtime's wire key order.
-            meta["schedule"] = pos, digest({
-                "content": [{"text": output["output"], "type": "input_text"}], "role": "user"
-            })
 
     def answer(handler, q, meta):
         nonlocal waiting
@@ -1025,26 +1166,7 @@ def check_waiting_parent(binary):
         if n <= 2:
             return respond(handler, q, meta)
         if n == 3:
-            step = (
-                "schedule_tx",
-                {
-                    "group": {"policy": "all"},
-                    "operations": [
-                        {
-                            "op": "spawn",
-                            "client_id": label,
-                            "intent": "Count " + label,
-                            "lifetime": "attached",
-                            "completion": {"required": True},
-                        }
-                        for label in ("One", "Two")
-                    ],
-                    "_morphz": {
-                        "intent": "Count",
-                        "execution": {"title": "Count", "progress": "Counting"},
-                    },
-                },
-            )
+            step = spawn_pair()
         elif meta["cache_key"] != s.rows[2]["cache_key"]:
             if not meta["file"]:
                 ready.wait()
@@ -1066,7 +1188,7 @@ def check_waiting_parent(binary):
         ) as env,
     ):
         f = Fixture(env, Path(tmp), None)
-        f.meter.before_forward = inspect_parent
+        f.meter.before_forward = inspect_parent_calls
         f.baseline("waiting")
         family = f.turn("family")
         resumed, following = f.finish("waiting")
@@ -1095,18 +1217,8 @@ def check_waiting_parent(binary):
         )
         continuity("waiting/before", start, wait)
         continuity("waiting/terminal", start, wake)
-        require(wake["thread"] != resumed["thread"], "followup must be a new root")
-        pos, observation = wake["schedule"]
-        require("schedule" not in resumed and pos + 2 < wake["stable"],
-                "native schedule crossed roots or group result missing")
-        require(wake["received"]["properties"] == resumed["received"]["properties"]
-                and wake["session"] == resumed["session"] and resumed["reason"] == "reuse",
-                "followup changed route, session or seed")
-        canonical = wake["parts"][:pos] + [observation] + wake["parts"][pos+2:wake["stable"]]
-        require(resumed["parts"][:len(canonical)] == canonical,
-                "followup changed the schedule receipt or reordered its wake")
-        print(f"waiting/followup across roots: {pos}/{wake['stable']} physical items, "
-              f"{len(canonical)}/{len(canonical)} canonical items")
+        continuity("waiting/wake", wait, wake)
+        check_parent_followup("waiting/followup", wake, resumed, "schedule_tx", waiting=wait)
         # The first ordinary input absorbs any late sibling result. Its
         # entire physical message list must survive the next user input.
         require(
@@ -1400,6 +1512,7 @@ def main():
     restart_after_callbacks(binary)
     schedule_case(binary)
     check_callback_history(binary)
+    check_scheduled_tool_history(binary)
     family = check_waiting_parent(binary)
     pressure = check_final_budget(binary)
     print(

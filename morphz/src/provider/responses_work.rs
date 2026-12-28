@@ -20,14 +20,95 @@ tokio::task_local! {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Evaluation {
     Local,
-    /// A visible, same-Session peer. Only the exact current projection may
-    /// certify a status that contains a peer's preview or scheduling state.
+    /// Proof of the exact visible peer projection, or the continued ownership
+    /// of an attached group with no peer content in its scheduling metadata.
     Scoped(Key),
     Transient,
     FinalStep,
 }
 
 impl Evaluation {
+    /// Re-evaluate membership from the current bounded view. A parent's
+    /// historical "running" snapshot can be superseded by "completed" while
+    /// its children are still visible. Never grant this to a detached peer,
+    /// another principal, a changed generation or a preview of child work.
+    pub(crate) fn attached_group(
+        owner: &crate::memory::ThreadRecord,
+        view: &crate::orchestrator::context::ContextView,
+    ) -> Option<Self> {
+        use crate::memory::{ThreadLifetime, ThreadSupervisorKind};
+
+        if view.thread_groups.is_empty() || view.thread_group_members.is_empty() {
+            return None;
+        }
+        let groups = view
+            .thread_groups
+            .iter()
+            .filter(|g| {
+                g.supervisor_kind == ThreadSupervisorKind::Thread
+                    && g.supervisor_id == owner.id
+                    && g.generation == owner.generation
+                    && g.session_id == owner.session_id
+                    && g.context_id == owner.context_id
+            })
+            .map(|g| g.id.as_str())
+            .collect::<std::collections::HashSet<_>>();
+        if groups.len() != view.thread_groups.len() {
+            return None;
+        }
+        let threads = view
+            .threads
+            .iter()
+            .map(|t| (t.id.as_str(), t))
+            .collect::<HashMap<_, _>>();
+        let mut children = BTreeMap::new();
+        for m in &view.thread_group_members {
+            let t = *threads.get(m.thread_id.as_str())?;
+            let route = &t.supervision;
+            if !groups.contains(m.group_id.as_str())
+                || t.context_id != owner.context_id
+                || t.session_id != owner.session_id
+                || t.agent_id != owner.agent_id
+                || t.initiating_principal_id != owner.initiating_principal_id
+                || route.lifetime != ThreadLifetime::Attached
+                || route.supervisor_kind != ThreadSupervisorKind::Thread
+                || route.supervisor_id.as_deref() != Some(&owner.id)
+                || route.parent_thread_id.as_deref() != Some(&owner.id)
+                || route.generation != owner.generation
+                || route.thread_group_id.as_deref() != Some(&m.group_id)
+                || children
+                    .insert(t.root_turn_id.as_str(), (&t.id, t.generation, &m.group_id))
+                    .is_some()
+            {
+                return None;
+            }
+        }
+        let activations = view
+            .active_activations
+            .iter()
+            .map(|a| (a.id.as_str(), a))
+            .collect::<HashMap<_, _>>();
+        for peer in &view.concurrent_activations {
+            let active = activations.get(peer.activation_id.as_str())?;
+            let (_, generation, _) = children.get(peer.root_turn_id.as_str())?;
+            if !peer.is_scheduler_metadata_only()
+                || peer.session_id != owner.session_id
+                || active.agent_id != owner.agent_id
+                || active.context_id != owner.context_id
+                || active.session_id != owner.session_id
+                || active.generation != *generation
+                || active.root_turn_id != peer.root_turn_id
+                || active.initiating_principal_id != owner.initiating_principal_id
+            {
+                return None;
+            }
+        }
+        Some(Self::Scoped(sha256_json(&json!([
+            "attached-group",
+            children
+        ]))))
+    }
+
     pub(crate) fn with_peers(
         session: &str,
         peers: &[crate::orchestrator::context::ConcurrentActivationView],
@@ -1108,6 +1189,12 @@ mod tests {
             root_preview: "VISIBLE-ONLY-WHILE-RUNNING".into(),
             pending_tools: vec![],
         };
+        assert!(!peer.is_scheduler_metadata_only());
+        let mut scheduling = peer.clone();
+        scheduling.root_preview = "[event unavailable]".into();
+        assert!(scheduling.is_scheduler_metadata_only());
+        scheduling.pending_tools.push("read".into());
+        assert!(!scheduling.is_scheduler_metadata_only());
         let scope = Evaluation::with_peers("s", std::slice::from_ref(&peer));
         assert!(matches!(scope, Evaluation::Scoped(_)));
         assert!(

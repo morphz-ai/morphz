@@ -474,12 +474,20 @@ pub(in crate::orchestrator::context) fn event_belongs_to_activation(
             == Some(activation.root_turn_id.as_str())
 }
 
+const UNAVAILABLE_PREVIEW: &str = "[event unavailable]";
+
+impl ConcurrentActivationView {
+    pub(crate) fn is_scheduler_metadata_only(&self) -> bool {
+        self.root_preview == UNAVAILABLE_PREVIEW && self.pending_tools.is_empty()
+    }
+}
+
 pub(in crate::orchestrator::context) fn bounded_event_preview(
     event: Option<&Event>,
     max_chars: usize,
 ) -> String {
     event.map_or_else(
-        || "[event unavailable]".to_string(),
+        || UNAVAILABLE_PREVIEW.to_string(),
         |event| preview_text(&event_text(event), max_chars).0,
     )
 }
