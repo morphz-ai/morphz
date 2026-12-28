@@ -78,7 +78,10 @@ pub(super) fn isolate_bound_lineage(
             })
     };
     let mut branch = events.iter().filter(|e| {
-        root(e) == Some(root_id) && e.event_type == TYPE_AGENT_CALL && references_seed(e)
+        root(e) == Some(root_id)
+            && e.topic == "chat/assistant_call"
+            && e.event_type == TYPE_AGENT_CALL
+            && references_seed(e)
     });
     let Some(first) = branch.next() else {
         return false;
@@ -2450,6 +2453,42 @@ impl Orchestrator {
                 }
             }
         }
+        // An adopted branch needs the observations at their original position,
+        // including those preceding a completed wait. Do not import a sibling's
+        // pending wait just because it used the same seed. Only a subsequent
+        // assistant event on that root and seed can close the gap.
+        if !is_same_root && events.iter().any(|e| e.topic == "runtime/thread_waiting") {
+            let mut resumed = HashMap::new();
+            for e in events.iter().rev() {
+                if e.topic == "chat/assistant_call" {
+                    if let (Some(root), Some(step)) = (
+                        e.payload.get("root_turn_id").and_then(|v| v.as_str()),
+                        e.payload.get("prompt_cache_lineage_step"),
+                    ) {
+                        if step["seed_event_id"] == seed_event.id
+                            && step["seed_event_sequence"] == seed_sequence
+                            && step["root_turn_id"] == root
+                        {
+                            resumed
+                                .entry(root.to_owned())
+                                .or_insert(e.sequence.unwrap_or(0));
+                        }
+                    }
+                }
+            }
+            events.retain(|e| {
+                e.topic != "runtime/thread_waiting"
+                    || e.payload
+                        .get("root_turn_id")
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|root| {
+                            root == req.root_turn_id
+                                || resumed
+                                    .get(root)
+                                    .is_some_and(|&last| e.sequence.is_some_and(|seq| seq < last))
+                        })
+            });
+        }
         // The Session lineage is the only source for executable tool history.
         // Read a bounded Context proof only when a version would otherwise
         // be missing. The same owner and database snapshot must see it.
@@ -2546,7 +2585,13 @@ impl Orchestrator {
 
         for event in events
             .iter()
-            .filter(|event| event.topic == "chat/assistant_call")
+            .filter(|event| {
+                event.topic == "chat/assistant_call"
+                    || (req.split_state
+                        && event.topic == "runtime/thread_waiting"
+                        && event.actor == "Runtime"
+                        && event.event_type == TYPE_AGENT_CALL)
+            })
             .filter(|event| event.sequence.unwrap_or(0) > seed_sequence)
         {
             let Some(step) = event
@@ -2562,6 +2607,25 @@ impl Orchestrator {
                 continue;
             }
             if step.version != PROMPT_CACHE_TRANSPORT_SEED_VERSION {
+                return Ok(DeltaLookup::Start(DeltaReason::InvalidHistory));
+            }
+            // A lifecycle event can restore the already evaluated step only.
+            // It is neither a native call nor evidence of a tool result.
+            if event.topic == "runtime/thread_waiting"
+                && (step.root_turn_id.is_empty()
+                    || event.payload.get("root_turn_id").and_then(|v| v.as_str())
+                        != Some(step.root_turn_id.as_str())
+                    || event.payload.get("attempt_id").and_then(|v| v.as_str())
+                        != Some(step.activation_id.as_str())
+                    || !step.appended_deltas.last().is_some_and(|last| {
+                        last.kind == PromptCacheDeltaKind::TurnEntry
+                            && last.observation_id
+                                == format!(
+                                    "turn-entry:{}:{}",
+                                    step.root_turn_id, step.activation_id
+                                )
+                    }))
+            {
                 return Ok(DeltaLookup::Start(DeltaReason::InvalidHistory));
             }
             for delta in step.appended_deltas {

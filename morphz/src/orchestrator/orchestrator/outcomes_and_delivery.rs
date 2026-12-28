@@ -2364,7 +2364,7 @@ impl Orchestrator {
             context_view_manifest,
             provider_continuation,
             prompt_cache_transport_seed: _,
-            prompt_cache_lineage_step: _,
+            prompt_cache_lineage_step,
         } = evidence;
         let route = self
             .activation_route(attempt_id)
@@ -2440,6 +2440,9 @@ impl Orchestrator {
         }
         if state.waiting_on_delegation {
             payload.push(("waiting_on_delegation".to_string(), json!(true)));
+        }
+        if let Some(step) = prompt_cache_lineage_step {
+            payload.push(("prompt_cache_lineage_step".to_string(), json!(step)));
         }
         if let Some(bundle) = annotation_bundle {
             append_response_annotation_bundle(&mut payload, bundle, false);

@@ -15,6 +15,38 @@ tokio::task_local! {
     static ACTIVE: Work;
 }
 
+/// Eligibility of the current evaluation is independent of the visibility
+/// of previously admitted, local turns. A peer can change the former only.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Evaluation {
+    Local,
+    /// A visible, same-Session peer. Only the exact current projection may
+    /// certify a status that contains a peer's preview or scheduling state.
+    Scoped(Key),
+    Transient,
+    FinalStep,
+}
+
+impl Evaluation {
+    pub(crate) fn with_peers(
+        session: &str,
+        peers: &[crate::orchestrator::context::ConcurrentActivationView],
+    ) -> Self {
+        if !peers.is_empty()
+            && peers.iter().all(|p| {
+                p.session_id == session
+                    && !p.activation_id.is_empty()
+                    && !p.root_turn_id.is_empty()
+                    && !p.thread_id.is_empty()
+            })
+        {
+            Self::Scoped(sha256_json(&json!(peers)))
+        } else {
+            Self::Transient
+        }
+    }
+}
+
 /// Never inferred from a prompt, model argument, cache key or caller header.
 pub(crate) struct Work {
     thread: Key,
@@ -25,7 +57,7 @@ pub(crate) struct Work {
     results: HashMap<String, (String, u64)>,
     turns: HashMap<String, Key>,
     headroom: u64,
-    final_step: bool,
+    evaluation: Evaluation,
 }
 
 impl Work {
@@ -36,7 +68,7 @@ impl Work {
         results: impl Iterator<Item = (String, (String, u64))>,
         turns: impl Iterator<Item = (&'a str, &'a str)>,
         headroom: u64,
-        final_step: bool,
+        evaluation: Evaluation,
     ) -> Self {
         Self {
             thread: sha256_json(&json!([
@@ -62,7 +94,7 @@ impl Work {
                 })
                 .collect(),
             headroom,
-            final_step,
+            evaluation,
         }
     }
 
@@ -179,14 +211,25 @@ fn inline_call(form: &SExpr, text: &str, call: &Value) -> Option<std::ops::Range
 // Inbox, a bare annotation receipt, a peer directory or an arbitrary tail.
 struct Status {
     proof: Key,
+    peers: Option<Key>,
     item: Value,
     bytes: usize,
     tokens: u64,
 }
 
+enum VerifiedTail {
+    ReplaceOnly,
+    Retain(Arc<Status>),
+}
+
 impl Work {
-    fn status(&self, item: &Value) -> Option<Arc<Status>> {
+    // Superseding an old status and retaining this one are independent.
+    // A new full directory or a peer wake can do the former but not the latter.
+    fn verified_tail(&self, item: &Value) -> Option<VerifiedTail> {
         let proof = *self.turns.get(&self.activation)?;
+        if self.evaluation == Evaluation::FinalStep {
+            return Some(VerifiedTail::ReplaceOnly);
+        }
         let parts = item.get("content")?.as_array()?;
         if item.get("role")? != "user"
             || !(1..=2).contains(&parts.len())
@@ -204,20 +247,32 @@ impl Work {
             return None;
         }
         let form = crate::sexpr::parse(s).ok()?;
+        let patch = atom(&form, &["kernel", "patch-current-activation", "id"]);
         if atom(&form, &["operation"]) != Some("set-active-evaluation")
-            || atom(&form, &["kernel", "patch-current-activation", "id"])? != self.activation
-            || atom(&form, &["kernel", "wake", "cause"])? != "tool-output"
+            || patch.or_else(|| atom(&form, &["kernel", "current-activation", "id"]))?
+                != self.activation
             || form.get_path(&["inbox-append"]).is_some()
-            || form.get_path(&["session-directory"]).is_some()
         {
             return None;
         }
-        Some(Arc::new(Status {
+        if self.evaluation == Evaluation::Transient
+            || patch.is_none()
+            || atom(&form, &["kernel", "wake", "cause"]) != Some("tool-output")
+            || form.get_path(&["session-directory"]).is_some()
+        {
+            return Some(VerifiedTail::ReplaceOnly);
+        }
+        let peers = match self.evaluation {
+            Evaluation::Scoped(key) => Some(key),
+            _ => None,
+        };
+        Some(VerifiedTail::Retain(Arc::new(Status {
             proof,
+            peers,
             item: item.clone(),
             bytes: serde_json::to_vec(item).ok()?.len(),
             tokens: super::protocol_client::serialized_request_token_estimate(item) as u64,
-        }))
+        })))
     }
 }
 
@@ -255,9 +310,11 @@ fn atom<'a>(form: &'a SExpr, path: &[&str]) -> Option<&'a str> {
 
 impl Batch {
     fn status_visible(&self, work: &Work) -> bool {
-        self.status
-            .as_ref()
-            .is_some_and(|s| work.turns.get(&self.activation) == Some(&s.proof))
+        self.status.as_ref().is_some_and(|s| {
+            work.turns.get(&self.activation) == Some(&s.proof)
+                && s.peers
+                    .is_none_or(|key| work.evaluation == Evaluation::Scoped(key))
+        })
     }
 
     fn pair(&self, work: &Work, start: usize, input: &[Value]) -> Option<Vec<Receipt>> {
@@ -358,8 +415,13 @@ impl Store {
                     return None;
                 }
                 let previous = self.0.lock().ok()?.iter().find(|c| c.key == key).cloned();
+                let tail = work.verified_tail(input.last()?);
+                let supersedes = tail.is_some();
                 let mut next = Dispatch {
-                    status: work.status(input.last()?),
+                    status: match tail {
+                        Some(VerifiedTail::Retain(status)) => Some(status),
+                        _ => None,
+                    },
                     key,
                     previous,
                     source: input.iter().map(sha256_json).collect(),
@@ -384,10 +446,8 @@ impl Store {
                     // When a local job settles, the verified last tool step
                     // can supersede the explicit live evaluation. Do not infer
                     // this authority from text in a user message or receipt.
-                    let step_supersedes =
-                        work.final_step && work.turns.contains_key(&work.activation);
                     let include_status = same + 1 == old.source.len()
-                        && (next.status.is_some() || step_supersedes)
+                        && supersedes
                         && old.pending.status_visible(work);
                     let extends = next.groups.len() == old.groups.len()
                         && (same == old.source.len() || include_status);
@@ -399,6 +459,25 @@ impl Store {
                                 output: old.pending.clone(),
                                 include_status,
                                 receipts,
+                            });
+                        } else if include_status {
+                            // Waiting or an out-of-band completion can have
+                            // no paired receipt. Only the previously *sent*
+                            // input is certified. Never replay an unpaired
+                            // call, its reasoning or a fabricated result.
+                            next.groups.push(Group {
+                                start: same,
+                                end: same,
+                                output: Arc::new(Batch {
+                                    activation: old.pending.activation.clone(),
+                                    call_event: old.pending.call_event.clone(),
+                                    items: vec![],
+                                    status: old.pending.status.clone(),
+                                    bytes: old.pending.status.as_ref()?.bytes,
+                                    tokens: 0,
+                                }),
+                                include_status: true,
+                                receipts: vec![],
                             });
                         }
                     }
@@ -635,7 +714,7 @@ mod tests {
             call_event: format!("call_work_{n}"),
             turns: HashMap::new(),
             headroom: 5000,
-            final_step: false,
+            evaluation: Evaluation::Local,
             results: (1..n)
                 .map(|i| {
                     (
@@ -948,6 +1027,128 @@ mod tests {
     }
 
     #[test]
+    fn waiting_preserves_only_the_certified_input_without_a_fictitious_tool_result() {
+        let store = Store::default();
+        step(&store, 1);
+        let (w, mut prior) = with_status(2);
+        let d = prepare(&store, w, &mut prior);
+        let (mut e, mut r, _) = completed(2);
+        let call = &mut r.tool_calls[0];
+        call.func_name = "no_reply".into();
+        call.arguments = r#"{"mode":"wait"}"#.into();
+        let item = &mut e.output.as_mut().unwrap()[2];
+        item["name"] = json!(call.func_name);
+        item["arguments"] = json!(call.arguments);
+        store.complete(d, e, &r, None);
+
+        let wake = || {
+            let (mut w, mut q) = with_status(3);
+            w.results.remove("output_work_2_c2");
+            q["input"][2] = json!({"role":"user","content":"job settled"});
+            (w, q)
+        };
+        let (mut w, mut q) = wake();
+        w.turns.remove("work_2");
+        assert_eq!(prepare(&store, w, &mut q).groups.len(), 1);
+        let (mut w, mut q) = wake();
+        w.headroom = 60; // Only enough for the first tool group.
+        assert_eq!(prepare(&store, w, &mut q).groups.len(), 1);
+        let (w, mut q) = wake();
+        let d = prepare(&store, w, &mut q);
+        let prefix = prior["input"].as_array().unwrap();
+        let sent = q["input"].as_array().unwrap();
+        assert!(sent.starts_with(prefix));
+        assert_eq!(sent.len(), prefix.len() + 2);
+        assert_eq!(sent[prefix.len()]["content"], "job settled");
+        assert!(!q.to_string().contains("opaque_2"));
+        let (e, r, _) = completed(3);
+        store.complete(d, e, &r, None);
+        let (mut w, mut later) = with_status(4);
+        later["input"][2] = json!({"role":"user","content":"job settled"});
+        w.turns.remove("work_2");
+        assert_eq!(prepare(&store, w, &mut later).groups.len(), 1);
+        assert!(!later.to_string().contains("opaque_3"));
+    }
+
+    #[test]
+    fn a_transient_peer_does_not_invalidate_local_history_or_enter_the_next_request() {
+        let store = Store::default();
+        step(&store, 1);
+        let (w, mut prior) = with_status(2);
+        let d = prepare(&store, w, &mut prior);
+        let (e, r, _) = completed(2);
+        store.complete(d, e, &r, None);
+        let (mut w, mut peer) = with_status(3);
+        w.evaluation = Evaluation::Transient;
+        let d = prepare(&store, w, &mut peer);
+        assert!(peer["input"]
+            .as_array()
+            .unwrap()
+            .starts_with(prior["input"].as_array().unwrap()));
+        assert!(d.status.is_none());
+        let (e, r, _) = completed(3);
+        store.complete(d, e, &r, None);
+        let (w, mut after) = with_status(4);
+        let d = prepare(&store, w, &mut after);
+        assert_eq!(d.groups.len(), 2);
+        assert!(after.to_string().contains("opaque_2"));
+        assert!(!after.to_string().contains("work_3"));
+        assert!(!after.to_string().contains("opaque_3"));
+    }
+
+    #[test]
+    fn a_peer_preview_requires_the_same_authorized_projection_on_every_step() {
+        let mut peer = crate::orchestrator::context::ConcurrentActivationView {
+            activation_id: "peer".into(),
+            root_turn_id: "peer-root".into(),
+            session_id: "s".into(),
+            thread_kind: "execution".into(),
+            thread_id: "other-thread".into(),
+            status: "running".into(),
+            root_preview: "VISIBLE-ONLY-WHILE-RUNNING".into(),
+            pending_tools: vec![],
+        };
+        let scope = Evaluation::with_peers("s", std::slice::from_ref(&peer));
+        assert!(matches!(scope, Evaluation::Scoped(_)));
+        assert!(
+            Evaluation::with_peers("other", std::slice::from_ref(&peer)) == Evaluation::Transient
+        );
+        let store = Store::default();
+        step(&store, 1);
+        let (mut w, mut prior) = with_status(2);
+        w.evaluation = scope;
+        let text = &mut prior["input"][2]["content"][0]["text"];
+        *text = json!(text.as_str().unwrap().replace(
+            "(wake ",
+            "(concurrent-activations (activation (root-input VISIBLE-ONLY-WHILE-RUNNING))) (wake "
+        ));
+        let d = prepare(&store, w, &mut prior);
+        let (e, r, _) = completed(2);
+        store.complete(d, e, &r, None);
+        let (mut w, mut q) = with_status(3);
+        w.evaluation = scope;
+        let d = prepare(&store, w, &mut q);
+        assert!(q["input"]
+            .as_array()
+            .unwrap()
+            .starts_with(prior["input"].as_array().unwrap()));
+        let (e, r, _) = completed(3);
+        store.complete(d, e, &r, None);
+        peer.root_preview = "redacted".into();
+        for evaluation in [
+            Evaluation::Local,
+            Evaluation::Transient,
+            Evaluation::with_peers("s", &[peer]),
+        ] {
+            let (mut w, mut after) = with_status(4);
+            w.evaluation = evaluation;
+            assert_eq!(prepare(&store, w, &mut after).groups.len(), 1);
+            assert!(!after.to_string().contains("VISIBLE-ONLY-WHILE-RUNNING"));
+            assert!(!after.to_string().contains("opaque_2"));
+        }
+    }
+
+    #[test]
     fn verified_step_after_job_completion_preserves_only_admitted_evaluations() {
         let store = Store::default();
         step(&store, 1);
@@ -963,14 +1164,14 @@ mod tests {
         assert_eq!(prepare(&store, w, &mut q).groups.len(), 1);
         for missing in ["work_2", "work_3"] {
             let (mut w, _) = with_status(3);
-            w.final_step = true;
+            w.evaluation = Evaluation::FinalStep;
             w.turns.remove(missing);
             let mut q = source(3);
             assert_eq!(prepare(&store, w, &mut q).groups.len(), 1);
             assert!(!q.to_string().contains("opaque_2"));
         }
         let (mut w, _) = with_status(3);
-        w.final_step = true;
+        w.evaluation = Evaluation::FinalStep;
         let mut current = source(3);
         let d = prepare(&store, w, &mut current);
         assert_eq!(d.groups.len(), 2);
@@ -985,7 +1186,7 @@ mod tests {
         let (e, r, _) = completed(3);
         store.complete(d, e, &r, None);
         let (mut revoked, _) = with_status(4);
-        revoked.final_step = true;
+        revoked.evaluation = Evaluation::FinalStep;
         revoked.results.remove("output_work_2_c2");
         let mut after = source(4);
         assert_eq!(prepare(&store, revoked, &mut after).groups.len(), 1);

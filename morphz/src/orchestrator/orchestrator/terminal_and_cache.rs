@@ -673,8 +673,8 @@ impl PromptCacheTransportSeed {
     }
 }
 
-/// Persisted incremental delta step on `chat/assistant_call` events that reuse
-/// an earlier canonical Context seed across attempts or user turns.
+/// Incremental step on an assistant call or the Runtime's explicit wait
+/// boundary. A wait can restore its own branch but cannot establish a seed.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub(in crate::orchestrator::orchestrator) struct PromptCacheLineageStep {
     pub(in crate::orchestrator::orchestrator) version: u8,

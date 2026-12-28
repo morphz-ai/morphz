@@ -323,6 +323,42 @@ def settle_command(work, db, request):
     raise AssertionError("background command did not settle")
 
 
+def release_waiting_job(work, db):
+    # Let the real event wake the thread only after its wait is durable.
+    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            if conn.execute("SELECT 1 FROM events INDEXED BY idx_events_topic "
+                            "WHERE topic='runtime/thread_waiting' LIMIT 1").fetchone():
+                (work / "finish-job").touch()
+                return
+            time.sleep(0.05)
+
+
+def check_wait_steps(requests, db, timer):
+    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
+        waits = conn.execute("SELECT json_extract(payload,'$.attempt_id'),"
+                             "json_extract(payload,'$.prompt_cache_lineage_step.activation_id') "
+                             "FROM events INDEXED BY idx_events_topic "
+                             "WHERE topic='runtime/thread_waiting' LIMIT 2").fetchall()
+    require(len(waits) == 1 and waits[0][0] and waits[0][0] == waits[0][1], "missing wait step")
+    for i, (previous, current) in enumerate(zip(requests, requests[1:]), 1):
+        prefix = previous["input"]
+        require(current["input"][:len(prefix)] == prefix, f"wait changed step {i}")
+        extra = current["input"][len(prefix):]
+        calls = [v["call_id"] for v in extra if v.get("type") == "function_call"]
+        outputs = [v["call_id"] for v in extra if v.get("type") == "function_call_output"]
+        opaque = [v["encrypted_content"] for v in extra if v.get("type") == "reasoning"]
+        if i == 4:
+            require(not calls and not outputs and not opaque, "replayed unpaired wait")
+            require(("System-ThreadWait" if timer else "job-done") in json.dumps(extra),
+                    "wrong wake source")
+        else:
+            require(calls == outputs == [f"call_{i}"] and opaque == [f"opaque-{i}"],
+                    f"lost native history around wait at {i}")
+    require("job-done" in json.dumps(requests[-1]["input"]), "missing command result")
+
+
 def check_background_steps(requests):
     for i, (previous, current) in enumerate(zip(requests, requests[1:]), 1):
         prefix = previous["input"]
@@ -483,13 +519,17 @@ def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT):
                  ("read", {"path": "one.txt"}), ("read", {"path": "src/discovery-proof.rs"})]
         if scenario == "exec-receipt":
             plans[scenario] = exec_receipt_fixture(work)
-        if scenario == "background-steps":
+        waiting = scenario in ("wait-timer", "wait-completion")
+        if scenario == "background-steps" or waiting:
             command = ("i=0; while [ ! -f finish-job ] && [ $i -lt 200 ]; do "
                        "sleep 0.1; i=$((i+1)); done; test -f finish-job && printf job-done")
             plans[scenario] = [("exec", {"command": command, "background": True})]
             for i in range(2, 8):
                 (work / f"step{i}.txt").write_text(f"result {i}")
                 plans[scenario].append(("read", {"path": f"step{i}.txt"}))
+            if waiting:
+                plans[scenario].insert(0, ("read", {"path": "one.txt"}))
+                plans[scenario][3] = ("no_reply", {"mode": "wait", "wait_secs": 1 if scenario == "wait-timer" else 12})
         maintenance = scenario in ("after-retirement", "long-retirement")
         if maintenance:
             before = 90 if scenario == "long-retirement" else 2
@@ -513,6 +553,7 @@ def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT):
         server.rows, server.previous = [], []
         server.max_requests = len(server.plan) + 1
         requests = []
+        workers = []
 
         def capture(handler, req, meta):
             requests.append(req)
@@ -523,6 +564,12 @@ def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT):
                          "output_tokens": 4600, "output_tokens_details": {"reasoning_tokens": 4500}}
                 return respond(handler, req, meta, opaque=True, fixture_usage=usage)
             if scenario == "background-steps" and len(requests) == 4:
+                settle_command(work, base / "trial.db", req)
+            if scenario == "wait-completion" and len(requests) == 4:
+                worker = threading.Thread(target=release_waiting_job, args=(work, base / "trial.db"))
+                workers.append(worker)
+                worker.start()
+            if scenario == "wait-timer" and len(requests) == 5:
                 settle_command(work, base / "trial.db", req)
             if node_test:
                 change_fixture_nodes(base / "trial.db", len(requests))
@@ -537,7 +584,7 @@ def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT):
                                      "WHERE id='mobile-ios-fixture'")
                 elif len(requests) == 3:
                     change_fixture_nodes(db, 5)
-            respond(handler, req, meta, opaque=scenario in ("background-steps", "device-restart"))
+            respond(handler, req, meta, opaque=waiting or scenario in ("background-steps", "device-restart"))
 
         server.script = capture
         thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -555,6 +602,8 @@ def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT):
         finally:
             server.shutdown()
             thread.join()
+            for worker in workers:
+                worker.join()
         tools = requests[0]["tools"]
         names = [t["name"] for t in tools]
         bodies = [json.dumps(q["input"]) for q in requests]
@@ -570,6 +619,8 @@ def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT):
                 check_maintenance(requests, bodies, before)
             if scenario == "background-steps":
                 check_background_steps(requests)
+            if waiting:
+                check_wait_steps(requests, base / "trial.db", scenario == "wait-timer")
             if node_test:
                 check_fixture_nodes(base / "trial.db", requests, bodies,
                                     keep_directory=scenario == "device-directory")
@@ -729,6 +780,8 @@ def main():
     fixture(binary, scenario="ordered-edits")
     fixture(binary, scenario="exec-receipt")
     fixture(binary, scenario="background-steps")
+    fixture(binary, scenario="wait-completion")
+    fixture(binary, scenario="wait-timer")
     fixture(binary, scenario="search")
     fixture(binary, scenario="read-budget")
     fixture(binary, scenario="image-order")

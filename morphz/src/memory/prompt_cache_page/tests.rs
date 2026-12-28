@@ -3,6 +3,44 @@ use sqlx::{Execute, Row};
 
 const ASSISTANT: &str = "chat/assistant_call";
 
+const WAIT_FIXTURE: &str = r#"INSERT INTO events(id,session_id,root_turn_id,type,topic,timestamp,actor,payload)
+    VALUES ('wait','waiting','current','agent_call','runtime/thread_waiting','2026-01-01T00:00:00Z','Runtime',
+    '{"attempt_id":"a","prompt_cache_lineage_step":{"activation_id":"a"},"text":"private","tool_calls":[1]}'),
+    ('peer-wait','waiting','peer','agent_call','runtime/thread_waiting','2026-01-01T00:00:00Z','Runtime',
+    '{"prompt_cache_lineage_step":{"activation_id":"b"}}'),
+    ('old-wait','waiting','current','agent_call','runtime/thread_waiting','2026-01-01T00:00:00Z','Runtime','{}'),
+    ('foreign','other','current','agent_call','runtime/thread_waiting','2026-01-01T00:00:00Z','Runtime',
+    '{"prompt_cache_lineage_step":{"activation_id":"c"}}'),
+    ('untrusted','waiting','current','agent_call','runtime/thread_waiting','2026-01-01T00:00:00Z','Other',
+    '{"prompt_cache_lineage_step":{"activation_id":"d"}}')"#;
+
+fn wait_windows() -> impl Iterator<Item = (PromptCacheRead<'static>, usize)> {
+    [(Some("unknown"), 0), (Some("current"), 1), (None, 2)]
+        .into_iter()
+        .map(|(root_turn_id, len)| {
+            (
+                PromptCacheRead {
+                    session_id: "waiting",
+                    through: 27000,
+                    window: PromptCacheWindow::Lineage {
+                        from: 26001,
+                        root_turn_id,
+                    },
+                    ..windows()[0]
+                },
+                len,
+            )
+        })
+}
+
+fn check_wait_projection(payload: &[u8]) {
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(payload).unwrap(),
+        serde_json::json!({"root_turn_id":"current","attempt_id":"a",
+            "prompt_cache_lineage_step":{"activation_id":"a"}})
+    );
+}
+
 #[test]
 fn incomplete_or_discontinuous_chunks_never_return_partial_events() {
     let mut missing = Chunks::default();
@@ -418,6 +456,18 @@ async fn sqlite_prompt_cache_windows_seek_and_enforce_budget() {
             .get::<i64, _>("fits"),
         1
     );
+    sqlx::query(WAIT_FIXTURE).execute(&pool).await.unwrap();
+    for (window, expected) in wait_windows() {
+        let rows = sqlite_query(window).build().fetch_all(&pool).await.unwrap();
+        let data: Vec<_> = rows
+            .iter()
+            .filter_map(|r| r.get::<Option<Vec<u8>>, _>("payload"))
+            .collect();
+        assert_eq!(data.len(), expected);
+        if expected > 0 {
+            check_wait_projection(&data[0]);
+        }
+    }
 }
 
 #[tokio::test]
@@ -657,4 +707,23 @@ async fn postgres_prompt_cache_windows_seek_and_enforce_budget() {
         ),
         (0, None)
     );
+    sqlx::query(WAIT_FIXTURE)
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+    for (window, expected) in wait_windows() {
+        let rows = postgres_query(window)
+            .build()
+            .fetch_all(&mut *connection)
+            .await
+            .unwrap();
+        let data: Vec<_> = rows
+            .iter()
+            .filter_map(|r| r.get::<Option<Vec<u8>>, _>("payload"))
+            .collect();
+        assert_eq!(data.len(), expected);
+        if expected > 0 {
+            check_wait_projection(&data[0]);
+        }
+    }
 }

@@ -121,7 +121,10 @@ fn projection(window: PromptCacheWindow<'_>, pg: bool) -> &'static str {
             'prompt_cache_transport_seed',payload->'prompt_cache_transport_seed')::text",
         // Text for tool outputs comes from the current authorized Observation.
         // Only context_tx needs the original receipt to fence a committed write.
-        (PromptCacheWindow::Lineage { .. }, false) => "CASE WHEN type='agent_call' THEN json_object(
+        (PromptCacheWindow::Lineage { .. }, false) => "CASE WHEN topic='runtime/thread_waiting' THEN json_object(
+            'root_turn_id',root_turn_id,'attempt_id',payload->'attempt_id',
+            'prompt_cache_lineage_step',payload->'prompt_cache_lineage_step')
+            WHEN type='agent_call' THEN json_object(
             'view_through',payload->'$.context_view_manifest.event_sequence_upper_bound',
             'root_turn_id',root_turn_id,'attempt_id',payload->'attempt_id','text',payload->'text',
             'terminal_outcome',payload->'terminal_outcome',
@@ -131,7 +134,10 @@ fn projection(window: PromptCacheWindow<'_>, pg: bool) -> &'static str {
             'tool_name',payload->'tool_name','text',CASE WHEN payload->>'tool_name'='context_tx' THEN payload->>'text' END,
             'io_message',json_object('format',json_object('id',payload->'$.io_message.format.id')),
             'has_attachments',json_array_length(payload,'$.model_attachments')) END",
-        (PromptCacheWindow::Lineage { .. }, true) => "(CASE WHEN type='agent_call' THEN jsonb_build_object(
+        (PromptCacheWindow::Lineage { .. }, true) => "(CASE WHEN topic='runtime/thread_waiting' THEN jsonb_build_object(
+            'root_turn_id',root_turn_id,'attempt_id',payload->'attempt_id',
+            'prompt_cache_lineage_step',payload->'prompt_cache_lineage_step')
+            WHEN type='agent_call' THEN jsonb_build_object(
             'view_through',payload#>'{context_view_manifest,event_sequence_upper_bound}',
             'root_turn_id',root_turn_id,'attempt_id',payload->'attempt_id','text',payload->'text',
             'terminal_outcome',payload->'terminal_outcome',
@@ -147,6 +153,8 @@ fn projection(window: PromptCacheWindow<'_>, pg: bool) -> &'static str {
 
 // Scope the transcript in SQL, before paging or projecting the payload.
 const RELEVANT: &str = "((type = 'agent_call' AND topic = 'chat/assistant_call') \
+    OR (type='agent_call' AND topic='runtime/thread_waiting' AND actor='Runtime' \
+        AND root_turn_id IS NOT NULL AND payload->'prompt_cache_lineage_step' IS NOT NULL) \
     OR (type = 'tool_output' AND topic <> 'chat/context_inspect'))";
 
 // PostgreSQL cannot use xmax or the wall clock as visibility. `append_xid`

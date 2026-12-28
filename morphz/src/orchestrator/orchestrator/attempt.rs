@@ -3336,7 +3336,7 @@ impl Orchestrator {
                     let turns = continuation.structured_deltas.iter()
                         .chain(prompt_cache_lineage_step_to_persist.iter()
                             .flat_map(|step| step.appended_deltas.iter()))
-                        .filter(|d| local && d.kind == PromptCacheDeltaKind::TurnEntry)
+                        .filter(|d| d.kind == PromptCacheDeltaKind::TurnEntry)
                         .map(|d| (d.observation_id.as_str(), d.text.as_str()));
                     let headroom = request_prompt_measurement.as_ref().map_or(0, |count| {
                         (context.pressure.hard_limit as u64)
@@ -3347,8 +3347,19 @@ impl Orchestrator {
                     // final step. A late warning or fallback may have replaced it.
                     let final_step = matches!(physical.messages.as_slice(), [_, delta]
                         if delta.name.as_deref() == Some(crate::llm::MODEL_APPEND_DELTA_NAME));
-                    crate::provider::responses_work::Work::new(
-                        activation, &thread.id, &model_attempt_id, results, turns, headroom, final_step,
+                    use crate::provider::responses_work::{Evaluation, Work};
+                    let evaluation = if final_step {
+                        Evaluation::FinalStep
+                    } else if local {
+                        Evaluation::Local
+                    } else if local_work_history(session_id, &activation.root_turn_id,
+                        &context.background_tasks, &[]) {
+                        Evaluation::with_peers(session_id, &context.concurrent_activations)
+                    } else {
+                        Evaluation::Transient
+                    };
+                    Work::new(
+                        activation, &thread.id, &model_attempt_id, results, turns, headroom, evaluation,
                     )
                 });
             let request = self
@@ -4921,7 +4932,10 @@ impl Orchestrator {
                         context_view_manifest: &terminal_context_view_manifest,
                         provider_continuation: terminal_provider_continuation.as_ref(),
                         prompt_cache_transport_seed: None,
-                        prompt_cache_lineage_step: None,
+                        // A wait has no assistant_call. Commit the already sent
+                        // step with the timer, never a second copy of a delivery.
+                        prompt_cache_lineage_step: prompt_cache_lineage_step_to_persist
+                            .as_ref().filter(|_| split_state && explicit_wait),
                     },
                 )
                 .await?;
