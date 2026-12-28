@@ -297,7 +297,12 @@ fn child<'a>(node: &'a SExpr, name: &str, offset: &mut usize) -> Option<&'a SExp
     Some(value)
 }
 
-fn inline_call(form: &SExpr, text: &str, call: &Value) -> Option<Substitution> {
+fn inline_call(
+    form: &SExpr,
+    text: &str,
+    call: &Value,
+    message: Option<(&str, &str)>,
+) -> Option<Substitution> {
     use crate::session_io::native::parse_tool_arguments;
     let at_source = match (
         form.get_path(&["inbox-append", "observation", "tool-call"]),
@@ -319,6 +324,7 @@ fn inline_call(form: &SExpr, text: &str, call: &Value) -> Option<Substitution> {
             &mut pos,
         )?
     };
+    let source_start = pos;
     let tool = child(parent, "tool-call", &mut pos)?;
     let SExpr::List(fields) = tool else {
         return None;
@@ -341,11 +347,27 @@ fn inline_call(form: &SExpr, text: &str, call: &Value) -> Option<Substitution> {
         return None;
     }
     let original = tool.to_string();
-    let span = pos..pos + original.len();
+    let mut span = pos..pos + original.len();
     if text.get(span.clone())? != original {
         return None;
     }
     let replacement = if at_source {
+        // Only the same batch's original assistant item can own this
+        // source field. A quoted note in a tool result is never a witness.
+        if let Some((attempt, note)) = message {
+            let mut start = source_start;
+            if atom(parent, &["attempt"]) == Some(attempt)
+                && atom(parent, &["assistant-text"]) == Some(note)
+                && child(parent, "assistant-text", &mut start).is_some_and(|field| {
+                    matches!(field, SExpr::List(v) if v.len() == 2)
+                        && text.get(start..pos).is_some_and(|s| {
+                            s.strip_suffix(' ') == Some(field.to_string().as_str())
+                        })
+                })
+            {
+                span.start = start;
+            }
+        }
         // Keep the id/name anchor for progress, annotations and result-of.
         SExpr::List(fields[..3].to_vec()).to_string()
     } else {
@@ -477,6 +499,20 @@ impl Batch {
         })
     }
 
+    fn assistant_message(&self) -> Option<(&str, &str)> {
+        let mut messages = self.items.iter().filter(|v| v["type"] == "message");
+        let msg = messages.next()?;
+        if messages.next().is_some() || msg["role"] != "assistant" {
+            return None;
+        }
+        let [part] = msg["content"].as_array()?.as_slice() else {
+            return None;
+        };
+        let note = part["text"].as_str()?;
+        (part["type"] == "output_text" && !note.is_empty())
+            .then_some((self.activation.as_str(), note))
+    }
+
     fn pair(&self, work: &Work, start: usize, input: &[Value]) -> Option<Vec<Receipt>> {
         let mut expected = HashMap::new();
         for call in self
@@ -500,6 +536,7 @@ impl Batch {
             return None;
         }
         let mut receipts = vec![];
+        let message = self.assistant_message();
         // Parse only NEW envelopes. The ref locates an already authorized
         // receipt, including compressed read-ok where no call id is printed.
         for (i, item) in input.iter().enumerate().skip(start) {
@@ -524,7 +561,7 @@ impl Batch {
                         return None;
                     }
                 }
-                let inline = inline_call(form, s, call);
+                let inline = inline_call(form, s, call, message);
                 receipts.push(Receipt {
                     index: i,
                     id: id.to_string(),
@@ -983,12 +1020,36 @@ mod tests {
     }
 
     #[test]
+    fn only_the_same_native_response_can_supply_progress_to_its_receipt() {
+        let delta = r#"(context-delta (operation append-inbox-observation) (source (attempt work_1) (assistant-text progress) (tool-call (id c1) (name read) (arguments {})) (ref @e8)) (inbox-append (observation (ref @e1) (result-of source.tool-call) (tool-output "progress"))))"#;
+        for same_batch in [true, false] {
+            let store = Store::default();
+            step(&store, 1);
+            let mut q = source(2);
+            let raw = if same_batch {
+                delta.to_string()
+            } else {
+                delta.replace("work_1", "work_2")
+            };
+            q["input"][1]["content"][0]["text"] = json!(raw);
+            prepare(&store, work(2), &mut q);
+            let items = q["input"].as_array().unwrap();
+            assert_eq!(items[1..items.len() - 1], completed(1).2);
+            let mut expected = raw.replace(" (arguments {})", "");
+            if same_batch {
+                expected = expected.replace(" (assistant-text progress)", "");
+            }
+            assert_eq!(items.last().unwrap()["output"], expected);
+        }
+    }
+
+    #[test]
     fn compact_source_requires_an_unambiguous_matching_native_call() {
         let args = SExpr::Atom(r#"{"content":"hello","path":"a"}"#.to_owned());
         let block = format!("(tool-call (id w1) (name write) (arguments {args}))");
         let raw = format!("(context-delta (source (assistant-text progress) {block}))");
         let call = json!({"call_id":"w1","name":"write","arguments":r#"{ "path":"a", "content":"hello" }"#});
-        let compact = |s: &str| inline_call(&crate::sexpr::parse(s).unwrap(), s, &call);
+        let compact = |s: &str| inline_call(&crate::sexpr::parse(s).unwrap(), s, &call, None);
         let mut framed = format!("\n{raw}\n(tool-step 1)");
         compact(&format!("\n{raw}")).unwrap().apply(&mut framed);
         assert_eq!(

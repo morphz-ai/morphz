@@ -625,7 +625,7 @@ def check_application_write(binary, *, read_first):
         require(len(calls) == 1 and json.loads(calls[0]["arguments"]) == write[1]
                 and "encrypted_content" in text and text.count(marker) == 1
                 and f'tool-call {calls[0]["call_id"]}] content' in text
-                and ("(session (same-as " in text) and (not read_first or note in text),
+                and ("(session (same-as " in text) and text.count(note) == int(read_first),
                 "missing native proof, unverified alias or repeated file")
         for label in ("continue", "restarted"):
             if label == "restarted":
@@ -633,6 +633,7 @@ def check_application_write(binary, *, read_first):
             turn(label, [])
             text = json.dumps(inputs[-1])
             require(text.count(marker) == text.count(end) == 1
+                    and text.count(note) == int(read_first)
                     and f'(tool-call (id {calls[0]["call_id"]}) (name write) (arguments ' in text
                     and f'tool-call {calls[0]["call_id"]}] content' in text
                     and "encrypted_content" not in text, "cross-root dangling native reference")
@@ -685,6 +686,65 @@ def check_file_retirement(binary, retired):
                     "missing call owner after retirement")
         require(inputs[4][:len(inputs[3])] == inputs[3], "changed the rebuilt prefix")
         print(f"PASS retired {retired}, surviving receipt and visible arguments")
+
+
+def check_assistant_retirement(binary, annotations, also=None):
+    """Exercise a maintenance transaction independent of the reader's annotation settings."""
+    note = "RETIRED-PROGRESS-483"
+    start, end = "MUTATION-START-463", "MUTATION-END-386"
+    content = start + "\n" + "保留仍然有效的修改\n" * 80 + end + "\n"
+    write = ("write", {"path": "keep.txt", "mode": "create", "content": content})
+    inputs, retired = [], []
+
+    def answer(h, request, meta):
+        inputs.append(request["input"])
+        return respond(h, request, meta, opaque=True)
+
+    def retire():
+        # The source ref is intentionally absent from a folded receipt when
+        # annotations are off. Use the fixture's actual committed event ID.
+        with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
+            for topic in ("chat/assistant_call", also):
+                if topic:
+                    ref, = conn.execute(
+                        "SELECT rowid FROM events INDEXED BY idx_events_topic "
+                        "WHERE topic=? ORDER BY rowid LIMIT 1", (topic,)
+                    ).fetchone()
+                    retired.append(f"@e{ref}")
+        ops = " ".join(f"(retire {ref})" for ref in retired)
+        return ("context_tx", {"transaction": f"(context-tx (base-version 0) (reason done) {ops})"})
+
+    with (
+        TemporaryDirectory() as tmp,
+        environment(binary, MODEL, "registered", Path(tmp), answer, max_requests=8) as env,
+    ):
+        f = Fixture(env, Path(tmp), None)
+        db = Path(f.conn.execute("PRAGMA database_list").fetchone()[2])
+        f.meter.plan = [[note, write], READ, retire, READ, "done"]
+        msg = f.ipc({"id": "tidy", "text": "file task", "posture": "work",
+                     "annotations": annotations})
+        msg["activation"].update(dispatch_mode="parallel", reasoning_effort="high")
+        _, replies, _, state = run_turn(env, msg, timeout=45)
+        require(len(replies) == 1 and state["maintenance"] == 1 and len(inputs) == 5
+                and (Path(tmp) / "work/keep.txt").read_text() == content, "lost file or reply")
+        old = json.dumps(inputs[1])
+        require(old.count(note) == 1 and "opaque-1" in old and old.count(start) == 1,
+                "missing native items or repeated assistant text before retirement")
+        for batch in inputs[3:]:
+            text = json.dumps(batch)
+            require(note not in text and "opaque-1" not in text and "[body in " not in text
+                    and not any(f"(ref {ref})" in text for ref in retired)
+                    and text.count(start) == text.count(end) == 1,
+                    "replayed retired assistant source or lost surviving mutation evidence")
+        correlate(f.conn, f.meter.rows)
+        continuity("after assistant retirement", f.meter.rows[3], f.meter.rows[4])
+        # Only the per-call annotation tail may expire here. The full
+        # annotation-free request must remain an exact physical prefix.
+        tail = inputs[3][f.meter.rows[3]["stable"]:]
+        require(not tail or (annotations == "on" and len(tail) == 1 and
+                tail[0]["content"][0]["text"].lstrip().startswith("(current-response-annotations ")),
+                "unexpected tail after assistant retirement")
+        print(f"PASS retired assistant, annotations={annotations}, also={also}")
 
 
 def check_edit_evidence(binary, case):
@@ -1889,6 +1949,10 @@ def main():
         check_application_write(binary, read_first=read_first)
     for retired in ("file_change", "tool_output"):
         check_file_retirement(binary, retired)
+    for annotations in ("off", "on"):
+        check_assistant_retirement(binary, annotations)
+    for also in ("chat/file_change", "chat/tool_output"):
+        check_assistant_retirement(binary, "off", also)
     for case in ("reversed", "repeat", "overwrite"):
         check_edit_evidence(binary, case)
     restart_after_callbacks(binary)

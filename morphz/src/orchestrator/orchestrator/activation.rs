@@ -2001,7 +2001,7 @@ impl Orchestrator {
             .map(|observation| (observation.id.as_str(), observation))
             .collect::<HashMap<_, _>>();
         for event in &events {
-            if event.topic != "chat/assistant_call" {
+            if event.topic != "chat/assistant_call" || retired_observation_ids.contains(&event.id) {
                 continue;
             }
             let Some(attempt_id) = event
@@ -2654,7 +2654,9 @@ impl Orchestrator {
                     delta.kind,
                     PromptCacheDeltaKind::ToolOutput | PromptCacheDeltaKind::Observation
                 ) {
-                    if req.retired_observation_ids.contains(&delta.observation_id) {
+                    if req.retired_observation_ids.contains(&delta.observation_id)
+                        || delta.covers_retired_call(req.retired_observation_ids)
+                    {
                         return Ok(DeltaLookup::Start(DeltaReason::Retired));
                     }
                     let Some(obs) = observations.get(delta.observation_id.as_str()) else {
@@ -2819,6 +2821,11 @@ impl Orchestrator {
                 if crate::session_io::response::is_annotations_event(output) {
                     delivered_output_ids.insert(output.id.clone());
                     continue;
+                }
+                if req.retired_observation_ids.contains(&event.id) {
+                    // A late result cannot authorize replay of a retired call.
+                    // Keep the result as an ordinary visible observation.
+                    return Ok(DeltaLookup::Start(DeltaReason::Retired));
                 }
                 if !emitted_obs_ids.insert(output.id.clone()) {
                     delivered_output_ids.insert(output.id.clone());

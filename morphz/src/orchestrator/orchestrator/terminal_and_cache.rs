@@ -582,6 +582,15 @@ pub(in crate::orchestrator::orchestrator) struct PromptCacheStructuredDelta {
 }
 
 impl PromptCacheStructuredDelta {
+    /// The tool result may still be visible after its assistant event
+    /// retires. Even with annotations off, its source can include assistant
+    /// text, native arguments and a continuation from that event.
+    pub(super) fn covers_retired_call(&self, retired: &BTreeSet<String>) -> bool {
+        self.covered_assistant_call_id
+            .as_ref()
+            .is_some_and(|id| retired.contains(id))
+    }
+
     pub(super) fn is_valid_cached_form(&self) -> bool {
         self.valid_in_visibility(None)
     }
@@ -2413,6 +2422,10 @@ pub(in crate::orchestrator::orchestrator) fn prompt_cache_seed_requires_rebase(
     !seed
         .context_observation_ids
         .is_disjoint(retired_observation_ids)
+        || seed
+            .initial_deltas
+            .iter()
+            .any(|delta| delta.covers_retired_call(retired_observation_ids))
 }
 
 pub(in crate::orchestrator::orchestrator) fn active_prompt_cache_seed_deltas(

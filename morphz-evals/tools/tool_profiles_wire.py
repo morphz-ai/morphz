@@ -449,9 +449,10 @@ def check_large_receipts(work, db, requests, plans, content):
         if progress:
             anchor = f'(tool-call (id {calls[0]["call_id"]}) (name {plan[0]}))'
             cause = f'(caused-by {calls[0]["call_id"]}) (tool {plan[0]})'
-            require(progress in receipt and anchor in receipt
+            require(json.dumps(additions).count(progress) == 1 and progress not in receipt
+                    and anchor in receipt
                     and (cause in receipt or "(result-of source.tool-call)" in receipt),
-                    "lost progress or the reference to its original call")
+                    "lost or duplicated progress or lost the reference to its original call")
         result_ref, raw_result = results[j - 1]
         result = json.loads(raw_result)
         origin = payload["file_commit_v1"]
