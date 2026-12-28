@@ -271,6 +271,7 @@ impl Orchestrator {
         let ModelCompletionInput {
             retained_images,
             peer_activations,
+            history_page,
             mut cost_view,
             mut messages,
             tools,
@@ -703,6 +704,7 @@ impl Orchestrator {
         }
         let cache_wire = crate::provider::cache_evidence::Attempt::default();
         let reasoning_summary = Arc::new(Mutex::new(ModelReasoningSummaryAccumulator {
+            history_page: prompt_measurement.as_ref().and(history_page),
             cache_wire: cache_wire.clone(),
             economics: self.economics.get().cloned(),
             ticket,
@@ -1642,7 +1644,10 @@ impl Orchestrator {
         let Some(measurement) = measurement else {
             return;
         };
-        let input_tokens = accumulator.lock().await.usage.input_tokens;
+        let (input_tokens, history_page) = {
+            let data = accumulator.lock().await;
+            (data.usage.input_tokens, data.history_page)
+        };
         let Some(actual_input_tokens) = input_tokens.and_then(|value| usize::try_from(value).ok())
         else {
             return;
@@ -1654,6 +1659,7 @@ impl Orchestrator {
         }
         let counter_source = local_counter_source(&measurement.source);
         let next = DurablePromptUsageAnchor {
+            history_page,
             calibration_shape: measurement.calibration_shape,
             actual_input_tokens,
             growth: 0,
@@ -1719,6 +1725,10 @@ impl Orchestrator {
                 return None;
             }
             Some(DurablePromptUsageAnchor {
+                history_page: event
+                    .payload
+                    .get("history_page")
+                    .and_then(|v| serde_json::from_value(v.clone()).ok()),
                 growth: 0,
                 prediction_shortfall: event
                     .payload
@@ -1750,6 +1760,30 @@ impl Orchestrator {
         // A completion racing the read is more recent than the snapshot.
         let resident = self.prompt_usage_anchors.entry(key).or_insert(recent);
         Ok(resident.matching(calibration_shape).cloned())
+    }
+
+    /// Only consult the bounded window already populated by pressure
+    /// measurement. Never scan additional events to recover a paging hint.
+    pub(super) fn recent_history_page(
+        &self,
+        context: &ContextView,
+        count: &PromptTokenCount,
+    ) -> Option<UserTextPage> {
+        if count.accuracy != PromptTokenAccuracy::UsageCalibratedEstimate
+            || context.pressure.level != "warning"
+        {
+            return None;
+        }
+        let key = (
+            context.context_id.clone(),
+            context.active_session_id.clone(),
+            count.model.clone(),
+            local_counter_source(&count.source),
+        );
+        self.prompt_usage_anchors
+            .get(&key)?
+            .matching(count.calibration_shape)?
+            .history_page
     }
 
     /// Measures the complete candidate work request with the current protocol client's declared

@@ -211,6 +211,7 @@ mod tests {
         // A 221,231-token image view was followed by a 214,323-token text
         // view. Returning to the image view cannot use the text correction.
         let anchor = |shape, actual, local| DurablePromptUsageAnchor {
+            history_page: None,
             calibration_shape: Some(shape),
             actual_input_tokens: actual,
             growth: 0,

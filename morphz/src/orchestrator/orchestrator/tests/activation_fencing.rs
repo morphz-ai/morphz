@@ -818,6 +818,7 @@ async fn known_stale_attempt_never_starts_a_provider_stream() {
             ModelCompletionInput {
                 retained_images: &[],
                 peer_activations: &[],
+                history_page: None,
                 cost_view: None,
                 messages: vec![],
                 tools: vec![],

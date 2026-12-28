@@ -4358,3 +4358,92 @@ async fn dialogue_interrupted_is_retained_in_recall_index_and_chronological_sear
         .iter()
         .any(|hit| hit.document_id == non_empty.id));
 }
+
+#[tokio::test]
+async fn historical_text_pages_survive_appends_and_calibration_without_hiding_live_inputs() {
+    let tmp = TempDir::new().unwrap();
+    let store = Arc::new(
+        SqliteStore::new(tmp.path().join("history.sqlite").to_str().unwrap())
+            .await
+            .unwrap(),
+    );
+    for i in 0..10 {
+        store.append(Event::new(format!("u{i}"), "User".into(), TYPE_USER_MESSAGE.into(),
+            "chat/user_message".into(), serde_json::from_value(json!({"session_id":"s","text":format!("entry-{i} {} end-{i}", "x".repeat(4000))})).unwrap())).await.unwrap();
+    }
+    let engine = ContextEngine::new(store, OrchestratorConfig::default()).with_typed_chat(true);
+    let mut view = engine
+        .build_context_encoding("s", "s", &HashSet::new())
+        .await
+        .unwrap();
+    view.activation=Some(serde_json::from_value(json!({
+        "activation_id":"a","session_id":"s","root_turn_id":"u9","root_event_id":"u9",
+        "thread_kind":"dialogue_turn","root_kind":"chat/user_message","root_preview":"current",
+        "trigger_event_id":"u8","trigger_kind":"chat/user_message","trigger_preview":"interrupt",
+        "signal_batch":[{"event_id":"u7","kind":"chat/user_message","sequence":8}],
+        "supervisor_kind":"runtime"
+    })).unwrap());
+    view.observations[0].protected = true;
+    view.observations[1].retrievable = false;
+    view.pressure.hard_limit = 20_000;
+    view.pressure.maintenance_reserve = 3000;
+    view.pressure.soft_limit = 14_500;
+    view.pressure.estimated_tokens = 17_000;
+    let paged = |v: &ContextView| {
+        v.observations
+            .iter()
+            .filter(|r| r.truncated)
+            .map(|r| r.id.clone())
+            .collect::<Vec<_>>()
+    };
+    let mut first = view.clone();
+    assert!(engine.fit_measured_user_text(&mut first));
+    assert_eq!(paged(&first), ["u2", "u3"]);
+    let hint = first.user_text_page().unwrap();
+    let restored = serde_json::from_value(serde_json::to_value(hint).unwrap()).unwrap();
+    let mut next = view.clone();
+    next.pressure.estimated_tokens += 500;
+    let mut larger = next.observations[4].clone();
+    larger.sequence = 99;
+    larger.id = "later".into();
+    let text = "later".repeat(4000);
+    larger.io_message = Some(crate::session_io::Message::chat(text.clone()));
+    larger.preview = text;
+    next.observations.push(larger);
+    assert!(engine.fit_measured_user_text(&mut next));
+    assert_eq!(next.user_text_page(), Some(hint));
+    assert_eq!(paged(&next), paged(&first));
+    let mut warm = view.clone();
+    warm.pressure.estimated_tokens = 15_000;
+    assert!(!engine.fit_measured_user_text(&mut warm));
+    let mut matched = warm.clone();
+    assert!(matched.retain_user_text_page(restored));
+    engine.rerender_context_view(&mut matched);
+    assert_eq!(paged(&matched), paged(&first));
+    assert!(matched.sexpr.contains("(complete false)") && matched.sexpr.contains("recall"));
+    assert!(!matched.sexpr.contains("end-2") && matched.sexpr.contains("end-9"));
+    let resident = ContextViewManifest::from_view(&matched, []).resident_event_ids;
+    assert!(!resident.iter().any(|id| id == "u2") && resident.iter().any(|id| id == "u9"));
+    for change in 0..10 {
+        let mut stale = warm.clone();
+        match change {
+            0 => stale.observations[2].protected = true,
+            1 => stale.observations[3].retrievable = false,
+            2 => stale.observations[2].id = "other".into(),
+            3 => stale.active_session_id = "other".into(),
+            4 => stale.activation.as_mut().unwrap().trigger_event_id = "u2".into(),
+            5 => stale.pressure.estimated_tokens = 14_499,
+            6 => stale.pressure.hard_limit *= 2,
+            7 => stale.activation.as_mut().unwrap().root_turn_id = "different".into(),
+            8 => stale.active_principal_id = Some("someone".into()),
+            _ => {
+                stale.observations.remove(2);
+            }
+        }
+        assert!(!stale.retain_user_text_page(hint), "{change}");
+        assert!(paged(&stale).is_empty(), "{change}");
+    }
+    view.pressure.estimated_tokens = 21_000;
+    assert!(engine.fit_measured_user_text(&mut view));
+    assert!(view.observations[7..].iter().all(|r| !r.truncated));
+}

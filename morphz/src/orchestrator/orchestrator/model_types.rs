@@ -197,6 +197,7 @@ impl<'a> FailedModelRequest<'a> {
 
 #[derive(Debug, Default)]
 pub(in crate::orchestrator::orchestrator) struct ModelReasoningSummaryAccumulator {
+    pub(super) history_page: Option<UserTextPage>,
     pub(super) cache_wire: crate::provider::cache_evidence::Attempt,
     pub(super) economics: Option<Arc<crate::context_economics::Monitor>>,
     pub(super) ticket: Option<crate::context_economics::Ticket>,
@@ -233,6 +234,7 @@ pub(in crate::orchestrator::orchestrator) struct ModelCompletionInput<'a> {
     /// Physical positions of optional images, oldest read first.
     pub(super) retained_images: &'a [usize],
     pub(super) peer_activations: &'a [crate::orchestrator::context::ConcurrentActivationView],
+    pub(super) history_page: Option<UserTextPage>,
     pub(super) cost_view: Option<crate::context_economics::View>,
     pub(in crate::orchestrator::orchestrator) messages: Vec<Message>,
     pub(in crate::orchestrator::orchestrator) tools: Vec<crate::llm::ToolDefinition>,
@@ -1256,7 +1258,7 @@ pub(in crate::orchestrator::orchestrator) async fn persist_model_usage(
     accumulator: &Arc<Mutex<ModelReasoningSummaryAccumulator>>,
     measurement: Option<&PromptTokenCount>,
 ) -> Result<(), DynError> {
-    let (usage, economics, ticket, cache_wire) = {
+    let (usage, economics, ticket, cache_wire, history_page) = {
         let mut accumulator = accumulator.lock().await;
         if accumulator.usage_persist_started || !accumulator.usage.has_usage() {
             return Ok(());
@@ -1267,6 +1269,7 @@ pub(in crate::orchestrator::orchestrator) async fn persist_model_usage(
             accumulator.economics.clone(),
             accumulator.ticket.clone(),
             accumulator.cache_wire.receipt(),
+            accumulator.history_page,
         )
     };
 
@@ -1277,6 +1280,9 @@ pub(in crate::orchestrator::orchestrator) async fn persist_model_usage(
         ("usage".to_string(), serde_json::to_value(&usage)?),
         ("usage_schema_version".to_string(), json!(2)),
     ];
+    if let Some(page) = history_page {
+        payload.push(("history_page".into(), serde_json::to_value(page)?));
+    }
     if let Some(receipt) = cache_wire {
         payload.push(("cache_wire".into(), receipt));
     }

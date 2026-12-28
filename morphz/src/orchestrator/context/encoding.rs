@@ -220,6 +220,114 @@ fn retained_read_requires_the_physical_owner_and_current_generation() {
     }
 }
 
+fn active_input(f: &ActivationFocus, row: &ContextObservation) -> bool {
+    f.root_event_id == row.id
+        || f.trigger_event_id == row.id
+        || f.signal_batch.iter().any(|s| s.event_id == row.id)
+}
+
+fn eligible_history(row: &ContextObservation, focus: &ActivationFocus, through: u64) -> bool {
+    row.sequence <= through
+        && row.budgeted_user_text()
+        && row.retrievable
+        && !row.protected
+        && !active_input(focus, row)
+}
+
+fn page_user_text(row: &mut ContextObservation) {
+    row.truncated = true;
+    row.representation = "preview".into();
+    row.preview.clear();
+    row.visible_chars = 0;
+}
+
+/// A small, non-authoritative hint carried alongside the previous request's
+/// usage calibration. No text or unbounded list of Event ids is persisted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(in crate::orchestrator) struct UserTextPage {
+    through: u64,
+    proof: [u8; 16],
+}
+
+impl ContextView {
+    fn page_proof(&self, through: u64, capture: bool) -> Option<UserTextPage> {
+        let focus = self.activation.as_ref()?;
+        let mut h = Sha256::new();
+        // Revalidate the entire eligible prefix on the CURRENT authorized view.
+        // A change of task, directory visibility, protection, ownership, budget
+        // or selection must never cause other inputs to become references.
+        h.update(
+            serde_json::to_vec(&(
+                &self.context_id,
+                &self.active_session_id,
+                &self.active_principal_id,
+                &focus.thread_id,
+                &focus.root_turn_id,
+                &focus.root_event_id,
+                self.pressure.hard_limit,
+                self.pressure.soft_limit,
+                self.pressure.maintenance_reserve,
+            ))
+            .ok()?,
+        );
+        let mut last = 0;
+        for row in self
+            .observations
+            .iter()
+            .filter(|r| eligible_history(r, focus, through))
+        {
+            if capture && !row.truncated {
+                continue;
+            }
+            last = last.max(row.sequence);
+            h.update(row.sequence.to_be_bytes());
+            h.update((row.id.len() as u64).to_be_bytes());
+            h.update(row.id.as_bytes());
+        }
+        (last > 0).then(|| UserTextPage {
+            through: last,
+            proof: h.finalize()[..16].try_into().expect("SHA-256 prefix"),
+        })
+    }
+
+    pub(in crate::orchestrator) fn user_text_page(&self) -> Option<UserTextPage> {
+        if !self
+            .observations
+            .iter()
+            .any(|row| row.truncated && row.budgeted_user_text())
+        {
+            return None;
+        }
+        self.page_proof(u64::MAX, true)
+    }
+
+    /// A first request can be measured cold. After usage calibration a second
+    /// request can drop just below critical while still in the warning band.
+    /// Keep exactly the previous references there, never below warning.
+    pub(in crate::orchestrator) fn retain_user_text_page(&mut self, page: UserTextPage) -> bool {
+        let p = &self.pressure;
+        if p.estimated_tokens < p.soft_limit
+            || p.estimated_tokens >= p.hard_limit.saturating_sub(p.maintenance_reserve)
+            || self
+                .observations
+                .iter()
+                .any(|r| r.truncated && r.budgeted_user_text())
+            || self.page_proof(page.through, false) != Some(page)
+        {
+            return false;
+        }
+        let Some(focus) = self.activation.as_ref() else {
+            return false;
+        };
+        for row in &mut self.observations {
+            if eligible_history(row, focus, page.through) {
+                page_user_text(row);
+            }
+        }
+        true
+    }
+}
+
 /// Prefer the active input over older evidence. A reference is only useful
 /// if it actually saves space. Do not change the Event, its structured
 /// content, ordering, or the recovery rules for protected observations.
@@ -228,6 +336,7 @@ fn fit_user_text(
     focus: Option<&ActivationFocus>,
     mut tokens: usize,
     critical_at: usize,
+    soft_limit: usize,
 ) -> usize {
     if tokens < critical_at {
         return tokens;
@@ -246,27 +355,49 @@ fn fit_user_text(
             reference = reference.saturating_add(estimate_text_tokens(&root.root_preview));
         }
         if full > reference {
-            let current = focus.is_some_and(|f| {
-                f.root_event_id == row.id
-                    || f.trigger_event_id == row.id
-                    || f.signal_batch
-                        .iter()
-                        .any(|signal| signal.event_id == row.id)
-            });
-            candidates.push((current, std::cmp::Reverse(full - reference), index));
+            let current = focus.is_some_and(|f| active_input(f, row));
+            candidates.push((current, row.sequence, index, full - reference));
         }
     }
-    candidates.sort_unstable();
-    for (_, std::cmp::Reverse(saved), index) in candidates {
-        let row = &mut rows[index];
-        row.truncated = true;
-        row.representation = "preview".into();
-        row.preview.clear();
-        row.visible_chars = 0;
-        tokens = tokens.saturating_sub(saved);
-        if tokens < critical_at {
-            break;
+    // The old largest-first fit would replace yesterday's references whenever
+    // a larger input arrived. Order historical rows by immutable sequence. Only
+    // touch an active input when history alone cannot satisfy the hard budget.
+    candidates.sort_unstable_by_key(|&(current, sequence, i, saved)| {
+        (
+            current,
+            if current { usize::MAX - saved } else { 0 },
+            sequence,
+            i,
+        )
+    });
+    // Page the recoverable history at the existing warning-to-critical
+    // distance. A closed page keeps its boundary when the next input arrives.
+    // Do not round into the last (open) page, an oversized row or active
+    // evidence. With no warning band the fit is exact.
+    let page_budget = critical_at.saturating_sub(soft_limit);
+    let mut start = 0;
+    while tokens >= critical_at && start < candidates.len() {
+        let (current, _, _, mut size) = candidates[start];
+        let mut end = start + 1;
+        if !current && size < page_budget {
+            while let Some(&(false, _, _, next)) = candidates.get(end) {
+                if next > page_budget - size {
+                    break;
+                }
+                size += next;
+                end += 1;
+            }
         }
+        let closed = size == page_budget || matches!(candidates.get(end), Some((false, ..)));
+        for &(_, _, index, saved) in &candidates[start..end] {
+            let row = &mut rows[index];
+            page_user_text(row);
+            tokens = tokens.saturating_sub(saved);
+            if !closed && tokens < critical_at {
+                break;
+            }
+        }
+        start = end;
     }
     tokens
 }
@@ -1614,6 +1745,7 @@ impl ContextEngine {
             budget_config
                 .context_hard_token_limit
                 .saturating_sub(budget_config.context_maintenance_reserve_tokens),
+            budget_config.context_soft_token_limit,
         );
         let pressure = pressure_for(
             estimated_tokens,
@@ -2169,6 +2301,7 @@ impl ContextEngine {
             view.activation.as_ref(),
             tokens,
             limit,
+            view.pressure.soft_limit,
         ) == tokens
         {
             return false;

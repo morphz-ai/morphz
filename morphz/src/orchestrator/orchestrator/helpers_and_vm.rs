@@ -631,6 +631,7 @@ impl crate::sexpr_eval::RuntimeInference for OrchestratorInference {
                     ModelCompletionInput {
                         retained_images: &[],
                         peer_activations: &[],
+                        history_page: None,
                         cost_view: None,
                         messages: messages.clone(),
                         tools: tools.clone(),

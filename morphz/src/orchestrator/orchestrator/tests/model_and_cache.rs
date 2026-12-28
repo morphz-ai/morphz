@@ -732,6 +732,7 @@ async fn provider_wait_resources_admission_rejection_retains_the_exact_blocked_r
                 super::ModelCompletionInput {
                     retained_images: &[],
                     peer_activations: &[],
+                    history_page: None,
                     cost_view: None,
                     messages: Vec::new(),
                     tools: Vec::new(),
@@ -2273,7 +2274,9 @@ async fn media_shape_fences_persisted_and_resident_usage_anchors() {
         )
         .await
         .unwrap();
+    let page = json!({"through":42,"proof":vec![8u8;16]});
     let payload = json!({"context_id":"c","session_id":"s","model":"m","counter_source":"provider","calibration_shape":123,
+        "history_page": page,
         "attempt_id":"clip","local_base_estimate_tokens":500,"predicted_input_tokens":518,"usage":{"input_tokens":530}});
     store
         .append(Event::new(
@@ -2307,6 +2310,7 @@ async fn media_shape_fences_persisted_and_resident_usage_anchors() {
         if let Some(anchor) = anchor {
             assert_eq!(anchor.actual_input_tokens, 530);
             assert_eq!(anchor.prediction_shortfall, 12);
+            assert_eq!(json!(anchor.history_page), page);
         }
     }
     let mut empty = ModelReasoningSummaryAccumulator::default();
@@ -3264,7 +3268,9 @@ async fn model_usage_is_persisted_without_reasoning_or_public_reply() {
             })
         }),
     );
+    let page = json!({"through":42,"proof":vec![8u8;16]});
     let accumulator = Arc::new(Mutex::new(ModelReasoningSummaryAccumulator {
+        history_page: Some(serde_json::from_value(page.clone()).unwrap()),
         usage: ModelUsage {
             input_tokens: Some(1_000),
             cached_input_tokens: Some(800),
@@ -3321,6 +3327,7 @@ async fn model_usage_is_persisted_without_reasoning_or_public_reply() {
     let events = captured.lock().unwrap();
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].id, "model_usage_attempt-usage-1");
+    assert_eq!(events[0].payload["history_page"], page);
     assert_eq!(events[0].payload["usage"]["input_tokens"], 1_000);
     assert_eq!(events[0].payload["usage"]["cached_input_tokens"], 800);
     assert_eq!(events[0].payload["usage_schema_version"], 2);

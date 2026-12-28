@@ -1728,8 +1728,15 @@ impl Orchestrator {
                 Some(&activation_model_alias), context_message_prefix, measurement_overlay,
             ).await?;
         }
+        let retained_page = !safety_refusal_recovery_active && selected_input.is_none()
+            && prompt_measurement.as_ref()
+                .and_then(|count| self.recent_history_page(&context, count))
+                .is_some_and(|page| context.retain_user_text_page(page));
+        if retained_page {
+            self.context_engine.rerender_context_view(&mut context);
+        }
         if prompt_measurement.is_some() && !safety_refusal_recovery_active
-            && self.context_engine.fit_measured_user_text(&mut context)
+            && (retained_page || self.context_engine.fit_measured_user_text(&mut context))
         {
             measurement_messages[1] = compose_segmented_context_message(
                 context_message_prefix, &context.sexpr, measurement_overlay,
@@ -3383,6 +3390,10 @@ impl Orchestrator {
                     ModelCompletionInput {
                         retained_images: &physical.retained,
                         peer_activations: &context.concurrent_activations,
+                        history_page: if request_index == 0 && !bounded_critical_projection
+                            && !safety_refusal_recovery_active && selected_input.is_none() {
+                            context.user_text_page()
+                        } else { None },
                         cost_view: Some(crate::context_economics::View {
                             full: if full_fallback.is_some() || bounded_critical_projection {
                                 full_tokens

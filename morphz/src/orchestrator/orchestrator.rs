@@ -59,6 +59,7 @@ pub(in crate::orchestrator::orchestrator) use crate::objective::{
 pub(in crate::orchestrator::orchestrator) use crate::orchestrator::context::{
     attribute_prompt_components, render_context_delta_observation, ContextEngine,
     ContextObservation, ContextPressure, ContextView, ContextViewManifest, SelectedInputContext,
+    UserTextPage,
 };
 pub(in crate::orchestrator::orchestrator) use crate::orchestrator::context_contract::{
     render_system_contract, render_system_contract_sexpr,
