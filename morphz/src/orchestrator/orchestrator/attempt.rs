@@ -1261,7 +1261,7 @@ impl Orchestrator {
         // excludes the same outputs from the canonical Context message.
         let delta_requested = self.client
             .prefers_structured_delta_cache_transport(Some(&activation_model_alias));
-        let prompt_cache_context_observations = if delta_requested {
+        let mut prompt_cache_context_observations = if delta_requested {
             context.observations.clone()
         } else {
             Vec::new()
@@ -1284,7 +1284,7 @@ impl Orchestrator {
         let fresh_image_hashes = thread_images::fresh_hashes(&context, &continuation.media);
         let repeated_reads = thread_images::repeated_reads(&context);
         if !continuation.delivered_output_ids.is_empty() {
-            context = self
+            let canonical = self
                 .build_activation_context(
                     &context_id,
                     &bound_activation,
@@ -1293,6 +1293,22 @@ impl Orchestrator {
                     selected_input.as_ref(),
                 )
                 .await?;
+            // The native results are no longer in the Inbox. Budgeting that
+            // smaller Inbox can keep a shared Session that the preliminary
+            // view had demoted. Validate Delta against the actual projection.
+            if delta_requested
+                && context.session_working_set.full_session_ids
+                    != canonical.session_working_set.full_session_ids
+            {
+                align_continuation_sources(
+                    &mut prompt_cache_context_observations,
+                    &canonical.observations,
+                    &canonical.active_session_id,
+                    &canonical.state.retired,
+                    &continuation.delivered_output_ids,
+                );
+            }
+            context = canonical;
         }
         self.observability.record_turn_stage(
             &activation.root_turn_id,

@@ -136,6 +136,44 @@ fn delta_read_table_projection_never_reinterprets_prose_partial_or_unsuccessful_
 }
 
 #[test]
+fn continuation_budget_uses_final_peer_projection_and_only_native_results() {
+    let mut peer = receipt_delta_test_observation("shared", 1);
+    peer.session_id = Some("other".into());
+    peer.kind = crate::event::TYPE_USER_MESSAGE.into();
+    peer.topic = "chat/user_message".into();
+    peer.io_message = Some(crate::session_io::Message::chat("original".into()));
+    peer.truncated = true;
+    peer.representation = "preview".into();
+    let local = receipt_delta_test_observation("previous", 2);
+    let result = receipt_delta_test_observation("native", 3);
+    let newer = receipt_delta_test_observation("later", 4);
+    let mut delta = vec![local.clone(), result.clone(), newer.clone()];
+    let delivered = HashSet::from([result.id.clone()]);
+    let canonical = [peer.clone(), local.clone(), newer.clone()];
+    align_continuation_sources(&mut delta, &canonical, "s", &BTreeSet::new(), &delivered);
+    let ids = |rows: &[ContextObservation]| rows.iter().map(|r| r.id.clone()).collect::<Vec<_>>();
+    assert_eq!(ids(&delta), ["shared", "previous", "native", "later"]);
+    assert!(delta[0].truncated);
+    let digest = bind_user_text_projection("d".into(), &canonical, &mut delta);
+    assert_ne!(digest, "d");
+    assert_eq!(ids(&delta), ["shared", "previous", "native", "later"]);
+
+    // The reverse transition cannot authorize a stale peer, a retired
+    // receipt, a foreign result, or a non-tool row from the first view.
+    let mut foreign = receipt_delta_test_observation("foreign", 5);
+    foreign.session_id = Some("other".into());
+    delta.push(foreign.clone());
+    let mut input = peer;
+    input.id = "question".into();
+    input.session_id = Some("s".into());
+    delta.push(input);
+    let delivered = HashSet::from([result.id.clone(), foreign.id, "question".into()]);
+    let retired = BTreeSet::from([result.id]);
+    align_continuation_sources(&mut delta, &[local, newer], "s", &retired, &delivered);
+    assert_eq!(ids(&delta), ["previous", "later"]);
+}
+
+#[test]
 fn delta_projection_tracks_reference_only_user_rows_even_with_tool_continuations() {
     let mut full = receipt_delta_test_observation("u", 2);
     full.kind = crate::event::TYPE_USER_MESSAGE.into();

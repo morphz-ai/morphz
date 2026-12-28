@@ -1099,6 +1099,26 @@ pub(in crate::orchestrator::orchestrator) fn session_delta_contract_digest(
     format!("sha256:{:x}", Sha256::digest(encoded))
 }
 
+/// Use the final, authorized Inbox for both the seed and the lineage proof.
+/// Only current native receipts were intentionally excluded from that Inbox.
+/// Never union both views: a demoted peer or retired source must stay absent.
+pub(super) fn align_continuation_sources(
+    delta: &mut Vec<ContextObservation>,
+    canonical: &[ContextObservation],
+    session: &str,
+    retired: &BTreeSet<String>,
+    delivered: &HashSet<String>,
+) {
+    delta.retain(|row| {
+        delivered.contains(&row.id)
+            && row.kind == crate::event::TYPE_TOOL_OUTPUT
+            && row.session_id.as_deref() == Some(session)
+            && !retired.contains(&row.id)
+    });
+    delta.extend_from_slice(canonical);
+    delta.sort_by_key(|row| row.sequence);
+}
+
 /// The ordinary continuation omits the latest tool outputs, so it can have
 /// a different user-text budget than the preliminary Delta view. Match the
 /// canonical projection and fence both seeds and previously appended deltas
