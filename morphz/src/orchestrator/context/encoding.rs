@@ -254,16 +254,27 @@ impl ContextView {
         let focus = self.activation.as_ref()?;
         let mut h = Sha256::new();
         // Revalidate the entire eligible prefix on the CURRENT authorized view.
-        // A change of task, directory visibility, protection, ownership, budget
-        // or selection must never cause other inputs to become references.
+        // Local history is bound to one root. A prefix consisting entirely
+        // of shared historical rows may continue across user turns of the
+        // very same authenticated reader. We only project already authorized
+        // rows. The hint can never select a new Session or restore a source.
+        let mut shared_only = focus.root_kind == "chat/user_message"
+            && focus.objective_id.is_none()
+            && focus.objective_evaluation_id.is_none()
+            && focus.session_id == self.active_session_id
+            && !self.active_session_id.is_empty()
+            && self
+                .active_principal_id
+                .as_deref()
+                .is_some_and(|p| !p.is_empty())
+            && self.active_principal_id == focus.principal_id;
         h.update(
             serde_json::to_vec(&(
                 &self.context_id,
                 &self.active_session_id,
                 &self.active_principal_id,
-                &focus.thread_id,
-                &focus.root_turn_id,
-                &focus.root_event_id,
+                &focus.session_id,
+                &focus.principal_id,
                 self.pressure.hard_limit,
                 self.pressure.soft_limit,
                 self.pressure.maintenance_reserve,
@@ -279,10 +290,23 @@ impl ContextView {
             if capture && !row.truncated {
                 continue;
             }
+            shared_only &= row.session_id.as_ref().is_some_and(|id| {
+                !id.is_empty()
+                    && id != &self.active_session_id
+                    && self.session_working_set.full_session_ids.contains(id)
+            });
+            h.update(serde_json::to_vec(&(&row.session_id, &row.principal_id)).ok()?);
             last = last.max(row.sequence);
             h.update(row.sequence.to_be_bytes());
             h.update((row.id.len() as u64).to_be_bytes());
             h.update(row.id.as_bytes());
+        }
+        h.update([u8::from(shared_only)]);
+        if !shared_only {
+            h.update(
+                serde_json::to_vec(&(&focus.thread_id, &focus.root_turn_id, &focus.root_event_id))
+                    .ok()?,
+            );
         }
         (last > 0).then(|| UserTextPage {
             through: last,
@@ -301,30 +325,26 @@ impl ContextView {
         self.page_proof(u64::MAX, true)
     }
 
-    /// A first request can be measured cold. After usage calibration a second
-    /// request can drop just below critical while still in the warning band.
-    /// Keep exactly the previous references there, never below warning.
+    /// Fit the previous page first when the full prompt is under pressure.
+    /// Fitting the larger unpaged view from scratch at the critical boundary
+    /// can re-expand earlier entries even though the conversation grew.
+    /// The caller remeasures, allowing the page to grow if still necessary.
     pub(in crate::orchestrator) fn retain_user_text_page(&mut self, page: UserTextPage) -> bool {
         let p = &self.pressure;
-        if p.estimated_tokens < p.soft_limit
-            || p.estimated_tokens >= p.hard_limit.saturating_sub(p.maintenance_reserve)
-            || self
-                .observations
-                .iter()
-                .any(|r| r.truncated && r.budgeted_user_text())
-            || self.page_proof(page.through, false) != Some(page)
-        {
+        if p.estimated_tokens < p.soft_limit || self.page_proof(page.through, false) != Some(page) {
             return false;
         }
         let Some(focus) = self.activation.as_ref() else {
             return false;
         };
+        let mut changed = false;
         for row in &mut self.observations {
-            if eligible_history(row, focus, page.through) {
+            if !row.truncated && eligible_history(row, focus, page.through) {
                 page_user_text(row);
+                changed = true;
             }
         }
-        true
+        changed
     }
 }
 

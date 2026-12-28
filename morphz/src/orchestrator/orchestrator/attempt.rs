@@ -1734,9 +1734,17 @@ impl Orchestrator {
                 .is_some_and(|page| context.retain_user_text_page(page));
         if retained_page {
             self.context_engine.rerender_context_view(&mut context);
+            measurement_messages[1] = compose_segmented_context_message(
+                context_message_prefix, &context.sexpr, measurement_overlay,
+            )?;
+            prompt_measurement = self.refresh_context_pressure(
+                &mut context, &mut measurement_messages, &measurement_tools,
+                Some(&activation_model_alias), context_message_prefix, measurement_overlay,
+            ).await?;
         }
+        // Never let a retained page skip the hard-budget fit.
         if prompt_measurement.is_some() && !safety_refusal_recovery_active
-            && (retained_page || self.context_engine.fit_measured_user_text(&mut context))
+            && self.context_engine.fit_measured_user_text(&mut context)
         {
             measurement_messages[1] = compose_segmented_context_message(
                 context_message_prefix, &context.sexpr, measurement_overlay,

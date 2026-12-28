@@ -1770,7 +1770,7 @@ impl Orchestrator {
         count: &PromptTokenCount,
     ) -> Option<UserTextPage> {
         if count.accuracy != PromptTokenAccuracy::UsageCalibratedEstimate
-            || context.pressure.level != "warning"
+            || !matches!(context.pressure.level.as_str(), "warning" | "critical")
         {
             return None;
         }

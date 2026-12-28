@@ -4443,6 +4443,60 @@ async fn historical_text_pages_survive_appends_and_calibration_without_hiding_li
         assert!(!stale.retain_user_text_page(hint), "{change}");
         assert!(paged(&stale).is_empty(), "{change}");
     }
+    // A shrinking page estimate or a partial local fit must not restore
+    // old text on the very request that crosses the critical threshold.
+    let mut critical = view.clone();
+    critical.observations[2] = first.observations[2].clone();
+    assert!(critical.retain_user_text_page(hint));
+    assert_eq!(paged(&critical), paged(&first));
+    assert!(!critical.retain_user_text_page(hint));
+    critical.pressure.estimated_tokens = 18_200;
+    assert!(engine.fit_measured_user_text(&mut critical));
+    assert!(paged(&critical).len() > paged(&first).len());
+    assert!(critical.observations[7..].iter().all(|r| !r.truncated));
+
+    // The user and task can progress without changing any already paged
+    // evidence from a different, still authorized, full source Session.
+    let mut peer = first.clone();
+    peer.active_principal_id = Some("reader".into());
+    peer.activation.as_mut().unwrap().principal_id = peer.active_principal_id.clone();
+    peer.session_working_set
+        .full_session_ids
+        .push("peer".into());
+    for row in &mut peer.observations[2..4] {
+        row.session_id = Some("peer".into());
+        row.principal_id = Some("owner".into());
+    }
+    let shared = peer.user_text_page().unwrap();
+    let mut later = warm.clone();
+    later.active_principal_id = peer.active_principal_id.clone();
+    later.activation.as_mut().unwrap().principal_id = later.active_principal_id.clone();
+    later.session_working_set = peer.session_working_set.clone();
+    for row in &mut later.observations[2..4] {
+        row.session_id = Some("peer".into());
+        row.principal_id = Some("owner".into());
+    }
+    let focus = later.activation.as_mut().unwrap();
+    focus.root_turn_id = "next-turn".into();
+    focus.thread_id = Some("new-thread".into());
+    focus.root_event_id = "u8".into();
+    for changed in 0..7 {
+        let mut stale = later.clone();
+        match changed {
+            0 => stale.active_principal_id = Some("other".into()),
+            1 => stale.session_working_set.full_session_ids.clear(),
+            2 => stale.observations[2].session_id = Some("other".into()),
+            3 => stale.observations[2].principal_id = Some("other".into()),
+            4 => stale.activation.as_mut().unwrap().root_event_id = "u2".into(),
+            5 => stale.activation.as_mut().unwrap().objective_id = Some("scheduled".into()),
+            _ => stale.pressure.estimated_tokens = 14_499,
+        }
+        assert!(!stale.retain_user_text_page(shared));
+        assert!(paged(&stale).is_empty());
+    }
+    assert!(later.retain_user_text_page(shared));
+    assert_eq!(paged(&later), paged(&peer));
+    assert!(!later.observations[8].truncated);
     view.pressure.estimated_tokens = 21_000;
     assert!(engine.fit_measured_user_text(&mut view));
     assert!(view.observations[7..].iter().all(|r| !r.truncated));
