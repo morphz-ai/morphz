@@ -289,12 +289,19 @@ def inspect_parent_calls(request, meta):
         output = items[pos + 1]
         require(output.get("type") == "function_call_output"
                 and output["call_id"] == call["call_id"], "wrong parent receipt")
-        source = (f'(tool-call (id {call["call_id"]}) (name {name}) '
-                  f'(arguments {json.dumps(call["arguments"])}))')
-        require(source in output["output"], "receipt lacks exact original invocation")
+        anchor = f'(tool-call (id {call["call_id"]}) (name {name}))'
+        source = f'{anchor[:-1]} (arguments {json.dumps(call["arguments"])}))'
+        canonical = output["output"]
+        # Reconstruct exactly what a new root must see after losing access
+        # to the native pair. The following turn must match this whole digest.
+        if anchor in canonical:
+            require(canonical.count(anchor) == 1 and source not in canonical,
+                    "ambiguous native parent source")
+            canonical = canonical.replace(anchor, source)
+        require(canonical.count(source) == 1, "receipt lacks exact original invocation")
         # digest is order-sensitive. Use the Runtime's wire key order.
         receipt = digest({
-            "content": [{"text": output["output"], "type": "input_text"}], "role": "user"
+            "content": [{"text": canonical, "type": "input_text"}], "role": "user"
         })
         meta["native_parent"] = name, pos, receipt
         if name == "delegate":

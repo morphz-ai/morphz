@@ -433,11 +433,21 @@ def check_large_receipts(work, db, requests, plans, content):
         additions = current[len(previous):]
         calls = [v for v in additions if v.get("type") == "function_call"]
         outputs = [v for v in additions if v.get("type") == "function_call_output"]
+        plan = plans[j - 1]
+        progress = None
+        if isinstance(plan, list):
+            progress, plan = plan
         require(len(calls) == len(outputs) == 1 and calls[0]["call_id"] == outputs[0]["call_id"]
-                and calls[0]["name"] == plans[j - 1][0]
-                and json.loads(calls[0]["arguments"]) == plans[j - 1][1],
+                and calls[0]["name"] == plan[0]
+                and json.loads(calls[0]["arguments"]) == plan[1],
                 "cannot borrow arguments from partial hunks")
         receipt = outputs[0]["output"]
+        if progress:
+            anchor = f'(tool-call (id {calls[0]["call_id"]}) (name {plan[0]}))'
+            cause = f'(caused-by {calls[0]["call_id"]}) (tool {plan[0]})'
+            require(progress in receipt and anchor in receipt
+                    and (cause in receipt or "(result-of source.tool-call)" in receipt),
+                    "lost progress or the reference to its original call")
         require(f"diff preview identical to @e{event}]" in receipt
                 and "diff truncated" in receipt and "arguments-from-diff" not in receipt,
                 "wrong preview reference or lost truncation status")
@@ -535,7 +545,7 @@ def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT, o
                 ("read", {"path": "src/discovery-proof.rs"}),
             ],
         }
-        if scenario == "large-receipts":
+        if scenario in ("large-receipts", "large-receipts-progress"):
             content = ("START-AF45\n" + "".join(
                 f'v_{i:05} = "item {i:05} has value"\n' for i in range(255)) + "END-6F60\n")
             plans[scenario] = [
@@ -543,6 +553,8 @@ def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT, o
                           "edits": [{"old_text": OLD, "new_text": content}]}),
                 ("write", {"path": "new.txt", "mode": "create", "content": content}),
             ]
+            if scenario == "large-receipts-progress":
+                plans[scenario][1] = ["PROGRESS-7A64", plans[scenario][1]]
         if scenario == "read-budget":
             plans[scenario] = read_budget_fixture(work)
         if scenario == "work-budget":
@@ -726,7 +738,7 @@ def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT, o
                         ).fetchone()
                         require(event and replacement in json.loads(event[0])["text"],
                                 f"missing full original diff in {topic}")
-            elif scenario == "large-receipts":
+            elif scenario in ("large-receipts", "large-receipts-progress"):
                 check_large_receipts(work, base / "trial.db", requests, plans[scenario], content)
             elif scenario == "ordered-edits":
                 check_ordered_edits(base / "trial.db", work, requests, tools)
@@ -826,6 +838,7 @@ def main():
     fixture(binary, scenario="directory")
     fixture(binary, scenario="edit-receipt")
     fixture(binary, scenario="large-receipts")
+    fixture(binary, scenario="large-receipts-progress")
     fixture(binary, scenario="ordered-edits")
     fixture(binary, scenario="exec-receipt")
     fixture(binary, scenario="background-steps")

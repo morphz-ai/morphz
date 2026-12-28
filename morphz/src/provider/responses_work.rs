@@ -247,7 +247,13 @@ struct Receipt {
     id: String,
     sequence: u64,
     // Only remove a verified exact copy of the native invocation.
-    inline: Option<std::ops::Range<usize>>,
+    inline: Option<InlineCall>,
+}
+
+#[derive(Clone)]
+struct InlineCall {
+    span: std::ops::Range<usize>,
+    replacement: String,
 }
 
 impl Group {
@@ -263,8 +269,17 @@ impl Group {
     }
 }
 
-fn inline_call(form: &SExpr, text: &str, call: &Value) -> Option<std::ops::Range<usize>> {
-    let tool = form.get_path(&["inbox-append", "observation", "tool-call"])?;
+fn inline_call(form: &SExpr, text: &str, call: &Value) -> Option<InlineCall> {
+    use crate::session_io::native::parse_tool_arguments;
+
+    let (tool, at_source) = match (
+        form.get_path(&["inbox-append", "observation", "tool-call"]),
+        form.get_path(&["source", "tool-call"]),
+    ) {
+        (Some(t), None) => (t, false),
+        (None, Some(t)) => (t, true),
+        _ => return None,
+    };
     let SExpr::List(fields) = tool else {
         return None;
     };
@@ -275,15 +290,32 @@ fn inline_call(form: &SExpr, text: &str, call: &Value) -> Option<std::ops::Range
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
         || id != call["call_id"]
         || atom(tool, &["name"])? != call["name"]
-        || serde_json::from_str::<Value>(atom(tool, &["arguments"])?).ok()?
-            != serde_json::from_str::<Value>(call["arguments"].as_str()?).ok()?
+        || parse_tool_arguments(atom(tool, &["arguments"])?).ok()?
+            != parse_tool_arguments(call["arguments"].as_str()?).ok()?
     {
         return None;
     }
     let block = tool.to_string();
     let mut found = text.match_indices(&block);
     let (pos, _) = found.next()?;
-    found.next().is_none().then_some(pos..pos + block.len())
+    if found.next().is_some() {
+        return None;
+    }
+    let replacement = if at_source {
+        // Progress and annotations share this source. Keep the id/name
+        // anchor used by result-of and accepted-by-source in this delta.
+        if !matches!(&fields[3], SExpr::List(v) if matches!(v.first(), Some(SExpr::Atom(k)) if k == "arguments"))
+        {
+            return None;
+        }
+        SExpr::List(fields[..3].to_vec()).to_string()
+    } else {
+        format!("(caused-by {id})")
+    };
+    Some(InlineCall {
+        span: pos..pos + block.len(),
+        replacement,
+    })
 }
 
 // A tool wake can have an explicit mutable evaluation after its last
@@ -676,8 +708,8 @@ fn render(input: &mut Vec<Value>, groups: &[Group]) {
             let mut output = text(&input[receipt.index])
                 .expect("verified receipt")
                 .to_owned();
-            if let Some(range) = &receipt.inline {
-                output.replace_range(range.clone(), &format!("(caused-by {})", receipt.id));
+            if let Some(inline) = &receipt.inline {
+                output.replace_range(inline.span.clone(), &inline.replacement);
             }
             sent.push(json!({"type":"function_call_output","call_id":receipt.id,"output":output}));
             input[receipt.index] = Value::Null;
@@ -895,6 +927,49 @@ mod tests {
             assert!(s.contains("(caused-by ") && s.contains("body ") && s.contains("tool-step"));
             assert!(!s.contains("(arguments"));
             prev = q;
+        }
+    }
+
+    #[test]
+    fn native_call_with_progress_keeps_the_source_and_its_references() {
+        let store = Store::default();
+        step(&store, 1);
+        let mut q = source(2);
+        let delta = r#"(context-delta (operation append-inbox-observation) (source (attempt work_1) (assistant-text "still working") (tool-call (id c1) (name read) (arguments {})) (ref @e8)) (inbox-append (observation (ref @e1) (result-of source.tool-call) (tool-output "body 1"))))"#;
+        q["input"][1]["content"][0]["text"] = json!(delta);
+        prepare(&store, work(2), &mut q);
+        let items = q["input"].as_array().unwrap();
+        assert_eq!(items[1..items.len() - 1], completed(1).2);
+        let receipt = items.last().unwrap();
+        assert_eq!(receipt["call_id"], "c1");
+        assert_eq!(receipt["output"], delta.replace(" (arguments {})", ""));
+    }
+
+    #[test]
+    fn compact_source_requires_an_unambiguous_matching_native_call() {
+        let args = SExpr::Atom(r#"{"content":"hello","path":"a"}"#.to_owned());
+        let block = format!("(tool-call (id w1) (name write) (arguments {args}))");
+        let raw = format!("(context-delta (source (assistant-text progress) {block}))");
+        let call = json!({"call_id":"w1","name":"write","arguments":r#"{ "path":"a", "content":"hello" }"#});
+        let compact = |s: &str| inline_call(&crate::sexpr::parse(s).unwrap(), s, &call);
+        assert_eq!(
+            compact(&raw).unwrap().replacement,
+            "(tool-call (id w1) (name write))"
+        );
+        for s in [
+            raw.replace("w1", "w2"),
+            raw.replace("write", "read"),
+            raw.replace("hello", "changed"),
+            raw.replace("arguments", "unknown"),
+            raw.replace("(id w1)", "(id w1) (more value)"),
+            raw.replace(&block, &format!("{block} {block}")),
+            format!("(context-delta (source {block}) (inbox-append (observation {block})))"),
+            raw.replace(
+                &args.to_string(),
+                &SExpr::Atom(r#"{"path":"b","path":"a","content":"hello"}"#.to_owned()).to_string(),
+            ),
+        ] {
+            assert!(compact(&s).is_none(), "{s}");
         }
     }
 
