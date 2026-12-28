@@ -1400,7 +1400,16 @@ export class ChannelRouter {
       }
 
       let text: string = cached?.text ?? "";
-      if (!text && !hadAttachments && delivery.runtimeEventSeq !== null) {
+      let retryReplyToMessageId: string | null = delivery.replyToMessageId;
+      const shouldCheckDeliveryKind =
+        account.channel === "wechat" &&
+        Boolean(delivery.replyToMessageId) &&
+        delivery.runtimeEventSeq !== null &&
+        delivery.errorClass === "reply-context-unavailable";
+      if (
+        (!text && !hadAttachments && delivery.runtimeEventSeq !== null) ||
+        shouldCheckDeliveryKind
+      ) {
         let retryAccess = access;
         const internalAccount = await this.findAccountByIdInternal(
           account.accountId,
@@ -1423,10 +1432,18 @@ export class ChannelRouter {
         const fetched = await this.options.runtime.readChannelEventForRetry(
           account.projectId,
           account.conversationId,
-          delivery.runtimeEventSeq,
+          delivery.runtimeEventSeq!,
           retryAccess,
         );
-        text = fetched?.text ?? "";
+        if (!text && !hadAttachments) {
+          text = fetched?.text ?? "";
+        }
+        if (
+          account.channel === "wechat" &&
+          fetched?.deliveryKind === "thread_delivery"
+        ) {
+          retryReplyToMessageId = null;
+        }
       }
       if (!text.trim() && !hadAttachments)
         throw new ApplicationUnavailable(
@@ -1444,7 +1461,7 @@ export class ChannelRouter {
         delivery.peerId ?? account.ownerPeerId,
         delivery.deliveryMode ?? "final_reply",
         text,
-        delivery.replyToMessageId,
+        retryReplyToMessageId,
         null,
         true,
         undefined,
@@ -1790,7 +1807,10 @@ export class ChannelRouter {
             item.deliveryMode ??
               (eventData.kind === "error" ? "error_notice" : "final_reply"),
             eventData.text,
-            item.replyToMessageId,
+            accounts.channel === "wechat" &&
+              eventData.deliveryKind === "thread_delivery"
+              ? null
+              : item.replyToMessageId,
             null,
             false,
             item.origin,
@@ -3457,7 +3477,10 @@ export class ChannelRouter {
               return;
             }
             let replyToMessageId: string | null = null;
-            if (output.inputId) {
+            const useLatestWeChatContext =
+              liveAccount.channel === "wechat" &&
+              output.deliveryKind === "thread_delivery";
+            if (output.inputId && !useLatestWeChatContext) {
               const cached = this.inputReplyMeta.get(output.inputId);
               if (cached) {
                 replyToMessageId = cached.replyTurnId || null;
@@ -4555,6 +4578,7 @@ export class ChannelRouter {
             return;
           }
           let text = cached?.text ?? "";
+          let retryReplyToMessageId: string | null = delivery.replyToMessageId;
           if (!text && !hadAttachments && delivery.runtimeEventSeq !== null) {
             const ownerAccess = this.options.resolveOwnerAccess(
               account.ownerPrincipalId,
@@ -4567,6 +4591,12 @@ export class ChannelRouter {
                 ownerAccess,
               );
               text = evt?.text ?? "";
+              if (
+                account.channel === "wechat" &&
+                evt?.deliveryKind === "thread_delivery"
+              ) {
+                retryReplyToMessageId = null;
+              }
             }
           }
           if (!text.trim() && !hadAttachments) return;
@@ -4584,7 +4614,7 @@ export class ChannelRouter {
             delivery.peerId ?? account.ownerPeerId,
             delivery.deliveryMode ?? "final_reply",
             text,
-            delivery.replyToMessageId,
+            retryReplyToMessageId,
             null,
             false,
             delivery.origin,

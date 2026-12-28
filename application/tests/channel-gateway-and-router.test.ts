@@ -839,6 +839,69 @@ class MockMorphzRuntime {
     });
   }
 
+  emitThreadDelivery(
+    sessionId: string,
+    inputEventId: string,
+    text: string,
+    resultThreadId = "thread_async_1",
+  ): number {
+    const sess = this.sessions.get(sessionId)!;
+    const resultId = `thread_result_${randomUUID().slice(0, 12)}`;
+    const deliveryId = `delivery_reply_${randomUUID().slice(0, 12)}`;
+    this.emitSessionEvent(sess, {
+      id: resultId,
+      timestamp: new Date().toISOString(),
+      sequence: ++sess.seq,
+      topic: "runtime/thread_result",
+      payload: {
+        session_id: sessionId,
+        thread_id: resultThreadId,
+        root_turn_id: inputEventId,
+      },
+    });
+    const seq = ++sess.seq;
+    this.emitSessionEvent(sess, {
+      id: deliveryId,
+      timestamp: new Date().toISOString(),
+      sequence: seq,
+      topic: "chat/reply",
+      payload: {
+        session_id: sessionId,
+        root_turn_id: deliveryId,
+        delivery_kind: "thread_delivery",
+        thread_kind: "delivery",
+        disposition: "deliver",
+        covers: [resultThreadId],
+        result_event_ids: [resultId],
+        text,
+      },
+    });
+    return seq;
+  }
+
+  recordStoredEvent(
+    sessionId: string,
+    event: {
+      id: string;
+      topic: string;
+      type?: string;
+      payload: Record<string, unknown>;
+    },
+  ): number {
+    const sess = this.sessions.get(sessionId);
+    assert.ok(sess, `missing session ${sessionId}`);
+    const seq = ++sess.seq;
+    sess.events.push({
+      id: event.id,
+      timestamp: new Date().toISOString(),
+      sequence: seq,
+      topic: event.topic,
+      ...(event.type ? { type: event.type } : {}),
+      payload: event.payload,
+    });
+    return seq;
+  }
+
   emitFinalReply(sessionId: string, rootTurnId: string, text: string): number {
     const sess = this.sessions.get(sessionId);
     assert.ok(sess, `missing session ${sessionId}`);
@@ -4219,6 +4282,257 @@ test("WeChat inbound media coalescing: trailing text flushes immediately, plain 
     await binding.channels.stop();
     assert.equal(pendingRouter.pendingInboundBatches.size, 0);
     assert.equal(runtimeMock.receivedMessages.length, 2);
+  } finally {
+    await binding.channels.stop();
+    await binding.dispatcher.stop();
+    await runtime.stop();
+    await domains.close();
+    store.close();
+    await gateway.close();
+    await runtimeMock.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("WeChat async thread_delivery omits consumed reply_to_message_id on send and legacy retry", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "morphz-wechat-async-delivery-"));
+  const gateway = new MockMorphlinkGateway();
+  await gateway.start();
+  const runtimeMock = new MockMorphzRuntime({ advertiseChannelV17: true });
+  await runtimeMock.start();
+
+  const store = new WorkspaceStore(join(dir, "workspace.sqlite"), {
+    mode: "transport",
+  });
+  const runtime = new RuntimeBridge(
+    store,
+    {
+      url: runtimeMock.url,
+      token: runtimeMock.gatewayToken,
+      operatorToken: runtimeMock.operatorToken,
+      namespace: runtimeMock.namespace,
+      identityMode: "trusted_gateway",
+    },
+    undefined,
+    false,
+  );
+  const domains = await openApplicationDomainsHost(dir, store, undefined, {
+    channels: {
+      externalEndpoint: {
+        transport: "tcp",
+        url: gateway.url,
+        token: gateway.token,
+      },
+    },
+  });
+  const binding = domains.bindRuntime(runtime);
+
+  try {
+    runtime.start();
+    await waitFor(() => runtimeMock.capabilitiesRequests >= 1);
+    await binding.channels.start();
+
+    const app = new Application(store, {
+      runtime,
+      channels: domains.channels,
+      platformWork: domains.work,
+      platformDocuments: domains.content,
+      platformScripts: domains.content,
+      platformReader: domains.reader,
+      workspaceChanges: domains.workspaceChanges,
+    });
+    const session = app.session(localAccess);
+    const loginSnap = await session.startChannelLogin({
+      channel: "wechat",
+      mode: "qr",
+    });
+    gateway.confirmLogin(loginSnap.loginId, {
+      external_account_id: "wx_async_1",
+      display_name: "WeChat Async",
+      owner_peer_id: "wx_owner_async",
+      credential_file: "wechat/wx_async_1.json",
+    });
+    await waitFor(
+      async () => (await session.listChannelAccounts({})).accounts.length === 1,
+    );
+    const account = (await session.listChannelAccounts({})).accounts[0]!;
+    const sessId = runtime.channelSessionId(
+      account.projectId,
+      account.conversationId,
+    );
+
+    // 1. Inbound WeChat message with single-turn ticket.
+    gateway.pushEvent("inbound_message", {
+      type: "inbound_message",
+      channel: "wechat",
+      external_account_id: "wx_async_1",
+      external_message_id: "wx_ext_async_1",
+      chat_kind: "dm",
+      peer_id: "wx_owner_async",
+      peer_name: "Eric",
+      channel_principal: "wx_owner_async",
+      text: "写完之后在这里回复我一下",
+      attachments: [],
+      can_stream: false,
+      reply_turn_id: "gw-turn-wechat-async-1",
+    });
+    await waitFor(() => runtimeMock.receivedMessages.length === 1);
+    const inputEventId = runtimeMock.receivedMessages[0]!.eventId;
+    await waitFor(() => runtimeMock.hasIoSubscriber(sessId));
+
+    // 2. Immediate turn_reply keeps bound reply_to_message_id (consumes the turn ticket in MorphLink).
+    runtimeMock.emitFinalReply(
+      sessId,
+      inputEventId,
+      "好，写完通知你",
+    );
+    await waitFor(() =>
+      gateway.outbounds.some(
+        (o) => o.mode === "final_reply" && o.text === "好，写完通知你",
+      ),
+    );
+    const ackOutbound = gateway.outbounds.find(
+      (o) => o.mode === "final_reply" && o.text === "好，写完通知你",
+    )!;
+    assert.equal(ackOutbound.reply_to_message_id, "gw-turn-wechat-async-1");
+    gateway.pushEvent("delivery_receipt", {
+      type: "delivery_receipt",
+      delivery_id: ackOutbound.delivery_id,
+      channel: "wechat",
+      external_account_id: "wx_async_1",
+      status: "delivered",
+      attempt: 0,
+    });
+
+    // 3. Deferred thread_delivery omits stale reply_to_message_id while keeping IM inputId attribution.
+    runtimeMock.emitThreadDelivery(
+      sessId,
+      inputEventId,
+      "第三稿 BP 已完成，共 24 页。",
+      "thread_bp_v3",
+    );
+    await waitFor(() =>
+      gateway.outbounds.some(
+        (o) => o.mode === "final_reply" && o.text === "第三稿 BP 已完成，共 24 页。",
+      ),
+    );
+    const asyncOutbound = gateway.outbounds.find(
+      (o) => o.mode === "final_reply" && o.text === "第三稿 BP 已完成，共 24 页。",
+    )!;
+    assert.equal(asyncOutbound.reply_to_message_id, undefined);
+
+    const listed = await session.listChannelDeliveries({
+      accountId: account.accountId,
+    });
+    const asyncDelivery = listed.deliveries.find(
+      (d) => d.deliveryId === asyncOutbound.delivery_id,
+    )!;
+    assert.equal(asyncDelivery.origin, "im");
+    assert.equal(asyncDelivery.runtimeInputId, ackOutbound.delivery_id ? listed.deliveries.find((d) => d.deliveryId === ackOutbound.delivery_id)!.runtimeInputId : null);
+    assert.equal(asyncDelivery.replyToMessageId, null);
+
+    // 4. Manual retry of legacy quarantined thread_delivery drops stale reply_to_message_id,
+    //    whereas retry of an ordinary turn_reply keeps its reply_to_message_id.
+    const legacyAsyncId = `delivery_reply_legacy_${randomUUID().slice(0, 8)}`;
+    const legacyAsyncSeq = runtimeMock.recordStoredEvent(sessId, {
+      id: legacyAsyncId,
+      topic: "chat/reply",
+      payload: {
+        session_id: sessId,
+        root_turn_id: legacyAsyncId,
+        delivery_kind: "thread_delivery",
+        thread_kind: "delivery",
+        disposition: "deliver",
+        covers: ["thread_bp_legacy"],
+        result_event_ids: ["thread_result_legacy"],
+        text: "旧版隔离的异步交付",
+      },
+    });
+    const legacyAsync = await domains.content.platform.beginOutboundChannelDelivery(
+      store.identity(),
+      {
+        accountId: account.accountId,
+        runtimeSessionId: sessId,
+        runtimeInputId: asyncDelivery.runtimeInputId,
+        runtimeEventSeq: legacyAsyncSeq,
+        origin: "im",
+        peerId: "wx_owner_async",
+        deliveryMode: "final_reply",
+        replyToMessageId: "gw-turn-wechat-async-1",
+      },
+    );
+    await domains.content.platform.updateChannelDeliveryStateInternal(
+      store.identity(),
+      legacyAsync.deliveryId,
+      {
+        state: "quarantined",
+        errorClass: "reply-context-unavailable",
+      },
+    );
+    const beforeLegacyRetry = gateway.outbounds.length;
+    await session.retryChannelDelivery({
+      accountId: account.accountId,
+      commandId: randomUUID(),
+      deliveryId: legacyAsync.deliveryId,
+    });
+    await waitFor(() =>
+      gateway.outbounds
+        .slice(beforeLegacyRetry)
+        .some((o) => o.delivery_id === legacyAsync.deliveryId),
+    );
+    const retriedAsync = gateway.outbounds
+      .slice(beforeLegacyRetry)
+      .find((o) => o.delivery_id === legacyAsync.deliveryId)!;
+    assert.equal(retriedAsync.reply_to_message_id, undefined);
+
+    const legacyTurnId = `reply_legacy_${randomUUID().slice(0, 8)}`;
+    const legacyTurnSeq = runtimeMock.recordStoredEvent(sessId, {
+      id: legacyTurnId,
+      topic: "chat/reply",
+      type: "reply",
+      payload: {
+        session_id: sessId,
+        root_turn_id: inputEventId,
+        activation_id: `act_${inputEventId}`,
+        text: "普通单轮回复",
+      },
+    });
+    const legacyTurn = await domains.content.platform.beginOutboundChannelDelivery(
+      store.identity(),
+      {
+        accountId: account.accountId,
+        runtimeSessionId: sessId,
+        runtimeInputId: asyncDelivery.runtimeInputId,
+        runtimeEventSeq: legacyTurnSeq,
+        origin: "im",
+        peerId: "wx_owner_async",
+        deliveryMode: "final_reply",
+        replyToMessageId: "gw-turn-wechat-async-1",
+      },
+    );
+    await domains.content.platform.updateChannelDeliveryStateInternal(
+      store.identity(),
+      legacyTurn.deliveryId,
+      {
+        state: "quarantined",
+        errorClass: "reply-context-unavailable",
+      },
+    );
+    const beforeTurnRetry = gateway.outbounds.length;
+    await session.retryChannelDelivery({
+      accountId: account.accountId,
+      commandId: randomUUID(),
+      deliveryId: legacyTurn.deliveryId,
+    });
+    await waitFor(() =>
+      gateway.outbounds
+        .slice(beforeTurnRetry)
+        .some((o) => o.delivery_id === legacyTurn.deliveryId),
+    );
+    const retriedTurn = gateway.outbounds
+      .slice(beforeTurnRetry)
+      .find((o) => o.delivery_id === legacyTurn.deliveryId)!;
+    assert.equal(retriedTurn.reply_to_message_id, "gw-turn-wechat-async-1");
   } finally {
     await binding.channels.stop();
     await binding.dispatcher.stop();

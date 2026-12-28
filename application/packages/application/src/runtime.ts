@@ -80,6 +80,23 @@ import {
 import type { MonitorEventsScope } from "../../core/src/workspace-changes.js";
 import WebSocket from "ws";
 import { terminalCatalogPage } from "./terminal-catalog-page.js";
+
+function isAsyncThreadDeliveryReply(event: {
+  topic: string;
+  payload: Record<string, unknown>;
+}): boolean {
+  if (event.topic !== "chat/reply") return false;
+  const deliveryKind = event.payload.delivery_kind;
+  const threadKind = event.payload.thread_kind;
+  const disposition = event.payload.disposition;
+  if (deliveryKind === "thread_delivery") {
+    return (
+      threadKind === "delivery" &&
+      (disposition === undefined || disposition === "deliver")
+    );
+  }
+  return deliveryKind === undefined && threadKind === "delivery";
+}
 import { createHash } from "node:crypto";
 import {
   deriveRuntimePrincipalId,
@@ -3441,6 +3458,7 @@ export class RuntimeBridge {
         kind: "reply" | "error";
         text: string;
         origin: "im" | "morphz_ui";
+        deliveryKind?: "thread_delivery";
       }) => void | Promise<void>;
       onApprovalRequired?: (approval: {
         sessionId: string;
@@ -3766,6 +3784,9 @@ export class RuntimeBridge {
             kind,
             text,
             origin: meta.origin,
+            ...(isAsyncThreadDeliveryReply(event)
+              ? { deliveryKind: "thread_delivery" as const }
+              : {}),
           });
         })
         .catch((error) => onError?.(error));
@@ -3924,7 +3945,11 @@ export class RuntimeBridge {
     conversationId: string,
     sequence: number,
     access: AccessContext,
-  ): Promise<{ kind: "reply" | "error"; text: string } | null> {
+  ): Promise<{
+    kind: "reply" | "error";
+    text: string;
+    deliveryKind?: "thread_delivery";
+  } | null> {
     const sessionId = this.objectSessionId(projectId, conversationId, false);
     const afterSequence = Math.max(0, sequence - 1);
     try {
@@ -3966,7 +3991,13 @@ export class RuntimeBridge {
         match.payload.error ??
         match.payload.message;
       if (typeof rawText !== "string" || !rawText) return null;
-      return { kind, text: rawText };
+      return {
+        kind,
+        text: rawText,
+        ...(isAsyncThreadDeliveryReply(match)
+          ? { deliveryKind: "thread_delivery" as const }
+          : {}),
+      };
     } catch (error) {
       if (error instanceof UpstreamError && error.status === 404) return null;
       throw error;
