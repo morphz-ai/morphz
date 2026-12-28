@@ -625,13 +625,17 @@ test("主对话已在底部时连续发送（含 running→merged 与多行流�
 
   // 1) First send from bottom -> running with ResponseWaiting
   await composer.fill("不是晚安，打错了");
+  const posted1 = page.waitForResponse(/\/api\/platform\/messages/);
   await composer.press("Enter");
+  await posted1;
   await expect(page.locator(".new-exchange")).toHaveCount(0);
   await waitBottom("First send stays pinned to bottom");
 
   // 2) Second multi-line send while first is running -> first becomes merged (unmounts its ResponseWaiting)
   await composer.fill("多行第二条消息\n第二行测试高度变化\n第三行测试合并状态跟随");
+  const posted2 = page.waitForResponse(/\/api\/platform\/messages/);
   await composer.press("Enter");
+  await posted2;
   await expect(page.locator(".new-exchange")).toHaveCount(0);
   await waitBottom("Second merged send stays pinned to bottom");
 
@@ -664,7 +668,39 @@ test("主对话已在底部时连续发送（含 running→merged 与多行流�
 
   // 4) Direct send from composer pulls straight back to bottom
   await composer.fill("上滚后直接发送回到最新");
+  const posted3 = page.waitForResponse(/\/api\/platform\/messages/);
   await composer.press("Enter");
+  await posted3;
   await expect(page.locator(".new-exchange")).toHaveCount(0);
   await waitBottom("Direct send after wheel-up jumps straight to bottom");
+
+  // 5) Once all deliveries are completed/merged, scrolling up must NOT show
+  // "active" ("正在回复") and the pill must not run an outer glow animation.
+  for (const d of deliveries) {
+    if (d.state === "running") d.state = "completed";
+  }
+  messages.push({
+    id: "bottom-final-reply",
+    ...presentation.scope,
+    inputId: inputs.at(-1)!.id,
+    rootId: null,
+    artifactId: null,
+    kind: "reply",
+    createdAt: new Date().toISOString(),
+    text: "已完成全部回复。",
+  });
+  await presentation.refresh();
+  await expect(page.getByText("已完成全部回复。")).toBeVisible();
+  await scroll.hover();
+  await page.mouse.wheel(0, -600);
+  const returnPill = page.locator(".new-exchange");
+  await expect(returnPill).toBeVisible();
+  await expect(returnPill).toHaveAttribute(
+    "data-return-state",
+    /^(idle|unread)$/,
+  );
+  const animationName = await returnPill.evaluate(
+    (el) => getComputedStyle(el).animationName,
+  );
+  expect(animationName).toBe("none");
 });

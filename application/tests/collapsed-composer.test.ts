@@ -12,7 +12,10 @@ import {
   type RecordedInput,
 } from "../packages/core/src/model.js";
 import type { LiveMessage } from "../packages/core/src/live-conversation.js";
-import { collapsedComposerState } from "../apps/web/src/features/exchange/collapsed-composer-state.js";
+import {
+  collapsedComposerState,
+  conversationReturnState,
+} from "../apps/web/src/features/exchange/collapsed-composer-state.js";
 
 const styles = registerHooks({
   load(url, context, next) {
@@ -524,4 +527,258 @@ test("collapsed entry maps inline cognitive tools to processing labels without e
   const state = collapsedComposerState(f);
   assert.equal(state.kind, "running");
   assert.equal(state.label, "执行中");
+});
+
+test("conversationReturnState ignores stale tools, disconnected streams, ended deliveries, and non-running threads", () => {
+  // Stale retained tools (streaming: false) never show active.
+  for (const status of ["pending", "running", "generating"] as const) {
+    const f = facts();
+    f.runtime.deliveries = [delivery("completed")];
+    f.messages = [
+      message({
+        kind: "tool",
+        text: "",
+        streaming: false,
+        tool: { name: "shell", arguments: "{}", status },
+      }),
+    ];
+    assert.equal(
+      conversationReturnState({ ...f, unread: false }),
+      "idle",
+    );
+    assert.equal(
+      conversationReturnState({ ...f, unread: true }),
+      "unread",
+    );
+  }
+
+  // Disconnected stream or terminal delivery/thread ignores stale streaming flag.
+  {
+    const f = facts();
+    f.streamConnected = false;
+    f.messages = [message({ kind: "reply", text: "旧流片段", streaming: true })];
+    assert.equal(conversationReturnState({ ...f, unread: false }), "idle");
+  }
+  for (const state of ["completed", "merged", "failed", "cancelled"] as const) {
+    const f = facts();
+    f.runtime.deliveries = [delivery(state)];
+    f.messages = [
+      message({
+        kind: "reply",
+        text: "已结束的流",
+        streaming: true,
+        threadId: undefined,
+      }),
+    ];
+    assert.equal(conversationReturnState({ ...f, unread: false }), "idle");
+  }
+  {
+    const f = facts();
+    f.runtime.activity = {
+      available: true,
+      truncated: false,
+      openWorkComplete: true,
+      threads: [thread({ lifecycle: "ended", phase: "succeeded", updatedAt: later })],
+    };
+    f.messages = [
+      message({
+        kind: "reply",
+        text: "已结束线程的流",
+        streaming: true,
+        threadId: "thread-a",
+        createdAt: stamp,
+      }),
+    ];
+    assert.equal(conversationReturnState({ ...f, unread: false }), "idle");
+  }
+
+  // Stale running delivery ignored when answered, ended, approved, cancelled, supplement, or recovery waiting.
+  {
+    const f = facts();
+    f.runtime.deliveries = [delivery("running")];
+    f.outputInputIds = ["input-a"];
+    assert.equal(conversationReturnState({ ...f, unread: true }), "unread");
+  }
+  {
+    const f = facts();
+    f.runtime.deliveries = [delivery("running")];
+    f.runtime.activity = {
+      available: true,
+      truncated: false,
+      openWorkComplete: true,
+      threads: [thread({ lifecycle: "ended", phase: "succeeded" })],
+    };
+    assert.equal(conversationReturnState({ ...f, unread: false }), "idle");
+  }
+  {
+    const f = facts();
+    f.runtime.deliveries = [delivery("running")];
+    f.runtime.attention = {
+      available: true,
+      approvals: [
+        {
+          scope: {
+            projectId: "first-project",
+            artifactId: null,
+            inputId: "input-a",
+          },
+          approval: {
+            status: "pending_human" as const,
+            requested_at: stamp,
+            fingerprint: "f".repeat(64),
+            request: {
+              approval_id: "approval",
+              session_id: "session-a",
+              context_id: "context-a",
+              justification: "private",
+              action: {},
+              requested: {},
+            },
+          },
+        },
+      ],
+    };
+    assert.equal(conversationReturnState({ ...f, unread: false }), "idle");
+  }
+  {
+    const f = facts();
+    f.runtime.deliveries = [{ ...delivery("running"), cancelRequested: true }];
+    assert.equal(conversationReturnState({ ...f, unread: false }), "idle");
+  }
+  {
+    const f = facts();
+    f.runtime.deliveries = [{ ...delivery("running"), supplement: "pending" }];
+    assert.equal(conversationReturnState({ ...f, unread: false }), "idle");
+  }
+  {
+    const f = facts();
+    f.runtime.deliveries = [delivery("running")];
+    f.messages = [
+      message({
+        kind: "progress",
+        text: "等待恢复",
+        providerRecovery: {
+          phase: "waiting",
+          reason: "credentials",
+          startedAt: stamp,
+        },
+      }),
+    ];
+    assert.equal(conversationReturnState({ ...f, unread: false }), "idle");
+  }
+
+  // Offline or disconnected runtime never shows active.
+  {
+    const f = facts();
+    f.online = false;
+    f.runtime.deliveries = [delivery("running")];
+    assert.equal(conversationReturnState({ ...f, unread: true }), "unread");
+  }
+  {
+    const f = facts();
+    f.runtime.connected = false;
+    f.runtime.deliveries = [delivery("running")];
+    assert.equal(conversationReturnState({ ...f, unread: false }), "idle");
+  }
+
+  // Open waiting, paused, and deferred threads are not active.
+  {
+    const f = facts();
+    f.runtime.activity = {
+      available: true,
+      truncated: false,
+      openWorkComplete: true,
+      threads: [thread({ phase: "waiting", controlState: "active" })],
+    };
+    assert.equal(conversationReturnState({ ...f, unread: false }), "idle");
+  }
+  {
+    const f = facts();
+    f.runtime.activity = {
+      available: true,
+      truncated: false,
+      openWorkComplete: true,
+      threads: [thread({ phase: "waiting", controlState: "paused" })],
+    };
+    assert.equal(conversationReturnState({ ...f, unread: false }), "idle");
+  }
+  {
+    const f = facts();
+    f.runtime.activity = {
+      available: true,
+      truncated: false,
+      openWorkComplete: true,
+      schedulesAvailable: true,
+      schedules: [],
+      threads: [
+        thread({
+          phase: "waiting",
+          deferredSchedule: {
+            scheduleId: "sched-1",
+            status: "queued",
+            revision: 1,
+          },
+        }),
+      ],
+    };
+    assert.equal(conversationReturnState({ ...f, unread: false }), "idle");
+  }
+
+  // Genuine active states return "active".
+  {
+    const f = facts();
+    f.messages = [message({ kind: "reply", text: "正在输出", streaming: true })];
+    assert.equal(conversationReturnState({ ...f, unread: false }), "active");
+  }
+  {
+    const f = facts();
+    f.messages = [
+      message({
+        kind: "tool",
+        text: "",
+        streaming: true,
+        tool: { name: "terminal", arguments: "{}", status: "running" },
+      }),
+    ];
+    assert.equal(conversationReturnState({ ...f, unread: false }), "active");
+  }
+  {
+    const f = facts();
+    f.runtime.deliveries = [delivery("queued")];
+    assert.equal(conversationReturnState({ ...f, unread: false }), "active");
+  }
+  {
+    const f = facts();
+    f.runtime.deliveries = [delivery("running")];
+    assert.equal(conversationReturnState({ ...f, unread: false }), "active");
+  }
+  {
+    const f = facts();
+    f.runtime.activity = {
+      available: true,
+      truncated: false,
+      openWorkComplete: true,
+      threads: [thread({ phase: "running", controlState: "active" })],
+    };
+    assert.equal(conversationReturnState({ ...f, unread: false }), "active");
+  }
+  {
+    const f = facts();
+    assert.equal(
+      conversationReturnState({
+        ...f,
+        unread: false,
+        localInputSubmissions: { "input-a": { state: "sending" } },
+      }),
+      "active",
+    );
+    assert.equal(
+      conversationReturnState({
+        ...f,
+        unread: false,
+        localInputSubmissions: { "input-a": { state: "accepted" } },
+      }),
+      "active",
+    );
+  }
 });

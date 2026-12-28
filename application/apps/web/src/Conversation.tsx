@@ -154,6 +154,7 @@ import {
 } from "./features/exchange/useConversationViewport.js";
 import { deriveConversationNavAnchors } from "./features/exchange/conversation-navigation-model.js";
 import { ConversationMessageNavigator } from "./features/exchange/ConversationMessageNavigator.js";
+import { conversationReturnState } from "./features/exchange/collapsed-composer-state.js";
 
 export type { ExchangePosition } from "./features/exchange/useConversationViewport.js";
 import { t, useLocale } from "./i18n/index.js";
@@ -1007,45 +1008,19 @@ export function Conversation({
   );
   const readVersion = JSON.stringify(receipts);
   const unread = hasUnreadReplies(seenReplies, receipts);
-  const hasActiveDelivery =
-    client.online &&
-    runtime.connected &&
-    groups.some((group) => {
-      if (!group.inputId) return false;
-      const delivery = deliveryByInputId.get(group.inputId);
-      if (delivery) {
-        return (
-          ["queued", "sending", "running"].includes(delivery.state) &&
-          !delivery.error &&
-          !delivery.cancelRequested
-        );
-      }
-      const submission = client.boot?.localInputSubmissions?.[group.inputId];
-      return (
-        submission?.state === "sending" || submission?.state === "accepted"
-      );
-    });
-  const hasStreamingResponse = readScope.messages.some(
-    (m) =>
-      m.streaming &&
-      (m.kind === "reply" ||
-        m.kind === "progress" ||
-        (m.kind === "evaluation" && !m.evaluation?.consumed)),
-  );
-  const hasActiveTool =
-    client.online &&
-    runtime.connected &&
-    readScope.messages.some(
-      (m) =>
-        m.kind === "tool" &&
-        ["running", "generating", "pending"].includes(m.tool?.status ?? ""),
-    );
-  const latestActive =
-    waitingResponses.size > 0 ||
-    hasActiveDelivery ||
-    hasStreamingResponse ||
-    hasActiveTool;
-  const returnState = latestActive ? "active" : unread ? "unread" : "idle";
+  const returnState = conversationReturnState({
+    runtime,
+    online: client.online,
+    inputs,
+    messages: readScope.messages,
+    streamConnected,
+    outputInputIds: [
+      ...outputs.map((o) => o.inputId),
+      ...scriptOutputs.map((o) => o.inputId),
+    ],
+    localInputSubmissions: client.boot?.localInputSubmissions,
+    unread,
+  });
   const splashActive = useStartupSplashActive();
   const deferWorkspaceMount = useStartupSplashDeferWorkspace();
   const [tailHydrated, setTailHydrated] = useState(() => !splashActive);
@@ -2879,8 +2854,8 @@ export function Conversation({
                   : t("conversation.return.latest")}
             </span>
             <ArrowDown
-              size={13}
-              strokeWidth={2}
+              size={12}
+              strokeWidth={1.75}
               className="new-exchange-arrow"
               aria-hidden="true"
             />

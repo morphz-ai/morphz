@@ -50,17 +50,17 @@ window.ResizeObserver=class { constructor(callback){this.callback=callback;this.
 function deferred(kind,label,id){let accept,reject;const promise=new Promise((a,b)=>{accept=a;reject=b;});requests.push({kind,label,id,accept,reject,settled:false});events.push([kind,label,id]);return promise;}
 function readEarlier(label,immediate){if(!immediate)return deferred('earlier',label,null);requests.push({kind:'earlier',label,id:null,settled:true});events.push(['earlier',label,null]);return Promise.resolve();}
 function Fixture({initial}) {
- const [config,setConfig]=useState({scope:'conversation-A',focus:null,reveal:null,revealFollow:undefined,revealNonce:0,quote:null,earlier:false,immediateEarlier:false,composer:'focus',epoch:0,readEpoch:0,...initial});
+ const [config,setConfig]=useState({scope:'conversation-A',focus:null,reveal:null,revealFollow:undefined,revealNonce:0,quote:null,earlier:false,immediateEarlier:false,composer:'focus',epoch:0,readEpoch:0,connected:false,streamConnected:false,...initial});
  const [messages,setMessages]=useState(initial.empty?[]:viewportMessages()),[mounted,setMounted]=useState(true),[toolbar,setToolbar]=useState(null),[tick,setTick]=useState(0);
  const state=initialWorkspace(viewportTime); state.inputs=initial.empty?[]:[viewportInput('input-A'),viewportInput('input-B','object-B')];
- const runtime={...disconnectedRuntime,messages};
+ const runtime={...disconnectedRuntime,configured:Boolean(config.connected),connected:Boolean(config.connected),messages};
  const label=config.scope+':'+config.epoch;
  const client={boot:{workspace:state,runtime,outputs:[],scriptOutputs:[],localSavedInputIds:[],localInputSubmissions:{},actantId:'human'},online:true,contentCatalog:[],contentVersionTitle:()=>null,
   loadHistoryUntil:id=>deferred('until',label,id),cancelInput:()=>{throw Error('unexpected input control');}};
  const onRead=useCallback(receipts=>events.push(['read',receipts]),[config.readEpoch]);
  const onFocusComposer=()=>{events.push(['composer',label]);if(config.composer==='focus')document.getElementById('composer').focus({preventScroll:true});};
- api={config,messages,run(action,value){if(action==='config')setConfig(c=>({...c,...value}));else if(action==='append')setMessages(m=>[...m,{...viewportReply(value.id,value.text,value.inputId),createdAt:'2026-10-04T01:00:00.000Z',...(value.streaming?{streaming:true}:{})}]);else if(action==='prepend')setMessages(m=>[{...viewportReply(value.id,value.text,value.inputId),createdAt:'2026-10-03T23:00:00.000Z'},...m]);else if(action==='mount')setMounted(value);else if(action==='tick')setTick(t=>t+1);else throw Error('unknown fixture action '+action);}};
- return <article data-tick={tick}><header ref={setToolbar}/><input id="composer" aria-label="Fixture composer" defaultValue="Unsent draft"/><button id="outside" type="button">Outside control</button><dialog id="modal"><button type="button">Modal control</button></dialog>{mounted&&<Component inputs={state.inputs} state={state} runtime={runtime} messages={messages} streamConnected={false} seenReplies={{}} onRead={onRead} conversationId={config.scope} onRetry={()=>{throw Error('unexpected retry');}} client={client} onOpen={()=>{throw Error('unexpected object open');}} positions={positions} revealInputId={config.reveal} revealFollow={config.revealFollow} revealNonce={config.revealNonce} focusedArtifactId={config.focus??undefined} toolbarTarget={toolbar} onFocusComposer={config.composer==='absent'?undefined:onFocusComposer} quoteReveal={config.quote} onQuoteUnavailable={reason=>events.push(['unavailable',label,reason??null])} hasEarlierHistory={config.earlier} onLoadEarlierHistory={()=>readEarlier(label,config.immediateEarlier)}/>}</article>;
+ api={config,messages,run(action,value){if(action==='config')setConfig(c=>({...c,...value}));else if(action==='append')setMessages(m=>[...m,{...viewportReply(value.id,value.text,value.inputId),createdAt:'2026-10-04T01:00:00.000Z',...(value.streaming?{streaming:true}:{}),...(value.kind?{kind:value.kind}:{}),...(value.tool?{tool:value.tool}:{})}]);else if(action==='prepend')setMessages(m=>[{...viewportReply(value.id,value.text,value.inputId),createdAt:'2026-10-03T23:00:00.000Z'},...m]);else if(action==='mount')setMounted(value);else if(action==='tick')setTick(t=>t+1);else throw Error('unknown fixture action '+action);}};
+ return <article data-tick={tick}><header ref={setToolbar}/><input id="composer" aria-label="Fixture composer" defaultValue="Unsent draft"/><button id="outside" type="button">Outside control</button><dialog id="modal"><button type="button">Modal control</button></dialog>{mounted&&<Component inputs={state.inputs} state={state} runtime={runtime} messages={messages} streamConnected={Boolean(config.streamConnected)} seenReplies={{}} onRead={onRead} conversationId={config.scope} onRetry={()=>{throw Error('unexpected retry');}} client={client} onOpen={()=>{throw Error('unexpected object open');}} positions={positions} revealInputId={config.reveal} revealFollow={config.revealFollow} revealNonce={config.revealNonce} focusedArtifactId={config.focus??undefined} toolbarTarget={toolbar} onFocusComposer={config.composer==='absent'?undefined:onFocusComposer} quoteReveal={config.quote} onQuoteUnavailable={reason=>events.push(['unavailable',label,reason??null])} hasEarlierHistory={config.earlier} onLoadEarlierHistory={()=>readEarlier(label,config.immediateEarlier)}/>}</article>;
 }
 function reset(initial={}) {
  holdNativeScroll=false;nativeScrollQueue=[];
@@ -1325,12 +1325,30 @@ test(
               await page.locator(".new-exchange").getAttribute("data-return-state"),
               "unread",
             );
+            // Stale retained tool and disconnected streaming flag must NOT show active.
+            await run("append", {
+              id: "stale-tool-1",
+              text: "",
+              inputId: "input-A",
+              kind: "tool",
+              streaming: false,
+              tool: { name: "shell", arguments: "{}", status: "pending" },
+            });
+            assert.equal(
+              await page.locator(".new-exchange").getAttribute("data-return-state"),
+              "unread",
+            );
             await run("append", {
               id: "live-stream-1",
               text: "Streaming response...",
               inputId: "input-A",
               streaming: true,
             });
+            assert.equal(
+              await page.locator(".new-exchange").getAttribute("data-return-state"),
+              "unread",
+            );
+            await run("config", { connected: true, streamConnected: true });
             assert.equal(
               await page.locator(".new-exchange").getAttribute("data-return-state"),
               "active",

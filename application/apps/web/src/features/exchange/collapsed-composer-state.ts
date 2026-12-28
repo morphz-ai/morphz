@@ -406,3 +406,210 @@ export function collapsedComposerState({
       )
     : result("idle", "");
 }
+
+export type ConversationReturnState = "idle" | "unread" | "active";
+
+/** Authoritative return-to-latest pill state for the current conversation.
+ * Prevents stale historical tools, disconnected streams, deferred/waiting/paused
+ * threads, or ended deliveries from falsely showing "正在回复". */
+export function conversationReturnState({
+  runtime,
+  online,
+  inputs,
+  messages,
+  streamConnected,
+  outputInputIds,
+  localInputSubmissions,
+  unread,
+}: {
+  runtime: ConversationRuntime;
+  online: boolean;
+  inputs: readonly RecordedInput[];
+  messages: readonly LiveMessage[];
+  streamConnected: boolean;
+  outputInputIds: readonly string[];
+  localInputSubmissions?: Readonly<Record<string, { state: string }>>;
+  unread: boolean;
+}): ConversationReturnState {
+  if (!runtime.configured || !online || !runtime.connected) {
+    return unread ? "unread" : "idle";
+  }
+  const inputMap = new Map(inputs.map((input) => [input.id, input]));
+  const byInput = new Map<string, LiveMessage[]>();
+  for (const message of messages) {
+    if (!message.inputId || !inputMap.has(message.inputId)) continue;
+    const group = byInput.get(message.inputId) ?? [];
+    group.push(message);
+    byInput.set(message.inputId, group);
+  }
+  const allThreads = runtime.activity?.available
+    ? runtime.activity.threads
+    : [];
+  const allThreadMap = new Map(allThreads.map((thread) => [thread.id, thread]));
+  const scopedThreads = allThreads.filter(
+    (thread) =>
+      thread.inputId &&
+      inputMap.has(thread.inputId) &&
+      ["execution", "dialogue_turn"].includes(thread.kind ?? ""),
+  );
+  const open = scopedThreads.filter(
+    (thread) =>
+      thread.lifecycle === "open" &&
+      !executionActivityIsDeferred(thread, runtime),
+  );
+  const openInputIds = new Set(open.map((thread) => thread.inputId!));
+  const endedInputIds = new Set(
+    scopedThreads
+      .filter((thread) => thread.lifecycle !== "open")
+      .map((thread) => thread.inputId!),
+  );
+  const allDeliveries = new Map(
+    runtime.deliveries.map((delivery) => [delivery.inputId, delivery]),
+  );
+  const deliveries = new Map(
+    runtime.deliveries
+      .filter((delivery) => inputMap.has(delivery.inputId))
+      .map((delivery) => [delivery.inputId, delivery]),
+  );
+  const answeredOutputs = new Set(outputInputIds);
+  const approvals = runtime.attention?.available
+    ? runtime.attention.approvals.filter(
+        (approval) =>
+          approval.scope.inputId && inputMap.has(approval.scope.inputId),
+      )
+    : [];
+
+  // (a) Open running thread (excludes waiting, paused, deferred, unknown, ended).
+  if (open.some((thread) => executionActivityStatus(thread, true).kind === "running")) {
+    return "active";
+  }
+
+  // (b) Live streaming message on a connected stream with non-terminal guards.
+  if (streamConnected) {
+    for (const message of messages) {
+      if (!message.streaming) continue;
+      if (message.threadId) {
+        const terminal = allThreadMap.get(message.threadId);
+        if (
+          terminal &&
+          terminal.lifecycle !== "open" &&
+          message.createdAt <= terminal.updatedAt
+        ) {
+          continue;
+        }
+      }
+      if (message.inputId) {
+        const delivery = allDeliveries.get(message.inputId);
+        if (
+          ["completed", "failed", "cancelled", "merged"].includes(
+            delivery?.state ?? "",
+          ) &&
+          !openInputIds.has(message.inputId) &&
+          !message.threadId
+        ) {
+          continue;
+        }
+      }
+      if (message.kind === "reply" && message.text.trim()) return "active";
+      if (
+        message.kind === "progress" &&
+        !message.providerRecovery &&
+        message.text.trim()
+      ) {
+        return "active";
+      }
+      if (
+        message.kind === "evaluation" &&
+        !message.evaluation?.consumed &&
+        message.text.trim()
+      ) {
+        return "active";
+      }
+      if (
+        message.kind === "tool" &&
+        message.tool &&
+        ["generating", "pending", "running"].includes(message.tool.status)
+      ) {
+        return "active";
+      }
+    }
+  }
+
+  // (c) Genuinely pending active delivery (not cancelled, answered, ended, approval, or recovery-waiting).
+  for (const [id, delivery] of deliveries) {
+    if (delivery.cancelRequested) continue;
+    if (
+      delivery.state === "running" &&
+      endedInputIds.has(id) &&
+      !openInputIds.has(id)
+    ) {
+      continue;
+    }
+    const group = byInput.get(id) ?? [];
+    if (
+      !isPendingResponse({
+        configured: runtime.configured,
+        delivery,
+        answered: responseAnswered(group, id) || answeredOutputs.has(id),
+        approvalPending: approvals.some(
+          (approval) => approval.scope.inputId === id,
+        ),
+      })
+    ) {
+      continue;
+    }
+    const recovery = group
+      .filter((message) => message.providerRecovery)
+      .sort((a, b) =>
+        b.providerRecovery!.startedAt.localeCompare(
+          a.providerRecovery!.startedAt,
+        ),
+      )[0]?.providerRecovery;
+    const newerTool = group.some(
+      (message) =>
+        message.kind === "tool" &&
+        ["generating", "pending", "running"].includes(
+          message.tool?.status ?? "",
+        ) &&
+        recovery &&
+        message.createdAt > recovery.startedAt,
+    );
+    const recovering = recovery?.phase === "waiting" && !newerTool;
+    if (recovering) continue;
+    const waiting = responseWaitingPresentation(
+      delivery,
+      group,
+      true,
+      false,
+      runtime.activity,
+    );
+    if (
+      waiting.animated ||
+      delivery.state === "queued" ||
+      delivery.state === "sending"
+    ) {
+      return "active";
+    }
+  }
+
+  // (d) Fresh optimistic local submission before delivery record arrives.
+  for (const input of inputs) {
+    if (deliveries.has(input.id) || endedInputIds.has(input.id)) continue;
+    const submission = localInputSubmissions?.[input.id];
+    if (
+      submission &&
+      (submission.state === "sending" || submission.state === "accepted")
+    ) {
+      const group = byInput.get(input.id) ?? [];
+      if (responseAnswered(group, input.id) || answeredOutputs.has(input.id)) {
+        continue;
+      }
+      if (approvals.some((approval) => approval.scope.inputId === input.id)) {
+        continue;
+      }
+      return "active";
+    }
+  }
+
+  return unread ? "unread" : "idle";
+}

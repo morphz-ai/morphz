@@ -4356,98 +4356,73 @@ body:has(dialog[open]) .cognitive-application-frame {
   bottom: 0;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   margin: 0 auto;
   pointer-events: auto;
-  background-color: color-mix(
-    in oklab,
-    var(--studio-surface-popover) 94%,
-    var(--paper)
-  );
+  background-color: var(--studio-surface-popover);
+  background-image: var(--studio-popover-sheen);
   border: 1px solid var(--studio-border-strong);
   box-shadow: var(--studio-elevation-floating), var(--studio-glass-rim);
   -webkit-backdrop-filter: var(--studio-popup-blur);
   backdrop-filter: var(--studio-popup-blur);
-  border-radius: 20px;
+  border-radius: var(--radius-pill, 999px);
   font-size: 12px;
+  font-weight: 500;
   line-height: 1.35;
-  padding: 5px 12px;
-  color: var(--studio-ink);
+  padding: 5px 11px;
+  color: var(--studio-ink-secondary);
   white-space: nowrap;
   transition:
-    border-color var(--motion-feedback) var(--motion-ease),
-    background-color var(--motion-feedback) var(--motion-ease),
-    box-shadow var(--motion-feedback) var(--motion-ease),
-    transform var(--motion-feedback) var(--motion-ease);
+    color var(--motion-feedback) var(--motion-ease),
+    background-color var(--motion-feedback) var(--motion-ease);
 }
 .app .new-exchange:hover {
-  border-color: color-mix(
+  color: var(--studio-ink);
+  background-color: color-mix(
     in oklab,
-    var(--studio-accent) 42%,
-    var(--studio-border-strong)
+    var(--studio-surface-popover) 92%,
+    var(--studio-ink) 8%
   );
-  background-color: var(--studio-surface-popover);
 }
 .new-exchange-arrow {
   flex: 0 0 auto;
   color: var(--studio-muted);
-  transition: transform var(--motion-feedback) var(--motion-ease);
+  transition: color var(--motion-feedback) var(--motion-ease);
 }
 .app .new-exchange:hover .new-exchange-arrow {
-  transform: translateY(1px);
   color: var(--studio-ink);
 }
-.app .new-exchange[data-return-state="active"] {
-  border-color: color-mix(
-    in oklab,
-    var(--studio-accent) 48%,
-    var(--studio-border-strong)
-  );
-  animation: new-exchange-active-glow 2.2s ease-in-out infinite;
-}
-.app .new-exchange[data-return-state="active"] .new-exchange-arrow {
-  color: var(--studio-accent);
-}
+.app .new-exchange[data-return-state="active"],
 .app .new-exchange[data-return-state="unread"] {
-  border-color: color-mix(
-    in oklab,
-    var(--studio-accent) 36%,
-    var(--studio-border-strong)
-  );
-}
-.app .new-exchange[data-return-state="unread"] .new-exchange-arrow {
-  color: var(--studio-accent);
+  color: var(--studio-ink);
 }
 .new-exchange-dot {
   flex: 0 0 auto;
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
   border-radius: 999px;
   background: var(--studio-accent);
-  box-shadow: 0 0 0 2px color-mix(in oklab, var(--studio-accent) 22%, transparent);
 }
 .new-exchange-live {
   flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  height: 11px;
+  height: 9px;
 }
 .new-exchange-live > span {
   display: block;
-  width: 2px;
+  width: 1.5px;
   border-radius: 999px;
   background: var(--studio-accent);
-  height: 5px;
-  animation: new-exchange-wave 1.15s ease-in-out infinite;
+  height: 4px;
+  opacity: 0.85;
 }
 .new-exchange-live > span:nth-child(2) {
-  height: 10px;
-  animation-delay: 0.16s;
+  height: 8px;
 }
 .new-exchange-live > span:nth-child(3) {
-  height: 6px;
-  animation-delay: 0.32s;
+  height: 5px;
 }
 @keyframes new-exchange-wave {
   0%,
@@ -4460,45 +4435,32 @@ body:has(dialog[open]) .cognitive-application-frame {
     opacity: 1;
   }
 }
-@keyframes new-exchange-active-glow {
-  0%,
-  100% {
-    box-shadow:
-      var(--studio-elevation-floating),
-      var(--studio-glass-rim),
-      0 0 0 0 color-mix(in oklab, var(--studio-accent) 0%, transparent);
+@media (prefers-reduced-motion: no-preference) {
+  .new-exchange-arrow {
+    transition:
+      color var(--motion-feedback) var(--motion-ease),
+      transform var(--motion-feedback) var(--motion-ease);
   }
-  50% {
-    box-shadow:
-      var(--studio-elevation-floating),
-      var(--studio-glass-rim),
-      0 0 0 3px color-mix(in oklab, var(--studio-accent) 18%, transparent);
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .app .new-exchange[data-return-state="active"],
-  .new-exchange-live > span {
-    animation: none;
-  }
-  .new-exchange-live > span {
-    opacity: 0.9;
-  }
-  .new-exchange-arrow,
   .app .new-exchange:hover .new-exchange-arrow {
-    transition: none;
-    transform: none;
+    transform: translateY(1px);
+  }
+  .new-exchange-live > span {
+    animation: new-exchange-wave 1.15s ease-in-out infinite;
+  }
+  .new-exchange-live > span:nth-child(2) {
+    animation-delay: 0.16s;
+  }
+  .new-exchange-live > span:nth-child(3) {
+    animation-delay: 0.32s;
   }
 }
-:root[data-app-motion="reduce"] .app .new-exchange[data-return-state="active"],
 :root[data-app-motion="reduce"] .new-exchange-live > span {
   animation: none;
-}
-:root[data-app-motion="reduce"] .new-exchange-live > span {
-  opacity: 0.9;
+  opacity: 0.85;
 }
 :root[data-app-motion="reduce"] .new-exchange-arrow,
 :root[data-app-motion="reduce"] .app .new-exchange:hover .new-exchange-arrow {
-  transition: none;
+  transition: color var(--motion-feedback) var(--motion-ease);
   transform: none;
 }
 @media (max-width: 560px) {
