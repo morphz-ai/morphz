@@ -5281,9 +5281,10 @@ async fn run_once(
         )
         .await?;
     let root_turn_id = receipt.event_id;
-    let mut observed_event_ids = std::collections::HashSet::new();
+    let mut observed_event_ids = RecentConsoleEventIds::default();
     let mut durable_sequence = 0_u64;
     let mut pending_durable_drain = true;
+    let mut pending_delivery = false;
     loop {
         if pending_durable_drain {
             pending_durable_drain = false;
@@ -5302,6 +5303,9 @@ async fn run_once(
                 for event in terminal_events {
                     if let Some(sequence) = event.sequence {
                         durable_sequence = durable_sequence.max(sequence);
+                    }
+                    if event.topic == "runtime/thread_result" {
+                        pending_delivery = true;
                     }
                     if !observed_event_ids.insert(event.id.clone()) {
                         continue;
@@ -5340,6 +5344,17 @@ async fn run_once(
                     break;
                 }
             }
+            // A committed group reply has its own root. If live delivery was
+            // missed, follow the original Thread's delivery link, without
+            // walking other roots or interpreting a pending result as a reply.
+            if pending_delivery {
+                if let Some(reply) =
+                    committed_console_reply(&runtime, &session_id, &root_turn_id).await?
+                {
+                    println!("{reply}");
+                    return Ok(());
+                }
+            }
         }
         tokio::select! {
             event = events.recv() => {
@@ -5355,24 +5370,13 @@ async fn run_once(
                 if event_session != session_id {
                     continue;
                 }
-                if event
-                    .payload
-                    .get("root_turn_id")
-                    .and_then(serde_json::Value::as_str)
-                    .is_some_and(|root| root != root_turn_id)
-                {
+                let target = ConsoleTarget::from_event(&event);
+                let untargeted_notice = matches!(target, ConsoleTarget::Root(None))
+                    && !matches!(kind, ConsoleMessageKind::Final | ConsoleMessageKind::NoReply);
+                if !untargeted_notice && !target.matches(&root_turn_id) {
                     continue;
                 }
                 match kind {
-                    ConsoleMessageKind::Final | ConsoleMessageKind::NoReply
-                        if event
-                            .payload
-                            .get("root_turn_id")
-                            .and_then(serde_json::Value::as_str)
-                            != Some(root_turn_id.as_str()) =>
-                    {
-                        continue;
-                    }
                     ConsoleMessageKind::Final => {
                         println!("{text}");
                         return Ok(());
@@ -5835,10 +5839,77 @@ enum ConsoleMessageKind {
 
 type ConsoleMessage = (String, String, ConsoleMessageKind);
 
-// Events can arrive before send_message returns its receipt. Keep the root
-// on the queued event and match it once the original input is known.
+// Events can arrive before send_message returns its receipt. A direct reply
+// belongs to its input root. A scheduled delivery is published on another
+// root and explicitly names the completed Threads it covers.
+enum ConsoleTarget {
+    Root(Option<String>),
+    Delivery(Vec<String>),
+}
+
+impl ConsoleTarget {
+    fn from_event(event: &morphz::event::Event) -> Self {
+        let field = |key: &str| event.payload.get(key).and_then(serde_json::Value::as_str);
+        if event.topic == "chat/reply" && field("delivery_kind") == Some("thread_delivery") {
+            if matches!(event.actor.as_str(), "Runtime-Delivery" | "Agent-Morphz")
+                && field("thread_kind") == Some("delivery")
+                && field("disposition") == Some("deliver")
+            {
+                let threads = event
+                    .payload
+                    .get("covers")
+                    .and_then(serde_json::Value::as_array)
+                    .and_then(|ids| {
+                        ids.iter()
+                            .map(|id| id.as_str().map(str::to_owned))
+                            .collect()
+                    });
+                if let Some(threads) = threads {
+                    return Self::Delivery(threads);
+                }
+            }
+            return Self::Root(None);
+        }
+        Self::Root(field("root_turn_id").map(str::to_owned))
+    }
+
+    fn matches(&self, input: &str) -> bool {
+        match self {
+            Self::Root(root) => root.as_deref() == Some(input),
+            Self::Delivery(ids) => ids.contains(&morphz::memory::stable_thread_id(input)),
+        }
+    }
+}
+
+async fn committed_console_reply(
+    runtime: &MorphzRuntime,
+    session_id: &str,
+    input: &str,
+) -> Result<Option<String>, AppError> {
+    let Some(thread) = runtime.session_thread_by_root(session_id, input).await? else {
+        return Ok(None);
+    };
+    let Some(id) = thread.delivery_event_id else {
+        return Ok(None);
+    };
+    let events = runtime
+        .query_events(QueryFilter {
+            session_id: Some(session_id.to_owned()),
+            event_id: Some(id),
+            topic: Some("chat/reply".to_owned()),
+            top_k: Some(1),
+            ..Default::default()
+        })
+        .await?;
+    Ok(events
+        .first()
+        .filter(|event| ConsoleTarget::from_event(event).matches(input))
+        .and_then(console_message_from_event)
+        .map(|(_, text, _)| text))
+}
+
 struct PendingConsoleMessage {
-    root: Option<String>,
+    target: ConsoleTarget,
     message: ConsoleMessage,
 }
 
@@ -5881,13 +5952,11 @@ fn forward_console_event(
         .map(|waiting| *waiting)
         .unwrap_or(true);
     if waiting {
-        let root = event
-            .payload
-            .get("root_turn_id")
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_owned);
         reply_tx
-            .send(PendingConsoleMessage { root, message })
+            .send(PendingConsoleMessage {
+                target: ConsoleTarget::from_event(event),
+                message,
+            })
             .is_ok()
     } else {
         print_idle_console_message(&message);
@@ -5989,7 +6058,7 @@ async fn wait_for_session_activity(
         (period, ticks)
     });
     loop {
-        let PendingConsoleMessage { root, message } = match &mut notice {
+        let PendingConsoleMessage { target, message } = match &mut notice {
             None => reply_rx.recv().await?,
             Some((period, ticks)) => tokio::select! {
                 item = reply_rx.recv() => item?,
@@ -6011,10 +6080,10 @@ async fn wait_for_session_activity(
         // A detached delegation's callback can finish in the same Session.
         // Only the submitted input's own terminal event ends this wait.
         match message.2 {
-            ConsoleMessageKind::Final if root.as_deref() == Some(root_turn_id) => {
+            ConsoleMessageKind::Final if target.matches(root_turn_id) => {
                 return Some(ConsoleWaitOutcome::Final(message.1));
             }
-            ConsoleMessageKind::NoReply if root.as_deref() == Some(root_turn_id) => {
+            ConsoleMessageKind::NoReply if target.matches(root_turn_id) => {
                 return Some(ConsoleWaitOutcome::NoReply);
             }
             ConsoleMessageKind::Approval => return Some(ConsoleWaitOutcome::Approval(message.1)),
@@ -6977,7 +7046,7 @@ mod tests {
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(35)).await;
             tx.send(super::PendingConsoleMessage {
-                root: Some("input".to_string()),
+                target: super::ConsoleTarget::Root(Some("input".to_string())),
                 message: (
                     "session-a".to_string(),
                     "late reply".to_string(),
@@ -7000,6 +7069,60 @@ mod tests {
         .expect("waiter should remain alive after multiple notice ticks");
 
         assert_eq!(reply.as_deref(), Some("late reply"));
+    }
+
+    #[tokio::test]
+    async fn console_wait_matches_only_the_scheduled_delivery_covering_the_submitted_thread() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let waiting = std::sync::Mutex::new(true);
+        let mine = morphz::memory::stable_thread_id("input");
+        for (i, (actor, session, covers)) in [
+            (
+                "Runtime-Delivery",
+                "session-a",
+                serde_json::json!(["other"]),
+            ),
+            ("Runtime-Delivery", "session-b", serde_json::json!([mine])),
+            ("User", "session-a", serde_json::json!([mine])),
+            (
+                "Runtime-Delivery",
+                "session-a",
+                serde_json::json!([null, mine]),
+            ),
+            (
+                "Runtime-Delivery",
+                "session-a",
+                serde_json::json!(["other", mine]),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let event = Event::new(
+                format!("delivery_reply_{i}"),
+                actor.into(),
+                "agent_call".into(),
+                "chat/reply".into(),
+                serde_json::json!({
+                    "session_id": session, "text": format!("reply-{i}"),
+                    "root_turn_id": format!("delivery_reply_{i}"),
+                    "delivery_kind":"thread_delivery", "thread_kind":"delivery",
+                    "disposition":"deliver", "covers":covers,
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            );
+            assert!(super::forward_console_event(
+                &event,
+                "session-a",
+                &waiting,
+                &tx
+            ));
+        }
+        drop(tx);
+        let reply = wait_for_session_reply(&mut rx, "session-a", "input", None).await;
+        assert_eq!(reply.as_deref(), Some("reply-4"));
     }
 
     #[tokio::test]
@@ -7069,7 +7192,7 @@ mod tests {
         );
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         tx.send(super::PendingConsoleMessage {
-            root: Some("input".to_string()),
+            target: super::ConsoleTarget::Root(Some("input".to_string())),
             message: terminal,
         })
         .unwrap();

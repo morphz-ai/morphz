@@ -414,7 +414,7 @@ def check_restart_directory(requests):
             "native continuation did not resume on the new root")
 
 
-def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT):
+def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT, one_shot=False):
     with tempfile.TemporaryDirectory() as temp, http.server.ThreadingHTTPServer(
         ("127.0.0.1", 0), Meter
     ) as server:
@@ -591,14 +591,18 @@ def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT):
         thread.start()
         try:
             for _ in range(2 if scenario == "device-restart" else 1):
+                argv = ([binary, "exec", "--config-file", cfg, "--", "Check the project"]
+                        if one_shot else [binary, "--config-file", cfg, "--plain"])
                 result = subprocess.run(
-                    [binary, "--config-file", cfg, "--plain"], cwd=work,
-                    env=env, input="/multi\nCheck the project\n/send\n",
+                    argv, cwd=work, env=env,
+                    input="" if one_shot else "/multi\nCheck the project\n/send\n",
                     timeout=300 if scenario == "long-retirement" else 35,
                     capture_output=True, text=True,
                 )
                 require(result.returncode == 0 and requests and ANSWER in result.stdout,
                         f"{scenario} received {len(requests)} requests: {(result.stdout + result.stderr)[-1100:]}")
+                if one_shot or waiting:
+                    require(result.stdout.count(ANSWER) == 1, "duplicate scheduled reply")
         finally:
             server.shutdown()
             thread.join()
@@ -755,7 +759,8 @@ def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT):
                         and (work / "created.txt").read_text() == "created", "edit failed")
             if scenario == "delegate":
                 require("CHILD-OK-19043" in bodies[2], "child result not returned")
-        print(f"{scenario}: {len(tools)} functions, {size(tools)} compact JSON bytes")
+        mode = " (exec)" if one_shot else ""
+        print(f"{scenario}{mode}: {len(tools)} functions, {size(tools)} compact JSON bytes")
         return tools
 
 
@@ -781,6 +786,7 @@ def main():
     fixture(binary, scenario="exec-receipt")
     fixture(binary, scenario="background-steps")
     fixture(binary, scenario="wait-completion")
+    fixture(binary, scenario="wait-completion", one_shot=True)
     fixture(binary, scenario="wait-timer")
     fixture(binary, scenario="search")
     fixture(binary, scenario="read-budget")
