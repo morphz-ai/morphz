@@ -2006,6 +2006,55 @@ def check_turn_progress(binary):
         print("PASS maintenance receipts, prior-page scope and historical search")
 
 
+def check_plain_root_at_pressure(binary):
+    """For ordinary chat, calibrate a large local estimate below the reserve.
+
+    Use the untyped /messages ingress. The Application IO endpoint has a
+    different projection contract and never pages this input in the first place.
+    """
+    steps = 16
+
+    def offline(handler, request, meta):
+        i = len(handler.server.rows)
+        text = json.dumps(request["input"])
+        meta["root"] = text.count("LIVE-QUESTION")
+        meta["reads"] = text.count("FILE-EVIDENCE")
+        meta["opaque"] = text.count("opaque-")
+        step = ("read", {"path": f"test{i}.txt"}) if i <= steps else "OK"
+        respond(
+            handler, request, meta, step=step, opaque=True,
+            fixture_usage={"input_tokens": 11300 + 1470 * i, "output_tokens": 63},
+        )
+
+    with TemporaryDirectory() as tmp, environment(
+        binary, MODEL, "registered", Path(tmp), offline,
+        max_requests=steps + 1, offline_window=65536,
+    ) as env:
+        meter, ipc, conn, api, sid = env
+        for i in range(1, steps + 1):
+            text = f"FILE-EVIDENCE {i} " + f"B{i:03}qxwk" * 2500
+            (Path(tmp) / "work" / f"test{i}.txt").write_text(text)
+
+        def send(path, msg):
+            require(path == f"sessions/{sid}/io/messages", "unexpected route")
+            return api(f"sessions/{sid}/messages", msg)
+
+        msg = {
+            "client_message_id": "active", "initial_posture": "work",
+            "text": "a" * 940 + "LIVE-QUESTION" + "b" * 933,
+        }
+        events, replies, wire, _ = run_turn((meter, ipc, conn, send, sid), msg)
+        views = [p["context_shadow"]["view"] for k, p in events if k == "runtime/model_usage"]
+        require(len(replies) == 1 and len(wire) == len(views) == steps + 1, "unexpected requests")
+        for i, (row, view) in enumerate(zip(wire, views)):
+            require(view["full"] < view["critical_at"], "fixture exceeded the measured budget")
+            require(row["root"] == 1 and row["reads"] == row["opaque"] == i,
+                    f"active text, evidence or reasoning lost at step {i}")
+            if i:
+                require(view["delta_reason"] == "reuse" and row["matched"] == row["prior"] > 0,
+                        f"calibration broke the native chain at step {i}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bin", type=Path, required=True)
@@ -2016,6 +2065,7 @@ def main():
     )
     args = parser.parse_args()
     binary = args.bin.resolve()
+    check_plain_root_at_pressure(binary)
     check_turn_progress(binary)
     check_critical_layout(binary)
     results = [check_surface(binary)]

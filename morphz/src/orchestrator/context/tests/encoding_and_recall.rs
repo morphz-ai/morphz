@@ -4501,3 +4501,94 @@ async fn historical_text_pages_survive_appends_and_calibration_without_hiding_li
     assert!(engine.fit_measured_user_text(&mut view));
     assert!(view.observations[7..].iter().all(|r| !r.truncated));
 }
+
+#[tokio::test]
+async fn local_overestimate_rechecks_only_live_plain_text_before_delta_admission() {
+    use crate::llm::{PromptTokenAccuracy, PromptTokenCount};
+    let tmp = TempDir::new().unwrap();
+    let store = Arc::new(
+        SqliteStore::new(tmp.path().join("active-text.db").to_str().unwrap())
+            .await
+            .unwrap(),
+    );
+    let body = format!("{}CURRENT-INPUT{}", "a".repeat(940), "b".repeat(933));
+    assert_eq!(body.len(), 1886);
+    for (id, text) in [("past", "old".repeat(1300)), ("root", body.clone())] {
+        store
+            .append(Event::new(
+                id.into(),
+                "User".into(),
+                TYPE_USER_MESSAGE.into(),
+                "chat/user_message".into(),
+                serde_json::from_value(json!({"text":text,"session_id":"s"})).unwrap(),
+            ))
+            .await
+            .unwrap();
+    }
+    let engine = ContextEngine::new(store, OrchestratorConfig::default()).with_typed_chat(true);
+    let mut view = engine
+        .build_context_encoding("s", "s", &HashSet::new())
+        .await
+        .unwrap();
+    view.activation = Some(
+        serde_json::from_value(json!({
+            "activation_id":"a", "session_id":"s", "root_turn_id":"root", "root_event_id":"root",
+            "thread_kind":"dialogue_turn", "root_kind":"chat/user_message",
+            "root_preview":preview_text(&body,1200).0, "trigger_event_id":"tool",
+            "trigger_kind":"tool/output", "trigger_preview":"new evidence", "signal_batch":[],
+            "supervisor_kind":"runtime"
+        }))
+        .unwrap(),
+    );
+    view.pressure.hard_limit = 262_144;
+    view.pressure.soft_limit = 209_715;
+    view.pressure.maintenance_reserve = 32_768;
+    view.pressure.estimated_tokens = 240_000;
+    assert!(engine.fit_measured_user_text(&mut view));
+    assert!(view.observations.iter().all(|o| o.truncated));
+    let packed = view.sexpr.clone();
+    let mut trial = engine.active_text_candidate(&view).unwrap();
+    assert!(trial.observations[0].truncated);
+    assert!(!trial.observations[1].truncated);
+    assert_eq!(trial.observations[1].preview, body);
+    assert_eq!(trial.sexpr.matches("CURRENT-INPUT").count(), 1);
+    assert_eq!(
+        trial.observations[1].reference,
+        view.observations[1].reference
+    );
+    assert!(engine.active_text_candidate(&trial).is_none());
+    for (tokens, critical) in [(207_500, false), (229_376, true)] {
+        engine
+            .apply_prompt_token_count(
+                &mut trial,
+                &PromptTokenCount {
+                    tokens,
+                    source: "test".into(),
+                    model: "test".into(),
+                    accuracy: PromptTokenAccuracy::UsageCalibratedEstimate,
+                    base_estimate_tokens: 240_000,
+                    calibration_key: None,
+                    calibration_shape: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(trial.pressure.level == "critical", critical);
+        assert_eq!(view.sexpr, packed);
+    }
+    for case in 0..8 {
+        let mut other = view.clone();
+        let row = &mut other.observations[1];
+        match case {
+            0 => row.retrievable = false,
+            1 => row.protected = true,
+            2 => row.session_id = Some("elsewhere".into()),
+            3 => row.io_limits = Some(Default::default()),
+            4 => row.total_chars += 1,
+            5 => other.pressure.maintenance_reserve = 100,
+            6 => other.activation = None,
+            _ => other.observations.pop().map(|_| ()).unwrap(),
+        }
+        assert!(engine.active_text_candidate(&other).is_none(), "{case}");
+    }
+}

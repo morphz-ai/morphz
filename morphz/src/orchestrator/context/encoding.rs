@@ -2307,6 +2307,59 @@ impl ContextEngine {
         Ok(())
     }
 
+    /// A character estimate can cross the reserve while the complete, calibrated
+    /// request still fits. Try the current inputs at measurement time. Only use
+    /// text already present in this authorized view, never a prior seed or a
+    /// storage read. The original projection remains the fallback.
+    pub(in crate::orchestrator) fn active_text_candidate(
+        &self,
+        view: &ContextView,
+    ) -> Option<ContextView> {
+        let focus = view.activation.as_ref()?;
+        let mut budget = view.pressure.maintenance_reserve;
+        let mut candidate = None;
+        for (index, row) in view.observations.iter().enumerate() {
+            if !row.truncated
+                || !row.budgeted_user_text()
+                || !row.retrievable
+                || row.protected
+                || !row.preview.is_empty()
+                || row.visible_chars != 0
+                || row.representation != "preview"
+                || row.session_id.as_deref() != Some(view.active_session_id.as_str())
+                || !active_input(focus, row)
+            {
+                continue;
+            }
+            let crate::session_io::Content::Json {
+                value: crate::session_io::Data::Object(fields),
+            } = &row.io_message.as_ref()?.content
+            else {
+                return None;
+            };
+            let crate::session_io::Data::String(text) = fields.get("text")? else {
+                return None;
+            };
+            // Bound the whole batch, including escaped form and attachments.
+            // Do not progressively page individual members of an activation.
+            if estimate_text_tokens(text) > budget || text.chars().count() != row.total_chars {
+                return None;
+            }
+            let trial = candidate.get_or_insert_with(|| view.clone());
+            let full = &mut trial.observations[index];
+            full.truncated = false;
+            full.preview.clone_from(text);
+            full.visible_chars = full.total_chars;
+            full.representation = "full".into();
+            budget = budget.checked_sub(estimate_text_tokens(
+                &render_inbox_observation(full).to_string(),
+            ))?;
+        }
+        let mut trial = candidate?;
+        self.rerender_context_view(&mut trial);
+        Some(trial)
+    }
+
     /// The complete model request includes tools, system text, custom
     /// instructions and any one-shot continuation. Account for them before
     /// entering critical maintenance. The caller remeasures the result.

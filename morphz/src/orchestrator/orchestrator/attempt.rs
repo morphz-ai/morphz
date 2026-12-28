@@ -1682,6 +1682,16 @@ impl Orchestrator {
             omit_language_card,
             posture: active_posture,
         };
+        // The preliminary Context has not seen the calibrated token count.
+        // Do not drop the active user input (and invalidate the whole Delta
+        // chain) solely because a local character estimate crossed the limit.
+        let mut active_trial = if delta_requested && selected_input.is_none()
+            && !safety_refusal_recovery_active && !recovering_completion_intent
+        {
+            self.context_engine.active_text_candidate(&context)
+        } else {
+            None
+        };
         let mut measurement_messages = vec![
             Message {
                 role: "system".to_string(),
@@ -1692,7 +1702,7 @@ impl Orchestrator {
             },
             compose_segmented_context_message(
                 context_message_prefix,
-                &context.sexpr,
+                &active_trial.as_ref().unwrap_or(&context).sexpr,
                 measurement_overlay,
             )?,
         ];
@@ -1725,7 +1735,7 @@ impl Orchestrator {
         };
         let mut prompt_measurement = self
             .refresh_context_pressure(
-                &mut context,
+                active_trial.as_mut().unwrap_or(&mut context),
                 &mut measurement_messages,
                 &measurement_tools,
                 Some(&activation_model_alias),
@@ -1733,6 +1743,23 @@ impl Orchestrator {
                 measurement_overlay,
             )
             .await?;
+        if let Some(trial) = active_trial {
+            if prompt_measurement.is_some() && trial.pressure.level != "critical" {
+                context = trial;
+            } else {
+                // No usable headroom. Keep the original page, image priority
+                // and hard-budget recovery. A failed counter is not retried.
+                measurement_messages[1] = compose_segmented_context_message(
+                    context_message_prefix, &context.sexpr, measurement_overlay,
+                )?;
+                if prompt_measurement.is_some() {
+                    prompt_measurement = self.refresh_context_pressure(
+                        &mut context, &mut measurement_messages, &measurement_tools,
+                        Some(&activation_model_alias), context_message_prefix, measurement_overlay,
+                    ).await?;
+                }
+            }
+        }
         // Never force a maintenance turn to carry old pixels. Prefer the
         // latest reads and remeasure the actual envelope including new media.
         while !retained_images.is_empty() && context.pressure.level == "critical" {
