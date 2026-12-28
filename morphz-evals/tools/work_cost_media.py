@@ -47,7 +47,7 @@ PEER_IMAGE = "请独立验收另一幅色卡。只调用一次 read 读取 peer.
 TICKET = "DCK-9367"
 
 
-def chart(code):
+def chart(code, *, height=384):
     def chunk(tag, data):
         return (
             struct.pack(">I", len(data))
@@ -60,8 +60,8 @@ def chart(code):
     line = b"\x00" + b"".join(palette[k] * 96 for k in code)
     return (
         b"\x89PNG\r\n\x1a\n"
-        + chunk(b"IHDR", struct.pack(">IIBBBBB", 384, 384, 8, 2, 0, 0, 0))
-        + chunk(b"IDAT", zlib.compress(line * 384))
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", 384, height, 8, 2, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(line * height))
         + chunk(b"IEND", b"")
     )
 

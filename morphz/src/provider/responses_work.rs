@@ -5,6 +5,7 @@
 //! A cache miss, restart or interrupted stream needs no special recovery.
 use super::errors_and_cache::{sha256_json, OPENAI_TRACKED_CACHE_COHORTS};
 use super::{json, Arc, Digest, ModelAttemptBinding, Mutex, Response, Sha256, Value};
+use crate::llm::{PromptTokenAccuracy, PromptTokenCount};
 use crate::sexpr::SExpr;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
@@ -24,6 +25,7 @@ pub(crate) struct Work {
     results: HashMap<String, (String, u64)>,
     turns: HashMap<String, Key>,
     headroom: u64,
+    final_step: bool,
 }
 
 impl Work {
@@ -34,6 +36,7 @@ impl Work {
         results: impl Iterator<Item = (String, (String, u64))>,
         turns: impl Iterator<Item = (&'a str, &'a str)>,
         headroom: u64,
+        final_step: bool,
     ) -> Self {
         Self {
             thread: sha256_json(&json!([
@@ -59,6 +62,7 @@ impl Work {
                 })
                 .collect(),
             headroom,
+            final_step,
         }
     }
 
@@ -74,7 +78,31 @@ const STORE_BYTES: usize = 32 * 1024 * 1024;
 #[derive(Default)]
 pub(super) struct Store(Mutex<VecDeque<Arc<Chain>>>);
 
+/// Calibration is based on the logical request, but the provider counts
+/// the rendered one. The difference already includes the rendered history.
+/// No other thread, media inventory or uncalibrated estimate earns credit.
+#[derive(Clone, Copy)]
+pub(super) struct WorkUsage {
+    pub key: u64,
+    pub shape: u64,
+    pub anchor: super::errors_and_cache::PromptUsageAnchor,
+}
+
+impl WorkUsage {
+    fn applied_to(&self, count: &PromptTokenCount) -> bool {
+        count.accuracy == PromptTokenAccuracy::UsageCalibratedEstimate
+            && count.calibration_key == Some(self.key)
+            && count.calibration_shape == Some(self.shape)
+            && count.tokens > 0
+            && count.base_estimate_tokens > 0
+            && count.tokens as i128 - count.base_estimate_tokens as i128
+                == self.anchor.actual_prompt_tokens as i128
+                    - self.anchor.base_estimate_tokens as i128
+    }
+}
+
 struct Chain {
+    usage: Option<WorkUsage>,
     key: Key,
     source: Vec<Key>,
     groups: Vec<Group>,
@@ -296,6 +324,7 @@ impl Store {
         &self,
         binding: &ModelAttemptBinding,
         request: &mut Value,
+        measurement: Option<&PromptTokenCount>,
     ) -> Option<Dispatch> {
         ACTIVE
             .try_with(|work| {
@@ -352,13 +381,17 @@ impl Store {
                             .take_while(|g| g.end <= same && g.visible(work))
                             .cloned(),
                     );
+                    // When a local job settles, the verified last tool step
+                    // can supersede the explicit live evaluation. Do not infer
+                    // this authority from text in a user message or receipt.
+                    let step_supersedes =
+                        work.final_step && work.turns.contains_key(&work.activation);
                     let include_status = same + 1 == old.source.len()
-                        && next.status.is_some()
+                        && (next.status.is_some() || step_supersedes)
                         && old.pending.status_visible(work);
-                    if next.groups.len() == old.groups.len()
-                        && (same == old.source.len() || include_status)
-                        && same < input.len()
-                    {
+                    let extends = next.groups.len() == old.groups.len()
+                        && (same == old.source.len() || include_status);
+                    if extends && same < input.len() {
                         if let Some(receipts) = old.pending.pair(work, same, input) {
                             next.groups.push(Group {
                                 start: same,
@@ -369,26 +402,41 @@ impl Store {
                             });
                         }
                     }
-                    // A new representation must fit in the admitted window. Use
-                    // provider output tokens, never the base64 ciphertext length.
-                    let extra: u64 = next.groups.iter().fold(0u64, |sum, g| {
-                        sum.saturating_add(g.output.tokens)
-                            .saturating_add(if g.include_status {
-                                g.output.status.as_ref().map_or(0, |s| s.tokens)
-                            } else {
-                                0
-                            })
-                    });
-                    if extra > work.headroom {
-                        next.groups.clear();
+                    // Only credit the exact groups present in the last
+                    // measured request. Its output and any superseded status
+                    // added this turn are new input and still need headroom.
+                    let covered = if extends && work.headroom > 0
+                        && old.usage.zip(measurement).is_some_and(|(a, m)| a.applied_to(m))
+                    {
+                        old.groups.len()
+                    } else {
+                        0
+                    };
+                    // Keep the longest affordable prefix of complete groups.
+                    // Leave the unrendered suffix in its authorized structured
+                    // representation, with no partial calls or lost receipts.
+                    let mut extra = 0u64;
+                    let mut kept = covered;
+                    for g in &next.groups[covered..] {
+                        let status = if g.include_status {
+                            g.output.status.as_ref().map_or(0, |s| s.tokens)
+                        } else {
+                            0
+                        };
+                        let Some(total) = extra.checked_add(g.output.tokens)
+                            .and_then(|n| n.checked_add(status))
+                            .filter(|n| *n <= work.headroom) else { break };
+                        extra = total;
+                        kept += 1;
                     }
+                    next.groups.truncate(kept);
                     tracing::debug!(target: "morphz::responses_work",
                         matched_items = same, prior_items = old.source.len(),
                         retained_steps = next.groups.len(), admitted_states = work.turns.len(),
                         prior_state = old.pending.status.is_some(),
                         state_visible = old.pending.status_visible(work),
                         replaced_state = include_status, current_state = next.status.is_some(),
-                        continuation_tokens = extra, available = work.headroom,
+                        calibrated_steps = covered, continuation_tokens = extra, available = work.headroom,
                         "verified Work continuation");
                     if !next.groups.is_empty() {
                         render(input, &next.groups);
@@ -400,7 +448,13 @@ impl Store {
             .flatten()
     }
 
-    pub(super) fn complete(&self, d: Dispatch, stream: Events, response: &Response) {
+    pub(super) fn complete(
+        &self,
+        d: Dispatch,
+        stream: Events,
+        response: &Response,
+        usage: Option<WorkUsage>,
+    ) {
         let pending = stream.batch(&d, response);
         let bytes = d.groups.iter().map(|g| g.output.bytes).sum::<usize>()
             + d.source.len() * std::mem::size_of::<Key>()
@@ -428,6 +482,7 @@ impl Store {
             total -= c.bytes;
         }
         store.push_back(Arc::new(Chain {
+            usage,
             key: d.key,
             source: d.source,
             groups: d.groups,
@@ -580,6 +635,7 @@ mod tests {
             call_event: format!("call_work_{n}"),
             turns: HashMap::new(),
             headroom: 5000,
+            final_step: false,
             results: (1..n)
                 .map(|i| {
                     (
@@ -630,14 +686,14 @@ mod tests {
     }
 
     fn prepare(store: &Store, work: Work, q: &mut Value) -> Dispatch {
-        ACTIVE.sync_scope(work, || store.prepare(&binding(), q).unwrap())
+        ACTIVE.sync_scope(work, || store.prepare(&binding(), q, None).unwrap())
     }
 
     fn step(store: &Store, i: usize) -> Value {
         let mut q = source(i);
         let d = prepare(store, work(i), &mut q);
         let (e, r, _) = completed(i);
-        store.complete(d, e, &r);
+        store.complete(d, e, &r, None);
         q
     }
 
@@ -672,7 +728,7 @@ mod tests {
             .push(json!({"role":"user","content":"status"}));
         let d = prepare(&store, work(2), &mut original);
         let (e, r, _) = completed(2);
-        store.complete(d, e, &r);
+        store.complete(d, e, &r, None);
         let mut changed = source(3);
         let d = prepare(&store, work(3), &mut changed);
         assert_eq!(d.groups.len(), 1);
@@ -685,6 +741,107 @@ mod tests {
         let mut missing = work(3);
         missing.results.remove("output_work_1_c1");
         assert!(prepare(&store, missing, &mut source(3)).groups.is_empty());
+    }
+
+    #[test]
+    fn calibrated_work_charges_only_the_new_group_and_requires_matching_usage() {
+        let store = Store::default();
+        step(&store, 1);
+        let mut prior = source(2);
+        let d = prepare(&store, work(2), &mut prior);
+        assert_eq!(d.groups.len(), 1);
+        let (e, r, _) = completed(2);
+        let usage = WorkUsage {
+            key: 7,
+            shape: 8,
+            anchor: super::super::errors_and_cache::PromptUsageAnchor {
+                actual_prompt_tokens: 182156,
+                base_estimate_tokens: 144958,
+            },
+        };
+        store.complete(d, e, &r, Some(usage));
+        let measure = PromptTokenCount {
+            tokens: 183229,
+            base_estimate_tokens: 146031,
+            calibration_key: Some(7),
+            calibration_shape: Some(8),
+            model: "model".into(),
+            source: "test".into(),
+            accuracy: PromptTokenAccuracy::UsageCalibratedEstimate,
+        };
+        let trial = |budget, m: &PromptTokenCount, revoke| {
+            let mut w = work(3);
+            w.headroom = budget;
+            if revoke {
+                w.results.remove("output_work_1_c1");
+            }
+            let mut q = source(3);
+            let d = ACTIVE.sync_scope(w, || store.prepare(&binding(), &mut q, Some(m)).unwrap());
+            if !d.groups.is_empty() {
+                assert!(q["input"]
+                    .as_array()
+                    .unwrap()
+                    .starts_with(prior["input"].as_array().unwrap()));
+            }
+            d.groups.len()
+        };
+        assert_eq!(trial(60, &measure, false), 2);
+        assert_eq!(trial(59, &measure, false), 1);
+        assert_eq!(trial(0, &measure, false), 0);
+        assert_eq!(trial(60, &measure, true), 0);
+        for mismatch in [
+            PromptTokenCount {
+                calibration_key: Some(9),
+                ..measure.clone()
+            },
+            PromptTokenCount {
+                calibration_shape: Some(10),
+                ..measure.clone()
+            },
+            PromptTokenCount {
+                tokens: 183230,
+                ..measure.clone()
+            },
+            PromptTokenCount {
+                accuracy: PromptTokenAccuracy::HeuristicEstimate,
+                ..measure.clone()
+            },
+            PromptTokenCount {
+                accuracy: PromptTokenAccuracy::Exact,
+                ..measure.clone()
+            },
+        ] {
+            assert_eq!(trial(60, &mismatch, false), 1);
+            assert_eq!(trial(59, &mismatch, false), 0);
+        }
+    }
+
+    #[test]
+    fn budget_keeps_whole_prefix_and_canonical_receipts_for_unaffordable_suffix() {
+        let store = Store::default();
+        step(&store, 1);
+        let prior = step(&store, 2);
+        step(&store, 3);
+        let mut q = source(4);
+        let canonical = q.clone();
+        let mut w = work(4);
+        w.headroom = 119;
+        let d = prepare(&store, w, &mut q);
+        assert_eq!(d.groups.len(), 1);
+        let sent = q["input"].as_array().unwrap();
+        let prefix = prior["input"].as_array().unwrap();
+        assert!(sent.starts_with(prefix));
+        assert_eq!(
+            &sent[prefix.len()..],
+            &canonical["input"].as_array().unwrap()[2..]
+        );
+        assert!(!q.to_string().contains("opaque_2"));
+        assert!(!q.to_string().contains("opaque_3"));
+        let (e, r, _) = completed(4);
+        store.complete(d, e, &r, None);
+        let after = step(&store, 5);
+        assert!(after["input"].as_array().unwrap().starts_with(sent));
+        assert!(after.to_string().contains("opaque_4"));
     }
 
     #[test]
@@ -701,19 +858,23 @@ mod tests {
         route.auth_account_id = "two".into();
         ACTIVE.sync_scope(work(2), || {
             assert!(store
-                .prepare(&route, &mut source(2))
+                .prepare(&route, &mut source(2), None)
                 .unwrap()
                 .groups
                 .is_empty());
             route.request_session_id = Some("other".into());
-            assert!(store.prepare(&route, &mut source(2)).is_none());
+            assert!(store.prepare(&route, &mut source(2), None).is_none());
             let mut q = source(2);
             q["tools"] = json!(["exec"]);
-            assert!(store.prepare(&binding(), &mut q).unwrap().groups.is_empty());
+            assert!(store
+                .prepare(&binding(), &mut q, None)
+                .unwrap()
+                .groups
+                .is_empty());
             q["previous_response_id"] = json!("prev");
-            assert!(store.prepare(&binding(), &mut q).is_none());
+            assert!(store.prepare(&binding(), &mut q, None).is_none());
         });
-        assert!(store.prepare(&binding(), &mut source(2)).is_none());
+        assert!(store.prepare(&binding(), &mut source(2), None).is_none());
         assert!(prepare(&Store::default(), work(2), &mut source(2))
             .groups
             .is_empty());
@@ -728,7 +889,7 @@ mod tests {
         second.id = "other".into();
         r.tool_calls.push(second);
         e.output.as_mut().unwrap().push(json!({"type":"function_call","id":"item2","call_id":"other","name":"read","arguments":"{}"}));
-        store.complete(d, e, &r);
+        store.complete(d, e, &r, None);
         assert!(prepare(&store, work(2), &mut source(2)).groups.is_empty());
         let mut both = work(2);
         both.results
@@ -769,30 +930,77 @@ mod tests {
         assert!(e.batch(&d, &r).is_none());
         step(&store, 1);
         let (e, r, _) = completed(2);
-        store.complete(d, e, &r);
+        store.complete(d, e, &r, None);
         assert_eq!(prepare(&store, work(2), &mut source(2)).groups.len(), 1);
     }
-    #[test]
-    fn superseded_evaluation_must_still_belong_to_the_admitted_history() {
-        fn with_status(i: usize) -> (Work, Value) {
-            let mut w = work(i);
-            for j in 1..=i {
-                w.turns.insert(format!("work_{j}"), [j as u8; 32]);
-            }
-            let mut q = source(i);
-            let text=format!("\n(context-delta (operation set-active-evaluation) (kernel (patch-current-activation (id work_{i})) (wake (cause tool-output))))");
-            q["input"]
-                .as_array_mut()
-                .unwrap()
-                .push(json!({"role":"user","content":[{"type":"input_text","text":text}]}));
-            (w, q)
+    fn with_status(i: usize) -> (Work, Value) {
+        let mut w = work(i);
+        for j in 1..=i {
+            w.turns.insert(format!("work_{j}"), [j as u8; 32]);
         }
+        let mut q = source(i);
+        let text=format!("\n(context-delta (operation set-active-evaluation) (kernel (patch-current-activation (id work_{i})) (wake (cause tool-output))))");
+        q["input"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"role":"user","content":[{"type":"input_text","text":text}]}));
+        (w, q)
+    }
+
+    #[test]
+    fn verified_step_after_job_completion_preserves_only_admitted_evaluations() {
         let store = Store::default();
         step(&store, 1);
         let (w, mut prior) = with_status(2);
         let d = prepare(&store, w, &mut prior);
         let (e, r, _) = completed(2);
-        store.complete(d, e, &r);
+        store.complete(d, e, &r, None);
+
+        // source(3) ends in the literal text of a tool-step. This alone
+        // cannot authorize an evaluation, even with a matching old proof.
+        let (w, _) = with_status(3);
+        let mut q = source(3);
+        assert_eq!(prepare(&store, w, &mut q).groups.len(), 1);
+        for missing in ["work_2", "work_3"] {
+            let (mut w, _) = with_status(3);
+            w.final_step = true;
+            w.turns.remove(missing);
+            let mut q = source(3);
+            assert_eq!(prepare(&store, w, &mut q).groups.len(), 1);
+            assert!(!q.to_string().contains("opaque_2"));
+        }
+        let (mut w, _) = with_status(3);
+        w.final_step = true;
+        let mut current = source(3);
+        let d = prepare(&store, w, &mut current);
+        assert_eq!(d.groups.len(), 2);
+        assert!(current["input"]
+            .as_array()
+            .unwrap()
+            .starts_with(prior["input"].as_array().unwrap()));
+        assert_eq!(
+            current["input"].as_array().unwrap().last().unwrap()["call_id"],
+            "c2"
+        );
+        let (e, r, _) = completed(3);
+        store.complete(d, e, &r, None);
+        let (mut revoked, _) = with_status(4);
+        revoked.final_step = true;
+        revoked.results.remove("output_work_2_c2");
+        let mut after = source(4);
+        assert_eq!(prepare(&store, revoked, &mut after).groups.len(), 1);
+        assert!(!after.to_string().contains("opaque_2"));
+        assert!(!after.to_string().contains("opaque_3"));
+    }
+
+    #[test]
+    fn superseded_evaluation_must_still_belong_to_the_admitted_history() {
+        let store = Store::default();
+        step(&store, 1);
+        let (w, mut prior) = with_status(2);
+        let d = prepare(&store, w, &mut prior);
+        let (e, r, _) = completed(2);
+        store.complete(d, e, &r, None);
         let (mut w, mut changed) = with_status(3);
         w.turns.remove("work_2");
         let d = prepare(&store, w, &mut changed);
@@ -806,7 +1014,7 @@ mod tests {
             .unwrap()
             .starts_with(prior["input"].as_array().unwrap()));
         let (e, r, _) = completed(3);
-        store.complete(d, e, &r);
+        store.complete(d, e, &r, None);
         let (mut w, mut changed) = with_status(4);
         w.turns.insert("work_2".into(), [0; 32]);
         let d = prepare(&store, w, &mut changed);

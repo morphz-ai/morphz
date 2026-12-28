@@ -3,6 +3,23 @@
 use super::*;
 use crate::orchestrator::context::{BackgroundTaskView, ConcurrentActivationView};
 
+/// A job on the same root is part of this execution. Its state still needs
+/// an explicit live evaluation, but does not make an earlier evaluation a
+/// peer's. Never carry a foreign or unattributed job as historical status.
+pub(in crate::orchestrator::orchestrator) fn local_work_history(
+    session: &str,
+    root: &str,
+    jobs: &[BackgroundTaskView],
+    peers: &[ConcurrentActivationView],
+) -> bool {
+    !session.is_empty()
+        && !root.is_empty()
+        && peers.is_empty()
+        && jobs
+            .iter()
+            .all(|job| job.session_id == session && job.root_turn_id.as_deref() == Some(root))
+}
+
 /// Scheduler ownership is determined by the active route, not by the
 /// existence of unrelated visible work. An owner can continue a bound
 /// branch, but a first adoption may not acquire its peer's responsibilities.
@@ -469,6 +486,49 @@ fn append_order(refs: impl IntoIterator<Item = SExpr>) -> SExpr {
     )];
     order.extend(refs);
     delta_list("append-order", order)
+}
+
+#[cfg(test)]
+mod local_history_tests {
+    use super::*;
+
+    #[test]
+    fn require_single_root_for_all_visible_jobs_and_no_peer() {
+        let mut jobs = vec![BackgroundTaskView {
+            task_id: "job".into(),
+            session_id: "s".into(),
+            root_turn_id: Some("root".into()),
+            status: "running".into(),
+            command_preview: "make".into(),
+            elapsed_secs: 0,
+            last_output_age_secs: 0,
+            next_wakeup_at: None,
+            checkpoint_generation: None,
+            checkpoint_due_at: None,
+        }];
+        let peer = ConcurrentActivationView {
+            activation_id: "another".into(),
+            session_id: "s".into(),
+            root_turn_id: "root".into(),
+            thread_kind: "execution".into(),
+            thread_id: "child".into(),
+            status: "running".into(),
+            root_preview: String::new(),
+            pending_tools: vec![],
+        };
+        assert!(local_work_history("s", "root", &[], &[]));
+        assert!(local_work_history("s", "root", &jobs, &[]));
+        assert!(!local_work_history("s", "root", &jobs, &[peer]));
+        jobs.push(jobs[0].clone());
+        jobs[1].session_id = "foreign".into();
+        assert!(!local_work_history("s", "root", &jobs, &[]));
+        jobs[1].session_id = "s".into();
+        jobs[1].root_turn_id = Some("another".into());
+        assert!(!local_work_history("s", "root", &jobs, &[]));
+        jobs[1].root_turn_id = None;
+        assert!(!local_work_history("s", "root", &jobs, &[]));
+        assert!(!local_work_history("s", "", &[], &[]));
+    }
 }
 
 #[cfg(test)]

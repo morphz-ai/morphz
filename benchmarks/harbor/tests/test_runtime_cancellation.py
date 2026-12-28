@@ -127,7 +127,7 @@ class RuntimeCancellationTests(unittest.TestCase):
                 text=True,
             )
             if compile_result.returncode != 0:
-                self.skipTest(
+                self.fail(
                     f"could not compile harbor_wait.c: {compile_result.stderr}"
                 )
 
@@ -135,12 +135,66 @@ class RuntimeCancellationTests(unittest.TestCase):
             with sqlite3.connect(database) as connection:
                 connection.executescript(
                     """
-                    CREATE TABLE objectives (status TEXT NOT NULL);
-                    CREATE TABLE events (topic TEXT NOT NULL);
+                    CREATE TABLE objectives (id INTEGER PRIMARY KEY, context_id TEXT, status TEXT NOT NULL);
+                    CREATE INDEX idx_audit_objective_live ON objectives(context_id, id)
+                        WHERE status IN ('active','paused','blocked');
+                    CREATE TABLE events (
+                        id TEXT PRIMARY KEY, topic TEXT, context_id TEXT, session_id TEXT, root_turn_id TEXT
+                    );
+                    CREATE INDEX idx_events_topic ON events(topic);
+                    CREATE TABLE threads (
+                        context_id TEXT, session_id TEXT, root_turn_id TEXT UNIQUE,
+                        status TEXT, delivery_status TEXT, delivery_event_id TEXT
+                    );
                     CREATE TABLE thread_activations (status TEXT NOT NULL);
-                    INSERT INTO events(topic) VALUES ('chat/reply');
+                    INSERT INTO events VALUES
+                        ('request','chat/user_message','ctx','main','request'),
+                        ('other','chat/user_message','ctx','delegate','other'),
+                        ('answer','chat/reply','ctx','delegate','other');
+                    INSERT INTO threads VALUES
+                        ('ctx','main','request','open','none',NULL),
+                        ('ctx','delegate','other','completed','delivered','answer');
                     """
                 )
+
+                def check_ready(expected: bool) -> None:
+                    connection.commit()
+                    result = subprocess.run(
+                        [str(helper), str(database), str(os.getpid()), "0"],
+                        capture_output=True, text=True, timeout=3,
+                    )
+                    self.assertEqual(result.returncode, 0 if expected else 124, result.stderr)
+
+                # The original bug: zero live activations between two parent steps,
+                # with only a delegated session's reply in the database.
+                check_ready(False)
+                connection.execute("UPDATE threads SET status='completed',delivery_status='delivered',"
+                                   "delivery_event_id='answer' WHERE root_turn_id='request'")
+                check_ready(False)
+                connection.execute("INSERT INTO events VALUES ('final','chat/reply','ctx','main','request')")
+                check_ready(False)  # Same session reply without the delivery binding.
+                connection.execute("UPDATE threads SET delivery_event_id='final' WHERE root_turn_id='request'")
+                check_ready(True)
+                # A synthesized delivery has a different event root.
+                connection.execute("UPDATE events SET root_turn_id='final' WHERE id='final'")
+                check_ready(True)
+                for column, value in (("delivery_status","deferred"), ("status","open")):
+                    connection.execute(f"UPDATE threads SET {column}=? WHERE root_turn_id='request'", (value,))
+                    check_ready(False)
+                    connection.execute("UPDATE threads SET delivery_status='delivered',status='completed' "
+                                       "WHERE root_turn_id='request'")
+                for state in ("queued", "running"):
+                    connection.execute("INSERT INTO thread_activations VALUES (?)", (state,))
+                    check_ready(False)
+                    connection.execute("DELETE FROM thread_activations")
+                for state in ("active", "paused", "blocked"):
+                    connection.execute("INSERT INTO objectives (context_id,status) VALUES ('ctx',?)", (state,))
+                    check_ready(False)
+                    connection.execute("UPDATE objectives SET status='completed'")
+                connection.execute("ALTER TABLE thread_activations RENAME TO unavailable")
+                check_ready(False)  # Incomplete schema must fail closed.
+                connection.execute("ALTER TABLE unavailable RENAME TO thread_activations")
+                check_ready(True)
 
             runtime = subprocess.Popen(["sleep", "60"])
             try:

@@ -8,7 +8,7 @@ pub(super) use delta_mind::MindAdditions;
 mod delta_refresh;
 #[cfg(test)]
 pub(super) use delta_refresh::seed_turn_permissions;
-pub(super) use delta_refresh::{schedule_permissions, LateInbox};
+pub(super) use delta_refresh::{local_work_history, schedule_permissions, LateInbox};
 
 #[path = "delta_read.rs"]
 mod delta_read;

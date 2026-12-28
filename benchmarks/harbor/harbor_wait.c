@@ -11,13 +11,6 @@
 #include <time.h>
 #include <unistd.h>
 
-typedef struct {
-    int total_objectives;
-    int active_objectives;
-    int replies;
-    int active_activations;
-} RuntimeState;
-
 #define MAX_TRACKED_PROCESS_GROUPS 512
 
 static double monotonic_seconds(void) {
@@ -35,56 +28,48 @@ static int process_alive(pid_t pid) {
     return errno == EPERM;
 }
 
-static int scalar(sqlite3 *database, const char *sql) {
-    sqlite3_stmt *statement = NULL;
-    int value = 0;
-    if (sqlite3_prepare_v2(database, sql, -1, &statement, NULL) != SQLITE_OK) {
-        return 0;
-    }
-    if (sqlite3_step(statement) == SQLITE_ROW) {
-        value = sqlite3_column_int(statement, 0);
-    }
-    sqlite3_finalize(statement);
-    return value;
-}
-
-static RuntimeState read_state(const char *path) {
-    RuntimeState state = {0, 0, 0, 0};
+/* A fresh Harbor DB has one input from the runner. A delegate can write its
+ * own reply before the parent requests another activation. Join the input to
+ * its durable delivery receipt, including synthesized replies whose event
+ * root differs from the input root. One SQLite snapshot also covers liveness.
+ * An unavailable DB, missing migration or interrupted read never means done. */
+static int terminal_reply_ready(const char *path) {
+    static const char query[] =
+        "SELECT 1 FROM ("
+        " SELECT context_id, session_id, root_turn_id FROM events"
+        " WHERE topic='chat/user_message' ORDER BY rowid LIMIT 1"
+        ") AS input"
+        " CROSS JOIN threads AS task"
+        " CROSS JOIN events AS reply"
+        " WHERE task.root_turn_id=input.root_turn_id"
+        " AND task.session_id=input.session_id AND task.context_id=input.context_id"
+        " AND task.status IN ('completed','failed','cancelled')"
+        " AND task.delivery_status='delivered'"
+        " AND reply.id=task.delivery_event_id AND reply.topic='chat/reply'"
+        " AND reply.session_id=input.session_id AND reply.context_id=input.context_id"
+        " AND NOT EXISTS (SELECT 1 FROM thread_activations"
+        " WHERE status IN ('queued','running'))"
+        " AND NOT EXISTS (SELECT 1 FROM objectives"
+        " INDEXED BY idx_audit_objective_live"
+        " WHERE status IN ('active','paused','blocked'))"
+        " LIMIT 1";
     sqlite3 *database = NULL;
     if (access(path, F_OK) != 0) {
-        return state;
+        return 0;
     }
     if (sqlite3_open_v2(path, &database, SQLITE_OPEN_READONLY, NULL) != SQLITE_OK) {
         if (database != NULL) {
             sqlite3_close(database);
         }
-        return state;
+        return 0;
     }
     sqlite3_busy_timeout(database, 2000);
-    state.total_objectives = scalar(database, "SELECT count(*) FROM objectives");
-    state.active_objectives = scalar(
-        database,
-        "SELECT count(*) FROM objectives "
-        "WHERE status NOT IN ('completed','cancelled','failed')"
-    );
-    state.replies = scalar(
-        database,
-        "SELECT count(*) FROM events WHERE topic='chat/reply'"
-    );
-    state.active_activations = scalar(
-        database,
-        "SELECT count(*) FROM thread_activations "
-        "WHERE status IN ('queued','running')"
-    );
+    sqlite3_stmt *statement = NULL;
+    int ready = sqlite3_prepare_v2(database, query, -1, &statement, NULL) == SQLITE_OK
+        && sqlite3_step(statement) == SQLITE_ROW;
+    sqlite3_finalize(statement);
     sqlite3_close(database);
-    return state;
-}
-
-static int state_equal(RuntimeState left, RuntimeState right) {
-    return left.total_objectives == right.total_objectives
-        && left.active_objectives == right.active_objectives
-        && left.replies == right.replies
-        && left.active_activations == right.active_activations;
+    return ready;
 }
 
 static long positive_long(const char *raw, const char *name) {
@@ -329,26 +314,25 @@ int main(int argc, char **argv) {
     const char *database_path = argv[1];
     pid_t pid = (pid_t)positive_long(argv[2], "pid");
     long timeout = positive_long(argv[3], "timeout");
-    /* A durable reply with no active Activation or Objective is the terminal
-     * authority.  A fixed default grace can outlive Harbor's enclosing Agent
+    /* Wait for the input's own delivered reply and quiescence.
+     * A fixed default grace can outlive Harbor's enclosing Agent
      * deadline and turn a completed trial into AgentTimeoutError.  Keep an
      * explicit grace available only for diagnostics. */
     long idle_grace = argc == 5 ? positive_long(argv[4], "idle grace") : 0;
     double started = monotonic_seconds();
-    double last_change = started;
-    RuntimeState previous = {-1, -1, -1, -1};
+    double ready_since = -1.0;
 
     while (process_alive(pid)) {
         double now = monotonic_seconds();
-        RuntimeState current = read_state(database_path);
-        if (!state_equal(current, previous)) {
-            previous = current;
-            last_change = now;
-        }
-        if (current.replies > 0 && current.active_activations == 0
-            && (current.total_objectives == 0 || current.active_objectives == 0)
-            && now - last_change >= (double)idle_grace) {
-            return 0;
+        if (terminal_reply_ready(database_path)) {
+            if (ready_since < 0.0) {
+                ready_since = now;
+            }
+            if (now - ready_since >= (double)idle_grace) {
+                return 0;
+            }
+        } else {
+            ready_since = -1.0;
         }
         if (now - started >= (double)timeout) {
             fprintf(stderr, "Morphz Harbor run exceeded timeout\n");

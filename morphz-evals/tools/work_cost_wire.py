@@ -33,7 +33,7 @@ def output_item(step, index):
     }
 
 
-def respond(handler, q, meta, *, step=None, index=None, opaque=False):
+def respond(handler, q, meta, *, step=None, index=None, opaque=False, fixture_usage=None):
     state = handler.server
     if index is None:
         index = len(state.rows)
@@ -57,7 +57,7 @@ def respond(handler, q, meta, *, step=None, index=None, opaque=False):
         "status": "completed",
         "output": items,
         # Exercise the usage event without inventing a billable measurement.
-        "usage": {"input_tokens": 0, "output_tokens": 0},
+        "usage": fixture_usage or {"input_tokens": 0, "output_tokens": 0},
     }
     handler.send_response(200)
     handler.send_header("Content-Type", "text/event-stream")
