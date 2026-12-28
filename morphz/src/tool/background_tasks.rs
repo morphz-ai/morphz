@@ -931,6 +931,21 @@ pub(in crate::tool) fn file_diff_preview(text: &str) -> String {
     format!("{head}\n...[diff truncated; original length {original} characters]")
 }
 
+/// Reproduce a single committed hunk with the executor's own line and
+/// truncation rules. Callers must still compare the complete preview.
+pub(crate) fn single_change_preview(path: &str, line: usize, old: &str, new: &str) -> String {
+    file_diff_preview(&replacement_diff(
+        path,
+        &[(
+            line,
+            diff_line_count(old),
+            line,
+            old.to_owned(),
+            new.to_owned(),
+        )],
+    ))
+}
+
 /// Recognize only the exact preview emitted above, including the Unicode
 /// character boundary. A file containing marker-like prose is not sufficient.
 pub(crate) fn truncated_file_diff_original_length(diff: &str) -> Option<usize> {

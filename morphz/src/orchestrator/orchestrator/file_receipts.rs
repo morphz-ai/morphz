@@ -263,6 +263,10 @@ struct Change {
 impl Change {
     fn capture(row: &SExpr) -> Option<Self> {
         let sequence = atom(row, "seq")?.parse().ok()?;
+        Self::capture_at(row, sequence)
+    }
+
+    fn capture_at(row: &SExpr, sequence: u64) -> Option<Self> {
         if atom(row, "topic")? != "chat/file_change"
             || atom(row, "actor")? != "System-CodingTools"
             || atom(row, "ref")? != format!("@e{sequence}")
@@ -326,8 +330,10 @@ impl Change {
                     .parse()
                     .ok()?;
                 // A matching preview proves nothing about the omitted hunks.
-                if let (None, Some(source)) = (self.truncated_original_chars, call) {
-                    self.reference_edits(source, row, count);
+                if let (None, Some(source), Some(id)) =
+                    (self.truncated_original_chars, call, atom(row, "caused-by"))
+                {
+                    self.reference_edits(source, id, count);
                 }
                 format!("Edit succeeded: replacements={count}")
             }
@@ -342,22 +348,26 @@ impl Change {
             }
             _ => return None,
         };
+        Some(self.confirmation(&result, bytes))
+    }
+
+    fn confirmation(&self, result: &str, bytes: &str) -> String {
         if let Some(original) = self.truncated_original_chars {
-            return Some(format!(
+            return format!(
                 "{result} bytes={bytes} [path, sha256 and diff preview identical to @e{}] [diff truncated, original length {original} characters]",
                 self.sequence
-            ));
+            );
         }
-        Some(format!(
+        format!(
             "{result} bytes={bytes} [path, sha256 and diff identical to @e{}]",
             self.sequence
-        ))
+        )
     }
 
     // The diff formatter appends a newline even for a partial last line.
     // Carry that distinction, and only reference an exact, ordered match.
-    fn reference_edits(&self, call: &mut SExpr, row: &SExpr, count: usize) -> Option<()> {
-        if atom(call, "name")? != "edit" || atom(call, "id")? != atom(row, "caused-by")? {
+    fn reference_edits(&self, call: &mut SExpr, id: &str, count: usize) -> Option<()> {
+        if atom(call, "name")? != "edit" || atom(call, "id")? != id {
             return None;
         }
         let raw = atom(call, "arguments")?;
@@ -412,6 +422,138 @@ impl Change {
         *call.get_path_mut(&["arguments"])? = projection;
         Some(())
     }
+}
+
+/// Only the native sender can make this reference. Leave the canonical
+/// observation self-contained for restart, a new root, or a retired call.
+/// The arguments and their paired output must be in this same new group.
+pub(crate) fn native_change(
+    previous: &SExpr,
+    receipt: &SExpr,
+    native: &Value,
+    sequence: u64,
+) -> Option<(String, String)> {
+    let event = previous.get_path(&["inbox-append", "observation"])?;
+    let row = receipt.get_path(&["inbox-append", "observation"])?;
+    let seq = atom(event, "ref")?
+        .strip_prefix("@e")?
+        .parse::<u64>()
+        .ok()?;
+    let id = native["call_id"].as_str()?;
+    let name = native["name"].as_str()?;
+    if tag(previous)? != "context-delta"
+        || atom(previous, "operation")? != "append-inbox-observation"
+        || atom(event, "kind")? != "file_change"
+        || seq >= sequence
+        || atom(event, "seq").is_some_and(|n| n != seq.to_string())
+        || atom(row, "ref")? != format!("@e{sequence}")
+        || atom(event, "turn")? != atom(row, "turn")?
+        || atom(event, "session")? != atom(row, "session")?
+        || atom(event, "principal").is_some_and(|v| Some(v) != atom(row, "principal"))
+        || atom(row, "tool-status")? != "success"
+        || atom(row, "actor").is_some_and(|a| a != "System-Executor")
+        || atom(row, "caused-by").is_some_and(|cause| cause != id)
+        || atom(row, "tool").is_some_and(|tool| tool != name)
+    {
+        return None;
+    }
+    let change = Change::capture_at(event, seq)?;
+    let body = row
+        .get_path(&["tool-output"])
+        .or_else(|| row.get_path(&["content"]))?;
+    let result = atom(body, "text")?;
+    let raw = native["arguments"].as_str()?;
+    let args = parse_tool_arguments(raw).ok()?;
+    if args.get("path")?.string()? != change.path {
+        return None;
+    }
+    let (header, diff) = full_text(event)?.split_once('\n')?;
+    let (head, _) = diff.split_once(" @@\n")?;
+    let (line, old, new, label, field) = match (name, change.operation.as_str()) {
+        ("write", "create") if args.get("mode")?.string()? == "create" => {
+            use sha2::{Digest, Sha256};
+            let new = args.get("content")?.string()?;
+            if format!("{:x}", Sha256::digest(new.as_bytes())) != change.sha {
+                return None;
+            }
+            (1, "", new, "Write succeeded: operation=create", "content")
+        }
+        ("edit", "edit") => {
+            let Data::Array(edits) = args.get("edits")? else {
+                return None;
+            };
+            let [Data::Object(edit)] = edits.as_slice() else {
+                return None;
+            };
+            if edit
+                .get("replace_all")
+                .is_some_and(|v| v != &Data::Boolean(false))
+            {
+                return None;
+            }
+            let line = diff
+                .lines()
+                .nth(2)?
+                .strip_prefix("@@ -")?
+                .split_once(',')?
+                .0
+                .parse::<usize>()
+                .ok()?;
+            if line == 0 {
+                return None;
+            }
+            (
+                line,
+                edit.get("old_text")?.string()?,
+                edit.get("new_text")?.string()?,
+                "Edit succeeded: replacements=1",
+                "edits[0].old_text/new_text",
+            )
+        }
+        _ => return None,
+    };
+    let bytes = result
+        .strip_prefix(label)?
+        .strip_prefix(" bytes=")?
+        .split_once(' ')?
+        .0;
+    let size = bytes.parse::<usize>().ok()?;
+    if result != change.confirmation(label, bytes)
+        || (name == "write" && size != new.len())
+        || crate::tool::single_change_preview(&change.path, line, old, new) != diff
+    {
+        return None;
+    }
+    // A compact edit can already point to its diff. Reproduce that exact
+    // representation before reversing the reference, never form a cycle.
+    let tool = row
+        .get_path(&["tool-call"])
+        .or_else(|| receipt.get_path(&["source", "tool-call"]))?;
+    if tool.get_path(&["arguments-from-diff"]).is_some() {
+        if name != "edit" || change.truncated_original_chars.is_some() {
+            return None;
+        }
+        let mut original = tool.clone();
+        *original.get_path_mut(&["arguments-from-diff"])? = SExpr::List(vec![
+            SExpr::Atom("arguments".into()),
+            SExpr::Atom(raw.into()),
+        ]);
+        change.reference_edits(&mut original, id, 1)?;
+        if &original != tool {
+            return None;
+        }
+    }
+    let marker = if change.truncated_original_chars.is_some() {
+        format!("\n{}", diff.rsplit_once('\n')?.1)
+    } else {
+        String::new()
+    };
+    let short =
+        format!("{header}\n{head} @@\n[committed hunk matches native {name} {id} {field}]{marker}");
+    let encode = |s| SExpr::List(vec![SExpr::Atom("text".into()), SExpr::Atom(s)]).to_string();
+    let full = encode(full_text(event)?.to_owned());
+    let compact = encode(short);
+    (compact.len() < full.len()).then_some((full, compact))
 }
 
 #[cfg(test)]

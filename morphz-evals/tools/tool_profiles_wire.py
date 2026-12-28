@@ -452,9 +452,14 @@ def check_large_receipts(work, db, requests, plans, content):
                 and "diff truncated" in receipt and "arguments-from-diff" not in receipt,
                 "wrong preview reference or lost truncation status")
         shown = json.dumps([v for v in additions if v.get("type") != "function_call"])
-        require(shown.count("START-AF45") == 1 and "END-6F60" not in shown
+        field = "content" if j == 2 else "edits[0].old_text/new_text"
+        link = f'committed hunk matches native {plan[0]} {calls[0]["call_id"]} {field}'
+        require("START-AF45" not in shown and "END-6F60" not in shown
+                and shown.count(link) == 1 and f"ref @e{event})" in shown
+                and f"--- a/{path}" in shown and "diff truncated;" in shown
+                and payload["diff"].splitlines()[2] in shown
                 and shown.count(hashlib.sha256(content.encode()).hexdigest()) == 1,
-                "missing or duplicate model-facing preview")
+                "missing metadata, duplicate hunk or wrong native reference")
 
 
 def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT, one_shot=False):
@@ -707,8 +712,8 @@ def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT, o
                 require("entry_columns" in bodies[1], "directory repeated child metadata")
             elif scenario == "edit-receipt":
                 require((work / "one.txt").read_text() == replacement, "wrong committed bytes")
-                # The provider's original call contains the proposed edit. The
-                # committed change must appear exactly once outside that call.
+                # One original call and one committed receipt. Preserve hunk
+                # coordinates and the new digest without copying the body.
                 first = requests[1]["input"]
                 calls = [v for v in first if v.get("type") == "function_call"]
                 require(len(calls) == 1 and calls[0]["name"] == "edit"
@@ -717,16 +722,19 @@ def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT, o
                 outputs = [v for v in first if v.get("type") == "function_call_output"]
                 receipts = json.dumps([v for v in first if v.get("type") != "function_call"])
                 require(len(outputs) == 1 and calls[0]["call_id"] == outputs[0]["call_id"]
-                        and receipts.count(replacement) == 1 and receipts.count("--- a/one.txt") == 1
-                        and "arguments-from-diff" in outputs[0]["output"]
+                        and replacement not in receipts and receipts.count("--- a/one.txt") == 1
+                        and f'committed hunk matches native edit {calls[0]["call_id"]} edits[0].old_text/new_text' in receipts
+                        and "@@ -1,1 +1,1 @@" in receipts
+                        and "arguments-from-diff" not in outputs[0]["output"]
                         and "diff identical to @e" in outputs[0]["output"]
                         and receipts.count(hashlib.sha256(replacement.encode()).hexdigest()) == 1
                         and "(tool-output (original-chars " in outputs[0]["output"],
-                        "edit must retain exactly one diff and the committed version")
+                        "edit did not preserve a unique, noncircular reference to the committed bytes")
                 prefix = requests[1]["input"]
                 require(requests[2]["input"][:len(prefix)] == prefix, "edit prefix changed")
                 require((work / "new.txt").read_text() == "written\n"
                         and bodies[2].count("--- a/new.txt") == 1
+                        and "+written" in bodies[2]
                         and bodies[2].count("diff identical to @e") == 2,
                         "write must reference only its own preceding change")
                 db = base / "trial.db"

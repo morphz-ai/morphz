@@ -247,13 +247,29 @@ struct Receipt {
     id: String,
     sequence: u64,
     // Only remove a verified exact copy of the native invocation.
-    inline: Option<InlineCall>,
+    inline: Option<Substitution>,
+    change: Option<Substitution>,
 }
 
 #[derive(Clone)]
-struct InlineCall {
+struct Substitution {
     span: std::ops::Range<usize>,
     replacement: String,
+}
+
+impl Substitution {
+    fn unique(text: &str, before: &str, replacement: String) -> Option<Self> {
+        let mut found = text.match_indices(before);
+        let (pos, _) = found.next()?;
+        found.next().is_none().then_some(Self {
+            span: pos..pos + before.len(),
+            replacement,
+        })
+    }
+
+    fn apply(&self, s: &mut String) {
+        s.replace_range(self.span.clone(), &self.replacement);
+    }
 }
 
 impl Group {
@@ -269,7 +285,12 @@ impl Group {
     }
 }
 
-fn inline_call(form: &SExpr, text: &str, call: &Value) -> Option<InlineCall> {
+fn inline_call(
+    form: &SExpr,
+    text: &str,
+    call: &Value,
+    verified_change: bool,
+) -> Option<Substitution> {
     use crate::session_io::native::parse_tool_arguments;
 
     let (tool, at_source) = match (
@@ -285,26 +306,31 @@ fn inline_call(form: &SExpr, text: &str, call: &Value) -> Option<InlineCall> {
     };
     let id = atom(tool, &["id"])?;
     if fields.len() != 4
+        || id.is_empty()
         || !id
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
         || id != call["call_id"]
         || atom(tool, &["name"])? != call["name"]
-        || parse_tool_arguments(atom(tool, &["arguments"])?).ok()?
-            != parse_tool_arguments(call["arguments"].as_str()?).ok()?
     {
         return None;
     }
-    let block = tool.to_string();
-    let mut found = text.match_indices(&block);
-    let (pos, _) = found.next()?;
-    if found.next().is_some() {
+    let from_diff = verified_change && tool.get_path(&["arguments-from-diff"]).is_some();
+    if !from_diff
+        && parse_tool_arguments(atom(tool, &["arguments"])?).ok()?
+            != parse_tool_arguments(call["arguments"].as_str()?).ok()?
+    {
         return None;
     }
     let replacement = if at_source {
         // Progress and annotations share this source. Keep the id/name
         // anchor used by result-of and accepted-by-source in this delta.
-        if !matches!(&fields[3], SExpr::List(v) if matches!(v.first(), Some(SExpr::Atom(k)) if k == "arguments"))
+        let key = if from_diff {
+            "arguments-from-diff"
+        } else {
+            "arguments"
+        };
+        if !matches!(&fields[3], SExpr::List(v) if matches!(v.first(), Some(SExpr::Atom(k)) if k == key))
         {
             return None;
         }
@@ -312,10 +338,18 @@ fn inline_call(form: &SExpr, text: &str, call: &Value) -> Option<InlineCall> {
     } else {
         format!("(caused-by {id})")
     };
-    Some(InlineCall {
-        span: pos..pos + block.len(),
-        replacement,
-    })
+    Substitution::unique(text, &tool.to_string(), replacement)
+}
+
+fn change_body(prior: &Value, form: &SExpr, call: &Value, sequence: u64) -> Option<Substitution> {
+    let s = text(prior)?.trim_end();
+    if !s.trim_start().starts_with("(context-delta ") {
+        return None;
+    }
+    let previous = crate::sexpr::parse(s.trim()).ok()?;
+    let (full, short) =
+        crate::orchestrator::orchestrator::native_change(&previous, form, call, sequence)?;
+    Substitution::unique(s, &full, short)
 }
 
 // A tool wake can have an explicit mutable evaluation after its last
@@ -488,11 +522,19 @@ impl Batch {
                         return None;
                     }
                 }
+                let change = if i > start && matches!(call["name"].as_str(), Some("write" | "edit"))
+                {
+                    change_body(&input[i - 1], form, call, sequence)
+                } else {
+                    None
+                };
+                let inline = inline_call(form, s, call, change.is_some());
                 receipts.push(Receipt {
                     index: i,
                     id: id.to_string(),
                     sequence,
-                    inline: inline_call(form, s, call),
+                    change: if inline.is_some() { change } else { None },
+                    inline,
                 });
             }
         }
@@ -709,7 +751,19 @@ fn render(input: &mut Vec<Value>, groups: &[Group]) {
                 .expect("verified receipt")
                 .to_owned();
             if let Some(inline) = &receipt.inline {
-                output.replace_range(inline.span.clone(), &inline.replacement);
+                inline.apply(&mut output);
+            }
+            if let Some(change) = &receipt.change {
+                // Always apply to the same certified source as the paired
+                // call. A new root inherits the original full observation.
+                let item = &mut input[receipt.index - 1];
+                let mut body = text(item).expect("verified change").to_owned();
+                change.apply(&mut body);
+                if item["content"].is_string() {
+                    item["content"] = Value::String(body);
+                } else {
+                    item["content"][0]["text"] = Value::String(body);
+                }
             }
             sent.push(json!({"type":"function_call_output","call_id":receipt.id,"output":output}));
             input[receipt.index] = Value::Null;
@@ -951,7 +1005,7 @@ mod tests {
         let block = format!("(tool-call (id w1) (name write) (arguments {args}))");
         let raw = format!("(context-delta (source (assistant-text progress) {block}))");
         let call = json!({"call_id":"w1","name":"write","arguments":r#"{ "path":"a", "content":"hello" }"#});
-        let compact = |s: &str| inline_call(&crate::sexpr::parse(s).unwrap(), s, &call);
+        let compact = |s: &str| inline_call(&crate::sexpr::parse(s).unwrap(), s, &call, false);
         assert_eq!(
             compact(&raw).unwrap().replacement,
             "(tool-call (id w1) (name write))"
@@ -971,6 +1025,91 @@ mod tests {
         ] {
             assert!(compact(&s).is_none(), "{s}");
         }
+    }
+
+    #[test]
+    fn native_write_reference_is_local_to_the_visible_pair_and_exact_bytes() {
+        let content = "事实-71\n".repeat(100);
+        let sha = format!("{:x}", Sha256::digest(content.as_bytes()));
+        let args = json!({"path":"a.txt","mode":"create","content":content}).to_string();
+        let diff = crate::tool::single_change_preview("a.txt", 1, "", &content);
+        let body =
+            format!("File change committed: operation=create path=a.txt sha256={sha}\n{diff}");
+        let change = format!("(context-delta (operation append-inbox-observation) (inbox-append (observation (ref @e7) (turn 1) (session s) (kind file_change) (topic chat/file_change) (actor System-CodingTools) (content (representation full) (total-chars {}) (text {})))))",body.chars().count(),SExpr::Atom(body));
+        let raw = format!(
+            "File write succeeded: operation=create path=a.txt bytes={} sha256={sha}\n{diff}",
+            content.len()
+        );
+        let receipt = format!(
+            r#"(context-delta (operation append-inbox-observation) (inbox-append (observation (ref @e8) (turn 1) (session s) (actor System-Executor) (tool-call (id c1) (name write) (arguments {})) (tool-status success) (tool-output (original-chars {}) (text "Write succeeded: operation=create bytes={} [path, sha256 and diff identical to @e7]")))))"#,
+            SExpr::Atom(args.clone()),
+            raw.chars().count(),
+            content.len()
+        );
+        let store = Store::default();
+        let mut q = source(1);
+        let first = prepare(&store, work(1), &mut q);
+        let (_, mut response, mut batch) = completed(1);
+        batch[2]["name"] = json!("write");
+        batch[2]["arguments"] = json!(args);
+        response.tool_calls[0].func_name = "write".into();
+        response.tool_calls[0].arguments = args;
+        let mut events = Events::default();
+        events.observe(
+            "response.completed",
+            &json!({"response":{"output":batch,"status":"completed","usage":{"output_tokens":60}}}),
+        );
+        store.complete(first, events, &response, None);
+        let admitted = || {
+            let mut w = work(2);
+            w.results.get_mut("output_work_1_c1").unwrap().1 = 8;
+            w
+        };
+        q["input"].as_array_mut().unwrap().extend([
+            json!({"role":"user","content":change}),
+            json!({"role":"user","content":receipt}),
+        ]);
+        let canonical = q.clone();
+        prepare(&store, admitted(), &mut q);
+        let out = q["input"].as_array().unwrap();
+        assert_eq!(out[1..4], batch);
+        let sent = text(out.last().unwrap()).unwrap();
+        assert!(
+            sent.contains("committed hunk matches native write c1 content") && sent.contains(&sha)
+        );
+        assert!(!sent.contains("事实-71"));
+        let mut incomplete = canonical.clone();
+        incomplete["input"][2]["content"] =
+            json!(receipt.replace(&format!("(original-chars {}) ", raw.chars().count()), ""));
+        prepare(&store, admitted(), &mut incomplete);
+        assert_eq!(
+            text(incomplete["input"].as_array().unwrap().last().unwrap()),
+            Some(change.as_str())
+        );
+        let mut restart = canonical.clone();
+        prepare(&Store::default(), admitted(), &mut restart);
+        assert_eq!(restart, canonical);
+        for other in [
+            change.replacen("事实-71", "事实-72", 1),
+            change.replace(&sha, &"0".repeat(64)),
+            change.replace("(session s)", "(session x)"),
+            change.replace("(turn 1)", "(turn 0)"),
+            change.replace("@e7", "@e6"),
+            change.replace("operation=create", "operation=overwrite"),
+        ] {
+            let mut next = canonical.clone();
+            next["input"][1]["content"] = json!(other);
+            prepare(&store, admitted(), &mut next);
+            assert_eq!(
+                text(next["input"].as_array().unwrap().last().unwrap()).unwrap(),
+                other
+            );
+        }
+        let mut admitted = admitted();
+        admitted.results.clear();
+        let mut no_result = canonical.clone();
+        prepare(&store, admitted, &mut no_result);
+        assert_eq!(no_result, canonical);
     }
 
     #[test]

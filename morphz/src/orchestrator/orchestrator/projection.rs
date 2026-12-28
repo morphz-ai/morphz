@@ -6,6 +6,7 @@ use std::collections::HashMap;
 
 #[path = "file_receipts.rs"]
 mod file_receipts;
+pub(crate) use file_receipts::native_change;
 
 #[derive(Default)]
 pub(super) struct ObservationFields {
