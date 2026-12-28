@@ -810,6 +810,15 @@ pub(in crate::orchestrator::context) fn event_principal(event: &Event) -> Option
 }
 
 pub(in crate::orchestrator::context) fn event_text(event: &Event) -> String {
+    render_event_text(event, false)
+}
+
+/// Recall and search keep the original source text and character offsets.
+pub(super) fn observation_text(event: &Event) -> String {
+    render_event_text(event, true)
+}
+
+fn render_event_text(event: &Event, for_model: bool) -> String {
     // Recall previews are display-only. Full/Delta Context uses the typed
     // renderer above, while recall/search must still see all original values.
     if let Some(message) = crate::session_io::event_message(event) {
@@ -887,7 +896,18 @@ pub(in crate::orchestrator::context) fn event_text(event: &Event) -> String {
     event
         .payload
         .get("tool_calls")
-        .map(ToString::to_string)
+        .map(|calls| {
+            if for_model
+                && event.event_type == crate::event::TYPE_AGENT_CALL
+                && event.topic == "chat/assistant_call"
+            {
+                let mut projected = calls.clone();
+                crate::llm::project_tool_calls(&mut projected);
+                projected.to_string()
+            } else {
+                calls.to_string()
+            }
+        })
         .unwrap_or_else(|| "[event has no text payload]".to_string())
 }
 

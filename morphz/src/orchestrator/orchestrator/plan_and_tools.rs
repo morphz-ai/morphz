@@ -3058,7 +3058,9 @@ impl Orchestrator {
         let (checks, independent): (Vec<_>, Vec<_>) = selected_tool_calls
             .into_iter()
             .map(|mut call| {
-                let wait = edit_barrier::take_flag(&mut call);
+                // The flag is only a same-response dependency. No writers
+                // means ordinary scheduling. Rejected writers still count.
+                let wait = edit_barrier::take_flag(&mut call).map(|wait| wait && !edits.is_empty());
                 (call, wait)
             })
             .partition(|(_, wait)| *wait == Ok(true));

@@ -2706,7 +2706,10 @@ pub(in crate::orchestrator::orchestrator) fn prompt_cache_structured_delta(
             vec![
                 delta_pair("id", delta_atom(&call.id)),
                 delta_pair("name", delta_atom(&call.function.name)),
-                delta_pair("arguments", delta_atom(&call.function.arguments)),
+                delta_pair(
+                    "arguments",
+                    delta_atom(&crate::llm::model_tool_arguments(&call.function.arguments)),
+                ),
             ],
         ),
     ];

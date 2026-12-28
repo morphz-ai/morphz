@@ -291,6 +291,9 @@ pub(in crate::provider) fn build_openai_chat_request(
         }
         let mut converted_message = serde_json::to_value(message).unwrap_or_else(|_| json!({}));
         if message.role == "assistant" {
+            if let Some(calls) = converted_message.get_mut("tool_calls") {
+                crate::llm::project_tool_calls(calls);
+            }
             if let Some(ProviderContinuation::OpenaiChat { reasoning_content }) =
                 pending_continuation.take()
             {
@@ -483,7 +486,7 @@ pub(in crate::provider) fn build_openai_responses_request(
                 "type": "function_call",
                 "call_id": call.id,
                 "name": call.function.name,
-                "arguments": call.function.arguments,
+                "arguments": crate::llm::model_tool_arguments(&call.function.arguments).as_ref(),
             }));
         }
     }

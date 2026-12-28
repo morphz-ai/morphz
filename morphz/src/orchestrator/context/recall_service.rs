@@ -1426,7 +1426,7 @@ impl ContextEngine {
         state: &MindState,
         metadata: ObservationMetadata,
     ) -> ContextObservation {
-        let text = event_text(event);
+        let text = super::replay_and_focus::observation_text(event);
         let total_chars = text.chars().count();
         let full_recall_chunk = is_full_recall_chunk(event, &text);
         let recalled = full_recall_chunk

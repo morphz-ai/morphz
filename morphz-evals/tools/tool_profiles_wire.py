@@ -18,7 +18,7 @@ from pathlib import Path
 
 from work_cost import Meter, clean_env, require
 from work_cost_media import chart, image_items
-from work_cost_wire import respond
+from work_cost_wire import RawArguments, respond
 
 MODEL = "gpt-6.3-astra"
 MINI = {"read", "write", "search", "edit", "exec", "recall", "context_tx", "list_skills"}
@@ -161,13 +161,14 @@ def check_ordered_edits(db, work, requests, tools):
             and [r["tool_name"] for r in rows[:3]].count("exec") == 1
             and rows[2] == checks[0], "exec must follow both file receipts")
     skipped = [r for r in checks if r["tool_status"] == "skipped"]
-    require(len(skipped) == 4 and all(r["executed"] is False for r in skipped),
-            "failed edit, preview, missing edit or invalid flag not reported")
+    require((work / "standalone").read_text() == "ok", "no writers should mean no wait")
+    require(len(skipped) == 3 and all(r["executed"] is False for r in skipped),
+            "failed edit, preview or invalid flag not reported")
     require(not (work / "preview.txt").exists()
             and any("dry run" in r["text"] for r in skipped),
             "a patch preview was treated as a committed change")
     commands = [job for name, job in jobs if name == "exec"]
-    require(len(commands) == 2 and all("after_edits" not in job for job in commands),
+    require(len(commands) == 3 and all("after_edits" not in job for job in commands),
             "skipped command created a Job or schedule metadata leaked to execution")
     for before, after in zip(requests[:2], requests[1:3]):
         prefix = before["input"]
@@ -178,6 +179,32 @@ def check_ordered_edits(db, work, requests, tools):
     require("(settled-outputs " in successful and changes == 3,
             "missing diffs or unstable successful batch wake")
     require("exec not run:" in json.dumps(requests[-1]["input"]), "missing skip explanation")
+
+
+def check_argument_layout(db, work, requests, original):
+    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
+        def field(topic, path):
+            result = conn.execute(
+                "SELECT json_extract(payload,?) FROM events INDEXED BY idx_events_topic "
+                "WHERE topic=? ORDER BY rowid LIMIT 2", (path, topic)).fetchall()
+            return [row[0] for row in result]
+
+        require(field("chat/assistant_call", "$.tool_calls[0].function.arguments")[0] == original,
+                "the raw call must remain available for recovery and audit")
+        require("missing field `new_text`" in field("chat/tool_output", "$.text")[0]
+                and (work / "one.txt").read_text() == OLD, "malformed edit was not rejected")
+        view = json.loads(field("runtime/model_usage", "$.context_shadow.view")[1])
+        require(view["encoded"] < view["critical_at"] and view["full"] < view["critical_at"]
+                and not view.get("maintenance_assignment"), "layout triggered false maintenance")
+    before, after = (q["input"] for q in requests)
+    require(after[:len(before)] == before, "changed immutable prefix")
+    calls = [x for x in after if x.get("type") == "function_call"]
+    replies = [x for x in after if x.get("type") == "function_call_output"]
+    require(len(calls) == len(replies) == 1 and calls[0]["call_id"] == replies[0]["call_id"]
+            and any(x.get("encrypted_content") == "opaque-1" for x in after),
+            "padded edit broke native continuation")
+    require(json.loads(calls[0]["arguments"]) == json.loads(original)
+            and " " * 1024 not in json.dumps(after), "argument changed or padding leaked")
 
 
 def check_exec_receipts(db, bodies, tools):
@@ -532,7 +559,7 @@ def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT, o
                 ("read", {"path": "one.txt"}),
                 [edit, ("exec", {"after_edits": True, "command": "touch unexpected"}),
                  ("exec", {"after_edits": False, "command": "printf ok > independent"})],
-                ("exec", {"after_edits": True, "command": "touch unexpected"}),
+                ("exec", {"after_edits": True, "command": "printf ok > standalone"}),
                 ("exec", {"after_edits": "true", "command": "touch unexpected"}),
                 [("edit", {"dry_run": True, "operations": [
                     {"op": "create", "path": "preview.txt", "content": "proposed"}]}),
@@ -590,6 +617,11 @@ def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT, o
                 ("read", {"path": f"{name}.png"}) for name in "ABA"
             ] + [[("read", {"path": "C.png"}), ("read", {"path": "D.png"})],
                  ("read", {"path": "one.txt"}), ("read", {"path": "src/discovery-proof.rs"})]
+        if scenario == "argument-layout":
+            # A malformed edit, with layout before a colon as in ME-08 #48.
+            arg = ('{"path":"one.txt","edits":[{"old_text":"one","bad  field"'
+                   + " " * 713456 + ':[{"new_text":"  two  "}]}]}')
+            plans[scenario] = [("edit", RawArguments(arg))]
         if scenario == "exec-receipt":
             plans[scenario] = exec_receipt_fixture(work)
         waiting = scenario in ("wait-timer", "wait-completion")
@@ -630,6 +662,9 @@ def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT, o
 
         def capture(handler, req, meta):
             requests.append(req)
+            if scenario == "argument-layout":
+                return respond(handler, req, meta, opaque=True,
+                               fixture_usage={"input_tokens": 60000, "output_tokens": 9201})
             if scenario == "work-budget" and len(requests) <= 12:
                 # Synthetic usage only. The prior input already counts its
                 # history. Adding all past outputs again would evict step 10.
@@ -766,6 +801,8 @@ def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT, o
                                 f"missing full original diff in {topic}")
             elif scenario in ("large-receipts", "large-receipts-progress"):
                 check_large_receipts(work, base / "trial.db", requests, plans[scenario], content)
+            elif scenario == "argument-layout":
+                check_argument_layout(base / "trial.db", work, requests, arg)
             elif scenario == "ordered-edits":
                 check_ordered_edits(base / "trial.db", work, requests, tools)
             elif scenario == "exec-receipt":
@@ -866,6 +903,7 @@ def main():
     fixture(binary, scenario="large-receipts")
     fixture(binary, scenario="large-receipts-progress")
     fixture(binary, scenario="ordered-edits")
+    fixture(binary, scenario="argument-layout")
     fixture(binary, scenario="exec-receipt")
     fixture(binary, scenario="background-steps")
     fixture(binary, scenario="wait-completion")

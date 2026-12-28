@@ -308,7 +308,7 @@ pub(in crate::orchestrator::context) fn estimate_observation_event_tokens(
     {
         return estimate_text_tokens(&io.request.message.content.expression().to_string()) + 128;
     }
-    let text = event_text(event);
+    let text = super::replay_and_focus::observation_text(event);
     let (preview, _) = tool_budget::preview(event, &text, config.observation_preview_chars);
     estimate_text_tokens(&format!(
         "(observation (ref {}) (kind {}) (topic {}) (actor {}) (preview {}))",

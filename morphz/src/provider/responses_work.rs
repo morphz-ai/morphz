@@ -879,7 +879,7 @@ impl Events {
         if self.invalid {
             return None;
         }
-        let items = self.output?;
+        let mut items = self.output?;
         let mut calls = response.tool_calls.iter();
         let mut ids = std::collections::HashSet::new();
         for item in &items {
@@ -917,6 +917,13 @@ impl Events {
                     .any(|i| i["type"] == "function_call" && i["name"] == "delegate")
             });
             return delegated.then(|| Batch::input_only(&d.activation, &d.call_event, &d.status));
+        }
+        // Only after matching the pristine provider output to every
+        // admitted call. Keep reasoning, IDs and signed metadata untouched.
+        for item in &mut items {
+            if item["type"] == "function_call" {
+                crate::llm::project_function_arguments(item);
+            }
         }
         let bytes = serde_json::to_vec(&items).ok()?.len();
         Some(Batch {

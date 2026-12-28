@@ -1045,10 +1045,6 @@ impl Tool for ExecuteCommandTool {
             return Err(format!("exec.cwd '{}' is not an existing directory", cwd_input).into());
         }
         let exec_cwd = std::fs::canonicalize(&exec_cwd)?;
-        let workspace_root = profile.workspace_root.clone();
-
-        let sandbox_tmp = workspace_root.join(".morphz/tmp");
-        std::fs::create_dir_all(&sandbox_tmp)?;
         let runtime_managed_ssh = CURRENT_RUNTIME_MANAGED_SSH
             .try_with(|enabled| *enabled)
             .unwrap_or(false);
@@ -1183,8 +1179,22 @@ impl Tool for ExecuteCommandTool {
         let startup_stdin = prepared.startup_stdin.clone();
         let startup_receipt = prepared.startup_receipt.clone();
         let mut cmd = prepared.into_tokio_command();
+        // An unconfined command may run in a readable but non-writable project.
+        // Keep the workspace-local temp boundary for confined commands only.
+        let command_tmp = if profile.full_access() {
+            std::env::temp_dir()
+        } else {
+            let path = profile.workspace_root.join(".morphz/tmp");
+            std::fs::create_dir_all(&path).map_err(|error| {
+                format!(
+                    "failed to prepare sandbox temporary directory '{}': {error}",
+                    path.display()
+                )
+            })?;
+            path
+        };
         cmd.current_dir(&exec_cwd)
-            .env("TMPDIR", &sandbox_tmp)
+            .env("TMPDIR", command_tmp)
             .kill_on_drop(true)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());

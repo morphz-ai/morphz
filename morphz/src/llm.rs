@@ -3,6 +3,11 @@ use serde_json::Value as JsonValue;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+mod argument_layout;
+pub(crate) use argument_layout::{
+    model_tool_arguments, project_function_arguments, project_tool_calls,
+};
+
 /// Runtime-facing classification of a failed physical model request.
 ///
 /// Protocol adapters must preserve this distinction instead of flattening all
