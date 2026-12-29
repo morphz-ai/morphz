@@ -7,6 +7,7 @@ import {
   enableExperimentalApps,
   openLegacyReader,
   settleTransitions,
+  waitForWorkspaceMount,
 } from "./interaction-helpers.js";
 
 async function openTestBook(page: Page, paragraphs = 80) {
@@ -97,6 +98,7 @@ test("阅读导入的读物在内容库中显示格式和章节，避免被误�
   await publications.click();
   await expect(card).toContainText("第一章");
   await page.reload();
+  await waitForWorkspaceMount(page);
   await expect(publications).toHaveAttribute("aria-pressed", "true");
   await expect(card).toContainText("第一章");
 });
@@ -317,6 +319,7 @@ test("百万字读物有界加载，末章可达且刷新保留末章位置", as
   await expect.poll(position).toBeGreaterThan(500);
   const before = await view.evaluate((el) => el.scrollTop);
   await page.reload();
+  await expect(view).toBeVisible({ timeout: 15_000 });
   await expect(text).toContainText(`第 ${paragraphs} 段`);
   await expect
     .poll(() => view.evaluate((el) => el.scrollTop))
@@ -368,6 +371,7 @@ test("在目录再次点击当前章节，回到章首并保存一致的位置",
   await expect.poll(() => view.evaluate((el) => el.scrollTop)).toBe(0);
   await expect.poll(position).toBe(0);
   await page.reload();
+  await expect(view).toBeVisible({ timeout: 15_000 });
   await expect.poll(() => view.evaluate((el) => el.scrollTop)).toBe(0);
 });
 

@@ -305,8 +305,17 @@ export async function openExecutionPanel(page: Page) {
   await panel.getByRole("tab", { name: "活动", exact: true }).click();
 }
 
+/** The document load event can precede the asynchronous workspace mount.
+ * This panel is absent in the startup skeleton, even with hidden navigation. */
+export async function waitForWorkspaceMount(page: Page) {
+  await expect(page.locator(".primary-panel[data-interaction]")).toBeAttached({
+    timeout: 20_000,
+  });
+}
+
 /** Returning to work does not force its unpinned composer open. */
 export async function openInput(page: Page) {
+  await waitForWorkspaceMount(page);
   const input = page.getByLabel("AI 输入内容");
   const reopen = page.locator(".composer-reopen");
   await expect(input.or(reopen)).toBeVisible();
