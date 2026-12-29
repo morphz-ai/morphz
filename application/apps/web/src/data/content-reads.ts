@@ -385,6 +385,28 @@ export function createContentReads<Projection extends ContentReadProjection>(
         const latestArtifact = latest.workspace.artifacts.find(
           (artifact) => artifact.id === id,
         );
+        // A refresh can publish the same authorized move while getContent
+        // is in flight. Reuse that exact projection without overwriting it.
+        if (
+          latestArtifact &&
+          existing &&
+          sameOriginal &&
+          latestArtifact.projectId !== existing.projectId &&
+          latestArtifact.projectId === entry.projectId &&
+          latestArtifact.catalogRevision === entry.revision &&
+          latestArtifact.revision === existing.revision &&
+          latestArtifact.providerRevision === entry.providerRevision &&
+          latestArtifact.providerRevision === existing.providerRevision &&
+          latestArtifact.content.kind === existing.content.kind &&
+          latestArtifact.title === entry.title &&
+          latestArtifact.updatedAt === entry.updatedAt &&
+          (!revision ||
+            revision === latestArtifact.revision ||
+            latestArtifact.versions.some(
+              (version) => version.revision === revision,
+            ))
+        )
+          return latestArtifact;
         if (
           latestArtifact &&
           existing &&

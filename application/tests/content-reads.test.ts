@@ -1210,6 +1210,39 @@ test("changed metadata preserves known versions and publishes current before Boo
     return result;
   });
 });
+test("history follows an authorized move already applied by refresh during content.get", async () => {
+  for (const conflict of ["none", "project", "catalog", "provider", "body"]) {
+    const h = await harness(false);
+    const original = artifact();
+    h.current.current!.workspace.artifacts = [original];
+    const moved = entry("document", { projectId: "new-project", revision: 2 });
+    const read = deferred<PlatformContent>();
+    const started = deferred<void>();
+    h.responses.set("content.get", () => {
+      started.resolve();
+      return read.promise;
+    });
+    const pending = h.methods.resolveArtifact("document");
+    await started.promise;
+    const refreshed = {
+      ...original,
+      projectId: conflict === "project" ? "elsewhere" : moved.projectId,
+      catalogRevision: conflict === "catalog" ? 3 : moved.revision,
+      providerRevision: conflict === "provider" ? 2 : original.providerRevision,
+      revision: conflict === "body" ? 2 : original.revision,
+    };
+    h.current.current!.workspace.artifacts = [refreshed];
+    h.catalogCache.current = catalog([moved]);
+    read.resolve(moved);
+    if (conflict === "none") assert.equal(await pending, refreshed);
+    else await failed(pending, /内容已变化/);
+    assert.equal(h.current.current!.workspace.artifacts[0], refreshed);
+    assert.deepEqual(
+      h.events.map((row) => (row as unknown[])[0]),
+      ["call"],
+    );
+  }
+});
 test("head plus exact historical body reads preserve request order, creation metadata and version union", async () => {
   await compare(async (h) => {
     h.current.current!.workspace.artifacts = [artifact()];

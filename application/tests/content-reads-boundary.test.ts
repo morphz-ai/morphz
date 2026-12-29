@@ -66,6 +66,21 @@ const hashes: Record<string, string> = {
 // Original borrowed ref initializers/session/clear order; only the new explicit
 // publication spelling below is an approved seam, not a candidate-derived hash.
 const expectedText = `
+function reuseConfirmedMove() {
+  if (latestArtifact && existing && sameOriginal &&
+      latestArtifact.projectId !== existing.projectId &&
+      latestArtifact.projectId === entry.projectId &&
+      latestArtifact.catalogRevision === entry.revision &&
+      latestArtifact.revision === existing.revision &&
+      latestArtifact.providerRevision === entry.providerRevision &&
+      latestArtifact.providerRevision === existing.providerRevision &&
+      latestArtifact.content.kind === existing.content.kind &&
+      latestArtifact.title === entry.title &&
+      latestArtifact.updatedAt === entry.updatedAt &&
+      (!revision || revision === latestArtifact.revision ||
+       latestArtifact.versions.some((version) => version.revision === revision)))
+    return latestArtifact;
+}
 const current = useRef<Boot | null>(null), platform = useRef<PlatformClient | null>(null),
   catalogCache = useRef<PlatformNavigationCache | null>(null), protectedReadGeneration = useRef(0);
 const ports = {platform,current,protectedReadGeneration,catalogCache,
@@ -851,7 +866,14 @@ function violations(input = sources) {
     ])
       assert.match(loadTaskText, pattern, "loadTask preserves " + pattern);
     const loadTaskReturns: Node[] = [];
+    const reusedMoves: Node[] = [];
     walk(fn(owner, "resolveArtifact").body!, (node) => {
+      if (
+        isIfStatement(node) &&
+        isReturnStatement(node.thenStatement) &&
+        node.thenStatement.expression?.getText() === "latestArtifact"
+      )
+        reusedMoves.push(node);
       if (
         isReturnStatement(node) &&
         node.expression?.getText().replace(/\s+/g, " ") ===
@@ -860,6 +882,10 @@ function violations(input = sources) {
         loadTaskReturns.push(node);
     });
     assert.equal(loadTaskReturns.length, 1, "one 404 loadTask delegation");
+    assert.equal(reusedMoves.length, 1);
+    const reuse = reusedMoves[0]!;
+    same(reuse, fn(expected, "reuseConfirmedMove").body!.statements[0]);
+    replacements.push({ start: reuse.getStart(), end: reuse.end, text: "" });
     const fixedResolveText = fn(fixed, "resolveArtifact").body!.getText();
     const inlineStart = fixedResolveText.indexOf(
       "const head = await source.taskHead(id);",
@@ -1085,6 +1111,12 @@ const negatives: Counterfactual[] = [
     "inert-owner-and-finite-dependencies",
   ],
   ["Owner", ".slice(-149)", ".slice(-150)", "six-fixed-algorithms"],
+  [
+    "Owner",
+    "latestArtifact.projectId === entry.projectId",
+    "latestArtifact.projectId !== entry.projectId",
+    "six-fixed-algorithms",
+  ],
   ["Owner", "if (!source)", "if (~source)", "six-fixed-algorithms"],
   [
     "Owner",
