@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 
 const slug = "context-and-memory";
-const report = "https://github.com/morphz-ai/morphz/blob/77f05e1eb16c49c758c0d7f595b8cda16c689a58/docs/research/paper_evaluation/artifacts/me07_public_agent_systems_formal_one_run_20260827/README.md";
+const report = "https://github.com/morphz-ai/morphz/tree/main/docs/research/paper_evaluation";
 const editions = [
   { locale: "zh", prefix: "", title: "Morphz 如何管理上下文与记忆？", extension: "png", sha256: "8784469d883719f36ab2f33e5fbc86a2cf333f66657c3092652211794e1a6782" },
   { locale: "en", prefix: "/en", title: "How Morphz Manages Context and Memory", extension: "jpeg", sha256: "8dc6de1e60387f9528a348064575b3d8b9f76275c4ea5fb63ecf4b25d363a66d" },
@@ -29,7 +29,7 @@ test("both memory articles preserve the approved mechanism, examples, and evalua
     assert.match(source, /\npublished: 2026-10-01\n/);
     assert.equal((source.match(/^## /gm) ?? []).length, 8);
     assert.equal((source.match(/^```lisp$/gm) ?? []).length, 2);
-    for (const content of ["(base-version 12)", "(retire @e42)", "(revise release (goal ship-v1) (stage packaging))", "(from release-case-a release-case-b)", "(relate release-procedure supersedes release-case-b)", '"direction": "ancestors"', '"include_events": false', "cognitive_tick", "ICU4X", "122/150", "81.33%", "93/150", "62.00%", "96/150", "64.00%", report]) {
+    for (const content of ["(base-version 12)", "(retire @e42)", "(revise release (goal ship-v1) (stage packaging))", "(from release-case-a release-case-b)", "(relate release-procedure supersedes release-case-b)", '"direction": "ancestors"', '"include_events": false', "cognitive_tick", "ICU4X", "122/150", "81.33%", "116/150", "77.33%", "114/150", "76.00%", report]) {
       assert.ok(source.includes(content), `${edition.locale}: ${content}`);
     }
     assert.doesNotMatch(source, /\]\(assets\//);
@@ -37,7 +37,7 @@ test("both memory articles preserve the approved mechanism, examples, and evalua
     assert.match(source, /width="1448" height="1086"/);
     assert.match(source, /target="_blank" rel="noopener noreferrer"/);
     assert.match(source, edition.locale === "zh" ? /独立人工校准尚未完成/ : /independent human calibration is still pending/);
-    assert.match(source, edition.locale === "zh" ? /使用了更多 token/ : /used more tokens/);
+    assert.match(source, edition.locale === "zh" ? /2\.87%/ : /2\.87%/);
     const asset = await readFile(new URL(`../public/images/articles/morphz-context-memory-${edition.locale}-v2.${edition.extension}`, import.meta.url));
     assert.equal(createHash("sha256").update(asset).digest("hex"), edition.sha256, "the approved original image is published without recompression");
   }

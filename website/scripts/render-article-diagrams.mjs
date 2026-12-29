@@ -97,13 +97,13 @@ function memory(locale) {
   s += box(48, 322, 1104, 410);
   s += text(76, 366, "ME-07 · STATE-Bench", 26, C.muted, 500);
   s += text(76, 465, "81.33%", 75, C.cyan, 700, 430) + text(76, 510, L("Morphz 任务完成率", "Morphz task completion"), 28, C.ink, 500, 400) + text(76, 552, "122 / 150", 27, C.muted, 400, 400);
-  const bars = [["Morphz", 81.33, C.cyan], ["Letta", 62, C.grey], [L("Mem0 参考智能体", "Mem0-backed reference"), 64, C.grey]];
+  const bars = [["Morphz", 81.33, C.cyan], ["Letta Code", 77.33, C.grey], ["OpenClaw + Mem0", 76, C.grey]];
   for (const [i, [name, value, color]] of bars.entries()) {
     const y = 378 + i * 94;
     s += text(600, y, name, 25, i ? C.muted : C.cyan, i ? 400 : 600, 360) + `<rect x="600" y="${y + 17}" width="350" height="18" rx="4" fill="#293d46"/><rect x="600" y="${y + 17}" width="${350 * value / 100}" height="18" rx="4" fill="${color}"/>` + text(995, y + 29, value.toFixed(2) + "%", 29, i ? C.ink : C.cyan, 600, 135);
   }
   for (const [x, value, anchor] of [[600, "0", "start"], [775, "50", "middle"], [950, "100%", "end"]]) s += text(x, 649, value, 21, C.muted, 400, 65, anchor);
-  s += text(76, 700, L("相同历史任务 · 相同 GPT-5.6 Sol 模型", "Same historical tasks · Same GPT-5.6 Sol model"), 25, C.muted);
+  s += text(76, 700, L("相同历史任务 · 相同 gpt-6.3-astra (high) 模型", "Same historical tasks · Same gpt-6.3-astra (high) model"), 25, C.muted);
   return { body: s, h };
 }
 
@@ -113,13 +113,13 @@ const descriptions = {
     "structured-context-evaluation": "模型对结构化上下文的有界视图求值，提出事务与动作；运行时验证后提交认知变更并调度执行。工具结果成为新的观察，后续求值从更新后的状态继续。",
     "context-transactions": "配置检查确认部署地区为上海。智能体提交上下文事务，创建新判断、关联来源并退役已处理内容。上下文从 v17 更新到 v18，其他认知不变，历史记录仍可召回。",
     "concurrent-threads": "同一个智能体并发推进测试、兼容性检查与发布说明。测试等待工具时，其他线程继续工作；所需结果汇合后再检查并继续。线程共享已提交的认知状态。",
-    "cross-task-memory": "智能体通过上下文事务把历史经验组织为认知帧与关系，用于新任务。ME-07 任务完成率：Morphz 81.33%，Letta 62.00%，Mem0 参考智能体 64.00%。每个系统测试 150 项任务，每题尝试一次。",
+    "cross-task-memory": "智能体通过上下文事务把历史经验组织为认知帧与关系，用于新任务。ME-07 任务完成率：Morphz 81.33%，Letta Code 77.33%，OpenClaw + Mem0 76.00%。每个系统测试 150 项任务，每题尝试一次。",
   },
   en: {
     "structured-context-evaluation": "The model evaluates a bounded view of structured context and proposes transactions and actions. The runtime validates cognitive commits and execution requests. Tool results become new observations; later evaluations read the updated state.",
     "context-transactions": "A configuration check changes the deployment region from Hangzhou to Shanghai. The agent submits a context transaction to create the new judgment, link its sources and retire processed material. Other cognition is unchanged; historical records remain retrievable.",
     "concurrent-threads": "One agent runs test, compatibility and release-note threads concurrently. Waiting for test results does not stop the other threads. Required results join before review; all threads share committed cognitive state.",
-    "cross-task-memory": "The agent maintains past experience through context transactions in a cognitive graph, then reads or recalls it for new tasks. ME-07 task completion: Morphz 81.33%, Letta 62.00%, Mem0-backed reference agent 64.00%. Each system attempted 150 held-out tasks once.",
+    "cross-task-memory": "The agent maintains past experience through context transactions in a cognitive graph, then reads or recalls it for new tasks. ME-07 task completion: Morphz 81.33%, Letta Code 77.33%, OpenClaw + Mem0 76.00%. Each system attempted 150 held-out tasks once.",
   },
 };
 const checks = [];

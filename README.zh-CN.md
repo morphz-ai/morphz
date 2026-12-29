@@ -136,14 +136,14 @@ Morphz 将四个一等运行时原语清晰分层，让后台长耗时任务永�
 
 | 评测维度 | 协议与范围 | Morphz 实测结果 | 参照基线 | 公开审计报告 |
 | :--- | :--- | :--- | :--- | :--- |
-| **跨任务经验复用**<br>（`STATE-Bench` ME-07） | 3 领域各学 100 条轨迹，测试 150 项未见任务（`pass@1`，同基座模型系统级对照） | **122 / 150 (81.3%)**<br>状态 92.7% · 任务 85.3% · UX 4.41 | Mem0 参考智能体：`96/150 (64.0%)`<br>Letta 0.16.8：`93/150 (62.0%)` | [ME-07 报告](docs/research/paper_evaluation/artifacts/me07_public_agent_systems_formal_one_run_20260827/README.md) |
-| **复杂终端外部效度**<br>（`Terminal-Bench 2.1` ME-08） | 完整 89 题，单次无重试，同冻结协议跨运行对照 | **74 / 89 (83.15%)**<br>总词元 `67.4M`（**−19.2%**） | Codex CLI 0.149.1：`74/89 (83.15%)`<br>总词元 `83.4M` | [ME-08 报告](docs/research/paper_evaluation/artifacts/me08_latest_fixed_runtime_vs_frozen_codex_20260830/RESULT.md) |
-| **增量上下文缓存**<br>（`experimental-structured-context-delta-cache`） | 89 题全量同期 A/B（编译期可选实验特性） | 缓存命中率 **`29.88% → 86.27%`**<br>未缓存输入 **`−81.27%`**（长任务 `89.56%`） | 同版本默认全量渲染基线 | [缓存审计](docs/research/paper_evaluation/artifacts/me08_prefix_cache_ab_89adf73_all89_20260830/CACHE_ANALYSIS.md) |
-| **跨模型普适性**<br>（ME-05） | 9 大主流模型家族（OpenAI / Anthropic / Gemini / Grok / DeepSeek / Kimi / GLM / Qwen） | **104 / 104** 可解析响应全部遵守可见上下文合同 | 严格 schema 与轨迹遵从度因模型而异，印证确定性内核校验的必要性 | [ME-05 报告](docs/research/paper_evaluation/artifacts/me05_nine_model_p1_20260826/RESULT.md) |
-| **共享 Context 多并发**<br>（ME-09 r6） | 单 Agent、单共享 Context、8 并发 Session + 8 Edge 节点完成全部 89 题 | **70 / 89 (78.65%)**<br>与隔离基线 `72/89` 无显著差异（`p = 0.77`） | 同 Runtime 隔离 Context 控制组 | [ME-09 报告](docs/research/paper_evaluation/artifacts/me09_shared_context_full_r6_d6e6d80_max_sessions_50_20260828/RESULT.md) |
+| **跨任务经验复用**<br>（`STATE-Bench 0.8.1` ME-07） | 3 领域各学 100 条轨迹，测试 150 项留出任务（`pass@1`，`gpt-6.3-astra` high，12 月 29 日复测） | **122 / 150 (81.33%)**<br>合计用量 `31.115M` W（较 Letta Code **−2.87%**，较 OpenClaw + Mem0 **−44.82%**） | Letta Code 0.34.128：`116/150 (77.33%)`（`32.036M` W）<br>OpenClaw + Mem0：`114/150 (76.00%)`（`56.391M` W） | [ME-07 报告](docs/research/paper_evaluation/me07_layout_20261229/README.md) |
+| **复杂终端外部效度**<br>（`Terminal-Bench 4.1 CPU` ME-08） | 50 对官方可评分任务，`gpt-6.3-astra` high，单次官方验证（12 月 29 日复测） | **35 / 50 (70.0%)**<br>缓存命中 **`95.52%`** · 每通过题 `0.336M` W（**−5.81%**） | Codex CLI 0.180.0：`32/50 (64.0%)`<br>缓存命中 `96.62%` · 每通过题 `0.357M` W | [ME-08 / 09 报告](docs/research/paper_evaluation/full_20261229/README.md) |
+| **共享 Context 双会话并发**<br>（ME-09） | 穿插三次运行时重启，主序与反序双向对照（`gpt-6.3-astra` high） | **83 / 83** 全部通过（双向均通过）<br>命中率 `89.30%–91.31%` · 共享用量 `1.77×–1.85×` | 同 Runtime 隔离 Context 控制组（`83/83`） | [ME-08 / 09 报告](docs/research/paper_evaluation/full_20261229/README.md) |
+| **跨模型普适性**<br>（ME-05） | 9 大主流模型家族（OpenAI / Anthropic / Gemini / Grok / DeepSeek / Kimi / GLM / Qwen） | **104 / 104** 可解析响应全部遵守可见上下文合同（语义诊断 `104/108`） | 严格 schema 与轨迹遵从度因模型而异，印证确定性内核校验的必要性 | [ME-05 报告](docs/research/paper_evaluation/artifacts/me05_nine_model_p1_20260826/RESULT.md) |
+| **增量上下文缓存（历史批次）**<br>（`Terminal-Bench 2.1` 89 题 A/B） | 早期 GPT-5.6 Sol/max 同期 A/B 对照（编译期可选实验特性） | 缓存命中率 **`29.88% → 86.27%`**<br>未缓存输入 **`−81.27%`**（`73/89` 对 `74/89`） | 同版本默认全量渲染基线 | [缓存审计](docs/research/paper_evaluation/artifacts/me08_prefix_cache_ab_89adf73_all89_20260830/CACHE_ANALYSIS.md) |
 
 > **双语研究预印本**：[中文 PDF](website/public/paper/morphz_nondeterministic_cognitive_symbol_evaluation_preprint_zh.pdf) · [English PDF](website/public/paper/morphz_nondeterministic_cognitive_symbol_evaluation_preprint_en.pdf) · [全部实验材料](docs/research/paper_evaluation)  
-> *说明：ME-07 为完整系统级端到端对照（含各自提示词、记忆维护与循环策略）；ME-08 为同冻结协议下的跨运行比较（非同期 A/B）。完整协议、原始清单与失败审计均见上方链接。*
+> *说明：ME-07 为完整系统级端到端对照（含各自提示词、记忆维护与循环策略）；ME-08 为 `terminal-bench-cpu-only@4.1.0` 下的 50 对官方可评分任务配对复测（`W = 未命中输入 + 0.05 × 命中输入 + 5 × 输出`）。完整协议、原始清单与失败审计均见上方链接。*
 
 ---
 

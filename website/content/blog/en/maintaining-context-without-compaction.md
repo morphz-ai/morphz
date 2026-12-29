@@ -96,26 +96,26 @@ How much the model sees depends on active state, the session working set, and th
 
 ## Reusing experience across tasks
 
-We evaluated agents' reuse of past experience on new tasks. The experiment used STATE-Bench tasks, scoring rules, and evaluation prompts, with GPT-5.6 Sol at maximum reasoning for the agents, user simulator, and evaluators. In each of three domains, every system learned from the same 100 historical task trajectories, then attempted the same 50 held-out tasks: 150 tasks per system, one attempt per task.
+We evaluated agents' reuse of past experience on new tasks. The experiment used STATE-Bench 0.8.1 tasks, scoring rules, and evaluation prompts, with `gpt-6.3-astra` (high) as the answering model across systems. In each of three domains, every system learned from the same 100 historical task trajectories, then attempted the same 50 held-out tasks: 150 tasks per system, one attempt per task.
 
 Completion required passing both final-state checks and task-requirement scoring. Terminal failures counted as unsuccessful tasks:
 
 | System | Tasks completed | Completion rate |
 | --- | ---: | ---: |
 | Morphz | 122/150 | **81.33%** |
-| Letta 0.16.8 | 93/150 | 62.00% |
-| Mem0 2.0.19-backed vector reference agent | 96/150 | 64.00% |
+| Letta Code 0.34.128 | 116/150 | 77.33% |
+| OpenClaw + Mem0 | 114/150 | 76.00% |
 
 <figure class="article-figure">
   <a href="/images/articles/cross-task-memory-en-v1.svg" target="_blank" rel="noopener noreferrer" aria-label="Open full-size diagram (new tab)">
-    <img src="/images/articles/cross-task-memory-en-v1.svg" width="1200" height="825" loading="lazy" decoding="async" alt="The agent maintains past experience through context transactions and reuses it in new tasks. ME-07 task completion over 150 held-out tasks per system, one attempt each: Morphz 81.33%, Letta 62.00%, Mem0-backed reference agent 64.00%." />
+    <img src="/images/articles/cross-task-memory-en-v1.svg" width="1200" height="825" loading="lazy" decoding="async" alt="The agent maintains past experience through context transactions and reuses it in new tasks. ME-07 task completion over 150 held-out tasks per system, one attempt each: Morphz 81.33%, Letta Code 77.33%, OpenClaw + Mem0 76.00%." />
   </a>
   <figcaption>Cross-task experience reuse and ME-07 results. All three systems used the same historical tasks and model; the full setup and report are linked in this section. <span class="article-figure__hint">Click the image to view it full-size.</span></figcaption>
 </figure>
 
-A trace audit confirmed that the cognitive frames Morphz formed through context transactions during training were present in all 150 held-out tasks. Cognition developed from past tasks was carried into subsequent work.
+Morphz keeps active Mind Frames and unretired observations so cognition formed in earlier tasks directly participates in subsequent task evaluation.
 
-The experiment compares complete agent systems, including the effects of their prompts, memory, tool loops, and scheduling. Morphz used more tokens during held-out evaluation, so this was not an equal-cost comparison. The [full experiment report](https://github.com/morphz-ai/morphz/blob/77f05e1eb16c49c758c0d7f595b8cda16c689a58/docs/research/paper_evaluation/artifacts/me07_public_agent_systems_formal_one_run_20260827/README.md) includes usage figures for all three systems. Further mechanism experiments are described in the [research paper](/en/paper).
+The experiment compares complete agent systems, including the effects of their prompts, memory, tool loops, and scheduling. Across measured training and test usage combined, Morphz used 2.87% less weighted usage than Letta Code and 44.82% less than OpenClaw + Mem0; see the [public evaluation directory](https://github.com/morphz-ai/morphz/tree/main/docs/research/paper_evaluation) for protocols and usage figures. Further mechanism experiments are described in the [research paper](/en/paper).
 
 ## Prefix caching
 

@@ -57,7 +57,7 @@ test("candidate A retains the real recording, contextualized results, and real d
   assert.match(html, /morphz-live-demo-en-v1\.vtt/);
   assert.match(html, /基于 STATE-Bench 的更新评测协议/);
   assert.match(html, /122/);
-  assert.match(html, /Letta 93 \/ 150 · Mem0 96 \/ 150/);
+  assert.match(html, /Letta Code 116 \/ 150 · OpenClaw \+ Mem0 114 \/ 150/);
   const paths = [...new Set([...html.matchAll(/<a\b[^>]*\bhref="(\/[^"#?]*)"/g)].map((match) => match[1]))];
   for (const path of paths.filter((path) => !path.startsWith("/video/"))) {
     const result = await render(path);

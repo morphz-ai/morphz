@@ -8,7 +8,7 @@ export const SITE_LINKS = {
   research:
     "https://github.com/morphz-ai/morphz/tree/main/docs/research/paper_evaluation",
   me07Report:
-    "https://github.com/morphz-ai/morphz/blob/main/docs/research/paper_evaluation/artifacts/me07_public_agent_systems_formal_one_run_20260827/README.md",
+    "https://github.com/morphz-ai/morphz/tree/main/docs/research/paper_evaluation",
   newvar: "https://newvar.ai",
 } as const;
 

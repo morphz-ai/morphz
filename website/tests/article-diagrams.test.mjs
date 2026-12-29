@@ -38,7 +38,7 @@ test("article diagrams are localized, accessible, self-contained static SVGs", a
         assert.doesNotMatch(svg, /<(?:script|image|foreignObject|animate|set)\b|(?:href|src)=|@import|@font-face|url\(https?:/i);
         assert.ok(Buffer.byteLength(svg) < 40_000, "article diagrams stay lightweight");
         if (name === "cross-task-memory") {
-          for (const score of ["81.33%", "62.00%", "64.00%", "122 / 150"]) assert.ok(svg.includes(score));
+          for (const score of ["81.33%", "77.33%", "76.00%", "122 / 150"]) assert.ok(svg.includes(score));
           assert.doesNotMatch(svg, /more tokens|equal.cost|更多.*token/i);
         }
       }

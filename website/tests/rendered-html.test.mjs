@@ -51,8 +51,8 @@ test("renders the finished Chinese and English home pages", async () => {
   assert.doesNotMatch(zh, /\/api\/sessions\/sess_1/);
   assert.match(zh, /STATE-Bench 跨任务经验复用实测对比/);
   assert.match(zh, /122 \/ 150/);
-  assert.match(zh, /96 \/ 150/);
-  assert.match(zh, /93 \/ 150/);
+  assert.match(zh, /116 \/ 150/);
+  assert.match(zh, /114 \/ 150/);
   assert.match(zh, /id="demo"/);
   assert.match(zh, /morphz-structured-context-zh-20261026-v6\.mp4/);
   assert.match(zh, /morphz-structured-context-zh-20261026-v6\.jpg/);

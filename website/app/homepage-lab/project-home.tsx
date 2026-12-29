@@ -101,7 +101,7 @@ export function ProjectHome({ onCreate, onPersona, created, explorer, install }:
     <section className="hp-project-research hp-width" aria-labelledby="research-title">
       <div className="hp-project-research-copy"><span className="hp-kicker">研究论文</span><h2 id="research-title">结构化上下文上的<br />非确定性认知符号求值。</h2><p>论文介绍 Morphz 的计算模型、实现与分层实验。评测协议、对照结果和实验资料随论文公开。</p><div className="hp-text-links"><a href="/paper" target="_blank" rel="noreferrer">阅读论文与评测 <span aria-hidden="true">↗</span></a><a href={SITE_LINKS.research} target="_blank" rel="noreferrer">实验资料 <span aria-hidden="true">↗</span></a></div></div>
       <a className="hp-project-result" href="/paper" target="_blank" rel="noreferrer" aria-label="查看论文中的 STATE-Bench 衍生评测协议和结果">
-        <span>基于 STATE-Bench 的更新评测协议</span><div><strong>122</strong><span>/ 150</span></div><h3>Morphz 评测结果</h3><p>Letta 93 / 150 · Mem0 96 / 150</p><footer>查看评测设置与完整结果 <span aria-hidden="true">↗</span></footer>
+        <span>基于 STATE-Bench 的更新评测协议</span><div><strong>122</strong><span>/ 150</span></div><h3>Morphz 评测结果</h3><p>Letta Code 116 / 150 · OpenClaw + Mem0 114 / 150</p><footer>查看评测设置与完整结果 <span aria-hidden="true">↗</span></footer>
       </a>
     </section>
 

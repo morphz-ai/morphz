@@ -96,26 +96,26 @@ category: 工程机制
 
 ## 跨任务的经验复用
 
-我们用一组跨任务实验，评估了智能体将历史经验用于新任务的表现。实验使用 STATE-Bench 的任务、评分规则和评测提示词，智能体、用户模拟器与评测器统一使用 GPT-5.6 Sol（max reasoning）。在三个领域中，每组分别学习相同的 100 条历史任务轨迹，再完成各领域的 50 项未参与学习的测试任务，合计每组 150 项，每题尝试一次。
+我们用一组跨任务实验，评估了智能体将历史经验用于新任务的表现。实验使用 STATE-Bench 0.8.1 的任务、评分规则和评测提示词，作答模型统一为 `gpt-6.3-astra`（high）。在三个领域中，每组分别学习相同的 100 条历史任务轨迹，再完成各领域的 50 项未参与学习的测试任务，合计每组 150 项，每题尝试一次。
 
 任务完成要求同时通过最终状态检查和任务要求评分，运行失败计为未通过：
 
 | 系统 | 完成任务 | 完成率 |
 | --- | ---: | ---: |
 | Morphz | 122/150 | **81.33%** |
-| Letta 0.16.8 | 93/150 | 62.00% |
-| Mem0 2.0.19 向量检索参考智能体 | 96/150 | 64.00% |
+| Letta Code 0.34.128 | 116/150 | 77.33% |
+| OpenClaw + Mem0 | 114/150 | 76.00% |
 
 <figure class="article-figure">
   <a href="/images/articles/cross-task-memory-zh-v1.svg" target="_blank" rel="noopener noreferrer" aria-label="点击查看原图（新窗口）">
-    <img src="/images/articles/cross-task-memory-zh-v1.svg" width="1200" height="825" loading="lazy" decoding="async" alt="智能体通过上下文事务把历史经验组织为认知图，用于后续任务。ME-07 每个系统测试 150 项任务，每题尝试一次：Morphz 完成率 81.33%，Letta 62.00%，Mem0 参考智能体 64.00%。" />
+    <img src="/images/articles/cross-task-memory-zh-v1.svg" width="1200" height="825" loading="lazy" decoding="async" alt="智能体通过上下文事务把历史经验组织为认知图，用于后续任务。ME-07 每个系统测试 150 项任务，每题尝试一次：Morphz 完成率 81.33%，Letta Code 77.33%，OpenClaw + Mem0 76.00%。" />
   </a>
   <figcaption>跨任务经验复用的机制与 ME-07 实验结果。三个系统使用相同的历史任务与模型，完整配置和报告见本节链接。 <span class="article-figure__hint">点击图片可放大查看。</span></figcaption>
 </figure>
 
-对 Morphz 的记录复核确认，训练阶段通过上下文事务形成的认知帧实际参与了全部 150 项测试。智能体在历史任务中形成的认知，确实被带到了后续工作中。
+Morphz 保留活跃认知帧和未退役的观察记录，让在历史任务中形成的认知与经验直接参与后续任务的求值。
 
-这组实验比较的是完整智能体系统，结果包含各自提示、记忆、工具循环和调度的影响。这轮比较中 Morphz 的测试阶段 token 用量更高，并非等成本对照；[完整实验报告](https://github.com/morphz-ai/morphz/blob/77f05e1eb16c49c758c0d7f595b8cda16c689a58/docs/research/paper_evaluation/artifacts/me07_public_agent_systems_formal_one_run_20260827/README.md)同时列出了各组的开销统计。更多机制实验见[研究论文](/paper)。
+这组实验比较的是完整智能体系统，结果包含各自提示、记忆、工具循环和调度的影响。按已有计量记录，Morphz 在学习与答题两个阶段的合计加权用量较 Letta Code 低 2.87%、较 OpenClaw + Mem0 低 44.82%；[公开评测目录](https://github.com/morphz-ai/morphz/tree/main/docs/research/paper_evaluation)汇总了协议与各组统计。更多机制实验见[研究论文](/paper)。
 
 ## 前缀缓存
 

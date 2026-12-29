@@ -123,9 +123,12 @@ test("serves machine-readable /llms.txt and /llms-full.txt for GEO discovery", a
 
   const [summary, full] = await Promise.all([summaryRes.text(), fullRes.text()]);
   assert.match(summary, /# Morphz/);
-  assert.match(summary, /122\/150 \(81\.3%\)/);
+  assert.match(summary, /122\/150 \(81\.33%\)/);
+  assert.match(summary, /Letta Code 0\.34\.128 116\/150 \(77\.33%\)/);
+  assert.match(summary, /OpenClaw \+ Mem0 114\/150 \(76\.00%\)/);
+  assert.match(summary, /Terminal-Bench 4\.1 CPU/);
   assert.match(summary, /127\.0\.0\.1:18804/);
-  assert.match(summary, /me07_public_agent_systems_formal_one_run_20260827\/README\.md/);
+  assert.match(summary, /docs\/research\/paper_evaluation/);
   assert.match(summary, /https:\/\/morphz\.dev\/en\/docs\/api-and-sdk/);
   assert.match(full, /Four-Layer Rust Architecture/);
   assert.match(full, /MORPHZ_HOST_TOOLS_FILE/);

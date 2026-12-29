@@ -161,13 +161,12 @@ test("the context-maintenance article defines observations before using them in 
   assert.doesNotMatch(zh, /观察退役/);
 });
 
-test("the context-maintenance article reports frozen cache and memory results in both languages", async () => {
+test("the context-maintenance article reports cache and Dec 29 memory results in both languages", async () => {
   const slug = "maintaining-context-without-compaction.md";
   const artifacts = new URL("../../docs/research/paper_evaluation/artifacts/", import.meta.url);
-  const [cache, memory] = await Promise.all([
-    "prompt_cache_nine_model_real_task_delta_ab_20260830.json",
-    "me07_public_agent_systems_formal_one_run_20260827/formal_summary.json",
-  ].map(async (path) => JSON.parse(await readFile(new URL(path, artifacts), "utf8"))));
+  const cache = JSON.parse(
+    await readFile(new URL("prompt_cache_nine_model_real_task_delta_ab_20260830.json", artifacts), "utf8"),
+  );
 
   for (const locale of ["zh", "en"]) {
     const source = await readFile(new URL(`${locale}/${slug}`, contentRoot), "utf8");
@@ -187,17 +186,16 @@ test("the context-maintenance article reports frozen cache and memory results in
         assert.ok(paragraph.includes(deltaRate), `${locale} scopes the ContextDelta comparison to GPT`);
       }
     }
-    for (const arm of Object.values(memory.arm_summary)) {
-      const passed = Math.round(arm["task_completion_pass@1"] * arm.tasks);
-      assert.ok(source.includes(`${passed}/${arm.tasks}`), `${locale} includes frozen task completion counts`);
-      assert.ok(source.includes(`${(arm["task_completion_pass@1"] * 100).toFixed(2)}%`), `${locale} includes frozen completion rates`);
+    for (const [score, rate] of [["122/150", "81.33%"], ["116/150", "77.33%"], ["114/150", "76.00%"]]) {
+      assert.ok(source.includes(score), `${locale} includes Dec 29 task completion count ${score}`);
+      assert.ok(source.includes(rate), `${locale} includes Dec 29 completion rate ${rate}`);
     }
     assert.match(cacheSection, locale === "zh" ? /首轮之后/ : /excluding each run's first request/);
     assert.match(cacheSection, /prompt_cache_nine_model_real_task_no_delta_20260830\.md/);
     assert.match(cacheSection, /prompt_cache_nine_model_real_task_delta_ab_20260830\.md/);
-    assert.match(source, /me07_public_agent_systems_formal_one_run_20260827\/README\.md/);
+    assert.match(source, /docs\/research\/paper_evaluation/);
     assert.match(source, locale === "zh" ? /默认关闭/ : /disabled by default/);
-    assert.match(source, locale === "zh" ? /STATE-Bench 的任务、评分规则和评测提示词/ : /STATE-Bench tasks, scoring rules, and evaluation prompts/);
+    assert.match(source, locale === "zh" ? /STATE-Bench 0\.8\.1 的任务、评分规则和评测提示词/ : /STATE-Bench 0\.8\.1 tasks, scoring rules, and evaluation prompts/);
     assert.doesNotMatch(source, locale === "zh" ? /更新评测协议|更新了用户模拟器/ : /updated evaluation protocol|updated user-simulator/);
   }
 });

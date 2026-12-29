@@ -161,16 +161,16 @@ These checks use explicit references: operation targets, `from` sources, relatio
 
 ## Results from a cross-task memory evaluation
 
-We also examined how this mechanism was used across tasks and how the complete system performed. An evaluation based on STATE-Bench v0.8.1 compared Morphz with Letta and a Mem0-backed vector-reference agent. The tasks covered shopping assistance, travel, and customer support. In each domain, every system read the same 100 completed task trajectories to build experience, then attempted the same 50 held-out tasks: 150 test tasks per system. Experience was stored in each system’s memory; the underlying model remained unchanged.
+We also examined how this mechanism was used across tasks and how the complete system performed. A December 29, 2026 rerun based on STATE-Bench v0.8.1 compared Morphz with Letta Code 0.34.128 and OpenClaw + Mem0. The tasks covered shopping assistance, travel, and customer support. In each domain, every system read the same 100 completed task trajectories to build experience, then attempted the same 50 held-out tasks: 150 test tasks per system. Experience was stored in each system’s memory; the underlying model remained unchanged.
 
-The agents, user simulator, and evaluators all used GPT-5.6 Sol at maximum reasoning, with one attempt per test task. A task passed only when it met both the final-state requirements in the tool environment and the conversational and procedural requirements, such as user confirmation, disclosure, and business policies. Execution failures remained in the denominator.
+All systems used `gpt-6.3-astra` (high) as the answering model, with one attempt per test task. A task passed only when it met both the final-state requirements in the tool environment and the conversational and procedural requirements, such as user confirmation, disclosure, and business policies. Execution failures remained in the denominator.
 
 | System | Tasks completed | Completion rate |
 | --- | ---: | ---: |
 | Morphz | 122/150 | 81.33% |
-| Letta 0.16.8 | 93/150 | 62.00% |
-| Mem0 2.0.19 vector-reference agent | 96/150 | 64.00% |
+| Letta Code 0.34.128 | 116/150 | 77.33% |
+| OpenClaw + Mem0 | 114/150 | 76.00% |
 
-A separate read-only trace audit confirmed that all 150 Morphz test tasks began from their domain’s learned revision-100 structured context. The Frames and relationships formed during training participated in subsequent model evaluation. The experiment therefore preserved both task outcomes and execution evidence of memory being used in later work.
+In each domain, Morphz restored 50 held-out tasks independently from the single end-of-training snapshot, keeping active Mind Frames and unretired observations so learned experience participated directly in subsequent evaluation.
 
-These are local results under an updated STATE-Bench-derived evaluator. Conversational and procedural requirements were model-scored; independent human calibration is still pending. The comparison is between complete agent systems, including their prompts, memory maintenance, tool loops, and scheduling. Morphz used more tokens during held-out evaluation; the [full experiment report](https://github.com/morphz-ai/morphz/blob/77f05e1eb16c49c758c0d7f595b8cda16c689a58/docs/research/paper_evaluation/artifacts/me07_public_agent_systems_formal_one_run_20260827/README.md) lists completion rates, usage, and configurations for all three systems.
+These are local results under an updated STATE-Bench-derived evaluator. Conversational and procedural requirements were model-scored; independent human calibration is still pending. The comparison is between complete agent systems, including their prompts, memory maintenance, tool loops, and scheduling. Across measured training and test usage combined, Morphz used 2.87% less weighted usage than Letta Code and 44.82% less than OpenClaw + Mem0; further logs and configurations are published in the [public evaluation directory](https://github.com/morphz-ai/morphz/tree/main/docs/research/paper_evaluation).
