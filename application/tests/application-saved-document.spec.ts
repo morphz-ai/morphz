@@ -16,7 +16,7 @@ test("便笺只保存原件入口：重载继续同一文档，版本冲突不�
     readFileSync("examples/applications/scratchpad.json", "utf8"),
   );
   manifest.id = `example.scratchpad-validation-${randomUUID().replaceAll("-", "")}`;
-  manifest.title = "TEST 便笺恢复样例";
+  manifest.title = `TEST 便笺恢复样例 ${manifest.id.slice(-8)}`;
   await page.goto("/");
   await openWorkspaceDesk(page);
   await page.getByLabel("应用包文件").setInputFiles({
@@ -30,12 +30,23 @@ test("便笺只保存原件入口：重载继续同一文档，版本冲突不�
     .getByRole("button", { name: "全部应用", exact: true })
     .click();
   await page
-    .getByRole("button", { name: "打开TEST 便笺恢复样例", exact: true })
+    .getByRole("button", { name: `打开${manifest.title}`, exact: true })
     .click();
-  const app = page.frameLocator('iframe[title="TEST 便笺恢复样例应用界面"]');
+  const app = page.frameLocator(`iframe[title="${manifest.title}应用界面"]`);
   const note = app.locator("#note"),
     status = app.locator("#status");
   const save = app.getByRole("button", { name: "保存为文档", exact: true });
+  // The sandbox can handshake before Chromium routes pointer events into
+  // its newly composited frame. Verify delivery there before the one write.
+  const saveOnce = async () => {
+    await expect
+      .poll(async () => {
+        await save.hover();
+        return save.evaluate((button) => button.matches(":hover"));
+      })
+      .toBe(true);
+    await save.click();
+  };
   await expect(status).toContainText("已连接");
   const existingIds = new Set(
     (await source.content({ projectId: deskId, limit: 100 })).items.map(
@@ -43,7 +54,7 @@ test("便笺只保存原件入口：重载继续同一文档，版本冲突不�
     ),
   );
   await note.fill("TEST 便笺保存的第一版");
-  await save.click();
+  await saveOnce();
   await expect(status).toContainText("文档已保存到工作空间");
   const { items: originals } = await source.content({
     projectId: deskId,
@@ -90,7 +101,7 @@ test("便笺只保存原件入口：重载继续同一文档，版本冲突不�
   );
   await expect(note).toHaveValue("TEST 便笺保存的第一版");
   await note.fill("TEST 同一原件的第二版");
-  await save.click();
+  await saveOnce();
   await expect(status).toContainText("文档已保存到工作空间");
   const revised = (await source.readObject(contentId)) as {
     revision: number;
@@ -114,7 +125,7 @@ test("便笺只保存原件入口：重载继续同一文档，版本冲突不�
     markdown: "TEST 外部保存的第三版",
   });
   await note.fill("TEST 尚未保存的修改，不能覆盖第三版");
-  await save.click();
+  await saveOnce();
   await expect(status).toContainText(/内容版本已变化|目录尚未确认当前内容版本/);
   await expect(save).toBeEnabled();
   await expect(note).toHaveValue("TEST 尚未保存的修改，不能覆盖第三版");
