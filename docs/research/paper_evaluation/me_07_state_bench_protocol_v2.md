@@ -1,5 +1,10 @@
 # ME-07 STATE-Bench 公开 Agent 系统对照协议 v2
 
+> 本文记录 2026 年 8 月的协议。12 月 29 日的修正版单独比较 Morphz、Letta 与 OpenClaw + Mem0。
+> 每域按统一顺序学习 100 条经验，再从同一学习终点分别恢复，作答 50 道留出题。
+> Letta 通过原生机制管理连续历史，摘要调用计入系统成本。每题更新指令后须重新编译并
+> 核对实际生效的系统消息、保留的历史和记忆块。逐条重置训练历史的旧快照不能用于该对照。
+
 > 状态：`formal-one-run-complete / mind-frame-trace-audit-complete / evaluator-human-packet-frozen / two-human-ratings-pending`
 >
 > 协议 ID：`ME-07-STATE-Bench-public-agent-systems-v2`

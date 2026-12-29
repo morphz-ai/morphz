@@ -29,6 +29,7 @@ from letta_client import Letta
 from state_bench.agents.base import AgentRuntimeContext, BaseAgent
 from state_bench.client import BaseLLMClient
 
+from benchmarks.state_bench.v2.letta_context import bind_task, compaction
 from benchmarks.state_bench.v2.me07_responses import ME07ResponsesClient
 from benchmarks.state_bench.v2.mem0_reference import (
     create_mem0_memory,
@@ -655,8 +656,19 @@ class LettaPublicRuntimeAgent(BaseAgent):
             )
         self.agent_id = imported.agent_ids[0]
         self._snapshot = snapshot
-        state = self._client.agents.update(self.agent_id, system=system_prompt)
+        llm = self._client.agents.retrieve(self.agent_id).llm_config
+        state = self._client.agents.update(
+            self.agent_id,
+            system=system_prompt,
+            compaction_settings=compaction(llm.model, llm.reasoning_effort),
+        )
         self._validate_binding(state)
+        self._handoff = bind_task(
+            self._client.agents,
+            self.agent_id,
+            snapshot.read_text(encoding="utf-8"),
+            system_prompt,
+        )
 
     @staticmethod
     def _validate_binding(state: Any) -> None:
@@ -812,6 +824,7 @@ class LettaPublicRuntimeAgent(BaseAgent):
                 "protocol_id": PROTOCOL_ID,
                 "arm": "letta",
                 "agent_id": self.agent_id,
+                "handoff": self._handoff,
                 "source_snapshot": str(self._snapshot),
                 "final_snapshot": str(snapshot_path),
                 "final_snapshot_sha256": sha256(exported.encode()).hexdigest(),

@@ -8,16 +8,20 @@ import sys
 def adapt(root, out):
     v = Path("benchmarks/state_bench/v2")
     patches = []
-    for name in ["morphz_train_snapshots", "me07_responses", "updated_evaluator",
+    for name in ["morphz_train_snapshots", "letta_train_snapshots", "me07_responses", "updated_evaluator",
                  "run_public_systems_formal", "public_agent_systems", "mem0_reference"]:
         rel = v/(name+".py")
         orig = (root/"state"/rel).read_text()
         s = (orig.replace("gpt-5.6-sol","gpt-6.3-astra").replace('"max"', '"high"')
              .replace("reasoning=max", "reasoning=high").replace("reasoning_max", "reasoning_high")
              .replace("sol_max", "astra_high").replace("Sol/max","Astra/high").replace("GPT-5.6","GPT-6.3"))
-        if name == "morphz_train_snapshots":
+        if name in ("letta_train_snapshots", "public_agent_systems"):
+            s = s.replace('"context_window": 256_000', '"context_window": 262_144')
+        if name in ("morphz_train_snapshots", "letta_train_snapshots"):
+            if name == "letta_train_snapshots":
+                s = s.replace("import argparse\n", "import argparse\nimport hashlib\n")
             s = s.replace('    if len(files) != 100:', '''    order_path = Path(os.environ["ME07_ORDER"])
-    if _sha256(order_path) != "2630caa39e2b4fa348744377c78281629b40794749fd9a902e8d0fed0f4d41ba":
+    if hashlib.sha256(order_path.read_bytes()).hexdigest() != "2630caa39e2b4fa348744377c78281629b40794749fd9a902e8d0fed0f4d41ba":
         raise RuntimeError("order differs from P0")
     manifest = json.loads(order_path.read_bytes())["domains"][args.domain]
     ordered = [input_root.parent.parent / row["path"] for row in manifest]
@@ -29,6 +33,7 @@ def adapt(root, out):
             raise RuntimeError(path.name)
     files = ordered
     if len(files) != 100:''')
+        if name == "morphz_train_snapshots":
             s = s.replace("            for index, path in enumerate(files, start=1):",'''            def freeze(count):
                 target = snapshot_dir / str(count) / database.name
                 target.parent.mkdir(exist_ok=True)

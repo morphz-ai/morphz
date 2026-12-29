@@ -77,7 +77,7 @@
          )
      files = sorted((input_root / args.domain).glob("*.json"))
 +    order_path = Path(os.environ["ME07_ORDER"])
-+    if _sha256(order_path) != "2630caa39e2b4fa348744377c78281629b40794749fd9a902e8d0fed0f4d41ba":
++    if hashlib.sha256(order_path.read_bytes()).hexdigest() != "2630caa39e2b4fa348744377c78281629b40794749fd9a902e8d0fed0f4d41ba":
 +        raise RuntimeError("order differs from P0")
 +    manifest = json.loads(order_path.read_bytes())["domains"][args.domain]
 +    ordered = [input_root.parent.parent / row["path"] for row in manifest]
@@ -129,6 +129,62 @@
              "provider": "cliproxyapi",
              "api": "responses",
              "fallback": False,
+--- a/benchmarks/state_bench/v2/letta_train_snapshots.py
++++ b/benchmarks/state_bench/v2/letta_train_snapshots.py
+@@ -11,6 +11,7 @@
+ from __future__ import annotations
+ 
+ import argparse
++import hashlib
+ import io
+ import json
+ import os
+@@ -128,7 +129,7 @@
+ 
+ 
+ def _create_agent(client: Letta, domain: str, model_endpoint: str) -> Any:
+-    model, effort = "gpt-5.6-sol", "max"
++    model, effort = "gpt-6.3-astra", "high"
+     return client.agents.create(
+         name=f"me07-letta-train-{domain}-{uuid.uuid4().hex[:8]}",
+         agent_type="letta_v1_agent",
+@@ -143,7 +144,7 @@
+             "durable memory while following the task-specific system prompt and tools."
+         ),
+         llm_config={
+-            "context_window": 256_000,
++            "context_window": 262_144,
+             "model": model,
+             "model_endpoint_type": "openai",
+             "model_endpoint": model_endpoint,
+@@ -203,6 +204,18 @@
+         )
+     domain_dir = input_root / args.domain
+     files = sorted(domain_dir.glob("*.json"))
++    order_path = Path(os.environ["ME07_ORDER"])
++    if hashlib.sha256(order_path.read_bytes()).hexdigest() != "2630caa39e2b4fa348744377c78281629b40794749fd9a902e8d0fed0f4d41ba":
++        raise RuntimeError("order differs from P0")
++    manifest = json.loads(order_path.read_bytes())["domains"][args.domain]
++    ordered = [input_root.parent.parent / row["path"] for row in manifest]
++    if sorted(ordered) != files:
++        raise RuntimeError("trajectory set mismatch")
++    for path, row in zip(ordered, manifest):
++        data = path.read_bytes()
++        if hashlib.sha1(b"blob %d\x00" % len(data) + data).hexdigest() != row["git_blob"]:
++            raise RuntimeError(path.name)
++    files = ordered
+     if len(files) != 100:
+         raise RuntimeError(
+             f"expected 100 {args.domain} train trajectories, got {len(files)}"
+@@ -281,7 +294,7 @@
+             "output_tokens": 0,
+             "reasoning_tokens": 0,
+         }
+-    if _binding(agent)["model"] != "gpt-5.6-sol":
++    if _binding(agent)["model"] != "gpt-6.3-astra":
+         raise RuntimeError("Letta checkpoint model binding mismatch")
+     started = time.monotonic()
+     for index, path in enumerate(files[len(episodes) :], start=len(episodes) + 1):
 --- a/benchmarks/state_bench/v2/me07_responses.py
 +++ b/benchmarks/state_bench/v2/me07_responses.py
 @@ -12,14 +12,14 @@
@@ -293,7 +349,7 @@
  from state_bench.agents.base import AgentRuntimeContext, BaseAgent
  from state_bench.client import BaseLLMClient
  
-@@ -141,9 +141,9 @@
+@@ -142,9 +142,9 @@
  
  
  def _validate_reasoning_effort(value: str | None) -> None:
@@ -305,7 +361,7 @@
          )
  
  
-@@ -187,7 +187,7 @@
+@@ -188,7 +188,7 @@
  
      @property
      def model_name(self) -> str:
@@ -314,7 +370,7 @@
  
  
  class _ToolBridge:
-@@ -451,15 +451,15 @@
+@@ -452,15 +452,15 @@
              "protocol_id": PROTOCOL_ID,
              "requested_model": "deterministic-me07-gate"
              if deterministic_gate
@@ -333,7 +389,7 @@
              "fallback": False,
              "deterministic_fake_not_reportable": deterministic_gate,
          }
-@@ -635,6 +635,7 @@
+@@ -636,6 +636,7 @@
          self._native_tool_calls: list[str] = []
          self._domain_tool_calls: list[dict[str, Any]] = []
          self._closed = False
@@ -341,7 +397,7 @@
          self._client = Letta(
              base_url=os.environ.get("ME07_LETTA_BASE_URL", "http://127.0.0.1:8283")
          )
-@@ -663,9 +664,9 @@
+@@ -675,10 +676,10 @@
          llm = state.llm_config
          embedding = state.embedding_config
          expected = {
@@ -349,10 +405,12 @@
 +            "model": "gpt-6.3-astra",
              "model_endpoint_type": "openai",
 -            "reasoning_effort": "max",
+-            "context_window": 256_000,
 +            "reasoning_effort": "high",
-             "context_window": 256_000,
++            "context_window": 262_144,
              "embedding_model": "nomic-embed-text:latest",
              "embedding_endpoint_type": "ollama",
+             "embedding_dim": 768,
 --- a/benchmarks/state_bench/v2/mem0_reference.py
 +++ b/benchmarks/state_bench/v2/mem0_reference.py
 @@ -8,7 +8,7 @@

@@ -210,6 +210,7 @@ def test_formal_statistics_are_paired_and_failures_count_as_zero(monkeypatch) ->
     scored = _job_score(
         {
             "elapsed_seconds": 12,
+            "_evaluation_total_tokens": 456,
             "official_score_eligible": True,
             "trajectory": {
                 "task_completion_pass": 1,
@@ -227,7 +228,8 @@ def test_formal_statistics_are_paired_and_failures_count_as_zero(monkeypatch) ->
         "state": 1.0,
         "task": 1.0,
         "ux": 2.5,
-        "tokens": 123.0,
+        "tokens": 456.0,
+        "raw_tokens": 123.0,
         "elapsed": 12.0,
         "scored": 1.0,
     }

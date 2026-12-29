@@ -3,10 +3,8 @@
 Only ``datasets/train_task_trajectories`` is accepted as input.  The script
 gives each completed episode to one persistent Letta Agent per domain and lets
 the Agent decide, through its native memory tools, which procedural lessons to
-retain.  After each acknowledged episode, Letta's public ``reset-messages``
-operation clears the short-term transcript while rebuilding the system context
-from the updated native memory blocks.  This preserves the learned Agent state
-without forcing 100 raw trajectories into one active message window.  It never
+retain. Letta owns its active history and decides when to compact. Store the
+resulting state after each acknowledgement without clearing messages. It never
 reads held-out task definitions, task environments, or oracle requirements.
 """
 
@@ -28,6 +26,12 @@ from benchmarks.state_bench.v2.canonical_episode import (
     PROTOCOL_ID,
     load_canonical_episode,
     sha256_bytes,
+)
+from benchmarks.state_bench.v2.letta_context import (
+    POLICY,
+    compaction,
+    verify_resume,
+    verify_training_export,
 )
 
 DOMAINS = {"travel", "customer_support", "shopping_assistant"}
@@ -124,9 +128,11 @@ def _binding(state: Any) -> dict[str, Any]:
 
 
 def _create_agent(client: Letta, domain: str, model_endpoint: str) -> Any:
+    model, effort = "gpt-5.6-sol", "max"
     return client.agents.create(
         name=f"me07-letta-train-{domain}-{uuid.uuid4().hex[:8]}",
         agent_type="letta_v1_agent",
+        compaction_settings=compaction(model, effort),
         system=(
             "You are a persistent customer-service Agent learning from completed "
             f"historical episodes in the {domain} domain. Distill reusable procedural "
@@ -138,12 +144,12 @@ def _create_agent(client: Letta, domain: str, model_endpoint: str) -> Any:
         ),
         llm_config={
             "context_window": 256_000,
-            "model": "gpt-5.6-sol",
+            "model": model,
             "model_endpoint_type": "openai",
             "model_endpoint": model_endpoint,
-            "handle": "openai/gpt-5.6-sol",
+            "handle": f"openai/{model}",
             "provider_name": "openai",
-            "reasoning_effort": "max",
+            "reasoning_effort": effort,
             "parallel_tool_calls": False,
         },
         embedding_config={
@@ -224,6 +230,7 @@ def main() -> int:
             raise RuntimeError("Letta checkpoint protocol mismatch")
         if progress.get("domain") != args.domain:
             raise RuntimeError("Letta checkpoint domain mismatch")
+        verify_resume(progress, exported)
         completed_episodes = progress.get("episodes")
         if not isinstance(completed_episodes, list):
             raise TypeError("Letta checkpoint episodes are not a list")
@@ -245,6 +252,12 @@ def main() -> int:
         if len(imported.agent_ids) != 1:
             raise RuntimeError("Letta checkpoint must contain exactly one Agent")
         agent = client.agents.retrieve(imported.agent_ids[0])
+        agent = client.agents.update(
+            agent.id,
+            compaction_settings=compaction(
+                agent.llm_config.model, agent.llm_config.reasoning_effort
+            ),
+        )
         episodes: list[dict[str, Any]] = list(completed_episodes)
         totals = {
             key: int(value) for key, value in (progress.get("usage") or {}).items()
@@ -299,23 +312,14 @@ def main() -> int:
             name in {"memory_insert", "memory_replace"} for name in tools
         ):
             raise RuntimeError(f"Letta did not use native memory for {path.name}")
-        reset_state = client.agents.messages.reset(
-            agent.id,
-            add_default_initial_messages=False,
-            timeout=120,
-        )
-        state = reset_state or client.agents.retrieve(agent.id)
+        state = client.agents.retrieve(agent.id)
         if _binding(state) != _binding(agent):
-            raise RuntimeError("Letta binding changed after episodic context reset")
+            raise RuntimeError("Letta binding changed during training")
         active_message_count = len(state.message_ids or [])
-        if active_message_count != 1:
-            raise RuntimeError(
-                "Letta episodic reset did not leave exactly one active system message: "
-                f"{active_message_count}"
-            )
         exported = client.agents.export_file(
             agent.id, use_legacy_format=False, scrub_messages=False
         )
+        verify_training_export(exported, active_message_count)
         episodes.append(
             {
                 "index": index,
@@ -324,8 +328,8 @@ def main() -> int:
                 "native_tools": tools,
                 "usage": usage,
                 "state_sha256": sha256_bytes(exported.encode()),
-                "episodic_context_reset": True,
-                "active_message_count_after_reset": active_message_count,
+                "episodic_context_reset": False,
+                "active_message_count": active_message_count,
             }
         )
         progress = {
@@ -337,7 +341,8 @@ def main() -> int:
             "episodes": episodes,
             "usage": totals,
             "snapshot_sha256": sha256_bytes(exported.encode()),
-            "episodic_context_reset": True,
+            "history_policy": POLICY,
+            "episodic_context_reset": False,
         }
         _write_checkpoint(checkpoint_path, exported, progress)
         _atomic_text(snapshot_path, exported)
@@ -356,6 +361,7 @@ def main() -> int:
         )
 
     exported, checkpoint_progress = _read_checkpoint(checkpoint_path)
+    verify_resume(checkpoint_progress, exported)
     if checkpoint_progress.get("episode_count") != len(files):
         raise RuntimeError("Letta final checkpoint episode count mismatch")
     if snapshot_path.read_text(encoding="utf-8") != exported:
@@ -382,12 +388,10 @@ def main() -> int:
         "snapshot_sha256": sha256_bytes(exported.encode()),
         "checkpoint": str(checkpoint_path),
         "checkpoint_sha256": sha256_bytes(checkpoint_path.read_bytes()),
-        "episodic_context_reset": True,
+        "history_policy": POLICY,
+        "episodic_context_reset": False,
         "passed": len(episodes) == len(files)
-        and all(episode["episodic_context_reset"] for episode in episodes)
-        and all(
-            episode["active_message_count_after_reset"] == 1 for episode in episodes
-        ),
+        and all(not episode["episodic_context_reset"] for episode in episodes),
     }
     receipt_path = args.artifact_dir / f"{args.domain}-letta-training-receipt.json"
     _atomic_json(receipt_path, receipt)

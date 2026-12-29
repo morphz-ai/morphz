@@ -1,7 +1,14 @@
 # Morphz × STATE-Bench Agent Learning
 
-> **Current plan:** ME-07 v2 compares the public Agent systems Morphz, Letta,
-> and a Mem0-backed frozen reference agent. See
+> **ME-07, 2026-12-29.** The current paper comparison uses Morphz, Letta and
+> OpenClaw with Mem0. Train each domain on the same 100 episodes. Restore the
+> domain snapshot independently for each of its 50 held-out tasks. Let Letta
+> manage its own active history. Recompile and verify the active system message
+> before inference. Check the task instructions again on the outbound request.
+> Keep automatic summarization in the measured Agent cost.
+>
+> The August v2 protocol used a Mem0-backed reference agent and per-episode
+> message resets in Letta. Keep those results separate. See
 > `protocol_lock_v2_candidate.json` and
 > `docs/research/paper_evaluation/me_07_state_bench_protocol_v2.md`.
 >

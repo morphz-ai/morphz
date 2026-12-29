@@ -11,7 +11,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-
 ROOT = Path("/opt/morphz-me07-20260826")
 UPLOAD = ROOT / "uploads/local-v1"
 MORPHZ_REMAINING = ROOT / "training/morphz-remaining-v1"
@@ -67,6 +66,13 @@ def main() -> None:
             / "receipts/letta"
             / f"{domain}-letta-training-receipt.json"
         )
+        receipt = local_receipts[f"letta_{domain}"]
+        if (
+            receipt.get("episodic_context_reset") is not False
+            or receipt.get("history_policy") != "continuous-native-v1"
+            or receipt.get("snapshot_sha256") != _sha256(UPLOAD / "letta" / f"{domain}.af")
+        ):
+            raise RuntimeError(f"invalid continuous Letta snapshot for {domain}")
 
     sequence_receipts = {}
     for arm, source in (
@@ -206,6 +212,8 @@ def main() -> None:
         / "paper-evals/benchmarks/state_bench/v2/morphz_train_snapshots.py",
         "letta_train_snapshots.py": ROOT
         / "paper-evals/benchmarks/state_bench/v2/letta_train_snapshots.py",
+        "letta_context.py": ROOT
+        / "paper-evals/benchmarks/state_bench/v2/letta_context.py",
         "mem0_train_snapshots.py": ROOT
         / "paper-evals/benchmarks/state_bench/v2/mem0_train_snapshots.py",
         "run_public_systems_smoke.py": ROOT
