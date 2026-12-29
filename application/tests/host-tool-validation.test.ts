@@ -28,6 +28,8 @@ test("Host argument errors retain bounded field-level shape diagnostics, not rej
   assert.equal(failure.code, "invalid");
   assert.match(failure.message, /未执行操作/);
   assert.match(failure.message, /list／describe/);
+  assert.match(failure.message, /operations\.schema/);
+  assert.match(failure.message, /直接动作名/);
   assert.ok(
     failure.issues.some(
       (issue) =>

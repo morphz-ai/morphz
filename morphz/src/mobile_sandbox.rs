@@ -783,7 +783,7 @@ impl Tool for MobileSystemTool {
             description: concat!(
                 "Personal productivity and allowlisted automation bridge on an authorized Mobile Execution Sandbox. ",
                 "Actions: calendar_read, calendar_create, reminders_read, reminders_create, ",
-                "contacts_search (non-empty query required, max_results<=20, bulk export forbidden), ",
+                "contacts_search (non-empty query required, bulk export forbidden), ",
                 "clipboard_read (foreground only), clipboard_write (foreground only), ",
                 "notify_local, shortcut_run (only user-allowlisted Shortcuts/Intents)."
             ).into(),
@@ -800,7 +800,16 @@ impl Tool for MobileSystemTool {
                     "start_at": { "type": "string" },
                     "end_at": { "type": "string" },
                     "due_at": { "type": "string" },
-                    "max_results": { "type": "integer", "minimum": 1, "maximum": 50 },
+                    "max_results": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Use the bound for the selected action only.",
+                        "anyOf": [
+                            {"type":"integer","description":"contacts_search","maximum":MAX_CONTACTS_RESULTS},
+                            {"type":"integer","description":"calendar_read","maximum":MAX_CALENDAR_RESULTS},
+                            {"type":"integer","description":"reminders_read","maximum":MAX_REMINDERS_RESULTS}
+                        ]
+                    },
                     "shortcut_name": { "type": "string" },
                     "shortcut_input": { "type": "object" },
                     "justification": { "type": "string" },
@@ -955,6 +964,26 @@ mod tests {
     #[test]
     fn system_tool_forbids_bulk_contacts_and_guards_mutations() {
         let sys = MobileSystemTool::new(test_broker());
+        let schema = sys.definition().parameters;
+        let limits = &schema["properties"]["max_results"];
+        assert!(limits.get("maximum").is_none());
+        let bounds = limits["anyOf"].as_array().unwrap();
+        for (action, max) in [
+            ("contacts_search", MAX_CONTACTS_RESULTS),
+            ("calendar_read", MAX_CALENDAR_RESULTS),
+            ("reminders_read", MAX_REMINDERS_RESULTS),
+        ] {
+            assert!(bounds
+                .iter()
+                .any(|b| b["description"] == action && b["maximum"] == max));
+            for (value, accepted) in [(max, true), (max + 1, false)] {
+                let args = json!({"action":action, "query":"name", "max_results":value});
+                assert_eq!(
+                    sys.approval_requirement(&args.to_string()).is_ok(),
+                    accepted
+                );
+            }
+        }
         assert!(sys
             .approval_requirement(r#"{"action":"contacts_search"}"#)
             .is_err());

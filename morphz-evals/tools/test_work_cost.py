@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from work_cost import (
+    DETAILS,
     RATES,
     SIGNATURES,
     TALK,
@@ -19,7 +20,10 @@ from work_cost import (
     aggregate,
     digest,
     failed_turn,
+    has_receipts,
     measure,
+    native_contract,
+    table_matches,
     received,
     record,
 )
@@ -253,7 +257,7 @@ class Accounting(unittest.TestCase):
                 )
 
     def test_pure_chat_and_signature_probes_reject_other_actions(self):
-        for suite in (TALK, SIGNATURES):
+        for suite in (TALK, SIGNATURES, DETAILS):
             chat = suite is TALK
             sample = report(mode="auto" if chat else "work")
             sample["fixture"] = digest(suite)
@@ -272,6 +276,11 @@ class Accounting(unittest.TestCase):
                     writes=0,
                 )
             check_report(update(sample))
+            if suite is DETAILS:
+                extra = copy.deepcopy(sample)
+                extra["turns"][0]["tool_statuses"] = [{"name": "terminal", "status": "success"}]
+                with self.assertRaisesRegex(ValueError, "parameter inspection"):
+                    check_report(extra)
             sample["turns"][-1]["observed"].append(
                 {"op": "work-tasks.comment", "ok": True}
             )
@@ -308,6 +317,64 @@ class Accounting(unittest.TestCase):
             measure([], [row(1)], MODEL)
         with self.assertRaises(ValueError):
             aggregate([row(1)], [1, 0.1, 5, float("nan")])
+
+    def test_platform_projection_cannot_mask_core_or_routing_drift(self):
+        full = [
+            {"name": "read", "parameters": {"type": "object"}},
+            {
+                "name": "mobile_system",
+                "parameters": {
+                    "required": ["action"],
+                    "properties": {
+                        "action": {"enum": ["contacts_search"]},
+                        "approval_scope": {"enum": ["once"]},
+                        "target": {"type": "string"},
+                        "shortcut_input": {"type": "object"},
+                    },
+                },
+            },
+        ]
+        lean = copy.deepcopy(full)
+        del lean[1]["parameters"]["properties"]["shortcut_input"]
+        lean.append({"name": "tool_schema"})
+        self.assertEqual(native_contract(full), native_contract(lean))
+        for key in ["approval_scope", "target", "action"]:
+            changed = copy.deepcopy(lean)
+            del changed[1]["parameters"]["properties"][key]
+            self.assertNotEqual(native_contract(full), native_contract(changed))
+        self.assertNotEqual(native_contract(full), native_contract(lean[1:]))
+        before, after = report(), report("discovery")
+        for example, tools in [(before, full), (after, lean)]:
+            for turn in example["turns"]:
+                turn["attempts"][0].update(
+                    native=digest(tools),
+                    native_contract=native_contract(tools),
+                    platform_lookup=tools is lean,
+                )
+        self.assertFalse(compare(before, after)["failures"])
+        after["turns"][0]["attempts"][0]["native_contract"] = "other"
+        with self.assertRaises(ValueError):
+            compare(before, after)
+
+    def test_direct_and_registry_table_patches_have_the_same_receipt(self):
+        for name in ["patch-interactive", "table.patch"]:
+            self.assertTrue(has_receipts([{"op": name, "ok": True}], ["patch-interactive"]))
+            self.assertFalse(has_receipts([{"op": name, "ok": False}], ["patch-interactive"]))
+        self.assertFalse(has_receipts([{"op": "table.revise", "ok": True}], ["patch-interactive"]))
+
+    def test_persisted_rows_and_native_receipts_are_checked(self):
+        state = {"table": {"revision": 2, "rows": [
+            {"id": "east", "cells": {"qty": 23}},
+            {"id": "west", "cells": {"qty": 29}},
+        ]}}
+        self.assertTrue(table_matches(state, 2))
+        self.assertFalse(table_matches(state, 0))
+        state["table"]["rows"][1]["id"] = "copy"
+        self.assertFalse(table_matches(state, 2))
+        trial = report("discovery")
+        trial["turns"][1]["lookups"] = ["success", "error"]
+        with self.assertRaisesRegex(ValueError, "lookup"):
+            check_report(trial)
 
     def test_controlled_pair_and_history(self):
         base, new = report(), report("discovery")
@@ -714,11 +781,12 @@ class MatrixCliFormattingTests(unittest.TestCase):
         }
         buf = io.StringIO()
         with (
-            patch.object(work_cost_matrix, "matrix", return_value=sample),
+            patch.object(work_cost_matrix, "matrix", return_value=sample) as execute,
             patch("sys.argv", ["work_cost_matrix.py", "--recheck", "--out", "/tmp/unused"]),
             redirect_stdout(buf),
         ):
             work_cost_matrix.main()
+        self.assertEqual(execute.call_args.args[0], [MODEL, "deepseek-flash"])
         output = buf.getvalue()
         self.assertIn("hit=n/a", output)
         self.assertIn("zero-cell after_first unavailable", output)

@@ -8,7 +8,7 @@ import os
 import sys
 from pathlib import Path
 
-from work_cost import PROBE, RATES, TASKS, digest, record, require, run
+from work_cost import DEFAULT_MODELS, PROBE, RATES, TASKS, digest, record, require, run
 from work_cost_gate import check_report, compare
 from work_cost_long import long_tasks
 
@@ -168,7 +168,7 @@ def main():
     args = parser.parse_args()
     try:
         result = matrix(
-            list(dict.fromkeys(args.model or RATES)),
+            list(dict.fromkeys(args.model or DEFAULT_MODELS)),
             args.out,
             args.bin.resolve() if args.bin else None,
             args.baseline,

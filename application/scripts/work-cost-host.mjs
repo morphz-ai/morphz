@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { readPage, resource } from "../tests/native-read-fixture.ts";
 import { agentDomainFixture } from "../tests/agent-domain-fixture.ts";
 import { workInputRequest } from "../packages/application/src/session-io.ts";
 import {
@@ -43,6 +44,7 @@ const invoke = (operationId, parameters) =>
 let ipc;
 const observed = [];
 let current;
+const tables = new Set();
 try {
   const { task } = await invoke("work-tasks.create", {
     title: "澄海交付复核",
@@ -89,6 +91,8 @@ try {
             : args.action === "reader"
               ? "reader." + args.reader.action
               : args.action;
+      if (["create-interactive", "table.create"].includes(op) && result?.contentId)
+        tables.add(result.contentId);
       observed.push({ op, ok: result?.ok !== false });
       return result;
     },
@@ -100,7 +104,14 @@ try {
       const { items } = await invoke("work-tasks.responses", {
         taskId: task.taskId,
       });
+      // Independently verify the persisted rows, not just the model's claim.
+      let table;
+      if (tables.size === 1) {
+        const page = await readPage(fixture, resource([...tables][0], "rows"));
+        table = { rows: page.rows, revision: page.revision };
+      }
       send({
+        table,
         observed: observed.splice(0),
         writes: items.filter((row) => row.body === "复查 SKY-487").length,
         total: items.length,

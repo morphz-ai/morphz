@@ -10,7 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.error import HTTPError
 
-from work_cost import digest, environment, require, run_turn
+from work_cost import PLATFORM_TOOLS, digest, environment, require, run_turn
 
 
 class RawArguments(str):
@@ -92,9 +92,58 @@ def domain_receipts(state):
     return [x["op"] for x in state["observed"] if x["op"] != "native-search-sources"]
 
 
-def check(binary, view, model="gpt-6.3-astra", *, registered=False):
+def check(binary, view, model="gpt-6.3-astra", *, registered=False, catalog=None):
     def check_view(handler, request, meta):
+        native = {t["name"]: t for t in request["tools"]}
+        if meta["posture"] == "chat" or view == "full":
+            require("tool_schema" not in native, "unrequested discovery")
+        if meta["posture"] == "work" and view == "full" and catalog is not None:
+            for name in PLATFORM_TOOLS:
+                tool = native[name]
+                parameters = copy.deepcopy(tool["parameters"])
+                parameters["properties"].pop("_morphz", None)
+                catalog[name] = {
+                    "name": name, "parameters": parameters, "description": tool["description"]
+                }
         if meta["posture"] == "work" and view == "discovery":
+            lookup = native["tool_schema"]["parameters"]
+            require(
+                set(lookup["properties"]["name"]["enum"]) == PLATFORM_TOOLS
+                and PLATFORM_TOOLS <= native.keys()
+                and lookup["required"] == ["name"]
+                and lookup["additionalProperties"] is False,
+                "lost a native entry or exposed an unscoped lookup",
+            )
+            require(
+                "shortcut_input" not in native["mobile_system"]["parameters"]["properties"]
+                and "menu_path" not in native["computer_use"]["parameters"]["properties"]
+                and all(native[n]["parameters"]["additionalProperties"] for n in PLATFORM_TOOLS),
+                "lost compact direct-call support",
+            )
+            limits = native["mobile_system"]["parameters"]["properties"]["max_results"]
+            require(
+                "maximum" not in limits
+                and {b["description"]: b["maximum"] for b in limits["anyOf"]}
+                == {"contacts_search": 20, "calendar_read": 50, "reminders_read": 50}
+                and all("tool_schema" in native[n]["description"] for n in PLATFORM_TOOLS),
+                "lost action-specific limits or a tool's discovery path",
+            )
+            if catalog is not None:
+                for item in request["input"]:
+                    if item.get("type") != "function_call_output":
+                        continue
+                    payload = item["output"]
+                    if "(name tool_schema)" not in payload:
+                        continue
+                    data = payload.split("(text ", 1)[1]
+                    text, _ = json.JSONDecoder().raw_decode(data)
+                    # Negative probes return errors, never a catalog entry.
+                    # Their exact count and status are checked by the caller.
+                    if text.startswith("Tool execution failed:"):
+                        continue
+                    definition = json.loads(text)
+                    require(catalog[definition["name"]] == definition, "native lookup incomplete")
+                    meta.setdefault("inspected", []).append(definition["name"])
             host = next(t for t in request["tools"] if t["name"] == "host_morphz")
             properties = host["parameters"]["properties"]
             folded = {
@@ -107,7 +156,8 @@ def check(binary, view, model="gpt-6.3-astra", *, registered=False):
                 "conversationSearch",
             }
             require(folded.isdisjoint(properties), "folded branch back on the wire")
-            for field in ("script", "browser"):
+            deferred = {"script", "browser", "management", "bookmarks", "cursor"}
+            for field in deferred:
                 shape = properties[field]
                 require(
                     shape["type"] == "object"
@@ -122,7 +172,12 @@ def check(binary, view, model="gpt-6.3-astra", *, registered=False):
                 if shape["properties"]["action"].get("const") == "schema"
             )
             require(
-                set(lookup["properties"]["field"]["enum"]) == {"script", "browser"},
+                set(lookup["properties"]["field"]["enum"]) == deferred | {"rowOperations"}
+                and properties["interactive"]["properties"]["columns"]["type"] == "array"
+                and "create-interactive(title,interactive)" in host["description"]
+                and properties["rowOperations"]["type"] == "array"
+                and properties["rowOperations"]["items"] == {"type": "object", "additionalProperties": True}
+                and properties["rowOperations"]["maxItems"] == 100,
                 "missing typed signature lookup",
             )
         return respond(handler, request, meta)
@@ -345,6 +400,25 @@ def check(binary, view, model="gpt-6.3-astra", *, registered=False):
             and wire[3]["matched"] > 2,
             "seed or observation changed after lookup",
         )
+        # A known field omitted from the short signature must still get to
+        # the real local resolver. Neither call is preceded by a schema request.
+        direct, state = turn(
+            ipc({"text": "known inputs", "id": "direct-inputs", "posture": "work"}),
+            ["work"] * 3,
+            [
+                ("resolve_target", {"kind": "in_process_local", "allow_offline_queue": False}),
+                ("host_morphz", {"action": "projects", "management": {"action": "list", "limit": 1}}),
+            ],
+        )
+        require(
+            state["tool_statuses"] == [
+                {"name": "resolve_target", "status": "success"},
+                {"name": "host_morphz", "status": "success"},
+            ]
+            and domain_receipts(state) == ["projects"]
+            and all(r["schema"] == wire[1]["schema"] for r in direct),
+            "known native or Host inputs cannot be used directly",
+        )
         requests = [
             (
                 "host_morphz",
@@ -360,6 +434,10 @@ def check(binary, view, model="gpt-6.3-astra", *, registered=False):
                 {"field": "script"},
                 {"field": "script", "variant": "command.create-item"},
                 {"field": "browser"},
+                {"field": "management"},
+                {"field": "bookmarks"},
+                {"field": "rowOperations"},
+                {"field": "cursor"},
             )
         ]
         detail, state = turn(
@@ -377,6 +455,40 @@ def check(binary, view, model="gpt-6.3-astra", *, registered=False):
             and len({m["cache_key"] for m in detail}) == 1,
             "inspecting inputs changed the registered contract or its cache identity",
         )
+        if view == "discovery":
+            calls = [("tool_schema", {"name": n}) for n in sorted(PLATFORM_TOOLS)]
+            inspected, state = turn(
+                ipc({"text": "inspect only", "id": "native-parameters", "posture": "work"}),
+                ["work"] * (len(calls) + 1),
+                calls,
+            )
+            require(
+                state["lookups"] == ["success"] * len(calls)
+                and not domain_receipts(state)
+                and state["total"] == 0
+                and all(m["schema"] == wire[1]["schema"] for m in inspected)
+                and len({m["cache_key"] for m in inspected}) == 1
+                and all(m["matched"] == m["prior"] for m in inspected[1:]),
+                "native lookup changed prefix, executed a business operation or failed",
+            )
+            if catalog is not None:
+                require(
+                    {n for m in inspected for n in m.get("inspected", [])} == PLATFORM_TOOLS,
+                    "missing native result on wire",
+                )
+            _, denied = turn(
+                ipc({"text": "refuse misuse", "id": "invalid-query", "posture": "work"}),
+                ["work"] * 3,
+                [
+                    ("tool_schema", {"name": "read"}),
+                    ("tool_schema", {"name": "mobile_system", "action": "contacts_search"}),
+                ],
+            )
+            require(
+                denied["tool_statuses"] == [{"name": "tool_schema", "status": "error"}] * 2
+                and not domain_receipts(denied),
+                "schema lookup accepted an out-of-scope tool or execution arguments",
+            )
         turn(ipc({"text": "plain", "id": "request-3", "posture": "chat"}), ["chat"])
         require(wire[1]["received"] is not None, "missing Work cache identity")
         return wire[1]
@@ -818,9 +930,10 @@ if __name__ == "__main__":
     check_native_retirement(binary)
     for annotations in ("on", "off"):
         check_recall_promotion(binary, annotations)
-    full, lean = [check(binary, v) for v in ("full", "discovery")]
+    catalog = {}
+    full, lean = [check(binary, v, catalog=catalog) for v in ("full", "discovery")]
     require(
-        full["schema"] != lean["schema"] and full["native"] == lean["native"],
+        full["schema"] != lean["schema"] and full["native_contract"] == lean["native_contract"],
         "unexpected schema drift",
     )
     registered = check(binary, "discovery", registered=True)
@@ -828,12 +941,13 @@ if __name__ == "__main__":
         registered["schema"] == lean["schema"],
         "GPT shipped schema differs from evaluated one",
     )
-    flash = check(binary, "discovery", "deepseek-flash", registered=True)
-    flash_full = check(binary, "full", "deepseek-flash")
+    flash_catalog = {}
+    flash_full = check(binary, "full", "deepseek-flash", catalog=flash_catalog)
+    flash = check(binary, "discovery", "deepseek-flash", registered=True, catalog=flash_catalog)
     require(
         flash["schema"] != flash_full["schema"]
-        and flash["native"] == flash_full["native"],
-        "Flash must discover actions without changing native tools",
+        and flash["native_contract"] == flash_full["native_contract"],
+        "Flash changed core tools or native routing",
     )
     print(
         "Session isolation, concurrent Delta, typed chat, posture, maintenance, idempotency, upgrade, delivery, discovery and stable work prefixes passed"

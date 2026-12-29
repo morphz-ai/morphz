@@ -127,7 +127,14 @@ export const operationRequestSchema = z.discriminatedUnion("action", [
   z
     .object({
       action: z.literal("schema"),
-      field: z.enum(["script", "browser"]),
+      field: z.enum([
+        "script",
+        "browser",
+        "management",
+        "bookmarks",
+        "rowOperations",
+        "cursor",
+      ]),
       variant: z.string().min(1).max(100).optional(),
     })
     .strict(),

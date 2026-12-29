@@ -180,7 +180,7 @@ impl Recipe {
             }
         }
         if let Some(compact) = self.compact {
-            // These are still directly callable objects. The same tool must
+            // These are still directly callable inputs. The same tool must
             // offer a typed read-only query for every deferred input shape.
             let details = variants
                 .iter()
@@ -215,14 +215,23 @@ impl Recipe {
                 let shape = properties
                     .get_mut(&field)
                     .ok_or("unknown deferred property")?;
-                if shape["type"] != "object"
-                    && !shape["oneOf"].as_array().is_some_and(|branches| {
+                let array = shape["type"] == "array";
+                let item = if array { &shape["items"] } else { &*shape };
+                if item["type"] != "object"
+                    && !item["oneOf"].as_array().is_some_and(|branches| {
                         !branches.is_empty() && branches.iter().all(|b| b["type"] == "object")
                     })
                 {
-                    return Err("deferred property must be an object");
+                    return Err("deferred input must contain objects");
                 }
-                *shape = json!({"type":"object","description":hint,"additionalProperties":true});
+                let object = json!({"type":"object","additionalProperties":true});
+                if array {
+                    // Only the item shape is deferred. Keep collection bounds on the wire.
+                    shape["items"] = object;
+                } else {
+                    *shape = object;
+                }
+                shape["description"] = Value::String(hint);
             }
             view.description = compact.description;
         }
@@ -442,6 +451,22 @@ mod tests {
     }
 
     #[test]
+    fn compact_object_arrays_keep_bounds_and_dispatch_schema() {
+        let mut data = with_compact_help();
+        let shape = json!({"type":"array","minItems":1,"maxItems":100,
+            "items":{"oneOf":[{"type":"object","required":["type"]},{"type":"object"}]}});
+        data["parameters"]["properties"]["keep"] = shape.clone();
+        let host: HostDefinition = serde_json::from_value(data).unwrap();
+        let view = &host.projected.as_ref().unwrap().view.parameters["properties"]["keep"];
+        assert_eq!(
+            view,
+            &json!({"type":"array","minItems":1,"maxItems":100,
+            "items":{"type":"object","additionalProperties":true},"description":"see schema"})
+        );
+        assert_eq!(host.full.parameters["properties"]["keep"], shape);
+    }
+
+    #[test]
     fn compact_objects_preserve_direct_actions_without_weakening_the_executed_definition() {
         let data = with_compact_help();
         let orig: ToolDefinition = serde_json::from_value(data.clone()).unwrap();
@@ -481,6 +506,10 @@ mod tests {
             ("/model_projection/compact/objects/keep", json!("")),
             ("/parameters/required", json!(["action", "keep"])),
             ("/parameters/properties/keep", json!({"type":"array"})),
+            (
+                "/parameters/properties/keep",
+                json!({"type":"array","items":{"type":"string"}}),
+            ),
             (
                 "/parameters/properties/operations/oneOf/3/properties/field/enum",
                 json!(["wrong"]),

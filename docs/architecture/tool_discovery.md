@@ -1,12 +1,29 @@
 # 工具按需加载与稳定的模型请求
 
+2026-12-30 · Desktop Work 保留原生工具直调。九项平台工具使用短签名，另有一个只读入口 `tool_schema`。Host 新增四类可查参数。详见[查参和直调](#desktop-查参和直调)。
+
 2026-12-27 · [Host 与移动执行节点的工具发现](device_tool_discovery.md)说明 Mini、Core 如何选择扩展，手机接入时哪些信息应该保持稳定，以及如何验证已有线程的缓存和授权。
 
 2026-12-16 · Desktop 已启用按需参数。验证方法、实测结果和适用范围见[能力与成本回归](work_cost_regression.md)。配套设计见 [Morph to Work 的请求级选择](morph_to_work.md)。
 
-事项、Reader、个人资料、应用、认知应用、协作者和对话搜索在全部模型、协议和混合回退路线上默认按需展示参数。剧本和浏览器保留直调入口，详细参数可以单独查询。模型切换不改变可用操作、授权或业务校验。各模型的[能力与成本对照](work_cost_regression.md)分开记录。
+事项、Reader、个人资料、应用、认知应用、协作者、日常和对话搜索在全部模型、协议和混合回退路线上默认按需展示参数。剧本和浏览器保留直调入口，详细参数可以单独查询。模型切换不改变可用操作、授权或业务校验。各模型的[能力与成本对照](work_cost_regression.md)分开记录。
 
 **Work 启动时就能使用获准的能力。模型知道操作和参数时直接调用，缺什么再查什么。** 详细参数只在需要时进入当前工作上下文。一次查询不会改变后续请求的工具数组，不会切换线程，也不会导致相邻用户或其他 Agent 获得新权限。
+
+## Desktop 查参和直调
+
+| 入口 | 知道参数时 | 需要核对时 |
+|---|---|---|
+| `host_morphz` 领域操作 | 沿用 `operations.invoke` | 用 `operations.list` 或 `operations.describe` |
+| `host_morphz` 直接操作 | 沿用原动作，包括 `patch-interactive` | `action=operations`，`operations={action:"schema",field:"rowOperations"}`。还可查 `management`、`bookmarks`、`cursor`、`script` 和 `browser` |
+| 原生平台工具 | 仍用原名和完整参数调用 | 例如 `tool_schema({"name":"terminal"})` 返回该工具原有说明与参数。只接受工具名，不接收业务请求 |
+| 当前可用执行节点 | 沿用原执行节点或指定获准的节点 | 用已启用的 `list_targets`、`inspect_target` 核对设备、在线情况与权限 |
+
+[原生短签名](../../morphz/src/orchestrator/platform_tools.rs)覆盖浏览器扩展、电脑操作、四项移动工具、沙盒程序、内置终端和执行节点解析。仅普通原生 Work 路线上、Host 已启用按需展示且存在相应平台工具时提供。查参只从当前可用的名称中选择。查回的完整说明成为本次工具输出，后续请求沿用稳定的工具定义。Chat、纯 Mini、受限计划、指定工具范围的 Harness 和 Yao 沿用原路径。实际执行依旧经过注册工具和原授权流程。执行节点的可见性、授权或绑定变更仍可能要求刷新上下文。
+
+新建和整表修订保留完整的 `interactive` 结构。与操作同级的必填字段从领域契约生成。行补丁保留数组长度和直接调用方式，按需查询各类行操作的字段。
+
+应用和 Runtime 配套升级。首次切换定义会改变旧前缀。新版 Host 支持按需展开对象数组，旧版 Runtime 的注册校验只接受对象。
 
 ## 1. 用户会感受到什么
 
@@ -59,7 +76,7 @@
 
 Runtime 保留 [Tool 的完整定义](../../morphz/src/tool/core.rs#L397) 和 [Yao 使用的签名](../../morphz/src/sexpr_eval.rs#L685)。增加只供模型组装使用的投影步骤。已授权的工具集先执行现有模型、计划、Harness、线程和交付范围收窄，再对剩余工具生成模型视图，最后由 [Session IO](../../morphz/src/session_io/native.rs#L117) 注入 `_morphz`。不能从精简视图反推执行权限。初始 Work、Chat 升级、重试、恢复及受限求值都要使用一致的投影函数。
 
-TypeScript 在完整 `definition` 中附带 `model_projection` 规则。七类业务中有 44 个原有调用形状可经 `operations` 执行，去掉它们在模型输入中重复出现的可选字段与动作名。原始 Host 仍按完整 Schema 校验。常用的最小读参数从相同的输入校验器生成。
+TypeScript 在完整 `definition` 中附带 `model_projection` 规则。八类业务的原有调用形状可经 `operations` 执行，去掉它们在模型输入中重复出现的可选字段与动作名。原始 Host 仍按完整 Schema 校验。常用的最小读参数从相同的输入校验器生成。
 
 对于不能等价转成业务操作的剧本和内置浏览器，`compact.objects` 只缩短模型所见的对象声明。Runtime 核对查询可达性、完整字段集合与必填项。必填字段、路由选择器、查询入口和直接动作的名字均保持不变。精简说明和参数在注册时确定，查询结果进入本次任务的观察，不重排模型请求的 `tools`。
 

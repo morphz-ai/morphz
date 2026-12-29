@@ -13,7 +13,7 @@ import { agentDomainFixture } from "./agent-domain-fixture.js";
 import { workInputRequest } from "../packages/application/src/session-io.js";
 import type { RecordedInput } from "../packages/core/src/model.js";
 
-function directory() {
+function directory(withBookmarks = false) {
   const invocation = Object.fromEntries(
     [
       "job",
@@ -50,6 +50,9 @@ function directory() {
   };
   const tools = new AgentTools({
     token: "fixture",
+    ...(withBookmarks && {
+      bookmarkDomain: {} as AgentToolOptions["bookmarkDomain"],
+    }),
     resolveScope: () => scope,
     platformAgent:
       platformAgent as unknown as AgentToolOptions["platformAgent"],
@@ -303,14 +306,15 @@ test("composer leaves ordinary input unbound, including annotation choices", () 
   );
 });
 
-test("script and browser lookup return only the requested input, with no execution", async () => {
-  const { op, seen, scope } = directory();
+test("deferred fields return exactly the original input, with no execution", async () => {
+  const { op, seen, scope } = directory(true);
   const original = (workToolDefinition.parameters as Record<string, any>)
     .properties;
   async function lookup(field: string, variant?: string) {
     return (await op({ action: "schema", field, variant })) as unknown as {
       parameters?: Record<string, unknown>;
       variants?: string[];
+      rootActions?: string;
     };
   }
   const check = async (
@@ -323,11 +327,27 @@ test("script and browser lookup return only the requested input, with no executi
     const { $schema, ...body } = result.parameters;
     assert.deepEqual(body, expected, variant);
   };
-  await check("browser", undefined, original.browser);
+  const fields = Object.keys(workModelProjection.compact.objects);
+  const schema = original.operations.oneOf.find(
+    (branch: any) => branch.properties.action.const === "schema",
+  );
+  assert.deepEqual([...schema.properties.field.enum].sort(), fields.sort());
+  for (const field of fields) {
+    if (field === "script") continue;
+    await check(field, undefined, original[field]);
+    await assert.rejects(lookup(field, "execute"));
+  }
+  await assert.rejects(directory().op({ action: "schema", field: "bookmarks" }));
   for (const name of ["epoch", "pageId", "requestId", "taskReceipt"]) {
     assert.equal(original.browser.properties[name].format, "uuid");
     assert.ok(workModelProjection.compact.objects.browser.includes(name));
   }
+  const { description, objects } = workModelProjection.compact;
+  assert.ok(description.includes("create-interactive(title,interactive)"));
+  assert.ok(description.includes("revise-interactive(artifactId,revision,title,interactive)"));
+  const patch = "patch-interactive(artifactId,revision,rowOperations)";
+  assert.ok(objects.rowOperations.includes(patch));
+  assert.equal((await lookup("rowOperations")).rootActions, patch);
   const index = await lookup("script");
   assert.equal(index.parameters, undefined);
   const keys: string[] = [];
@@ -366,8 +386,11 @@ test("script and browser lookup return only the requested input, with no executi
     op({ action: "schema", field: "script", parameters: { action: "list" } }),
   );
   scope.delegatedReaderContextId = "delegated";
-  await assert.rejects(lookup("script"));
+  for (const field of fields) await assert.rejects(lookup(field));
   delete scope.delegatedReaderContextId;
+  scope.access!.principalId = "shmem_guest";
+  for (const field of fields) await assert.rejects(lookup(field));
+  scope.access!.principalId = "owner";
   scope.platform = false;
   await assert.rejects(lookup("browser"));
   assert.deepEqual(seen, []);
