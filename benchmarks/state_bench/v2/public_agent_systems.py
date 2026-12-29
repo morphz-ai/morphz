@@ -747,7 +747,9 @@ class LettaPublicRuntimeAgent(BaseAgent):
         )
         turn_calls: list[dict[str, Any]] = []
         assistant_texts: list[str] = []
-        for _ in range(int(os.environ.get("ME07_LETTA_MAX_APPROVAL_ROUNDS", "16"))):
+        # Client tools suspend the same user turn. Consume every continuation,
+        # including the final reply returned after the last tool result.
+        while True:
             self._record_usage(response)
             self._record_native_tools(response)
             assistant_texts.extend(_letta_assistant_texts(response))
@@ -800,7 +802,6 @@ class LettaPublicRuntimeAgent(BaseAgent):
                 max_steps=int(os.environ.get("ME07_LETTA_MAX_STEPS", "32")),
                 timeout=float(os.environ.get("ME07_LETTA_TIMEOUT_SECONDS", "1800")),
             )
-        raise RuntimeError("Letta exceeded the ME-07 client-tool approval-round limit")
 
     def ingest_trajectory(self, trajectory: Any) -> None:
         output_root = Path(

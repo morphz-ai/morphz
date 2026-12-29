@@ -6,6 +6,9 @@
 > manage its own active history. Recompile and verify the active system message
 > before inference. Check the task instructions again on the outbound request.
 > Keep automatic summarization in the measured Agent cost.
+> Letta client-tool requests resume the same turn. Validate and return each
+> permitted tool result until Letta ends the turn. Do not add an adapter-only
+> round limit. Keep interrupted attempts separate from scored replacements.
 >
 > The August v2 protocol used a Mem0-backed reference agent and per-episode
 > message resets in Letta. Keep those results separate. See

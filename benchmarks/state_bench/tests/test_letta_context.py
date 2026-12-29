@@ -188,3 +188,67 @@ def test_original_training_and_held_out_entry_points(tmp_path, monkeypatch):
         == (agents.create.call_args.kwargs["compaction_settings"])
     )
     assert agents.messages.create.call_count == 2
+
+
+def _tool_session():
+    from state_bench.agents.base import BaseAgent
+
+    from benchmarks.state_bench.v2.public_agent_systems import LettaPublicRuntimeAgent
+
+    agent = LettaPublicRuntimeAgent.__new__(LettaPublicRuntimeAgent)
+    BaseAgent.__init__(agent)
+    agent.agent_id = "held-out"
+    agent._client = Mock()
+    agent._closed = False
+    agent._handlers = {"lookup": lambda payload: payload["i"]}
+    agent._client_tools = [{"name": "lookup"}]
+    agent._native_tool_calls = []
+    agent._domain_tool_calls = []
+    return agent
+
+
+def _tool_reply(i, *, name="lookup"):
+    call = SimpleNamespace(
+        name=name, tool_call_id=f"call-{i}", arguments=json.dumps({"i": i})
+    )
+    return SimpleNamespace(
+        messages=[
+            SimpleNamespace(message_type="approval_request_message", tool_calls=[call])
+        ],
+        stop_reason=SimpleNamespace(stop_reason="requires_approval"),
+        usage=SimpleNamespace(prompt_tokens=10, completion_tokens=2),
+    )
+
+
+@pytest.mark.parametrize("rounds", [16, 17, 33])
+def test_client_tool_rounds_do_not_truncate_the_same_user_turn(rounds):
+    agent = _tool_session()
+    create = agent._client.agents.messages.create
+    final = SimpleNamespace(
+        messages=[SimpleNamespace(message_type="assistant_message", content="Done")],
+        stop_reason=SimpleNamespace(stop_reason="end_turn"),
+        usage=SimpleNamespace(prompt_tokens=10, completion_tokens=2),
+    )
+    create.side_effect = [_tool_reply(i) for i in range(rounds)] + [final]
+    agent.add_token_usage = Mock()
+    text, calls, history = agent.act([{"role": "user", "content": "Check"}])
+    assert text == "Done" and history == [{"role": "assistant", "content": text}]
+    assert [call["result"] for call in calls] == list(range(rounds))
+    assert create.call_count == agent.add_token_usage.call_count == rounds + 1
+    assert create.call_args_list[0].kwargs["input"] == "Check"
+    for i, request in enumerate(create.call_args_list[1:]):
+        assert "input" not in request.kwargs
+        (message,) = request.kwargs["messages"]
+        (receipt,) = message["approvals"]
+        assert receipt["tool_call_id"] == f"call-{i}"
+        assert json.loads(receipt["tool_return"]) == i
+
+
+def test_follow_up_tool_requests_still_require_a_permitted_call():
+    agent = _tool_session()
+    create = agent._client.agents.messages.create
+    create.side_effect = [_tool_reply(0), _tool_reply(1, name="unregistered")]
+    with pytest.raises(ValueError, match="disallowed client tool"):
+        agent.act([{"role": "user", "content": "Check"}])
+    assert create.call_count == 2
+    assert len(agent._domain_tool_calls) == 1
