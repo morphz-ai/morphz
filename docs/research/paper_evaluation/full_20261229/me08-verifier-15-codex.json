@@ -1,0 +1,24 @@
+{
+  "source": {
+    "error": "VerifierTimeoutError",
+    "valid": false,
+    "scored": false,
+    "reward": null,
+    "patch_bytes": 52992,
+    "patch": "efcabd4b77501cfe23f1c7d6f118f6d819db960c097098656a9336cadeae835b",
+    "result": "cd8792d1652cf5015aba1e78ef873b39bd6e0de0cd6ddcc2c2daae3bd38dfe5a",
+    "verifier_started": "2026-12-29T05:23:35.039422Z",
+    "verifier_ended": "2026-12-29T05:38:47.492991Z"
+  },
+  "regrade": {
+    "error": "VerifierTimeoutError",
+    "valid": false,
+    "scored": false,
+    "reward": null,
+    "patch_bytes": 52992,
+    "patch": "efcabd4b77501cfe23f1c7d6f118f6d819db960c097098656a9336cadeae835b",
+    "result": "4f55fdc3c8a6ea98a61ff8488488fca49cf32323a148bf32f2ccbd7004fc3d07",
+    "verifier_started": "2026-12-29T05:39:04.603056Z",
+    "verifier_ended": "2026-12-29T05:54:17.296842Z"
+  }
+}

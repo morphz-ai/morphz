@@ -1,0 +1,25 @@
+{
+  "commits": {
+    "v1": "fd3da90283a3cc18344793d5a252beab8fe94f7e",
+    "v2": "09ebb834aed38429918e1328ba5966a5ad3ab8cc",
+    "v3": "10e8eaf2b4704e2fc211126bee685364af9df54f",
+    "v4": "dfef569da1a3d10ef4a8cc3e93c7948bad4cf5ef",
+    "v5": "b6804ed349814de8724d153bdb8314c9421671e0"
+  },
+  "state_agent": {
+    "v1": "e606bb8041e494f9bc5d3ccaf7b3a9f3cc582d2d1fa8ad6f4f24b6ede05e0e93",
+    "v2": "59e61f8ba4af8f12f86e051e2bbfee2ccae27715d2947ec522ec7806e4d3d117",
+    "v3": "961d9a00d466626dbb2d4e744e3f029b104fa1c722339f7301df5e3bf9d53382",
+    "v4": "defc53b9a342835590fa43f5bd277e54569ee7574d0f3bd82c92e5b5f644a200"
+  },
+  "codex": "0.180.0",
+  "model": "gpt-6.3-astra",
+  "effort": "high",
+  "window": 262144,
+  "tools08": {
+    "profile": "mini",
+    "include": [
+      "delegate"
+    ]
+  }
+}

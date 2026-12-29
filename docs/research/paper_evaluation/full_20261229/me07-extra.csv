@@ -1,0 +1,17 @@
+arm,reason,scope,attempts,unknown,input,hit,miss,output,reasoning,errors,known_W
+morphz,probe,all,1,0,312,0,312,9,0,0,357.0
+morphz,cancelled_tiers,all,3984,88,107083528,92460360,14623168,492628,70613,88,21709326.0
+morphz,training_repair,all,76,5,13389149,8042836,5346313,34354,74,5,5920224.8
+morphz,targeted_recheck,all,48,5,3482204,2767911,714293,8618,1305,5,895778.55
+letta,invalid_protocol_train,all,608,0,9005344,3500592,5504752,55118,433,0,5955371.6
+letta,invalid_protocol_test,all,3212,3,54038737,46244764,7793973,357805,61932,3,11895236.2
+openclaw_mem0,checkpoint-timeout,customer_support-37,5,1,232416,41287,191129,6889,9,1,227638.35
+openclaw_mem0,meter-wait,customer_support-02,8,1,326940,108342,218598,8430,481,1,266165.1
+openclaw_mem0,mem0-timeout408,shopping_assistant-48,5,1,131980,130995,985,1037,0,1,12719.75
+openclaw_mem0,meter-wait,shopping_assistant-35,3,2,36836,36634,202,120,44,2,2633.7
+openclaw_mem0,provider-overload,shopping_assistant-45,20,1,518686,440564,78122,5161,188,1,125955.2
+openclaw_mem0,mem0-timeout408,travel-28,25,1,718832,358716,360116,12154,267,1,438821.8
+openclaw_mem0,pre-summary,travel-00,3,3,0,0,0,0,0,3,0.0
+openclaw_mem0,provider-overload,travel-16,10,5,319733,71127,248606,5232,12,5,278322.35
+letta,client_round_limit,travel-21,17,0,2642534,2488892,153642,810,20,0,282136.6
+letta,client_round_limit,travel-27,17,0,2638522,2485427,153095,763,0,0,281181.35
