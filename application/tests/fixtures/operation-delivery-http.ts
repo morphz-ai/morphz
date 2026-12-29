@@ -34,6 +34,7 @@ export type OperationHttpRead = {
 };
 export async function withOperationHttp(
   name: string,
+  signal: AbortSignal,
   run: (context: {
     readonly client: ActualMountedClient;
     reads(): Promise<OperationHttpRead[]>;
@@ -58,6 +59,7 @@ export async function withOperationHttp(
 ) {
   // Mounted React and native browser HTTP/cookies/storage, with real private
   // Application/Identity/Platform/Objects SQLite. Never an SSR business owner.
+  signal.throwIfAborted();
   const web = await mountedClientWebRoot();
   let fixture: Awaited<ReturnType<typeof agentDomainFixture>>;
   try {
@@ -105,6 +107,9 @@ export async function withOperationHttp(
 
   let server: ReturnType<typeof createAppServer> | undefined;
   let client: ActualMountedClient | undefined;
+  let phase = "server";
+  const onAbort = () => console.error("[operation-http] cancelled", name, phase);
+  signal.addEventListener("abort", onAbort, { once: true });
   const login = async (other = false) => {
     assert(client);
     if (await client.snapshot()) await client.call("logout");
@@ -135,8 +140,13 @@ export async function withOperationHttp(
       webRoot: web.directory,
     });
     await new Promise<void>((done) => server!.listen(port, "127.0.0.1", done));
-    client = await ActualMountedClient.open("http://127.0.0.1:" + port);
+    phase = "launch";
+    client = await ActualMountedClient.open("http://127.0.0.1:" + port, {
+      signal,
+    });
+    phase = "login";
     await login();
+    phase = "operations";
     const reads = () =>
       client!.control("reads") as Promise<OperationHttpRead[]>;
     const rows = () =>
@@ -150,8 +160,10 @@ export async function withOperationHttp(
       rows,
       login,
       async remount() {
+        phase = "remount";
         await client!.control("remount");
         await client!.waitReady(operationHuman.principalId);
+        phase = "after remount";
       },
       interceptNext: (path, status = 500) =>
         client!.control("interceptNext", path, status),
@@ -159,6 +171,7 @@ export async function withOperationHttp(
       failNextClear: () => client!.control("failNextClear"),
       sql,
     });
+    phase = "ledger";
     fixture.assertNoLegacyData();
     assert.equal(
       fixture.transport.runtimeState(),
@@ -187,19 +200,22 @@ export async function withOperationHttp(
     );
   } finally {
     try {
+      phase = "cleanup";
       await client?.close();
     } finally {
       try {
         if (server) {
-          server.closeAllConnections();
-          await new Promise<void>((done, reject) =>
-            server!.close((error) => (error ? reject(error) : done())),
-          );
+          const owned = server;
+          await new Promise<void>((done, reject) => {
+            owned.close((error) => (error ? reject(error) : done()));
+            owned.closeAllConnections();
+          });
         }
       } finally {
         try {
           await fixture.close();
         } finally {
+          signal.removeEventListener("abort", onAbort);
           web.close();
         }
       }

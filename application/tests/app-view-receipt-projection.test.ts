@@ -30,8 +30,8 @@ const sandboxManifest = applicationManifestSchema.parse({
 test(
   "builtin app views launch, save, close, survive remount, and beat stale refresh with zero HTTP requests",
   { timeout: 90000 },
-  async () => {
-    await withOperationHttp("builtin-app-views-local-zero-http", async (context) => {
+  async (t) => {
+    await withOperationHttp("builtin-app-views-local-zero-http", t.signal, async (context) => {
       const initial = await context.client.snapshot();
       assert(initial);
       const desk = initial.workspace.projects.find(
@@ -233,8 +233,8 @@ test(
 test(
   "server-originated builtin view stays dismissed after local close until server revision advances",
   { timeout: 90000 },
-  async () => {
-    await withOperationHttp("builtin-app-view-server-dismiss", async (context) => {
+  async (t) => {
+    await withOperationHttp("builtin-app-view-server-dismiss", t.signal, async (context) => {
       const initial = await context.client.snapshot();
       assert(initial);
       const desk = initial.workspace.projects.find(
@@ -319,8 +319,8 @@ test(
 test(
   "concurrent create-project with builtin launch-application still completes full refresh for the new project",
   { timeout: 90000 },
-  async () => {
-    await withOperationHttp("app-view-mixed-concurrent-mutation", async (context) => {
+  async (t) => {
+    await withOperationHttp("app-view-mixed-concurrent-mutation", t.signal, async (context) => {
       const initial = await context.client.snapshot();
       assert(initial);
       const desk = initial.workspace.projects.find(
@@ -373,8 +373,8 @@ test(
 test(
   "sandbox app views still confirm native receipts via server fast-path, guard stale refresh, and survive PlatformClient rotation",
   { timeout: 90000 },
-  async () => {
-    await withOperationHttp("sandbox-app-view-receipt-projection", async (context) => {
+  async (t) => {
+    await withOperationHttp("sandbox-app-view-receipt-projection", t.signal, async (context) => {
       await context.client.call("execute", [
         { type: "install-application", manifest: sandboxManifest },
       ]);

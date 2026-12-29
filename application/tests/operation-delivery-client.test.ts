@@ -28,7 +28,7 @@ const storedCommand = (
     return null;
   }
 };
-type Context = Parameters<Parameters<typeof withOperationHttp>[1]>[0];
+type Context = Parameters<Parameters<typeof withOperationHttp>[2]>[0];
 const document = (
   projectId: string,
   title = "TEST 原文",
@@ -79,8 +79,8 @@ const commandId = (request: unknown) => {
 test(
   "actual Client project/document/interactive/task CRUD uses exact IDs and revisions, off-head source and original unsent qualification",
   { timeout: 90000 },
-  async () => {
-    await withOperationHttp("crud-cas", async (context) => {
+  async (t) => {
+    await withOperationHttp("crud-cas", t.signal, async (context) => {
       const projectCommand = randomUUID(),
         project = await context.client.call("execute", [
           { type: "create-project", title: "TEST durable project" },
@@ -224,10 +224,54 @@ test(
 );
 
 test(
+  "cancelling a stalled operation releases the real browser and listener",
+  { timeout: 30_000 },
+  async (t) => {
+    const abort = new AbortController();
+    const reason = new Error("test cancellation during operation");
+    const signal = AbortSignal.any([abort.signal, t.signal]);
+    let browser: Context["client"]["browser"] | undefined;
+    let origin: string | undefined;
+    let fallback: ReturnType<typeof setTimeout> | undefined;
+    let forced = false;
+    try {
+      await assert.rejects(
+        withOperationHttp("abort-operation", signal, async ({ client }) => {
+          browser = client.browser;
+          origin = new URL(client.page.url()).origin;
+          await client.page.exposeFunction("operationStalled", () => {
+            fallback = setTimeout(() => {
+              forced = true;
+              void browser?.close().catch(() => {});
+            }, 5000);
+            abort.abort(reason);
+          });
+          await client.page.evaluate(() => {
+            void Reflect.get(window, "operationStalled")();
+            return new Promise(() => {});
+          });
+        }),
+        (error) => error === reason,
+      );
+      assert.equal(forced, false);
+      assert.equal(browser?.isConnected(), false);
+      assert.ok(origin);
+      await assert.rejects(
+        fetch(origin, { signal: AbortSignal.timeout(1000) }),
+        (error: Error & { cause?: { code?: string } }) =>
+          error.cause?.code === "ECONNREFUSED",
+      );
+    } finally {
+      clearTimeout(fallback);
+    }
+  },
+);
+
+test(
   "actual app commit with controlled 500/409 lost reply retains whole ID/instance payload across same-window remount and creates no duplicate",
   { timeout: 90000 },
-  async () => {
-    await withOperationHttp("lost-receipts", async (context) => {
+  async (t) => {
+    await withOperationHttp("lost-receipts", t.signal, async (context) => {
       const project = await context.client.call("execute", [
         {
           type: "create-project",
@@ -358,8 +402,8 @@ test(
 test(
   "actual definitive task CAS/permission rejection clears pending while successful commit clear failure and controlled refresh failure preserve original behavior",
   { timeout: 90000 },
-  async () => {
-    await withOperationHttp("definitive-and-storage", async (context) => {
+  async (t) => {
+    await withOperationHttp("definitive-and-storage", t.signal, async (context) => {
       const project = await context.client.call("execute", [
           {
             type: "create-project",
@@ -485,8 +529,8 @@ test(
 test(
   "actual committed late200 rejects exact HTTP epoch408, keeps old principal scope, retries same whole command once and awaits an existing refresh",
   { timeout: 90000 },
-  async () => {
-    await withOperationHttp("late-epoch-refresh", async (context) => {
+  async (t) => {
+    await withOperationHttp("late-epoch-refresh", t.signal, async (context) => {
       const project = await context.client.call("execute", [
           {
             type: "create-project",
