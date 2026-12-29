@@ -1253,13 +1253,20 @@ test(
       await expect(tour.locator(".butterfly-tour-badge")).toHaveText("1 / 5");
       await expect(page.locator(".cosmic-backdrop")).toHaveAttribute("data-suspended", "true");
 
-      const spotlightBefore = await tour.locator(".butterfly-tour-spotlight").boundingBox();
+      const spotlight = tour.locator(".butterfly-tour-spotlight");
+      const spotlightBefore = await spotlight.boundingBox();
+      assert.ok(spotlightBefore);
       await tour.getByRole("button", { name: "下一步" }).click();
       await expect(tour).toHaveAttribute("data-step-id", "appearance");
       await expect(tour.locator(".butterfly-tour-badge")).toHaveText("2 / 5");
-      await expect
-        .poll(async () => Math.round((await tour.locator(".butterfly-tour-spotlight").boundingBox())?.x ?? 0))
-        .not.toBe(Math.round(spotlightBefore?.x ?? 0));
+      // The step id commits before the CSS transition is presented. A
+      // missing box or a single intermediate pixel must not count as success.
+      await expect.poll(() => spotlight.evaluate((element, previous) => {
+        const box = element.getBoundingClientRect();
+        const target = document.querySelector(".appearance-trigger")!.getBoundingClientRect();
+        return box.width > 0 && box.height > 0 && Math.round(box.x) !== Math.round(previous)
+          && Math.abs(box.x + box.width / 2 - target.x - target.width / 2) < 1;
+      }, spotlightBefore.x), { timeout: firstFrameTimeout(5_000) }).toBe(true);
 
       await tour.getByRole("button", { name: "上一步" }).click();
       await expect(tour).toHaveAttribute("data-step-id", "cloud-mode");
@@ -1373,8 +1380,10 @@ test(
       const stage = page.locator(".startup-butterfly-stage");
       await expect(stage).toHaveAttribute("data-ready", "true", { timeout: firstFrameTimeout(10_000) });
       const hiddenRoot = page.getByTestId("hidden-root");
-      await expect(hiddenRoot).toHaveAttribute("data-ready-count", "1");
-      await expect(hiddenRoot).toHaveAttribute("data-flight-count", "1");
+      // data-ready is set directly on the stage before the hidden-tab
+      // timer fires and React commits the two parent counters.
+      await expect(hiddenRoot).toHaveAttribute("data-ready-count", "1", { timeout: firstFrameTimeout(5_000) });
+      await expect(hiddenRoot).toHaveAttribute("data-flight-count", "1", { timeout: firstFrameTimeout(5_000) });
       await expect(stage).toHaveAttribute("data-mode", "3d");
       const canvas = stage.locator(".startup-butterfly-canvas");
       await expect(canvas).toHaveCSS("opacity", "1", { timeout: 5_000 });
@@ -1400,7 +1409,9 @@ test(
               element.height === Math.floor(height * ratio),
           sameAspect: Math.abs(element.width / element.height - width / height) < 0.01,
         };
-      })).toEqual({ live: true, width: 1920, height: 1200, bounded: true, sameAspect: true });
+      }), { timeout: firstFrameTimeout(5_000) }).toEqual({ live: true, width: 1920, height: 1200, bounded: true, sameAspect: true });
+      await expect(hiddenRoot).toHaveAttribute("data-ready-count", "1");
+      await expect(hiddenRoot).toHaveAttribute("data-flight-count", "1");
       assert.deepEqual(pageErrors, []);
     } finally {
       try {
@@ -1510,13 +1521,16 @@ test(
       await page.clock.resume();
       await expect(stage).toHaveAttribute("data-ready", "true", { timeout: firstFrameTimeout(10_000) });
       await requirePaintedWebGL(page, ".startup-splash-overlay .startup-butterfly-canvas");
+      // Freeze the already painted frame before capturing it, not after
+      // queuing more full-screen software frames behind the screenshot.
+      await pauseRunningBrowserClock(page);
       await page.screenshot({
         path: resolve("test-results", "startup-butterfly", "web-startup-butterfly.png"),
+        timeout: firstFrameTimeout(30_000),
       });
 
       // Commit data readiness before advancing the paused clock: React may
       // not have installed the hold timer when event dispatch returns.
-      await pauseRunningBrowserClock(page);
       let acceptFade!: () => void;
       let acceptRetirement!: () => void;
       const fade = new Promise<void>((resolve) => { acceptFade = resolve; });
