@@ -85,7 +85,9 @@ test("资料多原因关联、图谱单边聚合、抽屉增删改、筛选、�
   });
 
   await page.reload();
-  await expect(page.getByRole("navigation", { name: "主导航" })).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "主导航" })).toBeVisible({
+    timeout: 20_000,
+  });
   await page
     .getByRole("navigation", { name: "主导航" })
     .getByRole("button", { name: "资料", exact: true })

@@ -330,6 +330,10 @@ test("执行面板显示真实协议状态，批准只限单次，停止不会�
   await expect(
     dialog.getByRole("button", { name: "停止此项执行" }),
   ).toBeDisabled();
+  // A delayed hover hint owns Escape while open. Move off the action
+  // before checking the panel shortcut, including on slow screenshots.
+  await page.mouse.move(1, 1);
+  await expect(page.getByRole("tooltip")).toHaveCount(0);
   await page.screenshot({ path: "test-results/execution-dialog.png" });
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
@@ -345,6 +349,8 @@ test("执行面板显示真实协议状态，批准只限单次，停止不会�
       return Math.abs(collapsed.x + collapsed.width - 1440);
     })
     .toBeLessThan(2);
+  await page.mouse.move(1, 1);
+  await expect(page.getByRole("tooltip")).toHaveCount(0);
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
   for (const width of [760, 390, 320]) {
