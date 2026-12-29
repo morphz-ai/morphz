@@ -5085,6 +5085,59 @@ fn delta_pressure_patch_reconstructs_current_fields_and_keeps_wire_boundaries() 
 }
 
 #[test]
+fn delta_seed_prefers_the_larger_section_and_keeps_its_layout_across_appends() {
+    let prefix = "Runtime Context";
+    let make = |observation: &str, frame: &str, state: &str| {
+        let body = format!(
+            r#"(context (protocol (version 2)) (evaluation-profile none)
+            (inbox (observation (ref @e1) (text "{observation}"))
+                   (observation (ref @e2) (text "tail")))
+            (observation-state (state (ref @e1) (note "{state}")))
+            (mind (frame (id a) (body "{frame}")) (relations))
+            (session-directory) (kernel (active-principal (id p)))
+            (evaluation-environment) (evaluate (thread t)))"#
+        );
+        compose_segmented_context_message(prefix, &body, EvaluationContextOverlay::default())
+            .unwrap()
+    };
+    let split = |seed: &crate::llm::Message, deltas: &[PromptCacheStructuredDelta]| {
+        let wire = split_state_delta_message(seed, deltas, None, "session-a", None).unwrap();
+        segmented_model_text(&wire).unwrap()
+    };
+    // Both sections exceed one stride. A large observation-state must not
+    // be charged to Mind, even if its text contains section-like syntax.
+    let inbox = "证据".repeat(12000);
+    let mind = "m".repeat(40000);
+    let state = "(mind (frame))".repeat(4000);
+    let seed = make(&inbox, &mind, &state);
+    let initial = split(&seed, &[]);
+    assert!(initial.has_split_seed() && !initial.mind_prefix);
+    assert_eq!(initial.visible_text(), model_visible_message_text(&seed));
+    let revised = split(&make(&inbox, &format!("{mind} revised"), "new"), &[]);
+    assert_eq!(initial.parts[0], revised.parts[0]);
+    assert!(initial.parts[0].text.contains(&inbox));
+    assert!(!initial.parts[0].text.contains(&mind));
+    assert_ne!(initial.parts.last(), revised.parts.last());
+
+    // Crossing the size ratio in a Delta cannot move a published prefix.
+    let mut append = prompt_cache_turn_entry_delta("r", "act", 2, vec![]);
+    append.kind = PromptCacheDeltaKind::MindAppend;
+    append.text = format!(
+        "(context-delta (operation append-mind) (from-version 1) (to-version 2) (frame (id b) (body {mind})))"
+    );
+    let continued = split(&seed, &[append]);
+    assert!(!continued.mind_prefix);
+    assert!(continued.parts.starts_with(&initial.parts));
+    assert_eq!(continued.prompt_cache_key, initial.prompt_cache_key);
+
+    let rebuilt = split(&make(&inbox, &mind.repeat(2), ""), &[]);
+    assert!(rebuilt.mind_prefix);
+    assert!(rebuilt.parts[0].text.contains(&mind));
+    assert!(!rebuilt.parts[0].text.contains(&inbox));
+    assert_eq!(rebuilt.prompt_cache_key, initial.prompt_cache_key);
+}
+
+#[test]
 fn delta_long_mind_reuses_whole_frames_and_rebinds_only_the_current_return() {
     use crate::session_io::response::ReturnBinding;
     let prefix = "Runtime Context";
@@ -6497,7 +6550,7 @@ async fn delta_new_root_can_reuse_a_clean_seed_hidden_by_a_late_retired_peer() {
 fn delta_inbox_boundaries_preserve_authorized_rows_and_rebind_only_the_tail() {
     use crate::session_io::response::ReturnBinding;
     let prefix = "Runtime Context";
-    for mind_len in [0, 36000] {
+    for (mind_len, mind_first) in [(0, false), (36_000, false), (120_000, true)] {
         let make = |last: &str| {
             let body = "核对证据(mind)".repeat(2600);
             let mind = "a".repeat(mind_len);
@@ -6524,7 +6577,9 @@ fn delta_inbox_boundaries_preserve_authorized_rows_and_rebind_only_the_tail() {
         let previous = segmented_model_text(&encode(&before)).unwrap();
         let now = segmented_model_text(&encode(&after)).unwrap();
         let n = now.parts.len() - 1;
-        assert_eq!(n, 2 + usize::from(mind_len > 0));
+        assert_eq!(previous.mind_prefix, mind_first);
+        assert_eq!(now.mind_prefix, mind_first);
+        assert_eq!(n, 2 + usize::from(mind_first));
         assert_eq!(previous.parts[..n], now.parts[..n]);
         assert_ne!(previous.parts[n], now.parts[n]);
         assert!(!now.visible_text().contains("retired-row"));

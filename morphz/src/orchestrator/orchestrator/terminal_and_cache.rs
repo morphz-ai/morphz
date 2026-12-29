@@ -2188,8 +2188,12 @@ impl WireThreadRows {
 // rows so that later edits cannot move an earlier boundary.
 const SEED_STRIDE: usize = 32 * 1024;
 
-fn long_mind_parts(state_and_mind: &ModelTextPart) -> Option<(String, String, String)> {
-    if state_and_mind.text.len() < SEED_STRIDE
+fn long_mind_parts(
+    state_and_mind: &ModelTextPart,
+    inbox_bytes: usize,
+) -> Option<(String, String, String)> {
+    if state_and_mind.text.len() <= inbox_bytes
+        || state_and_mind.text.len() < SEED_STRIDE
         || !state_and_mind.cache_boundary_candidate_after
         || state_and_mind.cache_boundary_after
     {
@@ -2210,6 +2214,11 @@ fn long_mind_parts(state_and_mind: &ModelTextPart) -> Option<(String, String, St
     }
     let SExpr::List(rows) = mind else { return None };
     let rendered = format!(" {mind}");
+    // Compare the serialized sections of the immutable seed, excluding
+    // observation-state and all later deltas. Keep canonical order on ties.
+    if rendered.len() <= inbox_bytes {
+        return None;
+    }
     let state_text = middle.strip_suffix(&rendered)?;
     let mut end = " (mind".len();
     let mut cut = 0;
@@ -2258,17 +2267,20 @@ fn seed_closes_only_the_remaining_whole_frames_of_the_same_creation_batch() {
     };
     let later = part("(frame (id c) (v1 42)) (frame (id placed) (v1 41))");
     let revised = part("(frame (id c) (revision 2) (created-version 41) (updated-version 42))");
-    let (head, rest, state) = long_mind_parts(&later).unwrap();
-    assert_eq!(head, long_mind_parts(&revised).unwrap().0);
+    let (head, rest, state) = long_mind_parts(&later, 0).unwrap();
+    assert_eq!(head, long_mind_parts(&revised, 0).unwrap().0);
     assert!(head.ends_with("(frame (id b) (v1 41))"));
     assert!(rest.starts_with(" (frame (id c)"));
     assert!(rest.contains("placed"));
     assert_eq!(later.text, format!("){state}{head}{rest}"));
+    let mind_bytes = head.len() + rest.len();
+    assert!(long_mind_parts(&later, mind_bytes).is_none());
+    assert!(long_mind_parts(&later, mind_bytes - 1).is_some());
     let smaller = ModelTextPart {
         text: later.text.replace(&body, "small"),
         ..later
     };
-    assert!(long_mind_parts(&smaller).is_none());
+    assert!(long_mind_parts(&smaller, 0).is_none());
 }
 
 // Reconstruct from this request's authorized view only. No old row, even
@@ -2287,11 +2299,14 @@ fn closed_seed_parts(context: &SegmentedModelText) -> Option<(Vec<String>, bool)
             })
             .count(),
     );
+    let row_bytes = observations.iter().map(|p| p.text.len()).sum::<usize>();
+    // Count the leading space and both parentheses on both sides.
+    let inbox_bytes = inbox.text.len() + row_bytes + ")".len();
     let mind = match remaining {
-        [state_and_mind, _] => long_mind_parts(state_and_mind),
+        [state_and_mind, _] => long_mind_parts(state_and_mind, inbox_bytes),
         _ => None,
     };
-    if mind.is_none() && observations.iter().map(|p| p.text.len()).sum::<usize>() < SEED_STRIDE {
+    if mind.is_none() && row_bytes < SEED_STRIDE {
         return None;
     }
     let mut parts = Vec::new();
