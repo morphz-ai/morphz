@@ -180,6 +180,21 @@ test("half-open history has a translucent boundary without dimming text or resiz
 test("browser has an address field before creating an object; attachment draft persists without catalog entries", async ({
   page,
 }) => {
+  // A preceding capture test may have persisted the browser's last URL on
+  // the shared fixture desk. Start this empty-address case from browser home.
+  const source = await platform();
+  const { deskId } = await source.ensurePersonalSpaces();
+  const browser = (await source.appViews()).find(
+    (view) =>
+      view.workspaceId === deskId && view.applicationId === "morphz.browser",
+  );
+  if (browser?.state.url)
+    await source.saveAppView({
+      commandId: crypto.randomUUID(),
+      viewId: browser.id,
+      expectedRevision: browser.revision,
+      state: { ...browser.state, url: "" },
+    });
   await page.goto("/");
   await openWorkspaceDesk(page);
   // A restored out-of-process application frame has just been hidden. Wait for
@@ -200,6 +215,7 @@ test("browser has an address field before creating an object; attachment draft p
   expect(toggleBounds.x + toggleBounds.width).toBeLessThanOrEqual(
     sidebarBounds.x + sidebarBounds.width,
   );
+  await expect(page.getByRole("textbox", { name: "网站地址" })).toHaveValue("");
   await expect(
     page.getByRole("button", { name: "打开网址", exact: true }),
   ).toBeDisabled();
@@ -256,7 +272,6 @@ test("browser has an address field before creating an object; attachment draft p
     }
   }
   await page.setViewportSize({ width: 1440, height: 960 });
-  const source = await platform();
   const beforeContent = await source.contentCounts();
   const beforeInputs = (
     await source.navigationRuntime()
