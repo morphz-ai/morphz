@@ -5135,6 +5135,29 @@ fn delta_seed_prefers_the_larger_section_and_keeps_its_layout_across_appends() {
     assert!(rebuilt.parts[0].text.contains(&mind));
     assert!(!rebuilt.parts[0].text.contains(&inbox));
     assert_eq!(rebuilt.prompt_cache_key, initial.prompt_cache_key);
+
+    // An oversized, otherwise eligible candidate cannot be sent. Rebuild
+    // the page solely from live content, holding its physical order across
+    // the crossover in either direction, but only during maintenance.
+    let page = |current: &crate::llm::Message, prior| {
+        let wire = split_maintenance_message(current, None, "session-a", prior).unwrap();
+        segmented_model_text(&wire).unwrap()
+    };
+    let large = make(&inbox.repeat(2), &mind.repeat(2), "new");
+    assert!(!page(&large, None).mind_prefix);
+    let kept = page(&large, Some(rebuilt.mind_prefix));
+    assert_eq!(kept.parts[0], rebuilt.parts[0]);
+    assert_eq!(kept.prompt_cache_key, rebuilt.prompt_cache_key);
+    assert!(kept.visible_text().contains(&inbox.repeat(2)));
+    let changed = make(&inbox, &mind.repeat(2), "new");
+    let pinned = page(&changed, Some(initial.mind_prefix));
+    assert!(!pinned.mind_prefix);
+    assert_eq!(pinned.parts[0], initial.parts[0]);
+    assert_eq!(pinned.visible_text(), model_visible_message_text(&changed));
+    let retired = make("current", "new frame", "");
+    let current = page(&retired, Some(true));
+    assert!(!current.mind_prefix);
+    assert_eq!(current.visible_text(), model_visible_message_text(&retired));
 }
 
 #[test]

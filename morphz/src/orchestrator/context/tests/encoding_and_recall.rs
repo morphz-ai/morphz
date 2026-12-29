@@ -4371,7 +4371,8 @@ async fn historical_text_pages_survive_appends_and_calibration_without_hiding_li
         store.append(Event::new(format!("u{i}"), "User".into(), TYPE_USER_MESSAGE.into(),
             "chat/user_message".into(), serde_json::from_value(json!({"session_id":"s","text":format!("entry-{i} {} end-{i}", "x".repeat(4000))})).unwrap())).await.unwrap();
     }
-    let engine = ContextEngine::new(store, OrchestratorConfig::default()).with_typed_chat(true);
+    let engine =
+        ContextEngine::new(store.clone(), OrchestratorConfig::default()).with_typed_chat(true);
     let mut view = engine
         .build_context_encoding("s", "s", &HashSet::new())
         .await
@@ -4385,6 +4386,48 @@ async fn historical_text_pages_survive_appends_and_calibration_without_hiding_li
     })).unwrap());
     view.observations[0].protected = true;
     view.observations[1].retrievable = false;
+    // Exercise the real budget resolver and both sides of each boundary.
+    // Calibration may retain a page within a task but capacity changes must
+    // invalidate it even if all eligible observations are still present.
+    let mut previous = None;
+    for (hard, warning, critical) in [
+        (262_144, 209_716, 229_376),
+        (524_288, 419_431, 458_752),
+        (1_048_576, 838_861, 917_504),
+    ] {
+        let scaled = ContextEngine::new(
+            store.clone(),
+            OrchestratorConfig {
+                context_hard_token_limit: hard,
+                ..Default::default()
+            },
+        )
+        .with_typed_chat(true);
+        let (config, budget) = scaled.effective_budget_config("s", None).await.unwrap();
+        assert_eq!(budget.effective_hard_token_limit, hard);
+        assert_eq!(budget.soft_token_limit, warning);
+        assert_eq!(budget.critical_token_limit, critical);
+        let at = |n| pressure_for(n, 0, view.observations.len(), &config);
+        assert_eq!(at(warning - 1).level, "notice");
+        assert_eq!(at(warning).level, "warning");
+        let mut fresh = view.clone();
+        fresh.pressure = at(critical - 1);
+        assert_eq!(fresh.pressure.level, "warning");
+        assert!(!scaled.fit_measured_user_text(&mut fresh));
+        fresh.pressure = at(critical);
+        assert_eq!(fresh.pressure.level, "critical");
+        assert!(scaled.fit_measured_user_text(&mut fresh));
+        let page = fresh.user_text_page().unwrap();
+        let mut cooled = view.clone();
+        cooled.pressure = at(warning - 1);
+        if let Some(old) = previous {
+            assert!(!cooled.retain_user_text_page(old));
+        }
+        assert!(cooled.retain_user_text_page(page));
+        assert_eq!(cooled.user_text_page(), Some(page));
+        previous = Some(page);
+    }
+
     view.pressure.hard_limit = 20_000;
     view.pressure.maintenance_reserve = 3000;
     view.pressure.soft_limit = 14_500;

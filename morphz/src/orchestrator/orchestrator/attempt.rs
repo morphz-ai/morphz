@@ -2365,6 +2365,7 @@ impl Orchestrator {
             && critical_recovery_source.is_some() && continuation.media.is_empty()
             && messages.len() == 2;
         let mut maintenance_delta = false;
+        let mut maintenance_mind_prefix = None;
         let transport_shape_is_safe = delta_requested
             && initial_request_policy.model_alias == activation_model_alias
             && request_prompt_measurement.is_some()
@@ -2575,6 +2576,11 @@ impl Orchestrator {
                         messages = candidate_messages;
                         request_prompt_measurement = Some(measured);
                         delta_reason = DeltaReason::Reuse;
+                    } else {
+                        // Oversized: never send the old material. Only its
+                        // section order can guide a freshly authorized page.
+                        maintenance_mind_prefix = segmented_model_text(&candidate_messages[1])
+                            .map(|s| s.mind_prefix);
                     }
                     break;
                 }
@@ -2808,7 +2814,9 @@ impl Orchestrator {
                 )).transpose()?;
             let packed = Box::pin(self.pack_maintenance_request(
                 source, &messages, &tools, &initial_request_policy.model_alias, context_message_prefix,
-                request_overlay, scope.as_deref(), prompt_measurement.as_ref(),
+                request_overlay, scope.as_deref().map(|scope| critical::MaintenanceLayout {
+                    scope, mind_prefix: maintenance_mind_prefix,
+                }), prompt_measurement.as_ref(),
             )).await?;
             recovery_observation_limit = packed.limit;
             expanded_maintenance = packed.expanded;
@@ -3788,7 +3796,10 @@ impl Orchestrator {
                     base_protocol_messages = vec![
                         recovery_system,
                         critical::maintenance_message(
-                            context_message_prefix, &context, recovery_overlay, scope.as_deref(),
+                            context_message_prefix, &context, recovery_overlay,
+                            scope.as_deref().map(|scope| critical::MaintenanceLayout {
+                                scope, mind_prefix: None,
+                            }),
                         )?,
                     ];
                     protocol_messages = base_protocol_messages.clone();

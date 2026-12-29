@@ -1856,7 +1856,7 @@ pub(in crate::orchestrator::orchestrator) fn structured_context_delta_message(
     deltas: &[PromptCacheStructuredDelta],
     receipt_tail: Option<&ModelTextPart>,
 ) -> Result<Message, DynError> {
-    encode_delta_message(context_message, deltas.iter(), receipt_tail, None)
+    encode_delta_message(context_message, deltas.iter(), receipt_tail, None, None)
 }
 
 /// Keep a separate, immutable item for each fact throughout the seed's life.
@@ -1900,6 +1900,25 @@ pub(super) fn split_state_with_activity(
         current,
         receipt_tail,
         Some((routing_scope, deltas, peers)),
+        None,
+    )
+}
+
+/// A bounded emergency projection has a different Inbox, sometimes on every
+/// sizing pass. Keep only the physical order of a verified ordinary candidate.
+/// No seed bytes, historical deltas or access decisions are inherited.
+pub(super) fn split_maintenance_message(
+    snapshot: &Message,
+    receipts: Option<&ModelTextPart>,
+    scope: &str,
+    mind_prefix: Option<bool>,
+) -> Result<Message, DynError> {
+    encode_delta_message(
+        snapshot,
+        std::iter::empty(),
+        receipts,
+        Some((scope, &[], None)),
+        mind_prefix,
     )
 }
 
@@ -2126,6 +2145,7 @@ pub(super) fn compact_delta_message(
         kept.chain(std::iter::once(current)),
         receipt_tail,
         None,
+        None,
     )
     .map(Some)
 }
@@ -2285,7 +2305,10 @@ fn seed_closes_only_the_remaining_whole_frames_of_the_same_creation_batch() {
 
 // Reconstruct from this request's authorized view only. No old row, even
 // one with the same id, can enter a new seed via the segmentation path.
-fn closed_seed_parts(context: &SegmentedModelText) -> Option<(Vec<String>, bool)> {
+fn closed_seed_parts(
+    context: &SegmentedModelText,
+    previous_mind_prefix: Option<bool>,
+) -> Option<(Vec<String>, bool)> {
     let [protocol, inbox, rest @ ..] = context.parts.as_slice() else {
         return None;
     };
@@ -2302,8 +2325,9 @@ fn closed_seed_parts(context: &SegmentedModelText) -> Option<(Vec<String>, bool)
     let row_bytes = observations.iter().map(|p| p.text.len()).sum::<usize>();
     // Count the leading space and both parentheses on both sides.
     let inbox_bytes = inbox.text.len() + row_bytes + ")".len();
-    let mind = match remaining {
-        [state_and_mind, _] => long_mind_parts(state_and_mind, inbox_bytes),
+    let mind = match (remaining, previous_mind_prefix) {
+        ([state_and_mind, _], Some(true)) => long_mind_parts(state_and_mind, 0),
+        ([state_and_mind, _], None) => long_mind_parts(state_and_mind, inbox_bytes),
         _ => None,
     };
     if mind.is_none() && row_bytes < SEED_STRIDE {
@@ -2342,7 +2366,12 @@ fn encode_delta_message<'a>(
     context_message: &Message,
     deltas: impl Iterator<Item = &'a PromptCacheStructuredDelta>,
     receipt_tail: Option<&ModelTextPart>,
-    split: Option<(&str, &[PromptCacheStructuredDelta], Option<&SessionActivity>)>,
+    split: Option<(
+        &str,
+        &[PromptCacheStructuredDelta],
+        Option<&SessionActivity>,
+    )>,
+    previous_mind_prefix: Option<bool>,
 ) -> Result<Message, DynError> {
     let split_contract = split.map(|(contract, _, _)| contract);
     let context = segmented_model_text(context_message)
@@ -2354,14 +2383,15 @@ fn encode_delta_message<'a>(
         cache_boundary_candidate_after: false,
     };
     // Physical boundaries are stable for the lifetime of the canonical seed.
-    let mind_prefix =
-        if let Some((items, has_mind)) = split_contract.and_then(|_| closed_seed_parts(&context)) {
-            parts.extend(items.into_iter().map(fixed));
-            has_mind
-        } else {
-            parts.push(fixed(context.visible_text()));
-            false
-        };
+    let mind_prefix = if let Some((items, has_mind)) =
+        split_contract.and_then(|_| closed_seed_parts(&context, previous_mind_prefix))
+    {
+        parts.extend(items.into_iter().map(fixed));
+        has_mind
+    } else {
+        parts.push(fixed(context.visible_text()));
+        false
+    };
     let seed_parts = parts.len();
     let mut thread_rows = WireThreadRows::default();
     let mut observation_fields = super::projection::ObservationFields::default();

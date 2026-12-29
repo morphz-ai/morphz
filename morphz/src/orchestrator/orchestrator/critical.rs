@@ -99,18 +99,31 @@ pub(super) fn attribute_full_view(
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct MaintenanceLayout<'a> {
+    pub scope: &'a str,
+    pub mind_prefix: Option<bool>,
+}
+
 /// Always start from the current visibility-checked projection. Nothing
 /// (including a read result or attachment) is recovered from older requests.
 pub(super) fn maintenance_message(
     prefix: &str,
     context: &ContextView,
     overlay: EvaluationContextOverlay<'_>,
-    scope: Option<&str>,
+    layout: Option<MaintenanceLayout<'_>>,
 ) -> Result<Message, DynError> {
     let full = compose_segmented_context_message(prefix, &context.sexpr, overlay)?;
-    let Some(scope) = scope else { return Ok(full) };
+    let Some(layout) = layout else {
+        return Ok(full);
+    };
     let (snapshot, receipts) = delta_context_projection(&full)?;
-    split_state_delta_message(&snapshot, &[], receipts.as_ref(), scope, None)
+    split_maintenance_message(
+        &snapshot,
+        receipts.as_ref(),
+        layout.scope,
+        layout.mind_prefix,
+    )
 }
 
 impl Orchestrator {
@@ -126,7 +139,7 @@ impl Orchestrator {
         model: &str,
         prefix: &str,
         overlay: EvaluationContextOverlay<'_>,
-        scope: Option<&str>,
+        layout: Option<MaintenanceLayout<'_>>,
         baseline: Option<&PromptTokenCount>,
     ) -> Result<MaintenanceRequest, DynError> {
         let limit = source
@@ -172,7 +185,7 @@ impl Orchestrator {
                     history,
                 );
                 let mut batch = messages.to_vec();
-                batch[1] = maintenance_message(prefix, &view, overlay, scope)?;
+                batch[1] = maintenance_message(prefix, &view, overlay, layout)?;
                 let measurement = self
                     .count_encoding_tokens(&view, &batch, tools, model)
                     .await
