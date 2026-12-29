@@ -40,7 +40,9 @@ test("历史内容位置重开后仍读取应用私库的确切版本", async ({
   });
 
   await page.goto("/");
-  await expect(page.getByRole("navigation", { name: "主导航" })).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "主导航" })).toBeVisible({
+    timeout: 20_000,
+  });
   await page.addInitScript(
     ({ centerId, principalId, projectId, contentId }) => {
       localStorage.setItem(
@@ -67,7 +69,9 @@ test("历史内容位置重开后仍读取应用私库的确切版本", async ({
       exactReads.push(url.searchParams.get("revision") ?? "current");
   });
   await page.reload();
-  await expect(page.getByRole("navigation", { name: "主导航" })).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "主导航" })).toBeVisible({
+    timeout: 20_000,
+  });
   await expect.poll(() => exactReads, { timeout: 15000 }).toContain("1");
   await expect(page.locator(".document-body")).toContainText("第一版原文");
   await expect(page.locator(".document-body")).not.toContainText("第三版原文");

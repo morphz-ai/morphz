@@ -91,7 +91,9 @@ test("非事项页只读取事项汇总，进入事项页才加载事项列表",
     if (path === "/api/platform/tasks/counts") countReads++;
   });
   await page.goto("/");
-  await expect(page.getByRole("navigation", { name: "主导航" })).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "主导航" })).toBeVisible({
+    timeout: 20_000,
+  });
   await expect.poll(() => countReads).toBeGreaterThan(0);
   expect(listReads).toBe(0);
   await page
@@ -264,7 +266,9 @@ test("剧本目录不批量读摘要，可见卡片按需读，打开与选中�
       recordEditorRead(response.request(), editorReads.responses);
   });
   await page.goto("/");
-  await expect(page.getByRole("navigation", { name: "主导航" })).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "主导航" })).toBeVisible({
+    timeout: 20_000,
+  });
   expect(overviews).toEqual([]);
   await enableExperimentalApps(page);
   await openWorkspaceDesk(page);

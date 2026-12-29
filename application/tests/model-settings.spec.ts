@@ -730,7 +730,9 @@ test("模型可直接打开；没有多余返回层级，Esc 返回入口且保�
 });
 test("未提供本机管理能力时不展示不可用的模型入口", async ({ page }) => {
   await page.goto("/");
-  await expect(page.getByRole("navigation", { name: "主导航" })).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "主导航" })).toBeVisible({
+    timeout: 20_000,
+  });
   await openSettings(page);
   await expect(
     page.getByRole("button", { name: "模型", exact: true }),

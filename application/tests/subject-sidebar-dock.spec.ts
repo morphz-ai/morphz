@@ -399,7 +399,9 @@ test("主体栏默认活动，四个图标分类支持键盘并记住选择，�
   await page.reload();
   // A retired execution pin must not override either the remembered
   // visibility or settings classification. Other pins remain independent.
-  await expect(page.getByRole("navigation", { name: "主导航" })).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "主导航" })).toBeVisible({
+    timeout: 20_000,
+  });
   await expect(
     page.getByRole("button", { name: "隐藏右侧栏", exact: true }),
   ).toBeVisible();

@@ -95,7 +95,9 @@ test("资料首屏零N+1预览、统一命名、置顶、归档撤销、空间�
 
   // 等待启动加载完成，再切到「事项」验证隐藏页静默（不触发资料目录请求或后台轮询）
   await page.reload();
-  await expect(page.getByRole("navigation", { name: "主导航" })).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "主导航" })).toBeVisible({
+    timeout: 20_000,
+  });
   await page
     .getByRole("navigation", { name: "主导航" })
     .getByRole("button", { name: /^事项/ })

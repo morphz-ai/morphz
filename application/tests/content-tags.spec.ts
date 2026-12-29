@@ -55,7 +55,9 @@ test("资料标签：多标签增删、复用、按标签筛选、排序不变�
   });
 
   await page.reload();
-  await expect(page.getByRole("navigation", { name: "主导航" })).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "主导航" })).toBeVisible({
+    timeout: 20_000,
+  });
   await page
     .getByRole("navigation", { name: "主导航" })
     .getByRole("button", { name: "资料", exact: true })

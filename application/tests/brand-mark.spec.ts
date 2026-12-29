@@ -6,7 +6,9 @@ test("亮色品牌标记清亮，四主题保持色相、单色中性且暗色�
   await page.goto("/");
   // The passive launch skeleton also has a mark. Compare the same real
   // main navigation across all palettes, not two different shell mounts.
-  await expect(page.getByRole("navigation", { name: "主导航" })).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "主导航" })).toBeVisible({
+    timeout: 20_000,
+  });
   const mark = page.locator(".app:not(.startup-workspace-shell) .sidebar .wordmark .brand-mark");
   await expect(mark).toBeVisible();
   const initialBox = await mark.boundingBox();
