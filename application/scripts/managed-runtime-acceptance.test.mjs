@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
 import {
   accessSync,
@@ -6,6 +7,7 @@ import {
   mkdtempSync,
   mkdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -82,7 +84,9 @@ test(
       const status = await statusRes.json();
       assert.equal(status.started, true);
       assert.equal(status.identity_mode, "trusted-gateway");
-      assert.ok(status.tool_count >= 30);
+      // Without a Host manifest, serve selects Core (Mini + concurrency)
+      // plus the Runtime-owned Session IO delivery tool.
+      assert.equal(status.tool_count, 8 + 3 + 1);
 
       // Gateway service token must NOT authorize operator-only admin routes.
       const nonOperatorStatusRes = await fetch(`${prepared.url}/api/admin/status`, {
@@ -106,8 +110,35 @@ test(
       assert.equal(prepared2.token, prepared.token);
       assert.equal(prepared2.operatorToken, prepared.operatorToken);
       assert.equal(prepared2.namespace, prepared.namespace);
+      // Desktop installs a private Host manifest before launching the full
+      // catalog. This check only exercises registration, never calls the tool.
+      const registration = {
+        ...(process.platform === "win32"
+          ? { endpoint: "http://127.0.0.1:65420/api/host-tools/call" }
+          : { ipc_path: join(realpathSync(root), "app.sock") }),
+        token: randomBytes(32).toString("hex"),
+        context_ids: [`mw-context-${prepared2.namespace}`],
+        definition: {
+          name: "host_managed_probe",
+          description: "Managed startup registration probe",
+          parameters: { type: "object" },
+        },
+      };
+      writeFileSync(
+        prepared2.hostToolsPath,
+        JSON.stringify({ protocol: 1, tools: [registration] }),
+        { mode: 0o600, flag: "wx" },
+      );
       await manager2.startPrepared(prepared2);
       assert.equal(await manager2.whenReady({ timeoutMs: 16_000 }), true);
+      const hosted = await fetch(`${prepared2.url}/api/admin/status`, {
+        headers: { Authorization: `Bearer ${prepared2.operatorToken}` },
+      });
+      assert.equal(hosted.status, 200);
+      const hostedStatus = await hosted.json();
+      assert.equal(hostedStatus.started, true);
+      assert.equal(hostedStatus.identity_mode, "trusted-gateway");
+      assert.ok(hostedStatus.tool_count >= 30, `Host tools: ${hostedStatus.tool_count}`);
       await manager2.stop();
 
       // External manual runtime.json must never be overwritten or spawned.
