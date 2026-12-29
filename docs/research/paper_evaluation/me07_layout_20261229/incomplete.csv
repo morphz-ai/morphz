@@ -1,0 +1,13 @@
+domain,idx,arm,n,role,effort,http,error,input,hit,output,reasoning,included_interruption,detail,episode,elapsed_s,delta,seed,maintenance,retry,provider_status,failure,error_code,retry_after_s,disconnected,same_body_completed_at
+shopping_assistant,9,morphz,1,agent,high,200,0,41571,38784,21,0,0,agent,,5.27316,initial,1,False,False,completed,,,,0,
+shopping_assistant,9,morphz,2,agent,high,200,0,42179,41568,96,0,0,agent,,6.84708,reuse,0,False,False,completed,,,,0,
+shopping_assistant,9,morphz,3,evaluation,high,200,0,1327,0,15,0,0,user_simulator,,6.27108,,,,,completed,,,,0,
+shopping_assistant,9,morphz,4,agent,high,200,0,42759,41568,22,0,0,agent,,7.3728,reuse,0,False,False,completed,,,,0,
+shopping_assistant,9,morphz,5,agent,high,200,0,43176,42756,146,0,0,agent,,7.83522,reuse,0,False,False,completed,,,,0,
+shopping_assistant,9,morphz,6,evaluation,high,200,0,1501,0,42,0,0,user_simulator,,9.46007,,,,,completed,,,,0,
+shopping_assistant,9,morphz,7,agent,high,200,0,43799,42756,20,0,0,agent,,7.69637,reuse,0,False,False,completed,,,,0,
+shopping_assistant,9,morphz,8,agent,high,200,0,44198,43796,82,12,0,agent,,7.37722,reuse,0,False,False,completed,,,,0,
+shopping_assistant,9,morphz,9,evaluation,high,502,1,,,,,0,user_simulator,,3.18253,,,,,,,server_is_overloaded,324,0,
+shopping_assistant,9,morphz,10,evaluation,high,503,1,,,,,0,user_simulator,,0.00677,,,,,,,internal_server_error,323,0,
+shopping_assistant,9,morphz,11,evaluation,high,503,1,,,,,0,user_simulator,,0.00502,,,,,,,internal_server_error,321,0,
+shopping_assistant,9,morphz,12,evaluation,high,503,1,,,,,0,user_simulator,,0.00594,,,,,,,internal_server_error,317,0,

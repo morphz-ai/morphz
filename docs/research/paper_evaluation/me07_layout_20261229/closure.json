@@ -1,0 +1,11 @@
+{
+ "checked": 1798538809.318899,
+ "batch": "me07-layout-lxXtSttz",
+ "relay_instances": 156,
+ "unique_ports": 156,
+ "relay_listeners": 0,
+ "temporary_tokens_removed": 156,
+ "temporary_tokens_remaining": 0,
+ "frozen_snapshots_verified": 3,
+ "binary": "31524e8a2d25f7b1477f7590d216367f46a6af19c8c19a61b5c9c07396d8656a"
+}
