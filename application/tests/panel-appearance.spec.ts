@@ -10,6 +10,8 @@ import {
 test("搜索与通知在四主题亮暗模式下保持清爽中性色、可读文字和键盘焦点", async ({
   page,
 }) => {
+  // Eight theme/mode combinations each exercise both dialogs and screenshots.
+  test.slow();
   await page.goto("/");
   await selectSolidBackdrop(page);
   await openLibrary(page);

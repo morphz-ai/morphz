@@ -79,6 +79,8 @@ test("内容目录正文搜索恢复：首屏外产物、原文摘要、类型/�
   );
   await page.goto("/");
   const list = page.getByRole("region", { name: "全部内容" });
+  // Wait for cold app bootstrap separately from the first-page assertion.
+  await expect(list).toBeVisible({ timeout: 15_000 });
   const result = list.getByRole("button", { name: `打开内容：${title}` });
   await expect(list.getByRole("button", { name: /^打开内容：/ })).toHaveCount(
     50,
