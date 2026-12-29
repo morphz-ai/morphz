@@ -1,0 +1,43 @@
+{
+  "adapter": "064c5fdd7574263ff1c52f92073bc7332743cec6e1b09044efc52137df7ef882",
+  "binary": "639885a21a0fe9f0e230f23edd72ed207a61b2156d0658425592544c93e2c50c",
+  "commit": "b6804ed349814de8724d153bdb8314c9421671e0",
+  "domain": "customer_support",
+  "driver": {
+    "archive_scratch.py": "6324742bd4b892bc1bbfee68045b9e33f08abb52598774bbcdd0bef203f726ef",
+    "authstatus.py": "6d8856f56f487bbbdabcd97d0c82c9987f8bd29f3e181838a101952ecd5a9695",
+    "batch": "0e10e364870ac65b9768bfef265ab93256ef1338b8fc104d5bbb64f92a2fad07",
+    "forward.py": "7b46d21f11b4a0e4b690e5ff40ce9b4f565c7ee393c2e270dfd4f5b3acc597f0",
+    "meter.py": "37d81c23a3d4ced1561c2fcd79c596bc4305b16bd95cc63b9f04521a0517d008",
+    "one07": "3f1dd19e7004a675e34073c5194a94d866fbbdd9d5de21279b981ac8359de197",
+    "state_cell.py": "dee051b966c55230c3a4ca5ec202df2b20d525833c0dd03b3e9089651913cdc8"
+  },
+  "effort": "high",
+  "freeze_sha": "55997fe30c7599fe4fb33844cba6a70fe524381e58d2b21744461f189cc5dffb",
+  "from_ts": 1798530371.323294,
+  "meter": "37d81c23a3d4ced1561c2fcd79c596bc4305b16bd95cc63b9f04521a0517d008",
+  "model": "gpt-6.3-astra",
+  "original_commit": "bff1cf5a19b1d82f0d2e95ccf5b98dbd2b73bf71",
+  "patch": "6d121c71643ec41f7da09b075f7ec7b3cbaf6f1699d7daa52b5973d6cde26c2d",
+  "prefix": "db2775d3050a52875eee0f884c11cbbbde07c70cb91282536e97f933f437a119",
+  "protocol": "d434f21bb666dfeddd1d63c4c5b0605a4e9859f569e6f8dd684acf03a5b75847",
+  "queue_sha": "6dfea1b8ef2636172db28a671bef55877a5e6ffcd1951ad770223ecf26249cd6",
+  "snapshot": "d7d5d1e94022e11389d8384efbe15ecd9b1ecff92b1b45072798e962c21c5fdb",
+  "tag": "paper-20261229-full-v5",
+  "through_ts": 1798530982.157825,
+  "training": [
+    {
+      "commit": "fd3da90283a3cc18344793d5a252beab8fe94f7e",
+      "first": 1,
+      "last": 30
+    },
+    {
+      "commit": "09ebb834aed38429918e1328ba5966a5ad3ab8cc",
+      "first": 31,
+      "last": 100
+    }
+  ],
+  "training_order_sha": "4d66ef56fc0dd68f702c81c5e213f0f1a85cca0be476aeaaba603218b2d4a9d7",
+  "tree": "122cc94f4d2c17d0c28eef4b432307989d0aa87f",
+  "window": 262144
+}
