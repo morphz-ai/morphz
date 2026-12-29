@@ -1283,17 +1283,28 @@ test("窄窗与200%缩放提示不被裁切，移开或滚动撤下提示、按�
     (node as HTMLElement).style.height = "calc(100dvh / 2)";
   });
   const button = f.card.getByRole("button", { name: "补充要求", exact: true });
-  // At this height the message and its footer can initially straddle the
-  // clipped edge. Scroll the footer into view before entering the card.
-  await button.evaluate((node) => node.scrollIntoView({ block: "center" }));
+  // Resizing and zoom both re-anchor conversation scroll. Let the layout
+  // settle before centering the footer, then verify the real pointer path.
+  await button.scrollIntoViewIfNeeded();
+  await button.evaluate((node) =>
+    node.scrollIntoView({ block: "center", behavior: "instant" }),
+  );
+  await expect(button).toBeInViewport({ ratio: 1 });
   const reveal = async () => {
     const card = (await f.card.boundingBox())!;
     const target = (await button.boundingBox())!;
     const centerX = target.x + target.width / 2;
-    await page.mouse.move(
-      Math.min(card.x + card.width - 6, centerX),
-      card.y + card.height - 8,
-    );
+    const entry = {
+      x: Math.min(card.x + card.width - 6, centerX),
+      y: card.y + card.height - 8,
+    };
+    expect(
+      await f.card.evaluate(
+        (node, { x, y }) => node.contains(document.elementFromPoint(x, y)),
+        entry,
+      ),
+    ).toBe(true);
+    await page.mouse.move(entry.x, entry.y);
     await expect
       .poll(() =>
         button.evaluate((node) => {
