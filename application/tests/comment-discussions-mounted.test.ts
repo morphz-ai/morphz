@@ -103,6 +103,10 @@ test("real Desktop and Dashboard discussion components preserve main drafts, sco
             }),
             errors: string[] = [];
           page.setDefaultTimeout(5000);
+          // Cold Chromium navigation and parsing the real application bundle
+          // are fixture setup, not an interaction. The lane still has one
+          // 60s deadline for all four pages, including reloads and checks.
+          page.setDefaultNavigationTimeout(60_000);
           page.on("pageerror", (error) => errors.push(error.message));
           await page.route("**/*", async (route) => {
             const path = new URL(route.request().url()).pathname;
@@ -130,9 +134,10 @@ test("real Desktop and Dashboard discussion components preserve main drafts, sco
               );
             if (!page.isClosed()) await page.close();
           });
-          await page.goto(
+          const response = await page.goto(
             `http://${lane === "desktop" ? "localhost" : "fixture.test"}/fixture?theme=${theme}`,
           );
+          assert.equal(response?.status(), 200, `${lane} ${theme} ${width} fixture`);
           await expect(page.locator("#source-a")).toBeVisible();
           const discussSelection = async () => {
             await page.locator("#source-a").evaluate((node) => {
