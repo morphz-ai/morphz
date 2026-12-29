@@ -650,6 +650,9 @@ test("推理设置区分加载、读取失败和旧服务缺少能力，不误�
   });
   try {
     await page.goto("/");
+    await expect(page.getByRole("navigation", { name: "主导航" })).toBeVisible({
+      timeout: 20_000,
+    });
     const input = await openInput(page);
     await input.fill("模型设置异常时保留草稿");
     await openComposerSettings(page);

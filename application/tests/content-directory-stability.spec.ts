@@ -288,6 +288,8 @@ test("持续变化的启动目录只自动重读两次，变化停止后可手�
     await route.fulfill({ response });
   });
   await page.goto("/");
+  // Keep cold bootstrap out of the error and manual recovery assertions.
+  await expect.poll(() => navigationReads, { timeout: 20_000 }).toBe(6);
   await expect(
     page.getByText("目录在读取期间已更新，请重试。", { exact: true }),
   ).toBeVisible();
