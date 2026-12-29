@@ -170,6 +170,7 @@ python3 -B morphz-evals/tools/work_cost_topology.py --bin target/release/morphz 
 | `ContextView` | thread_read_images observations state | 已绑定的原图只随读取线程对应增量保留。观察和认知按本次实际可见内容逐项核对。 |
 | `ContextView` | cognitive_clock turn_budget token_budget_policy pressure attribution sexpr | 时钟和最新预算保留语义。归因、编码结果与预算判定分开。 |
 | `ContextObservation` | session_io io_resources io_page io_limits io_message io_format_binding response_annotation_receipt | 绑定原始输入、附件可见性和回执。不能只比较纯文本。 |
+| `ContextObservation` | file_evidence | 仅从可信执行事件提取，不序列化。批内文件正文去重会改变调用与回执的可见内容，复用前缀须以实际渲染结果为准。 |
 | `ContextObservation` | id reference session_id principal_id dispatch_mode input_destination response_disposition concurrent_assistant_reply interrupted_assistant_reply | 归属、打断和并发决定谁能看到怎样的历史。 |
 | `ContextObservation` | sequence turn attempt caused_by kind topic actor timestamp | 顺序与因果不可丢。过滤后重编号本身也会改动物理内容。 |
 | `ContextObservation` | preview truncated representation visible_chars total_chars retrievable protected tool_name tool_status output_empty resource freshness usage | 缩略、引用、资源变化及保护状态重新核对。旧工具请求和结果须配对。 |

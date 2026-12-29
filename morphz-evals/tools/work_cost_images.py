@@ -216,8 +216,15 @@ def run(binary, out, live, layout, probe=False):
         if probe:
             final_request = q
         ids, positions, tail = [], [], []
+        def contents(item):
+            if item.get("type") == "function_call_output":
+                return item["output"]
+            if item.get("type") == "function_call":
+                return []
+            return item["content"]
+
         for i, item in enumerate(q["input"]):
-            body = item["content"]
+            body = contents(item)
             for v in body if isinstance(body, list) else [{"text": body}]:
                 if v.get("type") == "input_image":
                     ids.append(known.get(v["image_url"], -1))
@@ -232,7 +239,7 @@ def run(binary, out, live, layout, probe=False):
             status=tail,
             matched_images=sum(i < meta["matched"] for i in positions),
             paired=all(
-                i > 0 and f"{n:02}.png" in json.dumps(q["input"][i - 1]["content"])
+                i > 0 and f"{n:02}.png" in json.dumps(contents(q["input"][i - 1]))
                 for i, n in zip(positions, ids, strict=True)
             ),
         )
@@ -294,7 +301,13 @@ def run(binary, out, live, layout, probe=False):
                 r["matched_images"] == len(prev["pictures"])
                 for prev, r in itertools.pairwise(rows)
             )
-            result["last"] = all(r["status"] == [r["items"] - 1] for r in rows[1:])
+            # Native continuation keeps previous evaluations in the immutable
+            # prefix. Each new suffix must end with exactly one fresh evaluation.
+            result["last"] = all(
+                r["matched"] == prev["items"]
+                and r["status"] == [*prev["status"], r["items"] - 1]
+                for prev, r in itertools.pairwise(rows)
+            )
             result["complete"] = True
             print(
                 {

@@ -442,8 +442,8 @@ def spawn_case(f, name, warm):
     continuity(name + "/monitor-again", monitor, again)
 
 
-def cooling_case(f, name):
-    """A moving cognitive clock must not rewrite the closed Mind item."""
+def cooling_case(f, name, *, mind_first):
+    """Check the closed prefix and all six retiring frames in both layouts."""
 
     def tx(version, ops):
         return (
@@ -451,7 +451,8 @@ def cooling_case(f, name):
             {"transaction": f"(context-tx (base-version {version}) (reason organize) {ops})"},
         )
 
-    # Put all six cooling frames in the first complete Mind block.
+    # Large setup calls can outweigh the Mind. Retire those calls in one
+    # variant to exercise Mind-first as well as the canonical Inbox-first.
     create = " ".join(f"(create phase-{i} (fact test{i}))" for i in range(6))
     padding = "stable " * 1750
     for i in range(3):
@@ -461,12 +462,23 @@ def cooling_case(f, name):
 
     def inspect_cooling(request, meta):
         inspect(request, meta)
-        first = request["input"][1]["content"][0]["text"]
-        meta["cooling"] = first.count("(state retiring)")
+        block = request["input"][1 if mind_first else 2]["content"][0]["text"]
+        meta["cooling"] = block.count("(state retiring)")
+        meta["frames"] = re.findall(
+            r"\(frame \(id phase-\d\).*?\(body \(fact test\d\)\)\)", block, re.S
+        )
         meta["present"] = json.dumps(request["input"]).count("(id phase-")
 
     f.meter.before_forward = inspect_cooling
     retire = " ".join(f"(retire phase-{i})" for i in range(6))
+    if mind_first:
+        calls = f.conn.execute(
+            "SELECT e.rowid FROM events e JOIN session_projections p ON p.event_id=e.id "
+            "WHERE e.topic='chat/assistant_call' AND p.session_id=? ORDER BY e.rowid LIMIT 4",
+            (f.b,),
+        ).fetchall()
+        require(len(calls) == 3, "missing setup calls")
+        retire += " (retire " + " ".join(f"@e{i}" for i, in calls) + ")"
     _, started = f.turn("cool", tx(3, retire), other=True, commits=1)
     a = f.turn("read-a", READ, READ)
     b = f.turn("read-b", READ, other=True)
@@ -477,7 +489,10 @@ def cooling_case(f, name):
     require(len(cooling) == 8, "missing cooling step")
     require(len({m["thread"] for m in cooling}) == 4, "missing thread transition")
     require(all(m["cooling"] == m["present"] == 6 for m in cooling), "lost cooling frame")
-    require(len({m["parts"][1] for m in cooling}) == 1, "moving Mind during cooling")
+    require(len({m["parts"][1] for m in cooling}) == 1, "moving prefix during cooling")
+    require(len(started["frames"]) == 6 and all(
+        m["frames"] == started["frames"] for m in cooling
+    ), "moving Mind during cooling")
     require(
         expired["version"] == 5 and expired["present"] == 0, "stale frame after expiry"
     )
@@ -1205,8 +1220,8 @@ def run(binary, case, scope=None):
             delegate_case(f, name, scope)
         elif case == "spawn":
             spawn_case(f, name, scope == "warm")
-        elif case == "cooling":
-            cooling_case(f, name)
+        elif case in ("cooling", "cooling-mind"):
+            cooling_case(f, name, mind_first=case == "cooling-mind")
         elif case in ("retire", "seen-retire", "checkpoint"):
             maintenance_case(f, name, case, sharing)
         elif case in ("parallel", "late-low", "effort"):
@@ -2077,6 +2092,7 @@ def main():
         ("inflight", "shared"),
         ("maintenance-inherit", "shared"),
         ("cooling", "shared"),
+        ("cooling-mind", "shared"),
     ):
         count = run(binary, case, scope)
         print(f"PASS {case}/{scope or 'local'} {count} physical requests")
