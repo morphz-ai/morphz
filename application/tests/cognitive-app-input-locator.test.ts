@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
+import { originalInputDigest } from "./fixtures/input-descriptor-digest.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -194,7 +195,7 @@ test("only cognitive inputs select IO10 and their whole exact locator is require
   );
 });
 
-test("pre-existing canonical descriptors retain exact bytes; retired names remain unregistered", () => {
+test("pre-existing descriptors retain exact bytes except unified read guidance; retired names stay unregistered", () => {
   assert.ok(
     workInputFormats.every(
       (format) => format.id === "morphz.application.input",
@@ -205,7 +206,7 @@ test("pre-existing canonical descriptors retain exact bytes; retired names remai
     .map((f) => [
       f.id,
       f.version,
-      createHash("sha256").update(JSON.stringify(f)).digest("hex"),
+      originalInputDigest(f),
     ]);
   // Re-signed per Eric B1-A decision (2026-12-20).
   assert.deepEqual(old, [

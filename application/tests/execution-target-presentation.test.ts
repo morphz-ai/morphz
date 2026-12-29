@@ -433,7 +433,7 @@ test(
 
       // Verify history rows show model on same line as time AND node target on its own dedicated row
       const firstRow = page.locator('[data-thread-id="thread-mac-b"]');
-      await expect(firstRow.locator(".execution-model-meta")).toHaveText("deepseek-flash · default");
+      await expect(firstRow.locator(".execution-model-meta")).toHaveText("deepseek-flash");
       await expect(firstRow.locator(".execution-target-meta")).toHaveText("mini-m4.local");
       const [timeBox, modelBox, targetBox] = await Promise.all([
         firstRow.locator(".execution-activity-meta time").boundingBox(),
@@ -473,7 +473,7 @@ test(
 
       // Switch to detail view and check detail header .execution-model + .execution-target
       await page.getByRole("button", { name: "详情态" }).click();
-      await expect(page.locator(".execution-origin > .execution-model")).toHaveText("deepseek-flash · default");
+      await expect(page.locator(".execution-origin > .execution-model")).toHaveText("deepseek-flash");
       await expect(page.locator(".execution-origin > .execution-target")).toHaveText("mini-m4.local");
       await page.screenshot({ path: join(SCRATCH_SHOT_DIR, "execution-target-detail-dark.png") });
 

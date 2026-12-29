@@ -1836,6 +1836,15 @@ export function verifyExchangeReferencePreparationConsumption(
 ) {
   verifyExchangeReferencePreparationModuleCurrent(ownerText);
   appText = normalizeReviewedSearchQuoteCommitApp(appText);
+  // This independently reviewed navigation port was added after the frozen
+  // preparation factory. Do not normalize a different callback or its guards.
+  appText = appText.replace(
+    /^      openCognitiveObject: async \(source\) => \{\n[\s\S]*?^      \},\n/m,
+    (port) => {
+      assert.equal(hash(port), "74ecb2d54065bdf42151fb32227e0076b2c85b342ee3aa05262f3bb9ee2b9f66", "exact cognitive-object navigation");
+      return "";
+    },
+  );
   appText = appText.replace(
     /\n[ \t]*openLocalDocument: openLocalDocumentById,/,
     "",

@@ -93,7 +93,7 @@ async function tools(env, server) {
     );
 }
 
-async function query(connectionString, sql, signal) {
+async function query(connectionString, sql, signal, queryTimeout = 3000) {
   interrupted(signal);
   let url;
   try {
@@ -110,7 +110,7 @@ async function query(connectionString, sql, signal) {
   const client = new Client({
     connectionString,
     connectionTimeoutMillis: 3000,
-    query_timeout: 3000,
+    query_timeout: queryTimeout,
   });
   // Never discover credentials in the user's .pgpass. Only the supplied URL
   // supplies the password, including the random password of owned clusters.
@@ -252,10 +252,13 @@ export async function prepareTestPostgres({ env = process.env, signal } = {}) {
     )
       throw failure("temporary server ownership check failed");
     stage = "create-test-database";
+    // CREATE DATABASE copies the template on disk. Give it the same budget
+    // as initdb, not the SELECT probe budget. Never replay uncertain DDL.
     await query(
       `${base}postgres?sslmode=disable`,
       "CREATE DATABASE morphz_test",
       signal,
+      20_000,
     );
     childEnv.MORPHZ_TEST_POSTGRES_URL = `${base}morphz_test?sslmode=disable`;
     stage = "test-database-query";
@@ -266,11 +269,13 @@ export async function prepareTestPostgres({ env = process.env, signal } = {}) {
     await close();
     const reason = error?.killed
       ? "deadline-or-signal"
-      : typeof error?.code === "number"
-        ? "tool-exit"
-        : safeFailureCodes.has(error?.code)
-          ? error.code
-          : "preflight-failed";
+      : error?.message === "Query read timeout"
+        ? "query-timeout"
+        : typeof error?.code === "number"
+          ? "tool-exit"
+          : safeFailureCodes.has(error?.code)
+            ? error.code
+            : "preflight-failed";
     throw failure(
       signal?.aborted
         ? "interrupted"

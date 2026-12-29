@@ -1114,7 +1114,18 @@ function normalizeDialogI18n(raw: string): string {
   return text;
 }
 function normalizeSidebarI18nAndCognitiveLabels(raw: string): string {
+  // Invert only the reviewed replay labels and display-title wiring before
+  // checking the original Thread status, interaction and lifecycle trees.
   return raw
+    .replace("  executionActivityDisplayTitle,\n", "")
+    .replace("  sealedSummary,\n  isHistoricalReplay,\n", "")
+    .replace("  sealedSummary?: ActivityThread[\"sealedSummary\"];\n  isHistoricalReplay?: boolean;\n", "")
+    .replace("  if (sealedSummary || isHistoricalReplay) {\n    if (sealedSummary?.activeRound) return t(\"execution.sealed.roundRunning\");\n    if (sealedSummary?.completedRounds) return t(\"execution.sidebar.waitingNextResponse\");\n    return t(\"execution.sealed.starting\");\n  }\n", "")
+    .replace("    sealedSummary: thread?.sealedSummary,\n    isHistoricalReplay: thread?.title.trim() === \"@original\",\n", "")
+    .replace("    const displayTitle = executionActivityDisplayTitle(activityThread);\n", "")
+    .replace("            displayTitle,", "            activityThread.title || t(\"execution.sidebar.activityItemFallback\"),")
+    .replace("            <strong title={displayTitle}>{displayTitle}</strong>", "            <strong title={activityThread.title}>\n              {activityThread.title || t(\"execution.sidebar.activityItemFallback\")}\n            </strong>")
+    .replace("              <p\n                className=\"execution-origin-title\"\n                title={\n                  thread\n                    ? executionActivityDisplayTitle(thread)\n                    : undefined\n                }\n              >\n                {thread\n                  ? executionActivityDisplayTitle(thread)\n                  : t(\"execution.sidebar.branchFallback\")}", "              <p className=\"execution-origin-title\" title={thread?.title}>\n                {thread?.title ?? t(\"execution.sidebar.branchFallback\")}")
     .replace('import { t, useLocale } from "./i18n/index.js";\n', "")
     .replace('import { formatTime } from "./i18n/format.js";\n', "")
     .replaceAll("  useLocale();\n", "")

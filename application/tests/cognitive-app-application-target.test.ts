@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { originalInputDigest } from "./fixtures/input-descriptor-digest.js";
 import {
   operationSchema,
   type RecordedInput,
@@ -93,11 +93,11 @@ test("IO11 requires strict target and null original; IO12 requires strict whole 
   assert.equal(second.schema.properties.cognitiveObject.type, "object");
 });
 
-test("IO10 registered descriptor remains unchanged", () => {
+test("IO10 descriptor retains the registered contract except unified read guidance", () => {
   const old = workInputFormats.find((value) => value.version === "10")!;
   // Re-signed per Eric B1-A decision (2026-12-20).
   assert.equal(
-    createHash("sha256").update(JSON.stringify(old)).digest("hex"),
+    originalInputDigest(old),
     "ba83bfb15b6c851910368908caed1af6b6323964a8d740587386bcc4950166d2",
   );
 });

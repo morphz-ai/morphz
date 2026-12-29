@@ -1362,10 +1362,11 @@ test(
           o.body.mode === "final_reply" &&
           o.body.text === "两条并行线程已完成，附上 PDF 与架构图。",
       )!;
+      assert.equal(outPar.body.peer_id, "wx_owner_eric_synth");
       assert.equal(
-        outPar.body.reply_to_message_id,
-        "gw-turn-parallel-2",
-        "multi-child delivery from same inputId must preserve reply_to_message_id",
+        Object.hasOwn(outPar.body, "reply_to_message_id"),
+        false,
+        "async WeChat delivery must use the current context, not a consumed turn ticket",
       );
       assert.equal(
         outPar.attachments.length,
