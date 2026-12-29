@@ -16,7 +16,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from work_cost import digest, environment, require, run_turn
+from work_cost import digest, environment, offline_exec_without_service, require, run_turn
 from work_cost_wire import respond
 
 READ = ("read", {"path": "ledger.txt"})
@@ -744,6 +744,10 @@ def check_file_retirement(binary, retired):
 def check_exec_retirement(binary, annotations):
     """A boundary alias must not outlive its literal Observation."""
     inputs = []
+    # This offline wire test issues only the four fixed printf calls below.
+    # The Application job has no registered Linux sandbox service.
+    without_service = offline_exec_without_service()
+    expected_status = "disabled" if without_service else "enforced"
 
     def answer(h, request, meta):
         inputs.append(request["input"])
@@ -754,8 +758,8 @@ def check_exec_retirement(binary, annotations):
         wire = json.dumps(items)
         row = wire.split("(exec-completed ", 1)[0].rsplit("(observation ", 1)[-1]
         ref = re.match(r"\(ref (@e\d+)\)", row)
-        require(ref and "(effective_boundary (sandbox_status " in wire,
-                "missing original execution boundary")
+        require(ref and f"(effective_boundary (sandbox_status {expected_status})" in wire,
+                f"missing original execution boundary ({expected_status})")
         return ref[1]
 
     def retire():
@@ -766,7 +770,8 @@ def check_exec_retirement(binary, annotations):
 
     with (
         TemporaryDirectory() as tmp,
-        environment(binary, MODEL, "registered", Path(tmp), answer, max_requests=8) as env,
+        environment(binary, MODEL, "registered", Path(tmp), answer, max_requests=8,
+                    allow_unsandboxed_exec=without_service) as env,
     ):
         f = Fixture(env, Path(tmp), None)
         commands = [("exec", {"command": f"printf 'sample-{n}\\n'"}) for n in range(4)]
@@ -782,7 +787,8 @@ def check_exec_retirement(binary, annotations):
             wire = json.dumps(inputs[i])
             require(f"(effective_boundary (same-as {ref}))" in wire
                     and wire.count("(exec-completed (exit_code 0)") == 2
-                    and "(effective_boundary (sandbox_status " in wire, "lost boundary owner")
+                    and f"(effective_boundary (sandbox_status {expected_status})" in wire,
+                    "lost boundary owner")
         for items in inputs[3:]:
             wire = json.dumps(items)
             require(f"(same-as {old})" not in wire and f"(ref {old})" not in wire

@@ -16,6 +16,7 @@ import secrets
 import socket
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -392,6 +393,11 @@ class Meter(http.server.BaseHTTPRequestHandler):
                 self.wfile.flush()
         finally:
             conn.close()
+
+
+def offline_exec_without_service():
+    """Only for fixed synthetic commands in disposable, scripted fixtures."""
+    return sys.platform == "linux" and not Path("/run/morphz-sandbox/control.sock").exists()
 
 
 @contextlib.contextmanager

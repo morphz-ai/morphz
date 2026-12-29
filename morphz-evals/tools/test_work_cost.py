@@ -18,8 +18,10 @@ from work_cost import (
     WINDOW,
     aggregate,
     digest,
+    environment,
     failed_turn,
     measure,
+    offline_exec_without_service,
     received,
     record,
 )
@@ -182,6 +184,23 @@ class CacheInventory(unittest.TestCase):
 
 
 class Accounting(unittest.TestCase):
+    def test_fixed_exec_exception_only_for_offline_linux_without_service(self):
+        for platform, installed, expected in (
+            ("linux", False, True),
+            ("linux", True, False),
+            ("darwin", False, False),
+            ("win32", False, False),
+        ):
+            with (
+                self.subTest(platform=platform, installed=installed),
+                patch("work_cost.sys.platform", platform),
+                patch("work_cost.Path.exists", return_value=installed),
+            ):
+                self.assertEqual(offline_exec_without_service(), expected)
+        with self.assertRaisesRegex(ValueError, "for offline tests only"):
+            with environment(None, None, None, None, allow_unsandboxed_exec=True):
+                self.fail("live metering must never allow the offline override")
+
     def test_branch_cost_requires_completed_matching_tasks_and_wire_receipts(self):
         tasks = [("audit-1", False, "q", "a"), ("audit-2", False, "q2", "b")]
         attempts = [
