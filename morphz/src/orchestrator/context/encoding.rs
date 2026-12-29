@@ -247,6 +247,10 @@ fn page_user_text(row: &mut ContextObservation) {
 pub(in crate::orchestrator) struct UserTextPage {
     through: u64,
     proof: [u8; 16],
+    // Unlike shared-page visibility, this never crosses a task boundary.
+    // Legacy hints remain valid under pressure, but cannot pin a cool page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    task: Option<[u8; 16]>,
 }
 
 impl ContextView {
@@ -302,15 +306,20 @@ impl ContextView {
             h.update(row.id.as_bytes());
         }
         h.update([u8::from(shared_only)]);
-        if !shared_only {
-            h.update(
-                serde_json::to_vec(&(&focus.thread_id, &focus.root_turn_id, &focus.root_event_id))
-                    .ok()?,
-            );
+        if last == 0 {
+            return None;
         }
-        (last > 0).then(|| UserTextPage {
+        let shared_proof = shared_only.then(|| h.clone().finalize());
+        h.update(
+            serde_json::to_vec(&(&focus.thread_id, &focus.root_turn_id, &focus.root_event_id))
+                .ok()?,
+        );
+        let task = h.finalize();
+        let proof = shared_proof.as_ref().unwrap_or(&task);
+        Some(UserTextPage {
             through: last,
-            proof: h.finalize()[..16].try_into().expect("SHA-256 prefix"),
+            proof: proof[..16].try_into().expect("SHA-256 prefix"),
+            task: Some(task[..16].try_into().expect("SHA-256 prefix")),
         })
     }
 
@@ -325,13 +334,19 @@ impl ContextView {
         self.page_proof(u64::MAX, true)
     }
 
-    /// Fit the previous page first when the full prompt is under pressure.
-    /// Fitting the larger unpaged view from scratch at the critical boundary
-    /// can re-expand earlier entries even though the conversation grew.
-    /// The caller remeasures, allowing the page to grow if still necessary.
+    /// A lower calibrated estimate must not rewrite the previous Delta prefix.
+    /// Below the warning band only the original task can keep its page. Under
+    /// pressure a shared page may still cross turns for the same reader.
+    /// The caller remeasures and applies the hard budget after this fit.
     pub(in crate::orchestrator) fn retain_user_text_page(&mut self, page: UserTextPage) -> bool {
-        let p = &self.pressure;
-        if p.estimated_tokens < p.soft_limit || self.page_proof(page.through, false) != Some(page) {
+        let Some(current) = self.page_proof(page.through, false) else {
+            return false;
+        };
+        if current.through != page.through
+            || current.proof != page.proof
+            || (self.pressure.estimated_tokens < self.pressure.soft_limit
+                && current.task != page.task)
+        {
             return false;
         }
         let Some(focus) = self.activation.as_ref() else {

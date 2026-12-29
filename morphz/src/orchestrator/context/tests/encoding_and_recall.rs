@@ -4424,6 +4424,20 @@ async fn historical_text_pages_survive_appends_and_calibration_without_hiding_li
     assert!(!matched.sexpr.contains("end-2") && matched.sexpr.contains("end-9"));
     let resident = ContextViewManifest::from_view(&matched, []).resident_event_ids;
     assert!(!resident.iter().any(|id| id == "u2") && resident.iter().any(|id| id == "u9"));
+    // Calibration, not a content change, moved the same request below
+    // the soft limit. Preserve existing references, including on restart.
+    let mut cool = warm.clone();
+    cool.pressure.estimated_tokens = 14_499;
+    cool.pressure.level = "notice".into();
+    let mut continuation = cool.clone();
+    assert!(continuation.retain_user_text_page(restored));
+    assert_eq!(paged(&continuation), paged(&first));
+    assert_eq!(continuation.user_text_page(), Some(hint));
+    let mut legacy = serde_json::to_value(hint).unwrap();
+    legacy.as_object_mut().unwrap().remove("task");
+    let legacy = serde_json::from_value(legacy).unwrap();
+    assert!(!cool.clone().retain_user_text_page(legacy));
+    assert!(warm.clone().retain_user_text_page(legacy));
     for change in 0..10 {
         let mut stale = warm.clone();
         match change {
@@ -4432,7 +4446,7 @@ async fn historical_text_pages_survive_appends_and_calibration_without_hiding_li
             2 => stale.observations[2].id = "other".into(),
             3 => stale.active_session_id = "other".into(),
             4 => stale.activation.as_mut().unwrap().trigger_event_id = "u2".into(),
-            5 => stale.pressure.estimated_tokens = 14_499,
+            5 => stale.activation.as_mut().unwrap().thread_id = Some("other".into()),
             6 => stale.pressure.hard_limit *= 2,
             7 => stale.activation.as_mut().unwrap().root_turn_id = "different".into(),
             8 => stale.active_principal_id = Some("someone".into()),
@@ -4441,6 +4455,8 @@ async fn historical_text_pages_survive_appends_and_calibration_without_hiding_li
             }
         }
         assert!(!stale.retain_user_text_page(hint), "{change}");
+        stale.pressure.estimated_tokens = cool.pressure.estimated_tokens;
+        assert!(!stale.retain_user_text_page(hint), "below warning {change}");
         assert!(paged(&stale).is_empty(), "{change}");
     }
     // A shrinking page estimate or a partial local fit must not restore
@@ -4476,6 +4492,10 @@ async fn historical_text_pages_survive_appends_and_calibration_without_hiding_li
         row.session_id = Some("peer".into());
         row.principal_id = Some("owner".into());
     }
+    let mut same_task = later.clone();
+    same_task.pressure.estimated_tokens = cool.pressure.estimated_tokens;
+    assert!(same_task.retain_user_text_page(shared));
+    assert_eq!(paged(&same_task), paged(&peer));
     let focus = later.activation.as_mut().unwrap();
     focus.root_turn_id = "next-turn".into();
     focus.thread_id = Some("new-thread".into());

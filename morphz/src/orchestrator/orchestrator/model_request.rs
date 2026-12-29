@@ -1768,9 +1768,11 @@ impl Orchestrator {
         &self,
         context: &ContextView,
         count: &PromptTokenCount,
+        delta_requested: bool,
     ) -> Option<UserTextPage> {
         if count.accuracy != PromptTokenAccuracy::UsageCalibratedEstimate
-            || !matches!(context.pressure.level.as_str(), "warning" | "critical")
+            || (!delta_requested
+                && !matches!(context.pressure.level.as_str(), "warning" | "critical"))
         {
             return None;
         }

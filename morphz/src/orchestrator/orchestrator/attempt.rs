@@ -1773,7 +1773,7 @@ impl Orchestrator {
         }
         let retained_page = !safety_refusal_recovery_active && selected_input.is_none()
             && prompt_measurement.as_ref()
-                .and_then(|count| self.recent_history_page(&context, count))
+                .and_then(|count| self.recent_history_page(&context, count, delta_requested))
                 .is_some_and(|page| context.retain_user_text_page(page));
         if retained_page {
             self.context_engine.rerender_context_view(&mut context);
