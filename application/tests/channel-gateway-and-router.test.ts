@@ -3746,8 +3746,8 @@ test("WeChat inbound media burst coalescing: merges multi-image bursts, preserve
         url: gateway.url,
         token: gateway.token,
       },
-      inboundMediaCoalesceMs: 120,
-      inboundMediaMaxWaitMs: 600,
+      // Use the production burst windows: real gateway and store work between
+      // arrivals can exceed the former 120 ms idle window on hosted runners.
     },
   });
   const binding = domains.bindRuntime(runtime);

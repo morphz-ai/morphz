@@ -101,7 +101,10 @@ test("mounted Terminal uses one Agent composer, compact stable copy feedback and
   });
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
-  await page.goto(`http://127.0.0.1:${address.port}/__terminal`);
+  // The first navigation also builds the fixture's cold Vite dependency graph.
+  await page.goto(`http://127.0.0.1:${address.port}/__terminal`, {
+    timeout: 60_000,
+  });
   await expect(
     page.getByRole("region", { name: "真实终端屏幕" }),
   ).toContainText("实际输出：中文");

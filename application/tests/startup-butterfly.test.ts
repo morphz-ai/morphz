@@ -33,11 +33,11 @@ function startupWebGLDriver() {
     process.platform === "darwin" && process.arch === "x64" ? "software" : "default");
 }
 
-// Keep the native first-frame limit. For the VM's explicit software driver,
-// bound completion of the same scene without using its CPU time as a product
-// latency measurement. Product deadlines use the fixture's controlled clock.
+// Keep the native first-frame limit. On shared Intel VMs SwiftShader can
+// queue multiple CPU-rendered frames, including when resuming motion.
+// Product deadlines use the fixture's controlled clock.
 function firstFrameTimeout(nativeMs: number) {
-  return startupWebGLDriver() === "software" ? 30_000 : nativeMs;
+  return startupWebGLDriver() === "software" ? 60_000 : nativeMs;
 }
 
 async function launchButterflyBrowser(executable: string | undefined) {
@@ -930,11 +930,11 @@ test(
 
       // Reduced motion keeps static starfield frosted look without running WebGL canvas loop
       await page.emulateMedia({ reducedMotion: "reduce" });
-      await expect(backdrop).toHaveAttribute("data-reduced-motion", "true");
+      await expect(backdrop).toHaveAttribute("data-reduced-motion", "true", { timeout: firstFrameTimeout(5_000) });
       await expect(backdrop.locator(".cosmic-backdrop-nebula")).toHaveCount(1);
       await expect(backdrop.locator(".cosmic-backdrop-canvas")).toHaveCount(0);
       await page.emulateMedia({ reducedMotion: "no-preference" });
-      await expect(backdrop).toHaveAttribute("data-reduced-motion", "false");
+      await expect(backdrop).toHaveAttribute("data-reduced-motion", "false", { timeout: firstFrameTimeout(5_000) });
       await expect(backdrop.locator(".cosmic-backdrop-canvas")).toHaveCount(1);
 
       // Switching to light mode keeps "蝴蝶" active with daylight theme & zero WebGL remount,
