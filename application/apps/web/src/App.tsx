@@ -9204,15 +9204,8 @@ function WorkspaceApp({
                       // advances. Hand focus to a stable control before that
                       // update, not after a reply that may outlive navigation.
                       input.current?.focus({ preventScroll: true });
-                      setRevealedFollow((old) =>
-                        old[conversationId] === true
-                          ? old
-                          : { ...old, [conversationId]: true },
-                      );
-                      setRevealNonces((old) => ({
-                        ...old,
-                        [conversationId]: (old[conversationId] ?? 0) + 1,
-                      }));
+                      // Retry dispatches an existing input in place. Keep the
+                      // reader's current follow mode, even for an older row.
                       try {
                         await client.dispatchInput(id);
                       } catch (error) {
