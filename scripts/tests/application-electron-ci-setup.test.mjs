@@ -487,7 +487,7 @@ test("Intel mounted resource and view regression keeps five complete passes and 
 test("Chromium only retries the same cache on a miss and always runs the locked installer", () => {
   const source = readFileSync(new URL("../../.github/actions/setup-macos-test-chromium/action.yml", import.meta.url), "utf8");
   const verify = (action) => {
-    const [, select, restore, recover, install, ...extra] = action.split(/^    - name: /m);
+    const [, select, restore, recover, install, ready, ...extra] = action.split(/^    - name: /m);
     assert.deepEqual(extra, []);
     assert.match(select, /PLAYWRIGHT_BROWSERS_PATH=%s\/morphz-ci-playwright/);
     assert.match(restore, /id: browsers\n      uses: actions\/cache\/restore@[0-9a-f]{40}/);
@@ -501,6 +501,9 @@ test("Chromium only retries the same cache on a miss and always runs the locked 
     }
     assert.doesNotMatch(restore + install, /\bif:/);
     assert.match(install, /^      run: npx --no-install playwright install chromium$/m);
+    assert.ok(ready);
+    assert.doesNotMatch(ready, /\bif:|continue-on-error/);
+    assert.match(ready, /^      run: node scripts\/test-chromium-ready\.mjs$/m);
   };
   verify(source);
   for (const change of [
@@ -508,6 +511,8 @@ test("Chromium only retries the same cache on a miss and always runs the locked 
     source.replace("!steps.browsers.outputs.cache-matched-key", "true"),
     source.replace("runner.arch", "runner.os"),
     source.replace("run: npx", "if: false\n      run: npx"),
+    source.replace("node scripts/test-chromium-ready.mjs", "echo not ready"),
+    source.replace("run: node scripts/test-chromium-ready.mjs", "if: false\n      run: node scripts/test-chromium-ready.mjs"),
   ]) assert.throws(() => verify(change));
 });
 

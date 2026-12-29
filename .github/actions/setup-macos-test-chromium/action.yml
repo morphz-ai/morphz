@@ -28,3 +28,7 @@ runs:
       shell: bash
       working-directory: ${{ github.workspace }}/application
       run: npx --no-install playwright install chromium
+    - name: Verify a cold Chromium launch and sandboxed renderer before timed tests
+      shell: bash
+      working-directory: ${{ github.workspace }}/application
+      run: node scripts/test-chromium-ready.mjs
