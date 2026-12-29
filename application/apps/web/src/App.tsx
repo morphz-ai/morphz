@@ -3033,8 +3033,12 @@ function WorkspaceApp({
       contextKey,
       drafts,
       writeInputs: draftCommands.writeInputs,
-      prepare: prepareCognitiveInput,
-      openObject: openCognitiveDocumentObject,
+      prepare: (request, signal) =>
+        withForegroundPublication(() => prepareCognitiveInput(request, signal)),
+      openObject: (request, signal) =>
+        withForegroundPublication(() =>
+          openCognitiveDocumentObject(request, signal),
+        ),
       location: prefs.cognitiveLocation,
     };
   });
@@ -3090,6 +3094,32 @@ function WorkspaceApp({
   ] as const;
   const activeWarmSlot =
     activeWarmSlotIndex >= 0 ? scopedWarmSlots[activeWarmSlotIndex] : null;
+  // A pending draft or original is a lease on the foreground Document.
+  // Retire its precise incarnation on navigation so its resolver and private
+  // port are cancelled even if the user immediately returns to the same view.
+  // Ordinary switches without a pending publication keep the Document warm.
+  const pendingPublications = useRef(new Set<{ slotId: string }>());
+  useLayoutEffect(() => {
+    for (const pending of pendingPublications.current) {
+      if (pending.slotId === activeWarmSlot?.id) continue;
+      pendingPublications.current.delete(pending);
+      const id = pending.slotId;
+      delete warmSlotLastUsedRef.current[id];
+      setWarmCognitiveSlots((slots) =>
+        slots.map((slot) => (slot?.id === id ? null : slot)),
+      );
+    }
+  }, [activeWarmSlot?.id]);
+  async function withForegroundPublication<T>(publish: () => Promise<T>) {
+    if (!activeWarmSlot) throw { code: "unavailable" };
+    const pending = { slotId: activeWarmSlot.id };
+    pendingPublications.current.add(pending);
+    try {
+      return await publish();
+    } finally {
+      pendingPublications.current.delete(pending);
+    }
+  }
   const cognitiveSurfaceContext = activeWarmSlot
     ? (warmSurfaceContexts[activeWarmSlot.id] ?? null)
     : null;
@@ -3877,16 +3907,6 @@ function WorkspaceApp({
     entry: CognitiveApplicationEntry,
     scopeKey: string,
   ) {
-    const warmIdx = scopedWarmSlots.findIndex(
-      (slot) => slot?.entryKey === entry.key,
-    );
-    if (
-      warmIdx >= 0 &&
-      warmViews[warmIdx]!.status === "ready" &&
-      activateRunningCognitiveView(entry)
-    ) {
-      return;
-    }
     const current = cognitiveChoiceOwner.current;
     if (
       !currentCognitiveChoiceWindow() ||
@@ -3910,6 +3930,18 @@ function WorkspaceApp({
     ) {
       const targets = cognitiveApplicationTargets(entry);
       if (targets.length === 1) {
+        // A cached view must not bypass the explicit connection picker.
+        const warmIdx = scopedWarmSlots.findIndex(
+          (slot) => slot?.entryKey === entry.key,
+        );
+        const source = warmIdx >= 0 ? warmViews[warmIdx]!.value : null;
+        if (
+          source &&
+          currentCognitiveViewSource(source) &&
+          source.binding.connectionId === targets[0]!.connectionId &&
+          activateRunningCognitiveView(entry)
+        )
+          return;
         void openCognitiveGui(targets[0]!, scopeKey);
         return;
       }

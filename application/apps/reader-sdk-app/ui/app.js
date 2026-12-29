@@ -665,7 +665,9 @@
 
   function queueSaveState(nextState, immediate) {
     if (!hasHostBridge) return;
-    state.queuedSaveState = nextState;
+    // Compare when the position was captured, not when the independent
+    // debounced host save finished (the view may have closed by then).
+    state.queuedSaveState = { ...nextState, positionAt: Date.now() };
     if (state.saveStateTimer) {
       clearTimeout(state.saveStateTimer);
       state.saveStateTimer = null;
@@ -4806,12 +4808,24 @@
         : typeof viewState.scrollRatio === "number"
           ? viewState.scrollRatio
           : undefined;
+    // A view save and a private resume record can finish in either order.
+    // Explicit host locators still win. For legacy unmarked views, only
+    // reconcile a position within the same book and chapter.
+    const newerResume =
+      !viewState.object &&
+      !viewState.locator &&
+      lastSessionTime > 0 &&
+      (lastSession.mode === "shelf" ||
+        (lastSession.mode === "read" && typeof lastSession.bookId === "string" && lastSession.bookId)) &&
+      (typeof viewState.positionAt === "number"
+        ? lastSessionTime > viewState.positionAt
+        : lastSession.bookId === savedBookId && lastSession.sectionId === savedSectionId);
     state.booting = false;
 
     if (hasPendingDirective) {
       state.appliedDirectiveSeq = syncState.directiveSeq;
       await applyNavigationDirective(syncState.directive, syncState.directiveSeq);
-    } else if (savedBookId && (viewState.view === "read" || viewState.object)) {
+    } else if (!newerResume && savedBookId && (viewState.view === "read" || viewState.object)) {
       await openBook(savedBookId, {
         sectionId: savedSectionId,
         charOffset: savedOffset,

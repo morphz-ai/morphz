@@ -32,6 +32,7 @@ import type { NotesNativeBuild } from "./cognitive-notes-native-production.js";
 import { notesProductionLoginToken } from "./cognitive-notes-production-app.js";
 import {
   startNotesGuiAuthor,
+  waitForNotesGuiInteraction,
   type packCognitiveNotesGui,
 } from "./cognitive-notes-gui-package.js";
 import { openInput } from "../interaction-helpers.js";
@@ -466,6 +467,7 @@ export async function openNotesNativeEmbedded(
         const guest = await (await inner.elementHandle())!.contentFrame();
         assert.ok(guest);
         await expect(guest.locator("#connection")).toHaveText("工作区已连接");
+        await waitForNotesGuiInteraction(page!, [page!.mainFrame(), outer, guest]);
         return { element, outer, guest };
       },
       async openGui() {

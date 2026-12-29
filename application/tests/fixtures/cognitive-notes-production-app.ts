@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { brotliDecompressSync, gunzipSync } from "node:zlib";
 import { build } from "vite";
+import { waitForNotesGuiInteraction } from "./cognitive-notes-gui-package.js";
 import {
   chromium,
   expect,
@@ -1075,6 +1076,7 @@ export async function openNotesProductionApp(
               value: { afterOpenMs: Date.now() - started },
             });
         });
+        await waitForNotesGuiInteraction(page, [page.mainFrame(), outer, guest]);
         return { guest, outer, outerElement };
       },
     };

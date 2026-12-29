@@ -29,6 +29,7 @@ import {
 } from "../../packages/core/src/application-names.js";
 import type { InputDraft } from "../../apps/web/src/host/exchange-drafts.js";
 import { openInput } from "../interaction-helpers.js";
+import { waitForNotesGuiInteraction } from "./cognitive-notes-gui-package.js";
 import type { NotesGuiTransports } from "./cognitive-notes-gui-transports.js";
 import { nativeTestEnvironment as environment } from "./native-test-environment.js";
 import {
@@ -378,6 +379,7 @@ export async function openNotesNativeProduction(
         const guest = await (await inner.elementHandle())!.contentFrame();
         assert.ok(guest);
         await expect(guest.locator("#connection")).toHaveText("工作区已连接");
+        await waitForNotesGuiInteraction(page, [page.mainFrame(), outer, guest]);
         return { element, outer, guest };
       },
       async openGui() {

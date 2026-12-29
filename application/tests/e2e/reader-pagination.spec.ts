@@ -916,6 +916,9 @@ test("分页侧栏：自然续页、零长书签、删除失败同命令重试�
 test("迟到标注页：同 CSRF 撤权后不回填旧书，重新授权的新批注和其他读物草稿不被旧响应覆盖", async ({
   page,
 }, info) => {
+  // Two real grants, a revocation, a held page and a draft across books.
+  // Keep the individual UI assertions bounded separately from whole-test setup.
+  test.setTimeout(60_000);
   const directory = mkdtempSync(join(tmpdir(), "morphz-reader-gui-late-"));
   const store = new WorkspaceStore(join(directory, "workspace.sqlite"), {
     mode: "transport",

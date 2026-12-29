@@ -2,7 +2,7 @@
   "format": "morphz-cognitive-app/v1.1",
   "protocol": "morphz-domain/v1",
   "id": "io.morphz.reader",
-  "version": "1.0.6",
+  "version": "1.0.7",
   "title": "阅读",
   "description": "专注长文与电子书阅读，支持 TXT、EPUB、PDF、Markdown、HTML、DOCX，内置全文搜索、划线笔记与 AI 共读。",
   "icon": "book",
@@ -36,7 +36,7 @@
   "ui": {
     "entry": "ui/index.html",
     "mode": "multi-asset",
-    "packageVersion": "1.0.6",
+    "packageVersion": "1.0.7",
     "sha256": "d44fc08d9fcfcb9d5f87b536a9665d41b5c3372a089e64955744edf5687a3f6f",
     "assets": [
       {
@@ -54,8 +54,8 @@
       {
         "path": "ui/app.js",
         "mediaType": "application/javascript;charset=utf-8",
-        "sha256": "120a95be0417fa4ba2b2e41c13f4be08b0600a763f555666b9d3ce92040a78a2",
-        "byteLength": 169321
+        "sha256": "2729d2fe421f4fb8764adc840174149749e0c62cb4e6c74a0e81c0958f29b152",
+        "byteLength": 170163
       }
     ]
   },
