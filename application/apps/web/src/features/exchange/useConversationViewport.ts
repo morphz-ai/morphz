@@ -19,6 +19,7 @@ import { shouldFollow } from "../../interaction.js";
 import { locateTextQuote } from "../../text-quote-dom.js";
 import {
   attachUserScrollUpTracker,
+  consumeNoticeScroll,
   type UserScrollUpTracker,
 } from "./user-scroll-intent.js";
 
@@ -617,6 +618,18 @@ export function useConversationViewportCommit(
     const curTop = el.scrollTop;
     const curClientHeight = el.clientHeight;
     const curScrollHeight = el.scrollHeight;
+    if (consumeNoticeScroll(el, curTop)) {
+      programmaticScroll.current = null;
+      lastGeometry.current = following.current
+        ? { clientHeight: curClientHeight, scrollHeight: curScrollHeight, scrollTop: curTop }
+        : null;
+      positions.set(positionKey, {
+        top: curTop,
+        following: following.current,
+        revealed: revealed.current,
+      });
+      return;
+    }
     const expected = programmaticScroll.current;
     if (expected !== null) {
       programmaticScroll.current = null;

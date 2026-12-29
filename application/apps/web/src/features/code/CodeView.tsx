@@ -630,13 +630,12 @@ export function CodeView({
     return extractPreviewUrls(texts.join("\n"));
   }, [workspace?.lastVerifyResult?.outputTail, work]);
 
-  if (!active || !boot || !stream || !model) return null;
-
+  const visible = Boolean(active && boot && stream && model);
   const hasPane = Boolean(workspace?.openedPane);
   const showNarrowPaneOnly = hasPane && narrowPane;
   useEffect(() => {
     const node = viewport.current;
-    if (!node || !active || showNarrowPaneOnly) return;
+    if (!node || !visible || showNarrowPaneOnly) return;
     const tracker = attachUserScrollUpTracker(node);
     userScrollTracker.current = tracker;
     return () => {
@@ -645,7 +644,9 @@ export function CodeView({
         userScrollTracker.current = null;
       }
     };
-  }, [active, showNarrowPaneOnly]);
+  }, [visible, showNarrowPaneOnly]);
+  if (!active || !boot || !stream || !model) return null;
+
   const dirtyCount = workspace?.gitStatus?.entries.length ?? 0;
   const verifyCommands = workspace?.verifyCommands ?? [];
   const activeVerifyCmd = verifyCommands[selectedVerifyIdx] ?? verifyCommands[0] ?? null;

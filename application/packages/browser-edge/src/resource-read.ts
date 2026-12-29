@@ -210,7 +210,9 @@ export async function readBrowserResource(
       throw new Error("READ_INVALID_SELECTION: limit 重复。");
     select.limit = args.limit;
   }
-  if (args.view === "entries" || isBrowserDirectoryRoot(path))
+  // ZIP members and directory listings share the entries view. A view alone
+  // cannot identify a directory; non-roots must pass through file resolution.
+  if (isBrowserDirectoryRoot(path))
     return directory(workspace, ref, args, select, signal);
   let file: File;
   try {

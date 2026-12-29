@@ -220,6 +220,9 @@ test("保存为文档失败时显示高不透明度持久提示，补偿滚动�
   await notice.getByRole("button", { name: "关闭提示", exact: true }).click();
   await expect(notice).toHaveCount(0);
   await expect
+    .poll(async () => Math.abs((await tailMarker.boundingBox())!.y - beforeTailTop))
+    .toBeLessThanOrEqual(2);
+  await expect
     .poll(() => conversation.evaluate((el) => el.scrollTop))
     .toBeGreaterThan(200);
 });

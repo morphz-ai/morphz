@@ -1010,7 +1010,7 @@ export function Conversation({
   const unread = hasUnreadReplies(seenReplies, receipts);
   const returnState = conversationReturnState({
     runtime,
-    online: client.online,
+    online: (inputs.length > 0 || streamConnected) && client.online,
     inputs,
     messages: readScope.messages,
     streamConnected,

@@ -1,5 +1,22 @@
 export const USER_SCROLL_UP_WINDOW_MS = 1200;
 
+// The sticky notice occupies flow space above the messages. Its matching
+// scroll event is neither navigation nor a new reply to follow.
+const noticeScroll = new WeakMap<HTMLElement, number>();
+
+export function compensateNotice(el: HTMLElement, delta: number) {
+  const previous = el.scrollTop;
+  el.scrollTop = Math.max(0, previous + delta);
+  if (el.scrollTop !== previous) noticeScroll.set(el, el.scrollTop);
+}
+
+export function consumeNoticeScroll(el: HTMLElement, top: number) {
+  const expected = noticeScroll.get(el);
+  if (expected === undefined) return false;
+  noticeScroll.delete(el);
+  return Math.abs(expected - top) <= 1.5;
+}
+
 export type UserScrollUpTracker = {
   hasRecentUpwardGesture(now?: number): boolean;
   isPointerActive(): boolean;

@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { CheckCircle2, RotateCw, X } from "lucide-react";
 import { Button } from "./components/ui/index.js";
+import { compensateNotice } from "./features/exchange/user-scroll-intent.js";
 import { t, useLocale } from "./i18n/index.js";
 
 export const WORKSPACE_TOAST_DURATION_MS = 2000;
@@ -230,7 +231,7 @@ export function WorkspaceNotice({
         parseFloat(noticeStyle.marginTop) +
         parseFloat(noticeStyle.marginBottom);
       if (flowHeight > 0) {
-        reading.scrollTop += flowHeight;
+        compensateNotice(reading, flowHeight);
         compensated = flowHeight;
       }
     }
@@ -238,7 +239,7 @@ export function WorkspaceNotice({
       observer.disconnect();
       root.style.removeProperty("--workspace-notice-max-height");
       if (compensated > 0 && reading.isConnected && reading.scrollTop > 0) {
-        reading.scrollTop = Math.max(0, reading.scrollTop - compensated);
+        compensateNotice(reading, -compensated);
       }
     };
   }, [scrollable]);

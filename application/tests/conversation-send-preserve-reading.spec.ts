@@ -289,7 +289,7 @@ async function scrollMessageIntoViewport(page: Page, selector: string, topOffset
     .toBeGreaterThan(200);
 }
 
-test("上翻阅读历史消息时普通发送保留位置，流式期间继续下滚再发送仍以新位置为准", async ({
+test("普通发送立即跟随最新，回看历史时保留位置，再次发送恢复跟随", async ({
   page,
 }) => {
   const fixture = await setupLongDialogueFixture(page);
@@ -309,26 +309,40 @@ test("上翻阅读历史消息时普通发送保留位置，流式期间继续�
 
   // 多行输入撑高输入框，发送清空时会释放高度
   await composer.fill("针对第 5 轮方案的问题：\n第一点细节怎么验证？\n第二点风险如何控制？");
-  const beforeTop = (await round5Paragraph.boundingBox())!.y;
-  await installMaxScrollSpy(page);
+  const expectFollowing = async () => {
+    await expect(latestButton(page)).toHaveCount(0);
+    await expect
+      .poll(() =>
+        scroller.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop),
+      )
+      .toBeLessThanOrEqual(1.5);
+  };
 
   // 挂起第一次 POST 响应，先检查乐观插入 + 输入框清空瞬间的稳定度
   fixture.setHoldNextSend(true);
-  await composer.press("Enter");
-
-  await expect(composer).toHaveValue("");
-  await expect(composer).toBeFocused();
-  await expect(
-    page.getByText("针对第 5 轮方案的问题：", { exact: false }),
-  ).toBeAttached();
-
-  const afterOptimisticTop = (await round5Paragraph.boundingBox())!.y;
-  expect(Math.abs(afterOptimisticTop - beforeTop)).toBeLessThanOrEqual(1.5);
+  try {
+    await composer.press("Enter");
+    await expect(composer).toHaveValue("");
+    await expect(composer).toBeFocused();
+    await expect(
+      page.getByText("针对第 5 轮方案的问题：", { exact: false }),
+    ).toBeAttached();
+    await expect.poll(() => fixture.sentCommandIds.length).toBe(1);
+    await expectFollowing();
+    // An explicit scroll after sending must win over the delayed 202 and stream.
+    await scrollMessageIntoViewport(
+      page,
+      '[data-message-id="history-reply-5"] .reply-content p:nth-of-type(2)',
+      140,
+    );
+    await installMaxScrollSpy(page);
+  } finally {
+    fixture.setHoldNextSend(false);
+    fixture.releasePendingPost();
+  }
 
   // 2. 服务端 202 回执到达并刷新状态
-  fixture.setHoldNextSend(false);
-  fixture.releasePendingPost();
-  await expect.poll(() => fixture.sentCommandIds.length).toBe(1);
+  const beforeTop = (await round5Paragraph.boundingBox())!.y;
   const firstInputId = fixture.sentCommandIds[0]!;
   await fixture.presentation.refresh();
 
@@ -372,7 +386,7 @@ test("上翻阅读历史消息时普通发送保留位置，流式期间继续�
   await expect(
     page.locator('[data-message-id="publication:attempt-scroll-1"]'),
   ).toBeAttached();
-  await expect(latestButton(page)).toHaveText("有新内容 · 返回最新");
+  await expect(latestButton(page)).toHaveText("正在回复 · 返回最新");
   const afterStreamTop = (await round5Paragraph.boundingBox())!.y;
   expect(Math.abs(afterStreamTop - beforeTop)).toBeLessThanOrEqual(1.5);
 
@@ -414,11 +428,18 @@ test("上翻阅读历史消息时普通发送保留位置，流式期间继续�
 
   // 在第 12 轮位置发送第二条消息
   await composer.fill("接着看第 12 轮：这里也补充一个问题");
-  await installMaxScrollSpy(page);
   await composer.press("Enter");
   await expect.poll(() => fixture.sentCommandIds.length).toBe(2);
   const secondInputId = fixture.sentCommandIds[1]!;
   await fixture.presentation.refresh();
+  await expectFollowing();
+  await scrollMessageIntoViewport(
+    page,
+    '[data-message-id="history-reply-12"] .reply-content p:nth-of-type(2)',
+    150,
+  );
+  const secondAnchor = (await round12Paragraph.boundingBox())!.y;
+  await installMaxScrollSpy(page);
 
   const attempt2 = {
     attempt_id: "attempt-scroll-2",
@@ -441,7 +462,7 @@ test("上翻阅读历史消息时普通发送保留位置，流式期间继续�
   await fixture.presentation.refresh();
 
   const round12AfterSecondTop = (await round12Paragraph.boundingBox())!.y;
-  expect(Math.abs(round12AfterSecondTop - round12BeforeTop)).toBeLessThanOrEqual(
+  expect(Math.abs(round12AfterSecondTop - secondAnchor)).toBeLessThanOrEqual(
     1.5,
   );
   const maxScrollDuringSecond = await readAndClearMaxScrollSpy(page);
