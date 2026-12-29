@@ -1435,16 +1435,14 @@ pub(super) async fn handle_update_inference(
             let previous = state.runtime.reasoning_effort();
             if model != current_model {
                 match target_supported_efforts.as_deref() {
-                    Some(levels) => {
-                        crate::provider::resolve_reasoning_effort(levels, previous)
-                    }
+                    Some(levels) => crate::provider::resolve_reasoning_effort(levels, previous),
                     None => previous,
                 }
             } else {
                 previous
             }
         }
-        Some(value) if value.is_empty() => {
+        Some("") => {
             if matches!(target_supported_efforts.as_deref(), Some([])) {
                 None
             } else {

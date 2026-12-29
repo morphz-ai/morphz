@@ -1633,10 +1633,7 @@ mod tests {
     fn cancel_requested_queued_job_closes_unclaimed_across_all_coordination_modes() {
         let now = Utc::now();
         for side_effect_started in [false, true] {
-            let mut job = sample_job(
-                ExecutionJobStatus::Queued,
-                ExecutionRetrySafety::Idempotent,
-            );
+            let mut job = sample_job(ExecutionJobStatus::Queued, ExecutionRetrySafety::Idempotent);
             job.cancel_requested_at = Some(now);
             job.cancel_reason = Some("activation failed".to_string());
             if side_effect_started {

@@ -730,6 +730,7 @@ impl Store {
                     }
                     next.groups.truncate(kept);
                     tracing::debug!(target: "morphz::responses_work",
+                        event_code = "provider.responses_work.continuation_verified",
                         matched_items = same, prior_items = old.source.len(),
                         retained_steps = next.groups.len(), admitted_states = work.turns.len(),
                         prior_state = old.pending.status.is_some(),

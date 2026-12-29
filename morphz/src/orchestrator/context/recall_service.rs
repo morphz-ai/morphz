@@ -145,7 +145,11 @@ impl ContextEngine {
         let replies = match self.store.recall_replies(&read).await {
             Ok(replies) => replies,
             Err(error) => {
-                tracing::warn!(%error, "Skipping unavailable historical Recall reply");
+                tracing::warn!(
+                    event_code = "context.recall_service.historical_reply_unavailable",
+                    %error,
+                    "Skipping unavailable historical Recall reply"
+                );
                 return BTreeMap::new();
             }
         };

@@ -380,7 +380,12 @@ async fn local_replay_cancels_superseded_waiting_approval_and_claims_under_cover
 async fn seed_test_orchestrator_with_approvals(
     dir: &tempfile::TempDir,
     store: Arc<SqliteStore>,
-) -> (Arc<Orchestrator>, Arc<ExecutionJobManager<dyn ExecutionJobStore>>, DurableApprovalServices, String) {
+) -> (
+    Arc<Orchestrator>,
+    Arc<ExecutionJobManager<dyn ExecutionJobStore>>,
+    DurableApprovalServices,
+    String,
+) {
     let broker = Arc::new(PermissionBroker::new(
         Arc::new(PermissionProfile::from_config(&PermissionConfig::default()).unwrap()),
         Arc::new(DenyAllApprovalProvider::new("test deny")),
@@ -396,11 +401,10 @@ async fn seed_test_orchestrator_with_approvals(
         3600,
     );
     let manager = Arc::new(
-        ExecutionJobManager::new(store.clone() as Arc<dyn ExecutionJobStore>).with_scheduler_kernel(
-            Arc::new(crate::scheduler::SchedulerKernel::new(
+        ExecutionJobManager::new(store.clone() as Arc<dyn ExecutionJobStore>)
+            .with_scheduler_kernel(Arc::new(crate::scheduler::SchedulerKernel::new(
                 store.clone() as Arc<dyn crate::memory::RuntimeStore>,
-            )),
-        ),
+            ))),
     );
     let engine = Arc::new(
         ContextEngine::new(store.clone(), OrchestratorConfig::default())
@@ -498,7 +502,11 @@ async fn requeued_idempotent_job_with_side_effect_cancels_cleanly_on_activation_
         ExecutionJobMutation::Updated(j) => j,
         other => panic!("unexpected heartbeat mutation: {other:?}"),
     };
-    let requeued = match store.requeue_execution_job(&hb.id, hb.revision).await.unwrap() {
+    let requeued = match store
+        .requeue_execution_job(&hb.id, hb.revision)
+        .await
+        .unwrap()
+    {
         ExecutionJobMutation::Updated(j) => j,
         other => panic!("unexpected requeue mutation: {other:?}"),
     };
@@ -528,7 +536,9 @@ async fn requeued_idempotent_job_with_side_effect_cancels_cleanly_on_activation_
     assert_eq!(events[0].payload["tool_status"], "cancelled");
     assert_eq!(events[0].payload["wake_policy"], "none");
     assert!(!events[0].payload.contains_key("executed"));
-    assert!(events[0].payload.contains_key("prior_side_effect_started_at"));
+    assert!(events[0]
+        .payload
+        .contains_key("prior_side_effect_started_at"));
 
     // No orphan live job remains on the activation.
     let active = store
@@ -611,7 +621,11 @@ async fn startup_and_abandoned_reconciliation_close_cancelled_queued_jobs_and_su
         ExecutionJobMutation::Updated(j) => j,
         other => panic!("{other:?}"),
     };
-    let requeued = match store.requeue_execution_job(&hb.id, hb.revision).await.unwrap() {
+    let requeued = match store
+        .requeue_execution_job(&hb.id, hb.revision)
+        .await
+        .unwrap()
+    {
         ExecutionJobMutation::Updated(j) => j,
         other => panic!("{other:?}"),
     };
@@ -663,7 +677,10 @@ async fn startup_and_abandoned_reconciliation_close_cancelled_queued_jobs_and_su
         .chain(r2.recovered_receipts.iter())
         .next()
         .unwrap();
-    assert!(matches!(winning, crate::execution::JobReceipt::Applied { .. }));
+    assert!(matches!(
+        winning,
+        crate::execution::JobReceipt::Applied { .. }
+    ));
     assert!(
         r1.preserved_job_ids.contains(&job_id) || r2.preserved_job_ids.contains(&job_id),
         "losing concurrent reconciler must preserve without error"
@@ -813,7 +830,8 @@ async fn startup_reconcile_cancelled_waiting_approval_protects_edge_escalations(
         }
     };
 
-    let (unstarted_job_id, unstarted_approval_id) = seed_waiting("call_wait_unstarted", false).await;
+    let (unstarted_job_id, unstarted_approval_id) =
+        seed_waiting("call_wait_unstarted", false).await;
     let (edge_job_id, edge_approval_id) = seed_waiting("call_wait_edge", true).await;
 
     let recovered = orchestrator
@@ -822,14 +840,30 @@ async fn startup_reconcile_cancelled_waiting_approval_protects_edge_escalations(
         .unwrap();
     assert_eq!(recovered, 1);
 
-    let unstarted_job = store.get_execution_job(&unstarted_job_id).await.unwrap().unwrap();
+    let unstarted_job = store
+        .get_execution_job(&unstarted_job_id)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(unstarted_job.status, ExecutionJobStatus::Cancelled);
-    let unstarted_approval = store.get_approval(&unstarted_approval_id).await.unwrap().unwrap();
+    let unstarted_approval = store
+        .get_approval(&unstarted_approval_id)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(unstarted_approval.status, ApprovalStatus::Cancelled);
 
-    let edge_job = store.get_execution_job(&edge_job_id).await.unwrap().unwrap();
+    let edge_job = store
+        .get_execution_job(&edge_job_id)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(edge_job.status, ExecutionJobStatus::WaitingApproval);
-    let edge_approval = store.get_approval(&edge_approval_id).await.unwrap().unwrap();
+    let edge_approval = store
+        .get_approval(&edge_approval_id)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(edge_approval.status, ApprovalStatus::PendingHuman);
 }
 
@@ -895,10 +929,20 @@ async fn lease_heartbeat_renews_active_job_and_respects_takeover_and_waiting_app
         .execute(store.pool())
         .await
         .unwrap();
-    let parked_rev = store.get_execution_job(&job_id).await.unwrap().unwrap().revision;
+    let parked_rev = store
+        .get_execution_job(&job_id)
+        .await
+        .unwrap()
+        .unwrap()
+        .revision;
     tokio::time::sleep(std::time::Duration::from_millis(80)).await;
     assert_eq!(
-        store.get_execution_job(&job_id).await.unwrap().unwrap().revision,
+        store
+            .get_execution_job(&job_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .revision,
         parked_rev
     );
     let restored = match store
@@ -925,7 +969,12 @@ async fn lease_heartbeat_renews_active_job_and_respects_takeover_and_waiting_app
         .execute(store.pool())
         .await
         .unwrap();
-    let takeover_rev = store.get_execution_job(&job_id).await.unwrap().unwrap().revision;
+    let takeover_rev = store
+        .get_execution_job(&job_id)
+        .await
+        .unwrap()
+        .unwrap()
+        .revision;
     tokio::time::sleep(std::time::Duration::from_millis(80)).await;
     let after_takeover = store.get_execution_job(&job_id).await.unwrap().unwrap();
     assert_eq!(after_takeover.revision, takeover_rev);

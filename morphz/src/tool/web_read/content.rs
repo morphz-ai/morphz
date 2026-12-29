@@ -131,7 +131,8 @@ fn decode_text_tolerant(
         }
         let total_chars = decoded.chars().count();
         let bad_chars = decoded.chars().filter(|&ch| ch == '\u{FFFD}').count();
-        if total_chars > 0 && bad_chars.saturating_mul(50) <= total_chars && !decoded.contains('\0') {
+        if total_chars > 0 && bad_chars.saturating_mul(50) <= total_chars && !decoded.contains('\0')
+        {
             return Ok(decoded.into_owned());
         }
     }
@@ -364,34 +365,33 @@ fn extract_html(html: &str, final_url: &Url) -> Result<Extracted, WebReadError> 
     // Documentation is often a directly authored <main> with short parameter
     // paragraphs and tables. Prefer that explicit content root over article
     // scoring, which can mistake compact reference sections for page chrome.
-    let (mut body, mut title, author, published_at) = if structural.nodes().len() == 1
-        && !structural.select("pre, table").nodes().is_empty()
-    {
-        let markdown = structural.nodes()[0]
-            .md(Some(&["script", "style"]))
-            .to_string();
-        let reader = Readability::with_document(doc, Some(final_url.as_str()), Some(config))
-            .map_err(|_| NO_CONTENT)?;
-        let metadata = reader.get_article_metadata(None);
-        let title = if metadata.title.trim().is_empty() {
-            reader.get_article_title().to_string()
+    let (mut body, mut title, author, published_at) =
+        if structural.nodes().len() == 1 && !structural.select("pre, table").nodes().is_empty() {
+            let markdown = structural.nodes()[0]
+                .md(Some(&["script", "style"]))
+                .to_string();
+            let reader = Readability::with_document(doc, Some(final_url.as_str()), Some(config))
+                .map_err(|_| NO_CONTENT)?;
+            let metadata = reader.get_article_metadata(None);
+            let title = if metadata.title.trim().is_empty() {
+                reader.get_article_title().to_string()
+            } else {
+                metadata.title
+            };
+            (markdown, title, metadata.byline, metadata.published_time)
         } else {
-            metadata.title
+            match Readability::with_document(doc, Some(final_url.as_str()), Some(config))
+                .and_then(|mut reader| reader.parse())
+            {
+                Ok(article) => (
+                    article.text_content.to_string(),
+                    article.title,
+                    article.byline,
+                    article.published_time,
+                ),
+                Err(_) => (fallback_body_md.clone(), fallback_title.clone(), None, None),
+            }
         };
-        (markdown, title, metadata.byline, metadata.published_time)
-    } else {
-        match Readability::with_document(doc, Some(final_url.as_str()), Some(config))
-            .and_then(|mut reader| reader.parse())
-        {
-            Ok(article) => (
-                article.text_content.to_string(),
-                article.title,
-                article.byline,
-                article.published_time,
-            ),
-            Err(_) => (fallback_body_md.clone(), fallback_title.clone(), None, None),
-        }
-    };
     body = body.trim().to_owned();
     let has_readable_text = |text: &str| {
         Parser::new(text).any(|event| {

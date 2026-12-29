@@ -271,8 +271,10 @@ impl MorphzRuntime {
     pub async fn sealed_fork_summary(
         &self,
         delegation: &DelegationRecord,
-    ) -> Result<Option<crate::orchestrator::context::cognitive_version::SealedForkSummary>, RuntimeError>
-    {
+    ) -> Result<
+        Option<crate::orchestrator::context::cognitive_version::SealedForkSummary>,
+        RuntimeError,
+    > {
         if delegation.context_scope != "cognitive_sealed" {
             return Ok(None);
         }

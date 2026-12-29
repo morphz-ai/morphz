@@ -16,10 +16,7 @@ pub(super) struct SealedDelegationQuery {
     include_result: bool,
 }
 
-async fn enrich_delegation(
-    state: &AppState,
-    record: DelegationRecord,
-) -> DelegationHttpRecord {
+async fn enrich_delegation(state: &AppState, record: DelegationRecord) -> DelegationHttpRecord {
     let sealed_summary = if record.context_scope == "cognitive_sealed" {
         state
             .runtime

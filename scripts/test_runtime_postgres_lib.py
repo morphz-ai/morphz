@@ -17,6 +17,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 CASES = (
+    "memory::delegation_return::tests::postgres_returns_to_one_owner",
     "memory::postgres::discussion_query_tests::discussion_scope_pages_use_indexed_keyset_postgres",
     "memory::postgres::event_and_recall::activation_tail_tests::postgres_activation_assistant_tail_seeks_in_custom_and_generic_plans",
     "memory::postgres::tests::message_claim_locks_session_before_principal_binding_postgres",
@@ -27,6 +28,7 @@ CASES = (
     "memory::postgres::tests::session_text_timeline_pages_seek_past_metadata_postgres",
     "memory::postgres::tests::update_session_concurrent_title_and_isolation_postgres",
     "memory::prompt_cache_page::tests::postgres_prompt_cache_windows_seek_and_enforce_budget",
+    "memory::recall_replies::tests::postgres_scoped_bounded_and_indexed",
     "runtime::session_approval::tests::session_approval_postgres_contract",
     "runtime::scheduler_lifecycle_tests::postgres_schedule_tx_detached_restart",
     "memory::thread_cache::tests::postgres_counts_only_the_selected_thread_and_uses_its_index",

@@ -1297,7 +1297,9 @@ impl Orchestrator {
         Ok(requested)
     }
 
-    pub(crate) async fn reconcile_cancelled_waiting_approval_jobs(&self) -> Result<usize, DynError> {
+    pub(crate) async fn reconcile_cancelled_waiting_approval_jobs(
+        &self,
+    ) -> Result<usize, DynError> {
         let Some(manager) = self.execution_jobs.as_ref() else {
             return Ok(0);
         };

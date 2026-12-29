@@ -970,7 +970,10 @@ async fn markdown_heading_flaky_503_deflate_xml_body_fallback_and_encodings_work
         serde_json::json!({"url": format!("{ORIGIN}/plain.md"), "select": {"heading": "Install Guide"}}),
     )
     .await;
-    assert!(plain_md["markdown"].as_str().unwrap().contains("cargo build"));
+    assert!(plain_md["markdown"]
+        .as_str()
+        .unwrap()
+        .contains("cargo build"));
 
     // Transient 503 retries and succeeds.
     let before = server.request_count();
@@ -1003,7 +1006,10 @@ async fn markdown_heading_flaky_503_deflate_xml_body_fallback_and_encodings_work
         serde_json::json!({"url": format!("{ORIGIN}/body-only")}),
     )
     .await;
-    assert!(body_only["markdown"].as_str().unwrap().contains("Enterprise AI Platform"));
+    assert!(body_only["markdown"]
+        .as_str()
+        .unwrap()
+        .contains("Enterprise AI Platform"));
 
     // Undeclared GB18030 and tiny invalid UTF-8 tail decode gracefully.
     let gb = read(
@@ -1011,7 +1017,10 @@ async fn markdown_heading_flaky_503_deflate_xml_body_fallback_and_encodings_work
         serde_json::json!({"url": format!("{ORIGIN}/undeclared-gb18030")}),
     )
     .await;
-    assert!(gb["text"].as_str().unwrap().contains("中文无声明编码测试内容"));
+    assert!(gb["text"]
+        .as_str()
+        .unwrap()
+        .contains("中文无声明编码测试内容"));
 
     let lossy = read(
         &tool,

@@ -10,9 +10,9 @@ mod fork;
 pub(crate) mod historical;
 pub use historical::EvaluationBoundary;
 mod local_recall;
-pub use audit::{ForkAuditCollection, SealedForkDetail, SealedForkSummary};
 #[cfg(test)]
 pub use audit::SEALED_RESULT_PREVIEW_MAX_BYTES;
+pub use audit::{ForkAuditCollection, SealedForkDetail, SealedForkSummary};
 pub(crate) mod ordinary;
 pub(crate) mod rewind;
 pub(crate) mod sealed;

@@ -149,19 +149,18 @@ pub(super) async fn list_private_range(
     o: &Owner,
     owner_key: &str,
     kind: &str,
-    min_ordinal: i64,
-    max_ordinal: i64,
+    ordinals: std::ops::RangeInclusive<i64>,
     limit: i64,
 ) -> ResultOf<Vec<(i64, serde_json::Value)>> {
-    if min_ordinal > max_ordinal || limit <= 0 {
+    if ordinals.is_empty() || limit <= 0 {
         return Ok(Vec::new());
     }
     let sql = list_private_range_sql(workspace);
     let rows = sqlx::query_as::<_, (i64, String, String)>(&sql)
         .bind(owner_key)
         .bind(kind)
-        .bind(min_ordinal)
-        .bind(max_ordinal)
+        .bind(*ordinals.start())
+        .bind(*ordinals.end())
         .bind(&o.context)
         .bind(&o.session)
         .bind(&o.principal)

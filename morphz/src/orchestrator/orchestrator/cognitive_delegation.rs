@@ -444,10 +444,8 @@ impl Orchestrator {
                     "incomplete fork response" => "model_response_incomplete",
                     _ => "sealed_execution_failed",
                 };
-                if attached {
-                    if v.record_attached_failure(&o, &d.id, reason).await.is_err() {
-                        tracing::warn!(event_code="runtime.fork.missing_diagnostic",delegation_id=%d.id,reason,"Failed to persist fork diagnostic");
-                    }
+                if attached && v.record_attached_failure(&o, &d.id, reason).await.is_err() {
+                    tracing::warn!(event_code="runtime.fork.missing_diagnostic",delegation_id=%d.id,reason,"Failed to persist fork diagnostic");
                 }
                 (
                     "error",

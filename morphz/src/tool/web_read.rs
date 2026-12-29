@@ -306,7 +306,7 @@ pub(super) struct WebPage {
 }
 
 enum ContinueLookup {
-    Hit(WebPage),
+    Hit(Box<WebPage>),
     Refetch {
         offset: usize,
         body_fp: Option<String>,
@@ -401,10 +401,7 @@ impl SnapshotCache {
                     && body_fp
                         .as_deref()
                         .is_none_or(|fp| fp == snapshot.body_fingerprint)
-                    && snapshot
-                        .cursor_mac(id, offset)
-                        .verify_slice(&tag)
-                        .is_ok()
+                    && snapshot.cursor_mac(id, offset).verify_slice(&tag).is_ok()
             };
             if !valid {
                 return ContinueLookup::Invalid;
@@ -414,7 +411,7 @@ impl SnapshotCache {
             let page = snapshot.page(&key, offset, args.limit);
             self.entries.push_back((key, snapshot));
             return match page {
-                Ok(page) => ContinueLookup::Hit(page),
+                Ok(page) => ContinueLookup::Hit(Box::new(page)),
                 Err(_) => ContinueLookup::Invalid,
             };
         }

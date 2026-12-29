@@ -593,8 +593,14 @@ mod tests {
         assert!(trimmed.len() <= OUTPUT_BUDGET);
         let parsed_trimmed: serde_json::Value = serde_json::from_str(&trimmed).unwrap();
         let count = parsed_trimmed["count"].as_u64().unwrap();
-        assert!((1..50).contains(&count), "expected trimming, got count={count}");
-        assert_eq!(parsed_trimmed["matches"].as_array().unwrap().len() as u64, count);
+        assert!(
+            (1..50).contains(&count),
+            "expected trimming, got count={count}"
+        );
+        assert_eq!(
+            parsed_trimmed["matches"].as_array().unwrap().len() as u64,
+            count
+        );
     }
 
     struct StubSource {

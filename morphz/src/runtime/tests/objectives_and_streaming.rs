@@ -1285,15 +1285,19 @@ async fn one_activation_can_create_multiple_objectives_that_start_concurrently()
         .unwrap()
         .into_iter()
         .filter(|event| event.payload["tool_name"] == "objective_create")
-        .filter_map(|event| event.payload["text"].as_str().map(str::to_string))
+        .map(|event| {
+            let receipt: serde_json::Value =
+                serde_json::from_str(event.payload["text"].as_str().unwrap()).unwrap();
+            receipt["activation_adoption"].as_str().unwrap().to_owned()
+        })
         .collect::<Vec<_>>();
     assert_eq!(create_receipts.len(), 2);
     assert!(create_receipts
         .iter()
-        .any(|receipt| receipt.contains("\"activation_adoption\": \"current-activation\"")));
+        .any(|kind| kind == "current-activation"));
     assert!(create_receipts
         .iter()
-        .any(|receipt| receipt.contains("\"activation_adoption\": \"independent-continuation\"")));
+        .any(|kind| kind == "independent-continuation"));
 }
 
 #[tokio::test]

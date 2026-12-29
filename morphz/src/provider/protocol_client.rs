@@ -1126,8 +1126,10 @@ impl ProtocolClient {
             backoff = backoff.saturating_mul(2);
         };
 
-        let mut accumulator = StreamAccumulator::default();
-        accumulator.work_output = work.as_ref().map(|_| Default::default());
+        let mut accumulator = StreamAccumulator {
+            work_output: work.as_ref().map(|_| Default::default()),
+            ..Default::default()
+        };
         let mut bytes = response.bytes_stream();
         let mut pending = Vec::new();
         let mut received_body_bytes = false;

@@ -27,13 +27,13 @@ pub(in crate::provider) use std::time::Duration;
 
 pub mod auth;
 pub(crate) mod cache_evidence;
-pub(crate) mod responses_work;
 mod chat_token_limit;
 mod claude_oauth;
 pub mod control;
 pub(crate) mod gemini_schema;
 pub(crate) mod gemini_usage;
 mod media;
+pub(crate) mod responses_work;
 pub(crate) fn media_endpoint_hash(endpoint: &str) -> String {
     format!(
         "{:x}",

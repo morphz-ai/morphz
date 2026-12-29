@@ -63,9 +63,7 @@ pub(crate) fn evidence(
     routed: &HashSet<String>,
     signals: &[crate::memory::ThreadSignalRecord],
 ) -> Option<Value> {
-    if engine.versions.is_none() {
-        return None;
-    }
+    engine.versions.as_ref()?;
     if context.observations.len() > MAX_LIVE || signals.len() > MAX_LIVE || routed.len() > MAX_LIVE
     {
         return Some(json!({"unavailable":"membership_budget"}));

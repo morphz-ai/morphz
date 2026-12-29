@@ -592,8 +592,7 @@ impl Versions {
                     "audit",
                     i64::from(METADATA)
                         + i64::from(completed_rounds.saturating_sub(SEALED_ROUND_SCAN_CAP))
-                        + 1,
-                    i64::from(METADATA) + i64::from(completed_rounds),
+                        + 1..=i64::from(METADATA) + i64::from(completed_rounds),
                     i64::from(SEALED_ROUND_SCAN_CAP),
                 )
                 .await?
@@ -610,8 +609,8 @@ impl Versions {
                     &o,
                     &delegation.id,
                     "step",
-                    i64::from(completed_rounds.saturating_sub(SEALED_ROUND_SCAN_CAP)) + 1,
-                    i64::from(completed_rounds),
+                    i64::from(completed_rounds.saturating_sub(SEALED_ROUND_SCAN_CAP)) + 1
+                        ..=i64::from(completed_rounds),
                     i64::from(SEALED_ROUND_SCAN_CAP),
                 )
                 .await?;

@@ -266,7 +266,9 @@ async fn send_with_retry(
     let mut attempt = 0;
     loop {
         match build().send().await {
-            Ok(response) if is_retryable_status(response.status()) && attempt < RETRY_BACKOFFS.len() => {
+            Ok(response)
+                if is_retryable_status(response.status()) && attempt < RETRY_BACKOFFS.len() =>
+            {
                 drop(response);
                 tokio::time::sleep(RETRY_BACKOFFS[attempt]).await;
                 attempt += 1;

@@ -2780,7 +2780,7 @@ pub(in crate::orchestrator::orchestrator) fn prompt_cache_structured_delta(
                 delta_pair("name", delta_atom(&call.function.name)),
                 delta_pair(
                     "arguments",
-                    delta_atom(&crate::llm::model_tool_arguments(&call.function.arguments)),
+                    delta_atom(crate::llm::model_tool_arguments(&call.function.arguments)),
                 ),
             ],
         ),
