@@ -8,7 +8,12 @@ import { join, resolve } from "node:path";
 import { createAppServer } from "../apps/service/src/http.js";
 import { HttpApplicationClient } from "../packages/core/src/http-application-client.js";
 import { PlatformClient } from "../apps/web/src/platform-client.js";
-import { hoverProjectHeading, openInput } from "./interaction-helpers.js";
+import {
+  hoverProjectHeading,
+  openInput,
+  reloadWorkspace,
+  waitForWorkspaceMount,
+} from "./interaction-helpers.js";
 import { platformRuntimeHostFixture } from "./platform-runtime-host-fixture.js";
 
 function readAccessRevision(directory: string): number {
@@ -98,7 +103,7 @@ test("项目空态明确筛选范围，可清除搜索或返回使用中，刷�
   await page.getByLabel("项目排序").selectOption("name");
   await page.getByLabel("项目范围", { exact: true }).selectOption("deleted");
   await page.getByLabel("搜索项目", { exact: true }).fill(title);
-  await page.reload();
+  await reloadWorkspace(page);
   await expect(page.getByLabel("项目范围", { exact: true })).toHaveValue(
     "deleted",
   );
@@ -179,7 +184,7 @@ test("项目管理：改名同步两处，目录往返保留；Runtime 不可达
     page.getByRole("group", { name: renamed + "的会话", exact: true }),
   ).toBeVisible();
   await page.getByRole("dialog").getByRole("button", { name: "取消" }).click();
-  await page.reload();
+  await reloadWorkspace(page);
   await directory(page);
   await expect(
     page.getByLabel("打开项目：" + renamed, { exact: true }),
@@ -202,7 +207,7 @@ test("未发送草稿可丢弃与恢复，不创建空会话，不丢正文；�
   await group.getByLabel("草稿操作：对话 1").click();
   await page.getByLabel("丢弃草稿：对话 1").click();
   await expect(group.getByLabel("继续草稿：对话 1")).toHaveCount(0);
-  await page.reload();
+  await reloadWorkspace(page);
   await group
     .getByRole("button", { name: "已丢弃草稿 · 1", exact: true })
     .click();
@@ -216,7 +221,7 @@ test("未发送草稿可丢弃与恢复，不创建空会话，不丢正文；�
   // This isolated UI fixture has no Runtime. Seed an existing navigation
   // record to test archive/restore separately from first-input delivery.
   seedExistingNamedConversation(title);
-  await page.reload();
+  await reloadWorkspace(page);
   await expect(
     group.getByLabel("打开对话：对话 1", { exact: true }),
   ).toBeVisible();
@@ -428,6 +433,7 @@ test("接入 Runtime 的真实归档与恢复不重播开屏且不推进 access_
 
   try {
     await page.goto(origin);
+    await waitForWorkspaceMount(page);
     await expect(
       page.getByRole("button", { name: "新建项目", exact: true }),
     ).toBeVisible();

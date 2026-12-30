@@ -5,6 +5,8 @@ import { openApplicationLauncher } from "./application-helpers.js";
 import {
   enableExperimentalApps,
   openWorkspaceNavigation,
+  reloadWorkspace,
+  waitForWorkspaceMount,
 } from "./interaction-helpers.js";
 
 const shotDir = process.env.CAPTURE_REVIEW_SHOTS || "";
@@ -81,6 +83,7 @@ test("项目主页、极简顶栏、悬浮收起、独立上下文与剧本工�
   const scriptName = `TEST 关联剧本-${suffix}`;
 
   await page.goto("/");
+  await waitForWorkspaceMount(page);
   await expect(page.locator(".wordmark")).toHaveText("Morphz");
 
   // 1. 创建一个稀疏的默认（共享上下文）项目：仅填名称 + 1条待办，重点验证深色光影稀疏态 & 悬浮胶囊收起
@@ -301,7 +304,7 @@ test("项目主页、极简顶栏、悬浮收起、独立上下文与剧本工�
   }
 
   // 8. 刷新保留持久态并验证关联剧本直达跳转闭环
-  await page.reload();
+  await reloadWorkspace(page);
   await expect(hub).not.toContainText("工作指引");
   await expect(hub).toContainText("验证无卡片项目主页、目录继承和跨应用关联体验。");
   await expect(hub).toContainText(scriptName);

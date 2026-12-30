@@ -5,14 +5,23 @@ import {
   conversationClient,
   conversationState,
 } from "./project-conversation-fixture.js";
-import { openExchangeReading, openInput } from "./interaction-helpers.js";
+import {
+  openExchangeReading,
+  openInput,
+  reloadWorkspace,
+  waitForWorkspaceMount,
+} from "./interaction-helpers.js";
 import { openSettings } from "./settings-helpers.js";
 
 test("当前项目显示打开文件夹，展开列表和明暗／图标栏不改变项目、会话或草稿", async ({
   page,
   messageHost,
 }) => {
+  // Initial mount and two independent workspace restores precede the
+  // selection, theme and compact-sidebar checks on a cold CI browser.
+  test.setTimeout(60_000);
   await page.goto("/");
+  await waitForWorkspaceMount(page);
   const source = await conversationClient(page);
   const suffix = randomUUID().slice(0, 8);
   const projectA = { id: randomUUID(), title: `TEST 文件夹 A ${suffix}` };
@@ -30,7 +39,7 @@ test("当前项目显示打开文件夹，展开列表和明暗／图标栏不�
     newConversation: { title: conversationTitle },
     body: seedBody,
   });
-  await page.reload();
+  await reloadWorkspace(page);
 
   const nav = page.getByRole("navigation", { name: "主导航", exact: true });
   const projectEntry = nav.getByRole("button", { name: "项目", exact: true });
@@ -176,7 +185,7 @@ test("当前项目显示打开文件夹，展开列表和明暗／图标栏不�
     await expect(await openInput(page)).toHaveValue(namedDraft);
   }
 
-  await page.reload();
+  await reloadWorkspace(page);
   await expect(named).toHaveAttribute("aria-current", "true");
   await expect(folderB).toHaveAttribute("data-folder-state", "open");
   await expect(await openInput(page)).toHaveValue(namedDraft);

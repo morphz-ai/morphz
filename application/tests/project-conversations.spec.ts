@@ -12,6 +12,8 @@ import {
   openExecutionPanel,
   openExchangeReading,
   openWorkspaceDesk,
+  reloadWorkspace,
+  waitForWorkspaceMount,
 } from "./interaction-helpers.js";
 import { openLibrary } from "./application-helpers.js";
 import { applicationTokenHeader } from "../packages/core/src/application-names.js";
@@ -236,7 +238,7 @@ test("未发送草稿不建空会话，可恢复；附件首发丢回执后由�
   await hoverProjectHeading(group);
   await group.getByLabel("新建项目对话：首发边界验收").click();
   await expect(page.getByLabel("AI 输入内容")).toHaveValue("");
-  await page.reload();
+  await reloadWorkspace(page);
   await expect(group.locator(".conversation-choice")).toHaveCount(0);
   expect((await conversationState(page)).conversations).toEqual(
     boot.conversations,
@@ -409,7 +411,7 @@ test("项目本身选默认会话，子项只列显式 Session；折叠不切换
   await expect(page.getByRole("log")).toContainText("入口独立消息");
   await group.getByLabel("展开项目会话：" + title).click();
   await expect(child).toHaveAttribute("aria-current", "true");
-  await page.reload();
+  await reloadWorkspace(page);
   await expect(child).toHaveAttribute("aria-current", "true");
   await expect(await openInput(page)).toHaveValue("独立会话草稿");
   await parent.click();
@@ -419,7 +421,7 @@ test("项目本身选默认会话，子项只列显式 Session；折叠不切换
   await openExchangeReading(page);
   await expect(page.getByRole("log")).toContainText("入口默认消息");
   await expect(page.getByRole("log")).not.toContainText("入口独立消息");
-  await page.reload();
+  await reloadWorkspace(page);
   await expect(parent).toHaveAttribute("aria-current", "true");
   await child.click();
   await expect(await openInput(page)).toHaveValue("独立会话草稿");
@@ -452,6 +454,7 @@ test("首位对话与工作台共享历史，场景草稿可恢复且没有全�
   page,
 }) => {
   await page.goto("/");
+  await waitForWorkspaceMount(page);
   const nav = page.getByRole("navigation", { name: "主导航" });
   await expect(nav.getByRole("button").first()).toHaveText("对话");
   await expect(page.getByRole("region", { name: "当前对话" })).toBeVisible();
@@ -567,7 +570,7 @@ test("项目多对话：不切应用，独立草稿、引用和消息，重命�
   await expect(page.getByLabel("AI 输入内容")).toHaveCount(0);
   await expect(page.getByRole("log")).toContainText("第二条记录");
   await expect(libraryTab).toHaveAttribute("aria-selected", "true");
-  await page.reload();
+  await reloadWorkspace(page);
   await expect(
     page.getByRole("button", { name: "恢复对话", exact: true }),
   ).toBeVisible();
@@ -661,7 +664,7 @@ test("迟到回复与执行记录按独立 Session 归属，默认 Session 不�
       });
     },
   );
-  await page.reload();
+  await reloadWorkspace(page);
   await expect(
     projectGroup(page).getByRole("button", {
       name: "打开对话：对话 1",
