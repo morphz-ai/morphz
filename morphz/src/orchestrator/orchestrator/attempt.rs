@@ -5177,11 +5177,10 @@ impl Orchestrator {
                 .iter()
                 .any(|call| !is_chat_cognitive_tool(&call.func_name));
             if used_work_tools
-                && !response
-                    .tool_calls
-                    .iter()
-                    .all(|call| (call.func_name == "host_morphz" && discovery_only(&call.arguments))
-                        || call.func_name == crate::orchestrator::platform_tools::LOOKUP)
+                && !response.tool_calls.iter().all(|call| {
+                    (call.func_name == "host_morphz" && discovery_only(&call.arguments))
+                        || call.func_name == crate::orchestrator::platform_tools::LOOKUP
+                })
             {
                 self.record_work_activity(&heat_key, accepted_sequence, delta_boundary);
             }

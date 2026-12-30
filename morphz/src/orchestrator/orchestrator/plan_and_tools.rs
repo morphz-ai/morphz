@@ -3280,7 +3280,10 @@ impl Orchestrator {
                 if call.func_name == crate::orchestrator::platform_tools::LOOKUP
                     && options.model_attempt_id.is_some()
                 {
-                    crate::orchestrator::platform_tools::lookup(&self.tool_definitions, &options.allowed_tool_names)
+                    crate::orchestrator::platform_tools::lookup(
+                        &self.tool_definitions,
+                        &options.allowed_tool_names,
+                    )
                 } else {
                     None
                 }
