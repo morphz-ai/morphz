@@ -110,6 +110,13 @@ def update(data):
 
 
 class CacheInventory(unittest.TestCase):
+    def test_registered_tools_are_unique_per_posture(self):
+        reviewed = reviewed_members()
+        for posture in ("ChatTools", "WorkTools"):
+            with self.subTest(posture=posture):
+                names = reviewed[posture]
+                self.assertCountEqual(names, set(names))
+
     def test_restart_reply_ownership(self):
         turn = dict(session_id="s", delivery_kind="turn_reply", thread_id="new", text="ACK")
         batch = dict(

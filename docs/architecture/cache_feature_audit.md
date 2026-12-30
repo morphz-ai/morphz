@@ -164,6 +164,7 @@ python3 -B morphz-evals/tools/work_cost_topology.py --bin target/release/morphz 
 | `ContextView` | context_id active_session_id active_principal_id parent_session_id session_working_set sessions | 上下文、主体和可见目录。仅补充会话和活动变化可在符合条件时刷新。 |
 | `ContextView` | event_sequence_upper_bound event_visibility_snapshot references | 用于证明有界读取和一致性。不是可替换的全局最新值。 |
 | `ContextView` | custom compiled_custom execution_targets execution_target_access evaluation_model_policy capability_bindings | 自定义指令、能力、可见执行节点及授权属于契约。只变心跳时间可保留。 |
+| `ContextView` | discoverable_mobile | 仅在本地暂存可按需发现的移动执行节点，不序列化。仅当本次 Work 提供 `list_targets` 时，才从目录和授权中同步移除这些候选并重新渲染；Delta 按最终可见的两组记录判断复用。 |
 | `ContextView` | activation active_activations concurrent_activations background_tasks wake | 自己的唤醒与旁观信息分别验证。末尾重算不能留下结束任务。 |
 | `ContextView` | threads thread_groups thread_group_members thread_outcomes thread_signals thread_phases | 检验最新调度、归属、完成屏障、尚未收取的结果及父子链。 |
 | `ContextView` | schedules objectives work_assignments | 当前跨轮判断看列表是否为空，尚未按归属与读写影响细分。 |
@@ -215,7 +216,7 @@ python3 -B morphz-evals/tools/work_cost_topology.py --bin target/release/morphz 
 | `WorkTools` | context_snapshot context_tx recall principal | 认知查询与修改、主体信息。核对事务回执和来源。 |
 | `WorkTools` | delegate schedule_tx session_signal steer thread_control objective_create objective_amend objective_update | 线程、目标和定向输入。检查交替、晚到、收尾和无指针事件。 |
 | `WorkTools` | deliver_message send_message request_user_input no_reply | 交付、等待和新唤醒。检查真实授权，绝不重复发送。 |
-| `WorkTools` | read write edit search exec transfer | 核对 read 目录续页、edit 批量操作、路径、资源引用与裁剪。原图与读取者绑定。 |
+| `WorkTools` | read write edit search transfer | 核对 read 目录续页、edit 批量操作、路径、资源引用与裁剪。原图与读取者绑定。 |
 | `WorkTools` | exec terminal eval dev_server run_program check_task_after kill_task task_status list_tasks | 后台任务归属、启动、完成、超时和续接。 |
 | `WorkTools` | inspect_target list_targets resolve_target browser_use computer_use | 执行节点、控制授权及多模态输出。心跳与权限变化须区分。 |
 | `WorkTools` | mobile_compute mobile_capture mobile_sensors mobile_system | 移动执行节点的沙盒、采集、传感器和系统操作。核对工具定义与节点授权，采集结果按可见性和媒体顺序进入上下文。 |
