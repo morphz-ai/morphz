@@ -10,6 +10,8 @@ import sys
 from pathlib import Path
 
 from work_cost import (
+    DETAILS,
+    PLATFORM,
     PROBE,
     RATES,
     SIGNATURES,
@@ -18,7 +20,9 @@ from work_cost import (
     WINDOW,
     aggregate,
     digest,
+    has_receipts,
     require,
+    table_matches,
 )
 from work_cost_continuity import analyze, checkpoints, study_rows
 
@@ -53,7 +57,7 @@ def check_report(report):
     tasks = next(
         (
             suite
-            for suite in (TASKS, PROBE, TALK, SIGNATURES)
+            for suite in (TASKS, PROBE, TALK, SIGNATURES, PLATFORM, DETAILS)
             if report["fixture"] == digest(suite)
         ),
         None,
@@ -124,6 +128,27 @@ def check_report(report):
             ),
             "unexpected operation in signature audit",
         )
+    if tasks is DETAILS or tasks is PLATFORM:
+        queries = turns if tasks is DETAILS else turns[3:]
+        require(
+            all(
+                op["op"] in ("lookup.schema", "lookup.list", "lookup.describe", "native-search-sources")
+                for t in queries for op in t["observed"]
+            ) and all(
+                op["name"] in ("tool_schema", "host_morphz")
+                for t in queries for op in t.get("tool_statuses", [])
+            ),
+            "unexpected action during parameter inspection",
+        )
+    if tasks is PLATFORM:
+        require(
+            all(table_matches(turn, i) for i, turn in enumerate(turns)),
+            "incorrect persisted table rows or revision",
+        )
+    require(
+        all(status == "success" for t in turns for status in t.get("lookups", [])),
+        "failed platform signature lookup",
+    )
     segment = rows if chat_only else work
     require(
         len({r["schema"] for r in segment}) == 1
@@ -189,7 +214,7 @@ def check_report(report):
                 "missing, wrong or duplicate side effect",
             )
             require(
-                set(wanted) <= {op["op"] for op in t["observed"] if op["ok"]},
+                has_receipts(t["observed"], wanted),
                 "missing business receipt",
             )
     metrics = aggregate(rows, report["rates"])
@@ -245,6 +270,20 @@ def turn_differences(before, after):
     return sorted(result, key=lambda d: abs(d["cost_delta"]), reverse=True)
 
 
+def matched_platform_views(before, after):
+    def work(report):
+        return [r for t in report["turns"] for r in t["attempts"] if r["posture"] == "work"]
+
+    full, lean = work(before), work(after)
+    contracts = {r.get("native_contract") for r in full + lean}
+    return (
+        bool(full and lean)
+        and len(contracts) == 1 and None not in contracts
+        and all(r.get("platform_lookup") is False for r in full)
+        and all(r.get("platform_lookup") is True for r in lean)
+    )
+
+
 def compare(before, after, growth=0.05, hit_drop=0.02):
     require(0 <= growth < 1 and 0 <= hit_drop <= 1, "invalid regression thresholds")
     for key in ("effort", "model", "fixture", "window", "mode", "rates", "route"):
@@ -261,7 +300,7 @@ def compare(before, after, growth=0.05, hit_drop=0.02):
             and before["view"] == "full"
             and after["view"] == "discovery"
             and before["binary"] == after["binary"]
-            and native == other,
+            and (native == other or matched_platform_views(before, after)),
             "not a controlled full vs discovery pair",
         )
     failures = []

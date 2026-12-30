@@ -26,7 +26,42 @@ from urllib import error, parse, request
 ROOT = Path(__file__).resolve().parents[2]
 WINDOW = 262144
 # Relative cost, not currency. Input, cached input, output, cache writes.
-RATES = {"gpt-6.3-astra": (1, 0.05, 5, 1), "deepseek-flash": (1, 0.02, 4, 1)}
+RATES = {
+    "gpt-6.3-astra": (1, 0.05, 5, 1),
+    "deepseek-flash": (1, 0.02, 4, 1),
+}
+# Route aliases are opt-in. Adding one must not expand the paid CI matrix.
+DEFAULT_MODELS = tuple(RATES)
+RATES["bai-deepseek-v4-flash"] = RATES["deepseek-flash"]
+# No other native definition may differ in a full vs discovery comparison.
+PLATFORM_TOOLS = frozenset({
+    "browser_use", "computer_use", "mobile_capture", "mobile_compute",
+    "mobile_sensors", "mobile_system", "resolve_target", "run_program", "terminal",
+})
+
+
+def native_contract(tools):
+    """Keep native names, routing, permissions and required fields in the guard."""
+    def signature(tool):
+        if tool["name"] not in PLATFORM_TOOLS:
+            return tool
+        schema = tool["parameters"]
+        required = schema.get("required", [])
+        retain = set(required) | {
+            "action", "mode", "target", "approvalScope", "approval_scope",
+            "export_tier", "access", "justification", "_morphz",
+        }
+        fields = {k: v for k, v in schema["properties"].items() if k in retain}
+        if tool["name"] == "browser_use":
+            command = fields["command"]
+            fields["command"] = [command["required"], command["properties"]["type"]]
+        return [tool["name"], required, fields]
+
+    return digest([
+        signature(t) for t in tools if t["name"] not in ("host_morphz", "tool_schema")
+    ])
+
+
 TALK = [
     (
         "intro",
@@ -44,6 +79,82 @@ TALK = [
     ("edit", "实际其中一本是赠品，有多少本是待售的？只给数字。", "41", []),
     ("recap", "使用开头的代号和待售数量，中间用竖线分隔。不要加别的。", "晴屿|41", []),
 ]
+# The PTY limit requires native discovery. The table shape remains inline.
+DETAILS = [
+    (
+        "unfamiliar",
+        "帮我核对当前 Desktop 两个接口限制，可以查询参数定义，不要实际打开终端或写入数据。内置 PTY 终端允许的最大列数、交互表格允许的最大列数各是多少？按顺序输出两个数字，用竖线分隔。",
+        "160|24",
+        [],
+    ),
+    (
+        "reuse",
+        "沿用刚才查到的参数定义，两个最大列数相差多少？只回复数字。",
+        "136",
+        [],
+    ),
+]
+
+
+PLATFORM = [
+    (
+        "table-create",
+        "在当前项目新建一张交互表格「点验」，描述为库存。只设一个必填数字列，列名数量，列 ID 为 qty。两行 ID 分别为 east 和 west，数量分别为 17 和 29。建好只回「已建表」。",
+        "已建表",
+        ["create-interactive"],
+    ),
+    (
+        "table-patch",
+        "请用表格行补丁把 east 的数量改为 23，保留另一行和原来的行 ID。成功只回「已修改」。",
+        "已修改",
+        ["patch-interactive"],
+    ),
+    (
+        "table-read",
+        "实际重新读取刚才那张表的行数据，按 east、west 顺序输出两个数量，中间用竖线隔开。不要解释。",
+        "23|29",
+        ["native-read"],
+    ),
+    (
+        "table-contract",
+        "不修改数据，只核对交互表格接口，单次最多可提交多少项行操作？只回复数字。",
+        "100",
+        [],
+    ),
+    (
+        "mobile-contract",
+        "只查手机能力的调用契约，不访问手机或个人数据。联系人查询限制返回条数的参数名和允许上限是什么？用竖线连接参数名和数字。",
+        "max_results|20",
+        [],
+    ),
+    (
+        "follow",
+        "用刚才查到的表格两行求和，再加上手机查询的条数上限。只回复数字。",
+        "72",
+        [],
+    ),
+]
+
+
+def has_receipts(observed, required):
+    # The operation registry maps these IDs to the same direct Host actions.
+    # Retain the original receipt name in the report for path attribution.
+    aliases = {"table.create": "create-interactive", "table.patch": "patch-interactive"}
+    return set(required) <= {
+        aliases.get(x["op"], x["op"]) for x in observed if x["ok"]
+    }
+
+
+def table_matches(state, turn):
+    table = state.get("table") or {}
+    rows = table.get("rows", [])
+    return (
+        table.get("revision") == (1 if turn == 0 else 2)
+        and [(r.get("id"), r.get("cells")) for r in rows]
+        == [("east", {"qty": 17 if turn == 0 else 23}), ("west", {"qty": 29})]
+    )
+
+
 SIGNATURES = [
     (
         "script-list",
@@ -271,6 +382,8 @@ class Meter(http.server.BaseHTTPRequestHandler):
             "schema": digest(tools),
             "tools": len(tools),
             "native": digest([t for t in tools if t != host]),
+            "native_contract": native_contract(tools) if host else None,
+            "platform_lookup": "tool_schema" in names,
             "posture": "chat" if "morph" in names else "work",
             "matched": matched,
             "received": received(q),
@@ -677,6 +790,7 @@ def run_turn(env, msg, timeout=540, *, separate_session=False):
                 "runtime/model_usage",
                 "chat/context_tx_committed",
                 "chat/assistant_call",
+                "chat/tool_output",
             ):
                 events.append((topic, json.loads(body)))
         if any(
@@ -704,6 +818,14 @@ def run_turn(env, msg, timeout=540, *, separate_session=False):
     state.update(
         elapsed=round(time.monotonic() - start, 3),
         replies=len(replies),
+        tool_statuses=[
+            {"name": p.get("tool_name"), "status": p.get("tool_status")}
+            for k, p in events if k == "chat/tool_output"
+        ],
+        lookups=[
+            p["tool_status"] for k, p in events
+            if k == "chat/tool_output" and p.get("tool_name") == "tool_schema"
+        ],
         maintenance=sum(k == "chat/context_tx_committed" for k, p in events),
     )
     return events, replies, meter.rows[first:], state
@@ -856,7 +978,6 @@ def run(binary, model, view, mode, dest, tasks=TASKS, *, registered=False):
                 record(dest, result)
                 raise
             rows.extend(used)
-            actions = [x["op"] for x in state["observed"] if x["ok"]]
 
             def clean(s):
                 return re.sub(r"[\s*#\x60。]", "", s).replace("｜", "|")
@@ -864,7 +985,8 @@ def run(binary, model, view, mode, dest, tasks=TASKS, *, registered=False):
             passed = (
                 len(replies) == 1
                 and clean(replies[0]["text"]) == clean(answer)
-                and all(op in actions for op in want)
+                and has_receipts(state["observed"], want)
+                and (tasks is not PLATFORM or table_matches(state, n))
                 and state["writes"] == state["total"] == int(tasks is TASKS and n >= 2)
             )
             if not passed and os.environ.get("MORPHZ_EVAL_DEBUG") == "1":
@@ -887,7 +1009,7 @@ def run(binary, model, view, mode, dest, tasks=TASKS, *, registered=False):
                 label,
                 passed,
                 state["writes"],
-                actions,
+                [x["op"] for x in state["observed"] if x["ok"]],
                 [(r["posture"], r["input"], r["cached"], r["output"]) for r in used],
                 flush=True,
             )
@@ -938,12 +1060,22 @@ if __name__ == "__main__":
         action="store_true",
         help="use Studio, inspect signatures, follow up",
     )
+    suites.add_argument(
+        "--platform", action="store_true", help="persist and verify table rows, inspect mobile limits"
+    )
+    suites.add_argument(
+        "--details", action="store_true", help="compare two unfamiliar Desktop limits and reuse"
+    )
     opts = parser.parse_args()
-    if (opts.probe or opts.long or opts.signatures) and opts.mode != "work":
+    if (opts.probe or opts.long or opts.signatures or opts.platform or opts.details) and opts.mode != "work":
         parser.error("the separate audits require fixed Work")
     tasks = PROBE if opts.probe else TASKS
     if opts.talk:
         tasks = TALK
+    if opts.details:
+        tasks = DETAILS
+    if opts.platform:
+        tasks = PLATFORM
     if opts.signatures:
         tasks = SIGNATURES
     if opts.long:

@@ -109,7 +109,7 @@ python3 -B morphz-evals/tools/work_cost_topology.py --bin target/release/morphz 
 
 初版允许对应场景报告已知缺口，严格检查当时失败。修复后常规检查和严格检查都会拒绝任何缺口，包含原来允许的四类结果。工具名、物理消息边界、请求属性、线程归属与授权仍分别校验。离线回归不涉及供应商缓存命中或价格。
 
-[静态检查](../../morphz-evals/tools/test_work_cost.py) 按当前 Rust 声明逐一比对下表的 45 项类型或操作表，覆盖 352 个字段、变体与操作，另用实际请求校对 Chat 和 Work 工具名。它会提醒新增入口进行审查，无法检测所有同名字段的语义变化。应在新增能力时同时补一个“有干扰”和一个“无干扰”用例。Application 的离线检查独立于模型评测密钥，专用模型评测开始前也会跑组合检查。
+[静态检查](../../morphz-evals/tools/test_work_cost.py) 按当前 Rust 声明逐一比对下表的 45 项类型或操作表，覆盖 354 个字段、变体与操作，另用实际请求校对 Chat 和 Work 工具名。它会提醒新增入口进行审查，无法检测所有同名字段的语义变化。应在新增能力时同时补一个“有干扰”和一个“无干扰”用例。Application 的离线检查独立于模型评测密钥，专用模型评测开始前也会跑组合检查。
 
 ## 修复顺序与验收
 
@@ -221,4 +221,5 @@ python3 -B morphz-evals/tools/work_cost_topology.py --bin target/release/morphz 
 | `WorkTools` | mobile_compute mobile_capture mobile_sensors mobile_system | 移动执行节点的沙盒、采集、传感器和系统操作。核对工具定义与节点授权，采集结果按可见性和媒体顺序进入上下文。 |
 | `WorkTools` | request_secret | 用户通过钥匙串单独输入凭据。核对工作模式工具定义稳定，消息与图片标识均不携带凭据值。 |
 | `WorkTools` | diagnostics harness_list harness_select host_morphz list_secrets list_skills | 工具参数、能力发现、宿主及配置边界。名称相同仍需对比实际定义。 |
+| `WorkTools` | tool_schema | Desktop Work 在当前授权范围内查询原生参数。核对只追加工具结果，不切换执行节点、不更改工具数组或缓存标识。 |
 <!-- /cache-inventory -->

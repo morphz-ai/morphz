@@ -3276,7 +3276,15 @@ impl Orchestrator {
             }
             let result_chars =
                 per_result_chars.filter(|_| matches!(call.func_name.as_str(), "read" | "exec"));
-            let tool = self.registry.get(&call.func_name);
+            let tool = self.registry.get(&call.func_name).or_else(|| {
+                if call.func_name == crate::orchestrator::platform_tools::LOOKUP
+                    && options.model_attempt_id.is_some()
+                {
+                    crate::orchestrator::platform_tools::lookup(&self.tool_definitions, &options.allowed_tool_names)
+                } else {
+                    None
+                }
+            });
             let timeout_secs = self.orchestrator_config.tool_timeout_secs;
             let mut direct_runtime_attachment_read: Option<(
                 crate::tool::ReadFileArgs,

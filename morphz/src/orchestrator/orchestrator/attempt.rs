@@ -1547,6 +1547,7 @@ impl Orchestrator {
         // Keep the same Work view across all physical fallbacks of this route.
         let projection_models = self.client.tool_projection_models(&activation_model_alias);
         let mut projected = false;
+        let mut desktop_discovery = false;
         for tool in &mut stable_work_tools {
             if let Some(view) = self.registry.get(&tool.name).and_then(|t| t.model_projection(&projection_models)) {
                 if tool.name != view.name {
@@ -1554,9 +1555,16 @@ impl Orchestrator {
                         "Tool projection changed its identity",
                     ));
                 }
+                desktop_discovery |= tool.name == "host_morphz";
                 *tool = view;
                 projected = true;
             }
+        }
+        if desktop_discovery && native_return_mode && plan_infer_tools.is_none()
+            && model_harness_tool_scope.is_none()
+            && self.registry.get(crate::orchestrator::platform_tools::LOOKUP).is_none()
+        {
+            crate::orchestrator::platform_tools::project(&mut stable_work_tools);
         }
         crate::orchestrator::edit_barrier::project(&mut stable_work_tools);
         if native_return_mode {
@@ -5172,7 +5180,8 @@ impl Orchestrator {
                 && !response
                     .tool_calls
                     .iter()
-                    .all(|call| call.func_name == "host_morphz" && discovery_only(&call.arguments))
+                    .all(|call| (call.func_name == "host_morphz" && discovery_only(&call.arguments))
+                        || call.func_name == crate::orchestrator::platform_tools::LOOKUP)
             {
                 self.record_work_activity(&heat_key, accepted_sequence, delta_boundary);
             }
