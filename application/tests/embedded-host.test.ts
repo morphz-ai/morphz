@@ -529,6 +529,8 @@ test("真实 Unix 工具回调写入应用域；认证、拆帧、持久幂等�
     });
     assert.equal(invalidRequest.value.code, "invalid");
     assert.match(invalidRequest.value.message, /list／describe/);
+    assert.match(invalidRequest.value.message, /operations\.schema/);
+    assert.match(invalidRequest.value.message, /直接动作名/);
     assert.ok(
       invalidRequest.value.issues.some(
         (issue: any) =>
@@ -540,16 +542,7 @@ test("真实 Unix 工具回调写入应用域；认证、拆帧、持久幂等�
     assert.ok(
       !JSON.stringify(invalidRequest).includes("DO_NOT_ECHO_ARGUMENT_CONTENT"),
     );
-    const discoveryArguments = JSON.parse(
-      invalidRequest.value.message.match(/\{"action":"operations".*?\}\}/)![0],
-    );
-    const discovered = await exchange({
-      protocol: 1,
-      token: manifest.token,
-      request: { ...request, arguments: discoveryArguments },
-    });
-    assert.equal(discovered.value.ok, true);
-    assert.ok(discovered.value.operations.length > 0);
+    // Only selector errors advertise an executable domain discovery example.
     for (const argumentsValue of [
       { operations: [{ op: "describe", operationId: "reader.catalog" }] },
       {
@@ -564,11 +557,22 @@ test("真实 Unix 工具回调写入应用域；认证、拆帧、持久幂等�
       });
       assert.equal(rejected.value.code, "invalid");
       assert.match(rejected.value.message, /缺少必需字段|不能是数组/);
-      assert.ok(
-        rejected.value.message.includes(
-          '{"action":"operations","operations":{"action":"list"}}',
-        ),
+      const example = rejected.value.message.match(
+        /\{"action":"operations".*?\}\}/,
       );
+      assert.ok(example, "selector error must include a discovery call");
+      const discoveryArguments = JSON.parse(example[0]);
+      assert.deepEqual(discoveryArguments, {
+        action: "operations",
+        operations: { action: "list" },
+      });
+      const discovered = await exchange({
+        protocol: 1,
+        token: manifest.token,
+        request: { ...request, arguments: discoveryArguments },
+      });
+      assert.equal(discovered.value.ok, true);
+      assert.ok(discovered.value.operations.length > 0);
     }
     assert.equal(
       (await fixture.call<{ items: unknown[] }>({ action: "list" })).items
