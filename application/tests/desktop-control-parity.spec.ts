@@ -657,6 +657,9 @@ test("scoped approval requires explicit scope review; delegated Agent stop uses 
     await settleTransitions(page);
     const first = await once.boundingBox(),
       second = await more.boundingBox();
+    // The split-button state must match the actual scope trigger without a
+    // stylesheet :has() dependency on every button in conversation history.
+    await expect(card.locator(".approval-allow[data-has-scopes]")).toHaveCount(1);
     expect(first!.height).toBe(32);
     expect(second!.height).toBe(32);
     expect(first!.y).toBe(second!.y);

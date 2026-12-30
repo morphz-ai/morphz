@@ -1258,8 +1258,11 @@ test("3-6. 人工接管切换、消息来源与 quarantined 一键重推、零�
   await page.setViewportSize({ width: 1440, height: 960 });
 
   // Return to main Dialogue directly from topbar breadcrumb button, then re-open channel and remove ALL 4 sidebar apps!
-  await topbar.locator(".breadcrumb .toolbar-title button").click();
+  const channelTitle = topbar.locator(".breadcrumb .toolbar-title button");
+  await expect(channelTitle).toHaveCSS("font-size", "15px");
+  await channelTitle.click();
   await expect(banner).toHaveCount(0);
+  await expect(topbar.locator(".breadcrumb[data-channel-controls]")).toHaveCount(0);
   await sidebarChannelItem.click();
   await expect(banner).toBeVisible();
 

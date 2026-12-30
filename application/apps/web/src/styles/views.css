@@ -12908,7 +12908,8 @@ summary:focus-visible {
   background: transparent;
   border-radius: 7px;
 }
-.app .approval-allow:has(.approval-scope-trigger) > button:first-child {
+/* Use the group state, not a :has() descendant rule over every history button. */
+.app .approval-allow[data-has-scopes] > button:first-child {
   border-radius: 7px 0 0 7px;
 }
 .app .approval-allow > .approval-scope-trigger {

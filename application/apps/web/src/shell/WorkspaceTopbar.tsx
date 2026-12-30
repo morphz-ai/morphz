@@ -201,7 +201,10 @@ export function WorkspaceTopbar({
         </div>
       ) : (
         !view.applicationWorkspaceOpen && (
-          <div className="breadcrumb">
+          <div
+            className="breadcrumb"
+            data-channel-controls={channelControls ? "true" : undefined}
+          >
             <h1 className="toolbar-title">
               {view.artifact ||
               view.cognitiveTitle ||

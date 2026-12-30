@@ -824,6 +824,7 @@ export function ApprovalActions({
       </Button>
       <div
         className="approval-allow"
+        data-has-scopes={scopes.length > 0 || undefined}
         role="group"
         aria-label={t("common.approval.allowActionGroup")}
       >
