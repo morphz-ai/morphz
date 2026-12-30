@@ -16,7 +16,7 @@ import time
 from contextlib import closing
 from pathlib import Path
 
-from work_cost import Meter, clean_env, require
+from work_cost import Meter, clean_env, environment, require, run_turn
 from work_cost_media import chart, image_items
 from work_cost_wire import RawArguments, respond
 
@@ -251,8 +251,8 @@ def check_exec_receipts(db, bodies, tools):
             "model preview replaced recallable evidence")
 
 
-def change_fixture_nodes(db, request):
-    """Change only the isolated CLI's node records, after its first local read."""
+def change_fixture_nodes(db, request, context="tool-profile-test"):
+    """Change only the isolated fixture's node records, after its first local read."""
     if not 2 <= request <= 6:
         return
     with closing(sqlite3.connect(db)) as conn, conn:
@@ -273,14 +273,50 @@ def change_fixture_nodes(db, request):
             cursor = conn.execute("""
                 INSERT INTO execution_target_authorizations
                     (id,target_id,owner_principal_id,scope,scope_id,status,created_at,updated_at,revoked_at)
-                SELECT 'permission-fixture',id,owner_principal_id,'context','tool-profile-test',
+                SELECT 'permission-fixture',id,owner_principal_id,'context',?,
                        'revoked',created_at,updated_at,updated_at
-                FROM execution_targets WHERE id='mobile-ios-fixture'""")
+                FROM execution_targets WHERE id='mobile-ios-fixture'""", (context,))
         else:
             cursor = conn.execute(
                 "UPDATE execution_targets SET platform='fixture-updated',revision=revision+1 "
                 "WHERE id='target-default'")
         require(cursor.rowcount == 1, f"missing fixture node on request {request}")
+
+
+def desktop_nodes(binary):
+    """Measure seed decisions separately from the model tool contract and routing hint."""
+    with tempfile.TemporaryDirectory() as tmp:
+        home = Path(tmp)
+        requests = []
+
+        def capture(handler, req, meta):
+            requests.append(req)
+            change_fixture_nodes(home / "eval.sqlite", len(requests), context)
+            return respond(handler, req, meta, opaque=True)
+
+        with environment(binary, MODEL, "registered", home, capture, max_requests=8) as env:
+            meter, ipc, conn, _, sid = env
+            context, = conn.execute("SELECT context_id FROM sessions WHERE id=?", (sid,)).fetchone()
+            (home / "work" / "one.txt").write_text(OLD)
+            meter.plan = [("read", {"path": "one.txt"})] * 6 + [ANSWER]
+            msg = ipc({"id": "local", "text": "Inspect one.txt on the default node.", "posture": "work"})
+            events, replies, rows, _ = run_turn(env, msg, timeout=30)
+            require(len(rows) == 7 and [r["text"] for r in replies] == [ANSWER], "work interrupted")
+            require(all(r["tools"] == requests[0]["tools"] for r in requests), "device changed catalog")
+            require(requests[0].get("prompt_cache_key") and len({r["cache_key"] for r in rows}) == 1,
+                    "device changed routing hint")
+            outputs = [p for k, p in events if k == "chat/tool_output"]
+            require(len(outputs) == 6 and all(o["target_id"] == "target-default" and
+                    o["tool_status"] == "success" for o in outputs), "device changed local route")
+            require("mobile-ios-fixture" not in json.dumps(requests[5]["input"]),
+                    "revoked device still in the prompt")
+            views = [p["context_shadow"]["view"] for k, p in events if k == "runtime/model_usage"]
+            # Report, never require, avoidable rebases. A later implementation
+            # may omit unrelated devices or append authorized directory events.
+            for label, row, view in zip(("initial", "steady", "join", "offline", "reconnect",
+                                         "revoke", "local-change"), rows, views, strict=True):
+                print(f"desktop {label}: {row['tools']} entries, new_seed={view['new_seed']} "
+                      f"{view['delta_reason']}, prefix={row['matched']}/{row['prior']}")
 
 
 def check_fixture_nodes(db, requests, bodies, keep_directory):
@@ -563,7 +599,7 @@ def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT, o
             "skill": [("list_skills", {}), read, edit],
             "delegate": [("delegate", {"task": "Check one.txt", "mode": "attached",
                                        "context_scope": "blank"}), "CHILD-OK-19043"],
-            "scoped": [("git_status", {})],
+            "scoped": [("diagnostics", {})],
             "directory": [("read", {"path": ".", "view":"entries",
                                     "select": {"recursive":True, "glob":"**/*.rs"}})],
             "edit-receipt": [
@@ -775,7 +811,7 @@ def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT, o
                 work_tools = CORE
             elif scenario == "scoped":
                 work_tools = (CORE - {"delegate"}) | {"list_secrets", "request_secret", "browser_use", "run_program"}
-                require("git_status" in bodies[1] and "(tool-status rejected)" in bodies[1]
+                require("diagnostics" in bodies[1] and "(tool-status rejected)" in bodies[1]
                         and "System-ToolPolicy" in bodies[1], "disabled tool was not rejected")
             elif scenario == "directory":
                 require("discovery-proof.rs" in bodies[1] and ".hidden.rs" not in bodies[1],
@@ -882,7 +918,7 @@ def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT, o
             expected = work_tools | {"no_reply", "deliver_message"}
             if not evaluation:
                 expected.add("request_user_input")
-            for stale in ("list_files", "apply_patch", "git_status", "schedule_tx", "request_secret"):
+            for stale in ("list_files", "apply_patch", "git_status", "git_diff", "git_log", "schedule_tx", "request_secret"):
                 if stale not in expected:
                     require(stale not in bodies[0] + json.dumps(tools), f"{scenario}: stale {stale}")
             require(set(names) == expected and len(names) == len(expected), str(names))
@@ -906,10 +942,13 @@ def fixture(binary, *, scenario, settings="", evaluation=True, task_root=ROOT, o
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
+    parser.add_argument("--desktop-nodes", action="store_true", help="only trace Desktop node changes (needs application dependencies)")
     parser.add_argument("--baseline", type=Path)
     parser.add_argument("--long", action="store_true", help="also cross the former 90-attempt boundary")
     args = parser.parse_args()
     binary = args.binary.resolve()
+    if args.desktop_nodes:
+        return desktop_nodes(binary)
     if args.baseline:
         fixture(args.baseline.resolve(), scenario="legacy")
     first = fixture(binary, scenario="skill")

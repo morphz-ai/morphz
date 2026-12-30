@@ -2191,7 +2191,10 @@ impl Orchestrator {
         // program: re-dispatching the mounted entry here would short-circuit
         // the child model evaluation (the entry call is idempotently already
         // present) and leave the parent Plan without an infer result Event.
-        if should_dispatch_runtime_harness_entry(&thread.executor_kind, &effective_phase) {
+        // Only an explicit, validated Work binding uses the native loop below.
+        // Both the presented and executable catalogs were restricted above.
+        let native_work = harness_activation.as_ref().is_some_and(|(_, h, _)| h.native_work_entry());
+        if !native_work && should_dispatch_runtime_harness_entry(&thread.executor_kind, &effective_phase) {
             if let (Some((binding, _, _)), Some((_, program))) =
                 (harness_activation.as_ref(), harness_entry_program.as_ref())
             {

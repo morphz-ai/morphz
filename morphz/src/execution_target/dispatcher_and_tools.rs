@@ -95,9 +95,6 @@ impl ExecutionTargetDispatcher {
                 | "search"
                 | "edit"
                 | "exec"
-                | "git_status"
-                | "git_diff"
-                | "git_log"
                 | "diagnostics"
                 | "dev_server"
         ) || crate::permission::write_roots::current().is_none()

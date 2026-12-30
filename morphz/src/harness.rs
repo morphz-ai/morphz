@@ -86,6 +86,12 @@ pub trait DomainHarness: Send + Sync {
         None
     }
 
+    /// A package may explicitly bind a literal task to the native Work loop.
+    /// Ordinary Yao roots (including pure inference) always use the Plan.
+    fn native_work_entry(&self) -> bool {
+        false
+    }
+
     /// Canonical package-local `(fn ...)` sources. The Runtime admits and
     /// statically links these only through an exact Evaluation binding.
     fn function_sources(&self) -> Vec<String> {

@@ -31,9 +31,11 @@ include = ["browser", "secrets", "diagnostics"]
 exclude = ["delegate"]
 ```
 
-`include` 和 `exclude` 可以列出工具名或能力组。能力组有 `concurrency`、`secrets`、`browser`、`computer`、`mobile`、`objective`、`targets`、`background`、`git`、`sessions`、`harness` 和 `versioning`。清单由 [ToolConfig](../morphz/src/config.rs) 定义。未知或不可用的显式选择、展开后同时要求启用和禁用的工具、允许 Skill 发现却关闭读取，都会在启动时返回错误。
+`include` 和 `exclude` 可以列出工具名或能力组。能力组有 `concurrency`、`secrets`、`browser`、`computer`、`mobile`、`objective`、`targets`、`background`、`sessions`、`harness` 和 `versioning`。清单由 [ToolConfig](../morphz/src/config.rs) 定义。未知或不可用的显式选择、展开后同时要求启用和禁用的工具、允许 Skill 发现却关闭读取，都会在启动时返回错误。
 
 项目内配置无权修改此策略。策略在 Runtime 建立工具注册表时生效，工具仍要接受授权、执行节点、沙盒和路径校验。未指定策略的嵌入式 SDK、提供清单的 Host 和显式绑定的普通 Harness 沿用宿主的工具目录。云端与桌面 Host 均可显式选择策略并按名称添加已注册的扩展，例如 `host_morphz`。清单只提供可注册的实现，不自动突破显式策略。
+
+Git 状态、差异和提交记录通过已授权的 `exec` 执行 Git 命令。升级时从显式策略中移除旧 Git 组及其独立工具名。禁用 Shell 的环境不增加执行权限。Desktop 的工作区 Git 面板有独立的服务接口。跨文件补丁使用 `edit.operations`。
 
 手机接入与设备能力的分阶段设计见 [Host 与移动执行节点的工具发现](architecture/device_tool_discovery.md)。
 
@@ -44,6 +46,13 @@ exclude = ["delegate"]
 ```sh
 cargo build --locked -p morphz --bin morphz
 python3 morphz-evals/tools/tool_profiles_wire.py "${CARGO_TARGET_DIR:-target}/debug/morphz"
+```
+
+以下两个额外检查需要 `application` 依赖。它们使用临时工作区、真实 Host 和模拟模型，分别核对 Code 的读写、Git 回执、越权拒绝、纯推理范围，以及手机上下线时的工具定义、缓存键和基线决策。
+
+```sh
+python3 morphz-evals/tools/coding_harness_wire.py "${CARGO_TARGET_DIR:-target}/debug/morphz"
+python3 morphz-evals/tools/tool_profiles_wire.py "${CARGO_TARGET_DIR:-target}/debug/morphz" --desktop-nodes
 ```
 
 | 用例 | 检查内容 |

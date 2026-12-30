@@ -940,7 +940,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn apply_patch_supports_create_update_rename_delete_and_dry_run() {
+    async fn edit_operations_supports_create_update_rename_delete_and_dry_run() {
         let dir = TempDir::new().unwrap();
         std::fs::write(dir.path().join("a.txt"), "hello\nworld\n").unwrap();
         std::fs::write(dir.path().join("old.txt"), "alpha\nbeta\n").unwrap();
@@ -999,7 +999,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn apply_patch_preflight_conflict_leaves_all_files_untouched() {
+    async fn edit_operations_preflight_conflict_leaves_all_files_untouched() {
         let dir = TempDir::new().unwrap();
         std::fs::write(dir.path().join("first.txt"), "one\n").unwrap();
         std::fs::write(dir.path().join("second.txt"), "two\n").unwrap();
@@ -1030,7 +1030,7 @@ mod tests {
     }
 
     #[test]
-    fn apply_patch_blocks_protected_paths_and_aggregates_outside_write_roots() {
+    fn edit_operations_blocks_protected_paths_and_aggregates_outside_write_roots() {
         let dir = TempDir::new().unwrap();
         let outside = TempDir::new().unwrap();
         let outside_a = outside.path().join("a.txt");
