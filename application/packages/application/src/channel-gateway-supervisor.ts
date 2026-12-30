@@ -132,6 +132,7 @@ export type GatewayOutboundRequest = {
   mode: ChannelOutboundMode;
   text?: string;
   thread_key?: string;
+  typing_active?: boolean;
   reply_to_message_id?: string;
   keep_reply_context?: boolean;
   attachments?: string[];

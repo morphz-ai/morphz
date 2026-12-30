@@ -4779,3 +4779,218 @@ test("WeChat inbound consecutive distinct videos (including >20MB staged video) 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("WeChat background execution threads drive typing_active start/stop without premature cancellation", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "morphz-wechat-bg-typing-"));
+  const gateway = new MockMorphlinkGateway();
+  await gateway.start();
+  const runtimeMock = new MockMorphzRuntime({ advertiseChannelV17: true });
+  await runtimeMock.start();
+
+  const store = new WorkspaceStore(join(dir, "workspace.sqlite"), {
+    mode: "transport",
+  });
+  const runtime = new RuntimeBridge(
+    store,
+    {
+      url: runtimeMock.url,
+      token: runtimeMock.gatewayToken,
+      operatorToken: runtimeMock.operatorToken,
+      namespace: runtimeMock.namespace,
+      identityMode: "trusted_gateway",
+    },
+    undefined,
+    false,
+  );
+  const domains = await openApplicationDomainsHost(dir, store, undefined, {
+    channels: {
+      externalEndpoint: {
+        transport: "tcp",
+        url: gateway.url,
+        token: gateway.token,
+      },
+    },
+  });
+  const binding = domains.bindRuntime(runtime);
+
+  try {
+    runtime.start();
+    await waitFor(() => runtimeMock.capabilitiesRequests >= 1);
+    await binding.channels.start();
+
+    const app = new Application(store, {
+      runtime,
+      channels: domains.channels,
+      platformWork: domains.work,
+      platformDocuments: domains.content,
+      platformScripts: domains.content,
+      platformReader: domains.reader,
+      workspaceChanges: domains.workspaceChanges,
+    });
+    const session = app.session(localAccess);
+
+    const login = await session.startChannelLogin({
+      channel: "wechat",
+      mode: "qr",
+    });
+    gateway.confirmLogin(login.loginId, {
+      external_account_id: "wx_typing_1",
+      display_name: "WeChat Typing",
+      owner_peer_id: "wx_owner_typing",
+      credential_file: "wechat/wx_typing_1.json",
+    });
+    await waitFor(async () => {
+      const list = await session.listChannelAccounts({});
+      return list.accounts.length === 1;
+    });
+    const account = (await session.listChannelAccounts({})).accounts[0]!;
+    const runtimeSessionId = runtime.channelSessionId(
+      account.projectId,
+      account.conversationId,
+    );
+
+    gateway.pushEvent("inbound_message", {
+      type: "inbound_message",
+      channel: "wechat",
+      external_account_id: "wx_typing_1",
+      external_message_id: "wx_typing_ext_1",
+      chat_kind: "dm",
+      peer_id: "wx_owner_typing",
+      peer_name: "Eric",
+      channel_principal: "wx_owner_typing",
+      text: "写一首歌",
+      attachments: [],
+      can_stream: false,
+      reply_turn_id: "gw-turn-typing-1",
+    });
+    await waitFor(() => runtimeMock.receivedMessages.length === 1);
+
+    const typingEvents = () =>
+      gateway.outbounds.filter(
+        (r) => r.mode === "typing" && Boolean(r.thread_key),
+      );
+
+    // Detached background execution threads 1 & 2 start before foreground replies.
+    runtimeMock.emitCustomSessionEvent(
+      runtimeSessionId,
+      "runtime/turn_posture",
+      {
+        thread_id: "thread_bg_1",
+        thread_kind: "execution",
+        reason: "execution_thread",
+        root_turn_id: "scheduled_root_bg_1",
+      },
+    );
+    await waitFor(() =>
+      typingEvents().some(
+        (e) => e.thread_key === "thread_bg_1" && e.typing_active === true,
+      ),
+    );
+
+    // Foreground dialogue_turn terminal must NOT emit a spurious typing_active: false.
+    runtimeMock.emitCustomSessionEvent(
+      runtimeSessionId,
+      "runtime/thread_terminal",
+      {
+        thread_id: "thread_fg_1",
+        terminal_kind: "completed",
+        runtime_supervisor_id: "dialogue-router",
+      },
+    );
+    runtimeMock.emitFinalReply(
+      runtimeSessionId,
+      "root_fg_1",
+      "先回复你，后台继续写。",
+    );
+    await waitFor(() =>
+      gateway.outbounds.some((r) => r.mode === "final_reply"),
+    );
+
+    // Start second concurrent background thread, then stop thread_bg_2 first.
+    runtimeMock.emitCustomSessionEvent(
+      runtimeSessionId,
+      "runtime/turn_posture",
+      {
+        thread_id: "thread_bg_2",
+        thread_kind: "execution",
+        reason: "execution_thread",
+        root_turn_id: "scheduled_root_bg_2",
+      },
+    );
+    await waitFor(() =>
+      typingEvents().some(
+        (e) => e.thread_key === "thread_bg_2" && e.typing_active === true,
+      ),
+    );
+
+    // Rapid model_attempt_state refresh must be throttled (no duplicate start burst).
+    runtimeMock.emitCustomSessionEvent(
+      runtimeSessionId,
+      "runtime/model_attempt_state",
+      {
+        thread_id: "thread_bg_1",
+        thread_kind: "execution",
+        state: "streaming",
+      },
+    );
+    runtimeMock.emitCustomSessionEvent(
+      runtimeSessionId,
+      "runtime/thread_terminal",
+      {
+        thread_id: "thread_bg_2",
+        terminal_kind: "completed",
+        runtime_supervisor_id: "schedule-detached",
+      },
+    );
+    await waitFor(() =>
+      typingEvents().some(
+        (e) => e.thread_key === "thread_bg_2" && e.typing_active === false,
+      ),
+    );
+
+    assert.equal(
+      typingEvents().some(
+        (e) => e.thread_key === "thread_bg_1" && e.typing_active === false,
+      ),
+      false,
+      "thread_bg_1 must stay active until its own terminal event",
+    );
+    assert.equal(
+      typingEvents().some((e) => e.thread_key === "thread_fg_1"),
+      false,
+      "foreground dialogue_turn terminal must not emit activity typing stop",
+    );
+
+    // Final background thread finishes -> typing_active: false emitted for thread_bg_1.
+    runtimeMock.emitCustomSessionEvent(
+      runtimeSessionId,
+      "runtime/thread_terminal",
+      {
+        thread_id: "thread_bg_1",
+        terminal_kind: "completed",
+        runtime_supervisor_id: "schedule-detached",
+      },
+    );
+    await waitFor(() =>
+      typingEvents().some(
+        (e) => e.thread_key === "thread_bg_1" && e.typing_active === false,
+      ),
+    );
+    assert.equal(
+      typingEvents().filter(
+        (e) => e.thread_key === "thread_bg_1" && e.typing_active === true,
+      ).length,
+      1,
+      "throttled model_attempt_state refresh must not duplicate start event",
+    );
+  } finally {
+    await binding.channels.stop();
+    await binding.dispatcher.stop();
+    await runtime.stop();
+    await domains.close();
+    store.close();
+    await gateway.close();
+    await runtimeMock.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

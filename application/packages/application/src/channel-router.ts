@@ -767,6 +767,19 @@ export class ChannelRouter {
   private readonly accountListenerGeneration = new Map<string, number>();
   private readonly activeAccountIds = new Set<string>();
   private readonly inFlightDispatches = new Set<string>();
+  private readonly activeTypingThreads = new Map<
+    string,
+    {
+      accountId: string;
+      channel: ChannelKind;
+      externalAccountId: string;
+      peerId: string;
+      threadId: string;
+      started: boolean;
+      lastSentAt: number;
+      chain: Promise<void>;
+    }
+  >();
   private stopGeneration = 0;
   private readonly inputReplyMeta = new Map<
     string,
@@ -955,6 +968,7 @@ export class ChannelRouter {
       dispose();
     }
     this.runtimeListeners.clear();
+    this.clearAllActiveTypingThreads();
     this.attachingListeners.clear();
     this.accountListenerGeneration.clear();
     for (const batch of this.pendingApprovalBatches.values()) {
@@ -4382,6 +4396,150 @@ export class ChannelRouter {
               await this.outboundAttachments.releaseTurn(aborted.inputId);
             }
           },
+          onThreadActivity: TYPING_CHANNELS.has(account.channel)
+            ? async (activity) => {
+                if (this.stopped || isStale()) return;
+                const key = `${account.accountId}:${convId}:${activity.threadId}`;
+                if (!activity.active) {
+                  const existing = this.activeTypingThreads.get(key);
+                  if (!existing) return;
+                  this.activeTypingThreads.delete(key);
+                  if (!existing.started || !existing.peerId) return;
+                  existing.chain = existing.chain
+                    .then(() =>
+                      this.options.supervisor.deliverOutbound({
+                        delivery_id: `typing_${randomUUID().slice(0, 12)}`,
+                        channel: existing.channel,
+                        external_account_id: existing.externalAccountId,
+                        peer_id: existing.peerId,
+                        chat_kind: "dm",
+                        mode: "typing",
+                        thread_key: existing.threadId,
+                        typing_active: false,
+                      }),
+                    )
+                    .then(() => {})
+                    .catch(() => {});
+                  await existing.chain;
+                  return;
+                }
+                const now = Date.now();
+                const existing = this.activeTypingThreads.get(key);
+                if (existing) {
+                  if (activity.isRefresh && now - existing.lastSentAt < 120_000) {
+                    return;
+                  }
+                  if (now - existing.lastSentAt < 10_000) {
+                    return;
+                  }
+                  existing.lastSentAt = now;
+                  existing.chain = existing.chain
+                    .then(() => {
+                      if (
+                        this.stopped ||
+                        isStale() ||
+                        this.activeTypingThreads.get(key) !== existing
+                      ) {
+                        return;
+                      }
+                      return this.options.supervisor.deliverOutbound({
+                        delivery_id: `typing_${randomUUID().slice(0, 12)}`,
+                        channel: existing.channel,
+                        external_account_id: existing.externalAccountId,
+                        peer_id: existing.peerId,
+                        chat_kind: "dm",
+                        mode: "typing",
+                        thread_key: existing.threadId,
+                        typing_active: true,
+                      });
+                    })
+                    .then(() => {})
+                    .catch(() => {});
+                  await existing.chain;
+                  return;
+                }
+                const placeholder = {
+                  accountId: account.accountId,
+                  channel: account.channel,
+                  externalAccountId: account.externalAccountId,
+                  peerId: target?.targetPeerId ?? account.ownerPeerId ?? "",
+                  threadId: activity.threadId,
+                  started: false,
+                  lastSentAt: now,
+                  chain: Promise.resolve(),
+                };
+                this.activeTypingThreads.set(key, placeholder);
+                const liveAccount = isSharedListener
+                  ? await this.findAccountByIdInternal(account.accountId)
+                  : await this.options.platform.findActiveChannelAccountByConversationInternal(
+                      this.options.tenantId,
+                      account.conversationId,
+                    );
+                if (
+                  this.stopped ||
+                  isStale() ||
+                  this.activeTypingThreads.get(key) !== placeholder
+                ) {
+                  return;
+                }
+                const targetPeerId =
+                  target?.targetPeerId ?? liveAccount?.ownerPeerId ?? null;
+                if (
+                  !liveAccount ||
+                  liveAccount.accountId !== account.accountId ||
+                  !targetPeerId ||
+                  liveAccount.status === "paused" ||
+                  !liveAccount.autoReply
+                ) {
+                  this.activeTypingThreads.delete(key);
+                  return;
+                }
+                if (target?.memberId) {
+                  const member =
+                    await this.options.platform.getSharedMemberInternal(
+                      this.options.tenantId,
+                      target.memberId,
+                    );
+                  if (
+                    this.stopped ||
+                    isStale() ||
+                    this.activeTypingThreads.get(key) !== placeholder
+                  ) {
+                    return;
+                  }
+                  if (!member || member.status !== "active") {
+                    this.activeTypingThreads.delete(key);
+                    return;
+                  }
+                }
+                placeholder.peerId = targetPeerId;
+                placeholder.externalAccountId = liveAccount.externalAccountId;
+                placeholder.started = true;
+                placeholder.chain = placeholder.chain
+                  .then(() => {
+                    if (
+                      this.stopped ||
+                      isStale() ||
+                      this.activeTypingThreads.get(key) !== placeholder
+                    ) {
+                      return;
+                    }
+                    return this.options.supervisor.deliverOutbound({
+                      delivery_id: `typing_${randomUUID().slice(0, 12)}`,
+                      channel: placeholder.channel,
+                      external_account_id: placeholder.externalAccountId,
+                      peer_id: placeholder.peerId,
+                      chat_kind: "dm",
+                      mode: "typing",
+                      thread_key: placeholder.threadId,
+                      typing_active: true,
+                    });
+                  })
+                  .then(() => {})
+                  .catch(() => {});
+                await placeholder.chain;
+              }
+            : undefined,
           onApprovalRequired: async (approval) => {
             if (this.stopped || isSharedListener) return;
             const dedupKey = `${account.accountId}:${approval.eventId}`;
@@ -4677,6 +4835,49 @@ export class ChannelRouter {
     }
   }
 
+  private clearActiveTypingThreadsForAccount(accountId: string) {
+    const prefix = `${accountId}:`;
+    for (const [key, entry] of this.activeTypingThreads) {
+      if (entry.accountId === accountId || key.startsWith(prefix)) {
+        this.activeTypingThreads.delete(key);
+        if (!this.stopped && entry.started && entry.peerId) {
+          void this.options.supervisor
+            .deliverOutbound({
+              delivery_id: `typing_${randomUUID().slice(0, 12)}`,
+              channel: entry.channel,
+              external_account_id: entry.externalAccountId,
+              peer_id: entry.peerId,
+              chat_kind: "dm",
+              mode: "typing",
+              thread_key: entry.threadId,
+              typing_active: false,
+            })
+            .catch(() => {});
+        }
+      }
+    }
+  }
+
+  private clearAllActiveTypingThreads() {
+    for (const entry of this.activeTypingThreads.values()) {
+      if (entry.started && entry.peerId) {
+        void this.options.supervisor
+          .deliverOutbound({
+            delivery_id: `typing_${randomUUID().slice(0, 12)}`,
+            channel: entry.channel,
+            external_account_id: entry.externalAccountId,
+            peer_id: entry.peerId,
+            chat_kind: "dm",
+            mode: "typing",
+            thread_key: entry.threadId,
+            typing_active: false,
+          })
+          .catch(() => {});
+      }
+    }
+    this.activeTypingThreads.clear();
+  }
+
   private disposeRuntimeListener(accountId: string) {
     this.accountListenerGeneration.set(
       accountId,
@@ -4733,6 +4934,7 @@ export class ChannelRouter {
         this.completedStreamRoots.delete(key);
       }
     }
+    this.clearActiveTypingThreadsForAccount(accountId);
   }
 
   private async finishStreamThrottle(accountId: string, rootId: string) {

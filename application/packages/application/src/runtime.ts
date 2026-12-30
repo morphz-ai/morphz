@@ -3520,6 +3520,14 @@ export class RuntimeBridge {
         inputId: string | null;
         origin: "im" | "morphz_ui";
       }) => void | Promise<void>;
+      onThreadActivity?: (activity: {
+        sessionId: string;
+        threadId: string;
+        active: boolean;
+        isRefresh: boolean;
+        eventId: string;
+        sequence: number;
+      }) => void | Promise<void>;
     },
     onError?: (error: unknown) => void,
   ): Promise<() => void> {
@@ -3539,6 +3547,7 @@ export class RuntimeBridge {
     let sessionMissingInitially = false;
     let lastHandledSequence = Math.max(0, scope.initialCursor ?? 0);
     const seenSequences = new Set<number>();
+    const seenActivitySequences = new Set<number>();
     let serialQueue = Promise.resolve();
 
     type RootMeta = {
@@ -3692,6 +3701,73 @@ export class RuntimeBridge {
         const meta = parseRootMeta(event);
         if (meta) cacheRoot(event.id, Promise.resolve(meta));
         return;
+      }
+      if (handlers.onThreadActivity) {
+        const activityThreadId =
+          typeof raw.payload.thread_id === "string" &&
+          raw.payload.thread_id.trim()
+            ? raw.payload.thread_id.trim()
+            : null;
+        const isExecutionStart =
+          event.topic === "runtime/turn_posture" &&
+          raw.payload.thread_kind === "execution" &&
+          activityThreadId !== null;
+        const attemptState = raw.payload.state;
+        const isExecutionRefresh =
+          event.topic === "runtime/model_attempt_state" &&
+          raw.payload.thread_kind === "execution" &&
+          activityThreadId !== null &&
+          (attemptState === "queued" ||
+            attemptState === "streaming" ||
+            attemptState === "generating_tool_call" ||
+            attemptState === "settling");
+        const isThreadEnd =
+          (event.topic === "runtime/thread_terminal" ||
+            event.topic === "runtime/thread_cancelled" ||
+            event.topic === "runtime/thread_superseded") &&
+          activityThreadId !== null;
+        if (isExecutionStart || isExecutionRefresh || isThreadEnd) {
+          if (
+            typeof raw.sequence !== "number" ||
+            !Number.isFinite(raw.sequence)
+          ) {
+            if (isExecutionStart || isThreadEnd) {
+              void feed?.sync();
+            }
+            return;
+          }
+          const activitySeq = raw.sequence;
+          if (
+            activitySeq > Math.max(0, scope.initialCursor ?? 0) &&
+            !seenActivitySequences.has(activitySeq)
+          ) {
+            seenActivitySequences.add(activitySeq);
+            if (seenActivitySequences.size > 1000) {
+              seenActivitySequences.delete(
+                seenActivitySequences.values().next().value!,
+              );
+            }
+            const threadId = activityThreadId!;
+            const active = isExecutionStart || isExecutionRefresh;
+            const isRefresh = isExecutionRefresh;
+            serialQueue = serialQueue
+              .then(async () => {
+                if (closed) return;
+                await handlers.onThreadActivity?.({
+                  sessionId,
+                  threadId,
+                  active,
+                  isRefresh,
+                  eventId: event.id,
+                  sequence: activitySeq,
+                });
+              })
+              .catch((error) => onError?.(error));
+          }
+          if (event.topic !== "runtime/thread_cancelled") {
+            return;
+          }
+        }
       }
       const kind: "reply" | "error" | null = [
         "chat/reply",
