@@ -1,4 +1,5 @@
 import { openSettings } from "./settings-helpers.js";
+import { reloadWorkspace } from "./interaction-helpers.js";
 import { expect, type Page, type Route } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import {
@@ -299,7 +300,7 @@ test("勾选本人事项、撤销、已完成列表均使用持久版本，不�
   await expect(
     page.getByRole("checkbox", { name: `重新打开：${prefix} 今天核对` }),
   ).toBeChecked();
-  await page.reload();
+  await reloadWorkspace(page);
   await expect(
     page.getByRole("checkbox", { name: `重新打开：${prefix} 今天核对` }),
   ).toBeChecked();
@@ -451,7 +452,7 @@ test("停止待确认在清单与原事项一致，刷新不冒充已停止或�
     }),
     () => ({ execution: "planned" }),
   );
-  await page.reload();
+  await reloadWorkspace(page);
   await page
     .getByRole("group", { name: "事项负责人", exact: true })
     .getByRole("button", { name: "智能体", exact: true })
@@ -559,7 +560,7 @@ test("等待明确指向前置事项；失败与未完成交付不混入等待�
       resultIds: phase === "done" || phase === "ended" ? [resultId] : [],
     }),
   );
-  await page.reload();
+  // seed() already opened the real list with this same waiting dependency.
   await page
     .getByRole("group", { name: "事项负责人", exact: true })
     .getByRole("button", { name: "智能体", exact: true })
@@ -595,7 +596,7 @@ test("等待明确指向前置事项；失败与未完成交付不混入等待�
     `${prefix} Agent 工作`,
   );
   phase = "failed";
-  await page.reload();
+  await reloadWorkspace(page);
   await expect(page.locator('[data-section-id="agent"]')).toContainText(
     `${prefix} Agent 工作`,
   );
@@ -618,7 +619,7 @@ test("等待明确指向前置事项；失败与未完成交付不混入等待�
     .getByRole("button", { name: "事项", exact: true })
     .click();
   phase = "ended";
-  await page.reload();
+  await reloadWorkspace(page);
   await expect(row).toContainText("已运行 · 待确认");
   await expect(page.locator('[data-section-id="agent"]')).toContainText(
     `${prefix} Agent 工作`,
@@ -630,7 +631,7 @@ test("等待明确指向前置事项；失败与未完成交付不混入等待�
     inspector.getByRole("button", { name: `${prefix} 真实保存的结果`, exact: true }),
   ).toBeVisible();
   phase = "done";
-  await page.reload();
+  await reloadWorkspace(page);
   const completedDrawer = page.locator('section[aria-label="已完成事项"]');
   await expect(completedDrawer).toContainText(`${prefix} Agent 工作`);
   await expect(
@@ -966,7 +967,7 @@ test("右栏就地编辑与延后/恢复、修改项目与负责人不复制事�
   await inspector
     .getByLabel("详情页负责人", { exact: true })
     .selectOption(source.boot.actantId);
-  await page.reload();
+  await reloadWorkspace(page);
   await expect(page.getByLabel("优先级", { exact: true })).toHaveCount(0);
   expect((await source.taskHead(mine)).dueDate).toBe("2099-09-16");
 
