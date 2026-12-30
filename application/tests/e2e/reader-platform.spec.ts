@@ -1,6 +1,7 @@
 import {
   enableExperimentalApps,
   openLegacyReaderLibrary,
+  reloadWorkspace,
 } from "../interaction-helpers.js";
 import { test, expect, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
@@ -62,7 +63,7 @@ test("正式界面通过 Reader 私库读取 Objects Markdown、取消高亮并�
   });
   expect(createdDocument.ok()).toBeTruthy();
   const { contentId } = (await createdDocument.json()) as { contentId: string };
-  await page.reload();
+  await reloadWorkspace(page);
   await openLibraryDocumentInReader(page, title);
   const text = page.locator(".reading-app:visible .reader-text");
   await text.evaluate((root) => {
@@ -105,27 +106,36 @@ test("正式界面通过 Reader 私库读取 Objects Markdown、取消高亮并�
   const startedMarks = new Promise<void>((done) => {
     marksStarted = done;
   });
-  let holdMarks = true;
+  let delivered = 0;
+  let holding = true;
   await page.route("**/api/reader/marks?**", async (route) => {
     const url = new URL(route.request().url());
     if (
-      !holdMarks ||
+      !holding ||
       url.searchParams.get("artifactId") !== contentId ||
       !url.searchParams.has("sectionId")
     ) {
       await route.continue();
       return;
     }
-    holdMarks = false;
+    // Reload can restore a previous viewport before the explicit library
+    // navigation. Gate its replacements too, not just the first (aborted) read.
     const response = await route.fetch();
     expect(response.ok()).toBe(true);
     expect((await response.json()).marks).toHaveLength(1);
     marksStarted();
     await heldMarks;
-    await route.fulfill({ response });
+    if (route.request().failure()?.errorText === "net::ERR_ABORTED") return;
+    try {
+      await route.fulfill({ response });
+      delivered++;
+    } catch (error) {
+      if (route.request().failure()?.errorText !== "net::ERR_ABORTED")
+        throw error;
+    }
   });
   try {
-    await page.reload();
+    await reloadWorkspace(page);
     await openLibraryDocumentInReader(page, title);
     await startedMarks;
     const point = await page
@@ -140,10 +150,13 @@ test("正式界面通过 Reader 私库读取 Objects Markdown、取消高亮并�
       });
     await page.mouse.click(point.x, point.y);
     await expect(toolbar).toHaveCount(0);
+    expect(delivered).toBe(0);
     releaseMarks();
-    await toolbar
-      .getByRole("button", { name: "取消高亮", exact: true })
-      .click();
+    const remove = toolbar.getByRole("button", { name: "取消高亮", exact: true });
+    await expect(remove).toBeVisible();
+    expect(delivered).toBeGreaterThan(0);
+    holding = false;
+    await remove.click();
   } finally {
     releaseMarks();
     await page.unroute("**/api/reader/marks?**");
@@ -185,13 +198,14 @@ test("正式界面导入书籍并打开，PDF 原件按授权范围读取", asyn
   // Opening the library already reloads the workspace after each import.
   await openReader(page, title);
   const pdf = readFileSync(new URL("../fixtures/reader.pdf", import.meta.url));
+  const pdfTitle = `TEST PDF 原件 ${randomUUID().slice(0, 8)}`;
   const importedPdf = await page.request.post("/api/import/reading", {
     headers: {
       Origin: origin,
       "X-Morphz-Token": boot.csrfToken,
       "X-Command-Id": randomUUID(),
       "X-Project-Id": projectId,
-      "X-Source-Path": encodeURIComponent("TEST PDF 原件.pdf"),
+      "X-Source-Path": encodeURIComponent(`${pdfTitle}.pdf`),
     },
     data: pdf,
   });
@@ -205,7 +219,7 @@ test("正式界面导入书籍并打开，PDF 原件按授权范围读取", asyn
   expect(response.headers()["content-type"]).toBe("application/pdf");
   expect(Buffer.from(await response.body())).toEqual(pdf.subarray(0, 128));
   await openLegacyReaderLibrary(page);
-  await page.getByRole("button", { name: "阅读：TEST PDF 原件" }).click();
+  await page.getByRole("button", { name: `阅读：${pdfTitle}`, exact: true }).click();
   await expect(
     page.locator(".reading-app:visible .reader-pdf-page canvas"),
   ).toBeVisible();
