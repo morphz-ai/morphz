@@ -230,9 +230,9 @@ test("Runtime读取失败及有界空安排不伪报暂无", async ({ page }) =>
   const f = await fixture(page);
   f.runtime.activity!.available = false;
   const section = await f.open();
-  await expect(section.getByRole("alert")).toContainText(
-    "部分定时任务暂时无法读取",
-  );
+  await expect(
+    section.getByRole("alert").filter({ hasText: "部分定时任务暂时无法读取" }),
+  ).toBeVisible();
   await expect(section.locator("[data-schedule-id]")).toHaveCount(0);
   await expect(
     section.getByText("暂无其他定时安排", { exact: true }),

@@ -947,6 +947,8 @@ test("未来提醒归入定时任务，启动后才进入活动；详情保留�
 test("应用 Dock 固定可刷新恢复，真实启动不发消息或新建 Session，各工作现场草稿独立可恢复", async ({
   page,
 }) => {
+  // Four full workspace loads and five screenshots share this case budget.
+  test.setTimeout(60_000);
   // Reader is supposed to restore its last book. This test exercises the
   // library/workbench input scene, so clear only the shared test view's
   // saved location, leaving creation and switching to the real Dock click.
