@@ -193,7 +193,7 @@ test("the context-maintenance article reports cache and Dec 29 memory results in
     assert.match(cacheSection, locale === "zh" ? /首轮之后/ : /excluding each run's first request/);
     assert.match(cacheSection, /prompt_cache_nine_model_real_task_no_delta_20260830\.md/);
     assert.match(cacheSection, /prompt_cache_nine_model_real_task_delta_ab_20260830\.md/);
-    assert.match(source, /docs\/research\/paper_evaluation/);
+    assert.ok(source.includes("https://github.com/morphz-ai/morphz/blob/main/docs/research/paper_evaluation/me07_letta_code_20261229/README.md"));
     assert.match(source, locale === "zh" ? /默认关闭/ : /disabled by default/);
     assert.match(source, locale === "zh" ? /STATE-Bench 0\.8\.1 的任务、评分规则和评测提示词/ : /STATE-Bench 0\.8\.1 tasks, scoring rules, and evaluation prompts/);
     assert.doesNotMatch(source, locale === "zh" ? /更新评测协议|更新了用户模拟器/ : /updated evaluation protocol|updated user-simulator/);

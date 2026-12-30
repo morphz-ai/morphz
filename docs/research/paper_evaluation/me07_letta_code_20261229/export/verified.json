@@ -1,0 +1,13 @@
+{
+  "checked_jobs": 150,
+  "request_count": 2624,
+  "threads": 153,
+  "multi": 349,
+  "multi_calls": 1237,
+  "paired": 2005,
+  "missing": 0,
+  "summary": 52,
+  "domains": 1663,
+  "evaluator": 724,
+  "agent": 1848
+}

@@ -173,4 +173,4 @@ Morphz 的事务会检查具体的修改边界。两笔事务修改彼此独立�
 
 Morphz 在每个领域从唯一训练终点独立恢复 50 道留出题，保留活跃认知帧和未退役的观察记录，使学习阶段形成的经验直接参与后续求值。
 
-这里报告的是使用更新版评测器的本地系统对照结果。其中，对话和流程要求由模型评分，独立人工校准尚未完成。比较对象是完整智能体，包含各自的提示词、记忆维护、工具循环和调度策略。按已有计量记录，Morphz 在学习与答题两个阶段的合计加权用量较 Letta Code 低 2.87%、较 OpenClaw + Mem0 低 44.82%；更多实验记录与配置列在[公开评测目录](https://github.com/morphz-ai/morphz/tree/main/docs/research/paper_evaluation)中。
+这里报告的是使用更新版评测器的本地系统对照结果。其中，对话和流程要求由模型评分，独立人工校准尚未完成。比较对象是完整智能体，包含各自的提示词、记忆维护、工具循环和调度策略。按已有计量记录，Morphz 在学习与答题两个阶段的合计加权用量较 Letta Code 低 2.87%、较 OpenClaw + Mem0 低 44.82%。[ME-07 复测报告](https://github.com/morphz-ai/morphz/blob/main/docs/research/paper_evaluation/me07_letta_code_20261229/README.md)列出了逐题成绩与用量明细。

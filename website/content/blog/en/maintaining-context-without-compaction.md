@@ -115,7 +115,7 @@ Completion required passing both final-state checks and task-requirement scoring
 
 Morphz keeps active Mind Frames and unretired observations so cognition formed in earlier tasks directly participates in subsequent task evaluation.
 
-The experiment compares complete agent systems, including the effects of their prompts, memory, tool loops, and scheduling. Across measured training and test usage combined, Morphz used 2.87% less weighted usage than Letta Code and 44.82% less than OpenClaw + Mem0; see the [public evaluation directory](https://github.com/morphz-ai/morphz/tree/main/docs/research/paper_evaluation) for protocols and usage figures. Further mechanism experiments are described in the [research paper](/en/paper).
+The experiment compares complete agent systems, including the effects of their prompts, memory, tool loops, and scheduling. Across measured training and test usage combined, Morphz used 2.87% less weighted usage than Letta Code and 44.82% less than OpenClaw + Mem0. The [ME-07 report](https://github.com/morphz-ai/morphz/blob/main/docs/research/paper_evaluation/me07_letta_code_20261229/README.md) includes per-task results and usage records. Further mechanism experiments are described in the [research paper](/en/paper).
 
 ## Prefix caching
 

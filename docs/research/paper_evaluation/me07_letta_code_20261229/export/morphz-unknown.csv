@@ -1,0 +1,21 @@
+domain,idx,n,http,reason
+customer_support,3,4,200,仅收到创建和处理中两个事件，均无用量。上游提前断流
+customer_support,train,89,503,同一重试时间的 503，符合代理冷却特征
+customer_support,train,90,503,同一重试时间的 503，符合代理冷却特征
+customer_support,train,91,503,同一重试时间的 503，符合代理冷却特征
+customer_support,train,92,503,同一重试时间的 503，符合代理冷却特征
+shopping_assistant,11,7,503,上游过载后代理冷却期内返回 503
+shopping_assistant,11,8,503,上游过载后代理冷却期内返回 503
+shopping_assistant,11,9,503,上游过载后代理冷却期内返回 503
+shopping_assistant,11,10,503,上游过载后代理冷却期内返回 503
+shopping_assistant,11,11,503,上游过载后代理冷却期内返回 503
+shopping_assistant,30,7,500,上游 HTTP/2 协议错误
+shopping_assistant,30,8,503,代理暂无可用账号，未记录向上游发送
+shopping_assistant,31,3,500,TLS 握手时连接被重置
+travel,49,10,502,上游网关返回 502 错误页
+travel,49,11,503,代理暂无可用账号，未记录向上游发送
+travel,train,98,503,上游过载后代理冷却期内返回 503
+travel,train,99,503,上游过载后代理冷却期内返回 503
+travel,train,100,503,上游过载后代理冷却期内返回 503
+travel,train,101,503,上游过载后代理冷却期内返回 503
+travel,train,102,503,上游过载后代理冷却期内返回 503

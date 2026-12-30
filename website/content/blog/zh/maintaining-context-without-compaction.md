@@ -115,7 +115,7 @@ category: 工程机制
 
 Morphz 保留活跃认知帧和未退役的观察记录，让在历史任务中形成的认知与经验直接参与后续任务的求值。
 
-这组实验比较的是完整智能体系统，结果包含各自提示、记忆、工具循环和调度的影响。按已有计量记录，Morphz 在学习与答题两个阶段的合计加权用量较 Letta Code 低 2.87%、较 OpenClaw + Mem0 低 44.82%；[公开评测目录](https://github.com/morphz-ai/morphz/tree/main/docs/research/paper_evaluation)汇总了协议与各组统计。更多机制实验见[研究论文](/paper)。
+这组实验比较的是完整智能体系统，结果包含各自提示、记忆、工具循环和调度的影响。按已有计量记录，Morphz 在学习与答题两个阶段的合计加权用量较 Letta Code 低 2.87%、较 OpenClaw + Mem0 低 44.82%。[ME-07 复测报告](https://github.com/morphz-ai/morphz/blob/main/docs/research/paper_evaluation/me07_letta_code_20261229/README.md)列出了逐题成绩与用量明细。更多机制实验见[研究论文](/paper)。
 
 ## 前缀缓存
 

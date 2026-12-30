@@ -4,7 +4,8 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 
 const slug = "context-and-memory";
-const report = "https://github.com/morphz-ai/morphz/tree/main/docs/research/paper_evaluation";
+const reportPath = "docs/research/paper_evaluation/me07_letta_code_20261229/README.md";
+const report = `https://github.com/morphz-ai/morphz/blob/main/${reportPath}`;
 const editions = [
   { locale: "zh", prefix: "", title: "Morphz 如何管理上下文与记忆？", extension: "png", sha256: "8784469d883719f36ab2f33e5fbc86a2cf333f66657c3092652211794e1a6782" },
   { locale: "en", prefix: "/en", title: "How Morphz Manages Context and Memory", extension: "jpeg", sha256: "8dc6de1e60387f9528a348064575b3d8b9f76275c4ea5fb63ecf4b25d363a66d" },
@@ -20,6 +21,22 @@ async function render(path) {
     { waitUntil() {}, passThroughOnException() {} },
   );
 }
+
+test("both READMEs link the ME-07 comparison to the measured Letta Code release", async () => {
+  const evidence = new URL(`../../${reportPath}`, import.meta.url);
+  const text = await readFile(evidence, "utf8");
+  const release = JSON.parse(await readFile(new URL("release.json", evidence), "utf8"));
+  const version = `Letta Code ${release.version}`;
+  const row = text.split("\n").find((line) => line.startsWith(`| ${version} |`));
+  assert.ok(row?.includes("116/150") && row.includes("32,035,710.70"));
+  for (const name of ["README.md", "README.zh-CN.md"]) {
+    const source = await readFile(new URL(`../../${name}`, import.meta.url), "utf8");
+    const claim = source.split("\n").find((line) => line.startsWith("|") && line.includes("ME-07"));
+    for (const item of [version, "116/150", "32.036M", `](${reportPath})`]) {
+      assert.ok(claim?.includes(item), `${name} must reference ${item}`);
+    }
+  }
+});
 
 test("both memory articles preserve the approved mechanism, examples, and evaluation scope", async () => {
   const sources = await Promise.all(editions.map(({ locale }) => readFile(new URL(`../content/blog/${locale}/${slug}.md`, import.meta.url), "utf8")));
@@ -58,7 +75,7 @@ test("memory pages render headings, diagrams, code, results, and language switch
     assert.match(html, /<code class="language-json">/);
     assert.match(html, /<table>/);
     assert.ok(html.includes("81.33%"));
-    assert.ok(html.includes(report));
+    assert.ok(html.includes(`href="${report}"`));
     assert.ok(html.includes(`href="${edition.prefix === "" ? "/en" : ""}/blog/${slug}"`));
     assert.ok(html.includes(`https://morphz.dev${edition.prefix}/blog/${slug}`));
     assert.doesNotMatch(html, /src="assets\//);

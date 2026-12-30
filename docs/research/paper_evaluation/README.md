@@ -1,5 +1,7 @@
 # Morphz 论文实验中心
 
+**ME-07 · 2026-12-29 论文对照**　[Morphz、Letta Code 0.34.128 与 OpenClaw + Mem0](me07_letta_code_20261229/README.md) · [逐题成绩](me07_letta_code_20261229/export/paired.csv) · [用量汇总](me07_letta_code_20261229/export/systems.csv)
+
 **第二轮复测**　[逐题进度与成本](second_round_20261227/STATUS.md) · [方法与证据](second_round_20261227/README.md) · [历史核查](second_round_20261226/README.md)
 
 > 首轮状态　论文证据已闭合（ME-01～ME-08 已在各自证据边界内进入中英文稿；ME-07 三系统
