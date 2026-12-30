@@ -7,6 +7,8 @@ import { observeScriptSnapshotReads } from "./script-browser-read-proof.js";
 import {
   enableExperimentalApps,
   openWorkspaceDesk,
+  reloadWorkspace,
+  waitForWorkspaceMount,
 } from "./interaction-helpers.js";
 
 test("项目最近活动包含内容首屏之外的原件", async ({ page }) => {
@@ -196,6 +198,7 @@ test("内容目录冷启动不读正文，打开一项只读对应应用原件",
     if (match && contentIds.has(match[1]!)) reads.push(match[1]!);
   });
   await page.goto("/");
+  await waitForWorkspaceMount(page);
   const list = page.getByRole("region", { name: "全部内容" });
   await expect(
     list.getByRole("button", { name: /^打开内容：TEST 按需文档/ }),
@@ -385,6 +388,7 @@ test("内容目录滚动到剧本卡片时才读取该卡片进度", async ({ pa
     if (match && contentIds.has(match[1]!)) overviews.push(match[1]!);
   });
   await page.goto("/");
+  await waitForWorkspaceMount(page);
   const cards = page.getByRole("button", { name: /^打开内容：TEST 卡片按需/ });
   await expect(cards).toHaveCount(12);
   const top = cards.first();
@@ -433,7 +437,7 @@ test("导入副本通过应用原件保存来源，重开内容仍能看到来�
   await expect(page.locator(".source-strip summary")).toContainText(
     "测试资料/导入持久化.md",
   );
-  await page.reload();
+  await reloadWorkspace(page);
   await expect(
     page.getByRole("button", { name: "打开内容：导入持久化" }),
   ).toBeVisible();

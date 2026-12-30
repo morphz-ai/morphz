@@ -2,7 +2,12 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import { PlatformClient } from "../apps/web/src/platform-client.js";
 import { HttpApplicationClient } from "../packages/core/src/http-application-client.js";
-import { enableExperimentalApps, openLegacyReader, openWorkspaceDesk } from "./interaction-helpers.js";
+import {
+  enableExperimentalApps,
+  openLegacyReader,
+  openWorkspaceDesk,
+  waitForWorkspaceMount,
+} from "./interaction-helpers.js";
 
 test("原内容界面按授权范围分页，搜索和切换范围不混入旧结果", async ({
   page,
@@ -72,6 +77,7 @@ test("原内容界面按授权范围分页，搜索和切换范围不混入旧�
       coldDirectoryRequests.push(url);
   });
   await page.goto("/");
+  await waitForWorkspaceMount(page);
   const list = page.getByRole("region", { name: "全部内容" });
   const cards = list.getByRole("button", { name: /^打开内容：TEST 分页文档/ });
   await expect(cards).toHaveCount(50);

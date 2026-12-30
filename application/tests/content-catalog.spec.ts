@@ -11,7 +11,7 @@ import {
   isolatedCenterDirectory,
   seedAgentOriginal,
 } from "./platform-agent-original-fixture.js";
-import { openInput } from "./interaction-helpers.js";
+import { openInput, reloadWorkspace } from "./interaction-helpers.js";
 import { openApplicationLauncher } from "./application-helpers.js";
 import { seedProjectUnderstanding } from "./platform-understanding-fixture.js";
 const platform = () =>
@@ -101,7 +101,7 @@ test("公开状态不混入内容；未知筛选恢复全部，原件和草稿�
       }),
     );
   });
-  await page.reload();
+  await reloadWorkspace(page);
   await expect(
     types.getByRole("button", { name: "全部", exact: true }),
   ).toHaveAttribute("aria-pressed", "true");
@@ -220,7 +220,7 @@ test("内容专用入口与起草位置；正文查找同步索引 Agent 原创�
   await expect(page.locator(".artifact-card")).toHaveCount(1);
   await page.getByLabel("内容排序", { exact: true }).selectOption("title");
   await page.getByLabel("列表视图", { exact: true }).click();
-  await page.reload();
+  await reloadWorkspace(page);
   await expect(page.getByLabel("内容排序", { exact: true })).toHaveValue(
     "title",
   );

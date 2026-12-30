@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { reloadWorkspace } from "./interaction-helpers.js";
 import { mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -89,7 +90,7 @@ test("正式 Platform 事项按单页分层展示，完成、撤销及刷新使�
   await expect(
     list.getByRole("checkbox", { name: `重新打开：${prefix} 今天` }),
   ).toBeChecked();
-  await page.reload();
+  await reloadWorkspace(page);
   await expect(
     list.getByRole("checkbox", { name: `重新打开：${prefix} 今天` }),
   ).toBeChecked();

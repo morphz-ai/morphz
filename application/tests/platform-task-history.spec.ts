@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { waitForWorkspaceMount } from "./interaction-helpers.js";
 import { expect, test } from "@playwright/test";
 import { HttpApplicationClient } from "../packages/core/src/http-application-client.js";
 import { PlatformClient } from "../apps/web/src/platform-client.js";
@@ -51,6 +52,7 @@ test("事项列表不拉取全部历史，打开原事项后版本菜单仍完�
   let historyReads = 0;
   let exactVersionReads = 0;
   await page.goto("/");
+  await waitForWorkspaceMount(page);
   const navigation = page.getByRole("navigation", { name: "主导航" });
   await expect(navigation).toBeVisible();
   // Measure entering the list, not the unrelated restored work surface.

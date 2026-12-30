@@ -1,6 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
-import { openInput } from "./interaction-helpers.js";
+import { openInput, reloadWorkspace } from "./interaction-helpers.js";
 import { HttpApplicationClient } from "../packages/core/src/http-application-client.js";
 import { PlatformClient } from "../apps/web/src/platform-client.js";
 import { disconnectedRuntime } from "../packages/core/src/conversation.js";
@@ -88,7 +88,7 @@ host(
     await expect(page.locator(".composer-intent")).toHaveCount(0);
     await input.fill("B 的未发送草稿");
     await scope.selectOption(first.id);
-    await page.reload();
+    await reloadWorkspace(page);
     await expect(scope).toHaveValue(first.id);
     await expect(await openInput(page)).toHaveValue(body);
     await expect(

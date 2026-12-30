@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { reloadWorkspace } from "./interaction-helpers.js";
 import { expect, test } from "@playwright/test";
 import { PlatformClient } from "../apps/web/src/platform-client.js";
 import { HttpApplicationClient } from "../packages/core/src/http-application-client.js";
@@ -45,7 +46,7 @@ test("正式内容界面编辑交互表格，修订由应用私库保存且刷�
   await expect(page.locator(".interactive-table")).toBeVisible();
   await page.getByRole("button", { name: "编辑", exact: true }).click();
   await page.getByRole("button", { name: "添加记录", exact: true }).click();
-  await page.reload();
+  await reloadWorkspace(page);
   await expect(
     page.getByRole("button", { name: "保存版本", exact: true }),
   ).toBeVisible();
@@ -87,7 +88,7 @@ test("正式内容界面编辑交互表格，修订由应用私库保存且刷�
     "2",
   );
 
-  await page.reload();
+  await reloadWorkspace(page);
   await expect(page.locator(".interactive-table")).toContainText(
     "<script>window.compromised=true</script>",
   );

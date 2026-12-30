@@ -1,7 +1,7 @@
 import { test, expect } from "@playwright/test";
 import { createHash } from "node:crypto";
 import { disconnectedRuntime } from "../packages/core/src/conversation.js";
-import { hoverProjectHeading, openInput } from "./interaction-helpers.js";
+import { hoverProjectHeading, openInput, reloadWorkspace } from "./interaction-helpers.js";
 
 test("无 Runtime 时保存到当前客户端，刷新后仍是未发送消息", async ({
   page,
@@ -18,7 +18,7 @@ test("无 Runtime 时保存到当前客户端，刷新后仍是未发送消息",
   await expect(
     page.locator(".human-message").filter({ hasText: "这条消息只保存在本机" }),
   ).toContainText("已保存 · 未发送");
-  await page.reload();
+  await reloadWorkspace(page);
   await expect(
     page.locator(".human-message").filter({ hasText: "这条消息只保存在本机" }),
   ).toContainText("已保存 · 未发送");
