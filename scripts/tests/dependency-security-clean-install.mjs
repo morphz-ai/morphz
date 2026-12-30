@@ -40,7 +40,7 @@ try {
       /nesting depth/,
     );
     const minimatch = require("minimatch");
-    assert.equal(require("minimatch/package.json").version, "11.0.10");
+    assert.equal(require("minimatch/package.json").version, "11.0.25");
     assert.equal(minimatch.minimatch("src/file.ts", "src/**/*.ts"), true);
     assert.throws(() => new minimatch.Minimatch("**/../a/b/**/../c/d", {
       optimizationLevel: 2, braceExpandMax: 2,

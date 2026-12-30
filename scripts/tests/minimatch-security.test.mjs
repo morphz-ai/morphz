@@ -6,7 +6,7 @@ import { basename } from "node:path";
 import { execFileSync } from "node:child_process";
 
 const root = new URL("../../", import.meta.url);
-const version = "11.0.10";
+const version = "11.0.25";
 const selected = basename(process.cwd());
 const workspaces = ["dashboard", "website"].includes(selected) ? [selected] : ["dashboard", "website"];
 
