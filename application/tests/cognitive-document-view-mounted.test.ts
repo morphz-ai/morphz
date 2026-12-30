@@ -97,6 +97,26 @@ async function authorPhase(
     receipts.pending.delete(waiter);
   }
 }
+async function heldAuthorization(page: Page) {
+  // read-ui cannot start until the real sandboxed guest starts its SDK.
+  // Use the same source-qualified start and 5s deadline as connected().
+  const { receipt: start } = await authorPhase(page, "connecting");
+  const remaining = 5_000 - (performance.now() - start.observedAt);
+  assert.ok(remaining > 0, "guest authorization observation expired");
+  await page.waitForFunction(
+    () =>
+      Reflect.get(window, "documentViewFixture")
+        .report()
+        .calls.some(
+          (call: any) =>
+            call.method === "cognitive-app-views.read-ui" &&
+            !call.aborted &&
+            !call.done,
+        ),
+    undefined,
+    { ...protocolObservation, timeout: remaining },
+  );
+}
 async function connected(page: Page, owner = "owner-1"): Promise<Frame> {
   // Fetching the authenticated document and starting its sandboxed renderer
   // are setup, like loading the React host. Time the actual SDK handshake
@@ -819,14 +839,7 @@ test(
         await run(
           "sqlite",
           async (page) => {
-            await page.waitForFunction(
-              () =>
-                Reflect.get(window, "documentViewFixture")
-                  .report()
-                  .calls.some((call: any) => !call.done),
-              undefined,
-              protocolObservation,
-            );
+            await heldAuthorization(page);
             assert.deepEqual((await report(page)).authorEvents, []);
             // Reproduce the former observation bug against the same native
             // Document/SDK/SQL transaction, rather than mocking its result.
@@ -1036,14 +1049,7 @@ test(
         await run(
           "sqlite",
           async (page) => {
-            await page.waitForFunction(
-              () =>
-                Reflect.get(window, "documentViewFixture")
-                  .report()
-                  .calls.some((call: any) => !call.done),
-              undefined,
-              protocolObservation,
-            );
+            await heldAuthorization(page);
             assert.equal(await action(page, "unmount"), 0);
             await action(page, "release");
             await page.waitForFunction(
