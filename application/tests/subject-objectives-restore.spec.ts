@@ -976,11 +976,49 @@ test("目标子任务展示自己的等待类别和确切定时时间，刷新�
   expect(f.writes).toEqual([]);
 });
 
+// The modal must already fit without scrolling. Capture that viewport, rather
+// than asking locator.screenshot to scroll and wait for more animation frames
+// after a resize. Keep the full painted pixel bounds, including fractional edges.
+async function captureVisibleGoal(dialog: Locator, path: string) {
+  await expect(dialog).toBeVisible();
+  await dialog.evaluate(async (node) => {
+    await document.fonts.ready;
+    await Promise.all(node.getAnimations().map((animation) => animation.finished));
+  });
+  const box = await dialog.boundingBox();
+  expect(box).not.toBeNull();
+  const { x, y, width, height } = box!;
+  const clip = {
+    x: Math.floor(x),
+    y: Math.floor(y),
+    width: Math.ceil(x + width) - Math.floor(x),
+    height: Math.ceil(y + height) - Math.floor(y),
+  };
+  const page = dialog.page();
+  const viewport = page.viewportSize()!;
+  expect(clip.x).toBeGreaterThanOrEqual(0);
+  expect(clip.y).toBeGreaterThanOrEqual(0);
+  expect(clip.x + clip.width).toBeLessThanOrEqual(viewport.width);
+  expect(clip.y + clip.height).toBeLessThanOrEqual(viewport.height);
+  await page.screenshot({ path, clip });
+  expect(await dialog.boundingBox()).toEqual(box);
+}
+
 for (const appearance of ["light", "dark"] as const)
   test(`目标弹窗按阅读与确认分层，动作不分散，窄窗缩放保留全文与焦点 ${appearance}`, async ({
     page,
   }, info) => {
+    await page.emulateMedia({ colorScheme: appearance });
     const f = await prepare(page);
+    await openSettings(page, "外观");
+    await page
+      .getByRole("button", {
+        name: appearance === "dark" ? "暗色" : "亮色",
+        exact: true,
+      })
+      .click();
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".app")).toHaveAttribute("data-appearance", appearance);
     const target = f.runtime.activity.objectives[0]!;
     target.title = [
       "TEST 持续核查公开资料与真实条件，把可追溯、可行动的结果留在同一份记录中。",
@@ -994,12 +1032,6 @@ for (const appearance of ["light", "dark"] as const)
     const view = f.panel
       .locator('[data-objective-id="TEST-related-goal"]')
       .getByRole("button", { name: "查看目标", exact: true });
-    await page
-      .locator(".app")
-      .evaluate(
-        (node, value) => node.setAttribute("data-appearance", value),
-        appearance,
-      );
     await view.click();
     const dialog = page.getByRole("dialog", { name: "目标", exact: true });
     const body = dialog.getByRole("region", { name: "完整目标" });
@@ -1106,11 +1138,10 @@ for (const appearance of ["light", "dark"] as const)
           expect(layout.headerVisible && layout.toolbarVisible).toBe(true);
         }).toPass({ timeout: 5000 });
         if (accent === "cyan")
-          await dialog.screenshot({
-            path: info.outputPath(
-              `goal-reading-${appearance}-${width}-${zoom}.png`,
-            ),
-          });
+          await captureVisibleGoal(
+            dialog,
+            info.outputPath(`goal-reading-${appearance}-${width}-${zoom}.png`),
+          );
         if (
           accent === "cyan" &&
           zoom === 1 &&
