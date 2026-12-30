@@ -3,6 +3,7 @@ import test, { before, after } from "node:test";
 import { randomUUID } from "node:crypto";
 import { packCognitiveNotesGui } from "./fixtures/cognitive-notes-gui-package.js";
 import {
+  launchNotesGuiBrowser,
   openNotesGuiTransports,
   type NotesGuiMounted,
   type NotesGuiTransports,
@@ -25,11 +26,55 @@ import {
  * intentionally not claimed before production navigation hand-off exists.
  */
 let packed: NotesGuiPack;
-before(() => {
+let browser: Awaited<ReturnType<typeof launchNotesGuiBrowser>>;
+before(async () => {
   packed = packCognitiveNotesGui();
   packed.build();
+  // Share only Chromium. Every case still owns its DB, services and contexts.
+  browser = await launchNotesGuiBrowser();
 });
-after(() => packed?.close());
+after(async () => {
+  try {
+    await browser?.close();
+  } finally {
+    packed?.close();
+  }
+});
+
+async function openCase(backend: "sqlite" | "postgres", signal: AbortSignal) {
+  assert.equal(browser.contexts().length, 0, "previous case leaked a context");
+  const owned = browser;
+  let phase = "setup";
+  const abort = () => {
+    console.error("Notes transport aborted", { backend, phase });
+    void owned.close().catch((error) => console.error("Browser cleanup", error));
+  };
+  signal.addEventListener("abort", abort, { once: true });
+  try {
+    const fixture = await openNotesGuiTransports(backend, packed, owned);
+    return {
+      ...fixture,
+      async mount(adapter: Parameters<typeof fixture.mount>[0]) {
+        phase = adapter + ":mount";
+        const mounted = await fixture.mount(adapter);
+        phase = adapter + ":interact";
+        return mounted;
+      },
+      async close() {
+        phase = "teardown";
+        try {
+          await fixture.close();
+          assert.equal(owned.contexts().length, 0, "case leaked a context");
+        } finally {
+          signal.removeEventListener("abort", abort);
+        }
+      },
+    };
+  } catch (error) {
+    signal.removeEventListener("abort", abort);
+    throw error;
+  }
+}
 const adapters = ["Web", "Local", "Remote"] as const;
 async function status(m: NotesGuiMounted, pattern: string) {
   if (isNotesOperationSuccess(pattern))
@@ -136,7 +181,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
     `ACTUAL packed author SQLite + Platform ${backend}: Web/Local/Remote same fixed target, GUI create/read/revise/history, original-ID receipts and committed compose`,
     { timeout: 180_000 },
     async (t) => {
-      const f = await openNotesGuiTransports(backend, packed);
+      const f = await openCase(backend, t.signal);
       try {
         const authorPremises = {
           definitions: f.authorRows("author_definitions"),
@@ -351,7 +396,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
     `ACTUAL ${backend} author response lost after COMMIT: each GUI keeps its original command/draft, explicit status/recovery reveals one real fact without reinvoke`,
     { timeout: 180_000 },
     async (t) => {
-      const f = await openNotesGuiTransports(backend, packed);
+      const f = await openCase(backend, t.signal);
       try {
         for (const adapter of adapters)
           await t.test(adapter, async () => {
@@ -479,7 +524,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
     `ACTUAL ${backend} GUI compose: real locator barrier keeps latest draft; retired/window-owner-changed delayed continuations are refused without publication`,
     { timeout: 180_000 },
     async (t) => {
-      const f = await openNotesGuiTransports(backend, packed);
+      const f = await openCase(backend, t.signal);
       try {
         for (const adapter of adapters)
           await t.test(adapter, async () => {
@@ -563,7 +608,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
     `ACTUAL ${backend} GUI live grant revision and stale view CAS: no protected author read/compose publication after revocation or close`,
     { timeout: 180_000 },
     async (t) => {
-      const f = await openNotesGuiTransports(backend, packed);
+      const f = await openCase(backend, t.signal);
       try {
         let grantRevision = 1;
         for (const adapter of adapters)

@@ -67,9 +67,24 @@ const csrf = (value: unknown) => {
   return value.csrfToken as string;
 };
 
+export async function launchNotesGuiBrowser() {
+  const executablePath =
+    process.env.MORPHZ_TEST_BROWSER_EXECUTABLE || chromium.executablePath();
+  assert.ok(
+    existsSync(executablePath),
+    "Required installed Chromium, no skip/download.",
+  );
+  return chromium.launch({
+    headless: true,
+    executablePath,
+    args: ["--disable-gpu"],
+  });
+}
+
 export async function openNotesGuiTransports(
   backend: "sqlite" | "postgres",
   packed: NotesGuiPack,
+  sharedBrowser?: Browser,
 ) {
   const root = mkdtempSync(join(tmpdir(), "morphz-notes-gui-business-"));
   const workspace = new WorkspaceStore(join(root, "transport.sqlite"), {
@@ -152,17 +167,21 @@ export async function openNotesGuiTransports(
   const closes = new Set<() => Promise<void>>();
   const close = async () => {
     for (const dispose of closes) await dispose();
-    await browser?.close();
+    if (!sharedBrowser) await browser?.close();
     local?.close();
     remote?.close();
     control.release?.();
     if (api) {
-      api.closeAllConnections();
-      await new Promise<void>((done) => api!.close(() => done()));
+      await new Promise<void>((done) => {
+        api!.close(() => done());
+        api!.closeAllConnections();
+      });
     }
     if (proxy) {
-      proxy.closeAllConnections();
-      await new Promise<void>((done) => proxy!.close(() => done()));
+      await new Promise<void>((done) => {
+        proxy!.close(() => done());
+        proxy!.closeAllConnections();
+      });
     }
     await host?.close();
     await author?.stop();
@@ -427,17 +446,7 @@ export async function openNotesGuiTransports(
     csrf(await http.call("platform.bootstrap"));
     remote = new RemoteApplicationConnection(origin, fetchWithCookie);
     await remote.call("platform.bootstrap");
-    const executablePath =
-      process.env.MORPHZ_TEST_BROWSER_EXECUTABLE || chromium.executablePath();
-    assert.ok(
-      existsSync(executablePath),
-      "Required installed Chromium, no skip/download.",
-    );
-    browser = await chromium.launch({
-      headless: true,
-      executablePath,
-      args: ["--disable-gpu"],
-    });
+    browser = sharedBrowser ?? (await launchNotesGuiBrowser());
     const ownerCode = (
       await build({
         entryPoints: ["tests/fixtures/cognitive-notes-gui-owner.tsx"],
@@ -553,6 +562,12 @@ export async function openNotesGuiTransports(
       async mount(adapter: NotesGuiAdapter) {
         const currentSource = await source();
         const context = await browser!.newContext();
+        const dispose = async () => {
+          await context.close();
+          closes.delete(dispose);
+        };
+        // newPage and binding setup can themselves fail or stall.
+        closes.add(dispose);
         const page = await context.newPage();
         page.setDefaultTimeout(8000);
         const errors: string[] = [],
@@ -569,11 +584,6 @@ export async function openNotesGuiTransports(
         await page.exposeBinding("notifyNotesGuiReady", ({ frame }) => {
           if (frame === page.mainFrame()) resolveReady();
         });
-        const dispose = async () => {
-          closes.delete(dispose);
-          await context.close();
-        };
-        closes.add(dispose);
         const value = cookie!;
         const at = value.indexOf("=");
         await context.addCookies([
