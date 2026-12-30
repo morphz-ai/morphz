@@ -14,6 +14,9 @@ if (
 app.setPath("userData", profile);
 app.setName("Morphz automated native port observation");
 app.enableSandbox();
+// This hidden scheduling probe holds RAF itself. It needs a real renderer
+// and MessageChannel, but not EGL on a virtual macOS display.
+if (process.platform === "darwin") app.disableHardwareAcceleration();
 app.whenReady().then(async () => {
   if (process.platform === "darwin") app.setActivationPolicy("accessory");
   const isolated = session.fromPartition("native-port-observation-fixture");

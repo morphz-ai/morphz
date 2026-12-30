@@ -63,7 +63,7 @@ async function waitForNativeDocumentPort(
 
 test(
   "ACTUAL isolated Electron MessagePort delivery is observable without animation frames; the old RAF waiter only observes after its held frame is released",
-  { timeout: 30000 },
+  { timeout: 60000 },
   async (t) => {
     const profile = await mkdtemp(
       resolve(tmpdir(), "morphz-native-port-observation-"),
@@ -82,7 +82,9 @@ test(
         ...nativeTestEnvironment(),
         MORPHZ_NATIVE_PORT_OBSERVATION_PROFILE: profile,
       },
-      timeout: 10000,
+      // Same cold Electron launch budget as the production-scheme case below.
+      // Port delivery and the held-frame counterexample keep their own 10s.
+      timeout: 30000,
     });
     const owner = await electron.firstWindow();
     await expect
