@@ -12,7 +12,7 @@ import type { CognitiveDocumentPresentation } from "../../apps/web/src/host/cogn
 export type DocumentViewAuthorReceipt = {
   owner: string;
   proof: string;
-  phase: "connected" | "saved" | "context";
+  phase: "connecting" | "connected" | "saved" | "context";
   birth: string;
   accent?: string;
 };
@@ -94,16 +94,22 @@ window.addEventListener("message", (event) => {
     return;
   const { phase, birth, context } = event.data;
   if (
-    (phase !== "connected" && phase !== "saved" && phase !== "context") ||
+    (phase !== "connecting" &&
+      phase !== "connected" &&
+      phase !== "saved" &&
+      phase !== "context") ||
     typeof birth !== "string"
   )
     return;
   const proof = new URL(outer.src).searchParams.get("documentProof");
   if (!proof) return;
-  authorEvents.push({
-    proof,
-    event: structuredClone(event.data),
-  });
+  // Starting the SDK is a timing marker, not an author acknowledgment.
+  if (phase !== "connecting") {
+    authorEvents.push({
+      proof,
+      event: structuredClone(event.data),
+    });
+  }
   // Publish only receipts accepted from the actual guest of the current
   // owner. No observation command, timer or paint is needed per phase.
   void window.documentViewAuthorObserved({

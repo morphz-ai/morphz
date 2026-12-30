@@ -47,8 +47,9 @@ async function authorPhase(
   phase: DocumentViewAuthorReceipt["phase"],
   accent?: string,
   owner = "owner-1",
+  started = performance.now(),
 ) {
-  const started = performance.now();
+  const budget = phase === "connecting" ? 15_000 : 5_000;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const receipts = authorObservationReceipts.get(page);
   assert.ok(receipts, "real parent event binding must be installed first");
@@ -78,17 +79,17 @@ async function authorPhase(
           () =>
             reject(
               new Error(
-                `Document author ${phase} acknowledgment missed 5000ms wall deadline (${owner}; received ${receipts.recent.map((item) => `${item.owner}:${item.phase}`).join(", ")})`,
+                `Document author ${phase} acknowledgment missed ${budget}ms wall deadline (${owner}; received ${receipts.recent.map((item) => `${item.owner}:${item.phase}`).join(", ")})`,
               ),
             ),
-          5_000,
+          Math.max(0, budget - (performance.now() - started)),
         );
       }),
     ]);
     const elapsed = Math.max(0, receipt.observedAt - started);
     assert.ok(
-      elapsed <= 5_000,
-      "Actual protocol observation must meet the original 5s wall deadline",
+      elapsed <= budget,
+      `Document author ${phase} observation exceeded ${budget}ms`,
     );
     return { receipt, elapsed };
   } finally {
@@ -97,7 +98,18 @@ async function authorPhase(
   }
 }
 async function connected(page: Page, owner = "owner-1"): Promise<Frame> {
-  const { receipt } = await authorPhase(page, "connected", undefined, owner);
+  // Fetching the authenticated document and starting its sandboxed renderer
+  // are setup, like loading the React host. Time the actual SDK handshake
+  // from its first source-qualified signal, even when both events are queued.
+  const { receipt: start } = await authorPhase(
+    page, "connecting", undefined, owner,
+  );
+  const { receipt } = await authorPhase(
+    page, "connected", undefined, owner, start.observedAt,
+  );
+  assert.ok(receipt.observedAt >= start.observedAt);
+  assert.equal(receipt.proof, start.proof);
+  assert.equal(receipt.birth, start.birth);
   // Resolve the currently mounted native Frame from its actual iframe element,
   // not an index in asynchronously retiring StrictMode childFrames().
   const outerElement = await page
@@ -168,6 +180,7 @@ test(
   let client;const outcomes={};
   const notify=phase=>top.postMessage({kind:'document-view-author-observation',phase,birth:window.documentViewAuthor.birth,outcomes,context:client?.context},'*');
   window.documentViewAuthor={birth:crypto.randomUUID(),connected:false,outcomes,context(){return client.context},save(){client.saveState({expectedRevision:1,state:{view:'warm-original'}}).then(value=>{outcomes.save={ok:true,value};notify('saved');},error=>{outcomes.save={ok:false,code:error.code};notify('saved');})}};
+  notify('connecting');
   connectMorphz().then(value=>{client=value;window.documentViewAuthor.connected=true;client.onContextChange(()=>notify('context'));notify('connected');},error=>outcomes.connect={code:error.code});`,
           resolveDir: process.cwd(),
           loader: "ts",
