@@ -581,9 +581,7 @@ test(
       assert.equal(previewHost.network.length, 0);
       await input.fill(previewText);
       await input.press("Enter");
-      await page
-        .getByRole("button", { name: "打开互动报告", exact: true })
-        .click();
+      const reportLink = publishedFileLink(page, "打开互动报告");
       const dialog = page.getByRole("dialog", { name: "index.html" });
       const preview = dialog
         .frameLocator('iframe[title="index.html"]')
@@ -599,10 +597,20 @@ test(
           previewDiagnostics.push(message.text().slice(0, 300));
       });
       try {
+        // Let the conversation react to the pointer before targeting the
+        // button. Hover can reveal message actions and shift the hit area.
+        await reportLink.hover();
+        await reportLink.click();
         await expect(heading).toBeVisible({ timeout: 12_000 });
       } catch (error) {
         console.error(
           JSON.stringify({
+            publishedLinks: await reportLink.count(),
+            dialogVisible: await dialog.isVisible(),
+            previewFrames: await dialog.locator("iframe").count(),
+            fallbackVisible: await dialog
+              .getByText("互动预览暂不可用，已显示静态内容。", { exact: true })
+              .isVisible(),
             previewNetwork: previewHost.network,
             previewDiagnostics,
           }),
@@ -657,9 +665,7 @@ test(
         .getByRole("button", { name: "关闭", exact: true })
         .first()
         .click();
-      await page
-        .getByRole("button", { name: "打开互动报告", exact: true })
-        .click();
+      await reportLink.click();
       await expect(heading).toBeVisible({ timeout: 12_000 });
       assert(previewHost.network.some(({ host }) => host !== firstHost));
       await page
@@ -679,9 +685,7 @@ test(
       await page.route(shellUrl, (route) => route.abort());
       page.on("request", watchFallback);
       await page.setViewportSize({ width: 393, height: 852 });
-      await page
-        .getByRole("button", { name: "打开互动报告", exact: true })
-        .click();
+      await reportLink.click();
       await expect(
         dialog.getByText("互动预览暂不可用，已显示静态内容。", { exact: true }),
       ).toBeVisible({ timeout: 12_000 });
@@ -743,9 +747,7 @@ test(
       wasmOutput = wasm.directory + "/copy.csv";
       await input.fill(wasmPreviewText);
       await input.press("Enter");
-      await page
-        .getByRole("button", { name: "打开 WASM 产物", exact: true })
-        .click();
+      await publishedFileLink(page, "打开 WASM 产物").click();
       await expect(
         page.getByRole("dialog", { name: "copy.csv" }).locator("pre"),
       ).toHaveText(original.trim());
@@ -868,9 +870,9 @@ test(
       await followerInput.press("Enter");
       await expect(allow).toBeVisible({ timeout: 15_000 });
       await allow.click();
-      await follower
-        .getByRole("button", { name: "打开取回的文件", exact: true })
-        .click({ timeout: 20_000 });
+      await publishedFileLink(follower, "打开取回的文件").click({
+        timeout: 20_000,
+      });
       await expect(
         follower
           .getByRole("dialog", { name: "from-cloud.csv" })
@@ -898,9 +900,9 @@ test(
       });
       await followerInput.fill(writeText);
       await followerInput.press("Enter");
-      await follower
-        .getByRole("button", { name: "打开浏览器报告", exact: true })
-        .click({ timeout: 20_000 });
+      await publishedFileLink(follower, "打开浏览器报告").click({
+        timeout: 20_000,
+      });
       const reportDialog = follower.getByRole("dialog", {
         name: "browser-report.html",
         exact: true,
@@ -920,10 +922,9 @@ test(
       await selectBrowser(follower);
       await followerInput.fill(editText);
       await followerInput.press("Enter");
-      await follower
-        .locator("article[data-message-id]:not([data-streaming])")
-        .getByRole("button", { name: "打开修改后的报告", exact: true })
-        .click({ timeout: 20_000 });
+      await publishedFileLink(follower, "打开修改后的报告").click({
+        timeout: 20_000,
+      });
       const fileOperations = fixture.sql<{
         tool_name: string;
         status: string;
@@ -1585,6 +1586,14 @@ test(
     }
   },
 );
+
+// Publishing replaces the streaming message and cancels its preview requests.
+// Open the link owned by the persisted reply, including after a reconnect.
+function publishedFileLink(page: Page, name: string) {
+  return page
+    .locator("article[data-message-id]:not([data-streaming])")
+    .getByRole("button", { name, exact: true });
+}
 
 // Use Chromium's native drag data store. Synthetic File objects don't carry
 // an OS path in Electron or a directory handle in a normal browser.
