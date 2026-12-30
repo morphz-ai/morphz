@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { readPage, resource } from "../tests/native-read-fixture.ts";
 import { agentDomainFixture } from "../tests/agent-domain-fixture.ts";
+import { codeApplication } from "../packages/core/src/applications.ts";
 import { workInputRequest } from "../packages/application/src/session-io.ts";
 import {
   prepareLocalHostTools,
@@ -128,6 +129,16 @@ try {
           projectId: fixture.projectId,
           author: { actantId: "local-human" },
           body: request.text,
+          ...(request.code
+            ? {
+                application: {
+                  id: codeApplication.id,
+                  version: codeApplication.version,
+                  instanceId: "fixture-code",
+                  harness: codeApplication.harness,
+                },
+              }
+            : {}),
         },
         undefined,
         undefined,

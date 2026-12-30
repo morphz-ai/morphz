@@ -178,6 +178,13 @@ Runtime / Deployment 已授权能力
 ∩ 当前 Principal / Evaluation 的 Capability Lease
 ```
 
+<a id="native-work"></a>
+#### 实验性原生 Work 入口
+
+交互式应用可以在 Manifest 中用 `(capabilities (work-tools read edit ...))` 明确选择原生 Work 循环。它与 `(tools ...)` 互斥，并参与包的内容哈希。只有字面任务 `(infer (requires (tools read edit ...)) (returns String) "任务")` 可以使用这条路径。入口必须至少声明一项工具，禁止在 `work-tools` 中列出 `eval` 和 `no_reply`。工具展示与派发都受上面的交集限制。交付与等待仍使用 Runtime 协议。
+
+此扩展沿用当前 Evaluation 收取原生工具调用和最终文本，无须构造占位 `call`。普通 `(tools ...)` 包、嵌套推理及独立 Yao 程序的静态工具推导保持原样。旧包要改用该入口，须发布新版本。
+
 ### 3.2 `contract.yao`：模型可见的稳定领域契约
 
 Contract 描述领域中不能由模型随意重新解释的对象、证据和能力语义。

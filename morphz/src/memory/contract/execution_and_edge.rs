@@ -295,6 +295,11 @@ pub trait ExecutionTargetStore: Send + Sync {
         &self,
         id: &str,
     ) -> Result<Option<ExecutionTargetRecord>, Box<dyn std::error::Error + Send + Sync>>;
+    /// Live discovery with Runtime route grants, before the page limit.
+    async fn read_target_discovery_page(
+        &self,
+        request: crate::memory::TargetDiscoveryQuery,
+    ) -> Result<crate::memory::TargetDiscoveryPage, Box<dyn std::error::Error + Send + Sync>>;
     async fn list_execution_targets(
         &self,
         filter: ExecutionTargetFilter,

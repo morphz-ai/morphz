@@ -65,6 +65,8 @@ pub struct HarnessManifest {
     /// never in evaluation or delivery policy. Retained historical packages
     /// must not change hash merely because an obsolete field has no consumer.
     pub metadata: Vec<SExpr>,
+    /// Explicit Work binding, distinct from a Yao program's static tool ceiling.
+    pub native_work: bool,
     pub tools: Vec<String>,
     pub skills: Vec<String>,
 }
@@ -201,7 +203,7 @@ impl HarnessPackage {
         })?;
         let header = inspect_program_source(&program_source)
             .map_err(|error| HarnessPackageError::new(error.to_string()))?;
-        let type_source = program_type_source(&program_source)?;
+        let type_source = program_type_source(&program_source, manifest.native_work)?;
         validate_model_entry_declaration(header.owner, header.declared_tools.as_deref())?;
         validate_program_capabilities(&manifest, header.declared_tools.as_deref())?;
         validate_function_module_declaration(functions.len(), header.declared_tools.as_deref())?;
@@ -242,7 +244,7 @@ impl HarnessPackage {
         let program_source = read_program_artifact(&entry_path)?;
         let header = inspect_program_source(&program_source)
             .map_err(|error| HarnessPackageError::new(error.to_string()))?;
-        let type_source = program_type_source(&program_source)?;
+        let type_source = program_type_source(&program_source, manifest.native_work)?;
         validate_model_entry_declaration(header.owner, header.declared_tools.as_deref())?;
         validate_program_capabilities(&manifest, header.declared_tools.as_deref())?;
 
@@ -325,7 +327,12 @@ impl HarnessPackage {
         manifest.extend(self.manifest.metadata.iter().cloned());
         let mut capabilities = vec![SExpr::Atom("capabilities".to_string())];
         if !self.manifest.tools.is_empty() {
-            let mut tools = vec![SExpr::Atom("tools".to_string())];
+            let kind = if self.manifest.native_work {
+                "work-tools"
+            } else {
+                "tools"
+            };
+            let mut tools = vec![SExpr::Atom(kind.to_string())];
             tools.extend(self.manifest.tools.iter().cloned().map(SExpr::Atom));
             capabilities.push(SExpr::List(tools));
         }
@@ -426,6 +433,10 @@ impl DomainHarness for LoadedDomainHarness {
 
     fn entry_program(&self) -> Option<String> {
         Some(self.package.entry.source.clone())
+    }
+
+    fn native_work_entry(&self) -> bool {
+        self.package.manifest.native_work
     }
 
     fn function_sources(&self) -> Vec<String> {
@@ -957,7 +968,31 @@ fn read_program_artifact(path: &Path) -> Result<String, HarnessPackageError> {
     }
 }
 
-fn program_type_source(source: &str) -> Result<Option<String>, HarnessPackageError> {
+// A native Work entry delivers ordinary text. Never skip a computation,
+// lexical capture, typed result or additional effects ceiling to enter Work.
+fn is_native_work_task(items: &[crate::yao::Expr]) -> bool {
+    use crate::yao::{Atom, AtomKind, Expr};
+    let [root, requires, returns, task] = items else {
+        return false;
+    };
+    let Some([req, tools]) = requires.as_list() else {
+        return false;
+    };
+    let Some([ret, ty]) = returns.as_list() else {
+        return false;
+    };
+    root.as_symbol() == Some("infer")
+        && req.as_symbol() == Some("requires")
+        && matches!(tools.as_list(), Some([name, _, ..]) if name.as_symbol() == Some("tools"))
+        && ret.as_symbol() == Some("returns")
+        && ty.as_symbol() == Some("String")
+        && matches!(task, Expr::Atom(Atom { kind: AtomKind::String, value, .. }) if !value.trim().is_empty())
+}
+
+fn program_type_source(
+    source: &str,
+    native_work: bool,
+) -> Result<Option<String>, HarnessPackageError> {
     let form =
         crate::yao::parse_one(source, crate::yao::ParseLimits::default()).map_err(|error| {
             HarnessPackageError::new(format!("Harness entry is not valid typed Yao: {error}"))
@@ -965,6 +1000,11 @@ fn program_type_source(source: &str) -> Result<Option<String>, HarnessPackageErr
     let items = form.as_list().ok_or_else(|| {
         HarnessPackageError::new("Harness entry must have an (eval ...) or (infer ...) root")
     })?;
+    if native_work && !is_native_work_task(items) {
+        return Err(HarnessPackageError::new(
+            "work-tools requires (infer (requires (tools NAME...)) (returns String) \"task\")",
+        ));
+    }
     let mut cursor = 1;
     if items
         .get(cursor)
@@ -1127,13 +1167,14 @@ fn parse_manifest(form: &SExpr) -> Result<HarnessManifest, HarnessPackageError> 
         })
         .cloned()
         .collect();
-    let (tools, skills) = parse_capabilities(items)?;
+    let (tools, skills, native_work) = parse_capabilities(items)?;
     Ok(HarnessManifest {
         id,
         version,
         title,
         entry,
         metadata,
+        native_work,
         tools,
         skills,
     })
@@ -1168,7 +1209,10 @@ fn optional_scalar(items: &[SExpr], name: &str) -> Result<Option<String>, Harnes
     Ok(value)
 }
 
-fn parse_capabilities(items: &[SExpr]) -> Result<(Vec<String>, Vec<String>), HarnessPackageError> {
+fn parse_capabilities(
+    items: &[SExpr],
+) -> Result<(Vec<String>, Vec<String>, bool), HarnessPackageError> {
+    let mut native_work = None;
     let mut seen = false;
     let mut tools = Vec::new();
     let mut skills = Vec::new();
@@ -1197,7 +1241,16 @@ fn parse_capabilities(items: &[SExpr]) -> Result<(Vec<String>, Vec<String>), Har
                 ));
             };
             let destination = match kind.as_str() {
-                "tools" => &mut tools,
+                "tools" | "work-tools" => {
+                    let is_work = kind == "work-tools";
+                    if native_work == Some(true) || (is_work && native_work.is_some()) {
+                        return Err(HarnessPackageError::new(
+                            "work-tools must be the only tool declaration in capabilities",
+                        ));
+                    }
+                    native_work = Some(is_work);
+                    &mut tools
+                }
                 "skills" => &mut skills,
                 _ => continue,
             };
@@ -1213,7 +1266,18 @@ fn parse_capabilities(items: &[SExpr]) -> Result<(Vec<String>, Vec<String>), Har
             }
         }
     }
-    Ok((tools, skills))
+    let native_work = native_work.unwrap_or(false);
+    if native_work
+        && (tools.is_empty()
+            || tools
+                .iter()
+                .any(|tool| matches!(tool.as_str(), "eval" | "no_reply")))
+    {
+        return Err(HarnessPackageError::new(
+            "work-tools requires at least one tool and cannot include eval or no_reply",
+        ));
+    }
+    Ok((tools, skills, native_work))
 }
 
 fn resolve_package_path(root: &Path, relative: &str) -> Result<PathBuf, HarnessPackageError> {
@@ -1632,6 +1696,44 @@ mod tests {
             inspect_program_source(&package.entry.source).unwrap().owner,
             EvaluationOwner::Runtime
         );
+    }
+
+    #[test]
+    fn native_work_is_explicit_hash_bound_and_only_accepts_literal_text_tasks() {
+        let source = r#"(manifest (id interactive) (version "1") (title "Test")
+                         (capabilities (work-tools read search)))
+                        (contract (identity "test"))
+                        (infer (requires (tools read)) (returns String) "inspect")"#;
+        let package = HarnessPackage::from_source("work.hns", source).unwrap();
+        assert!(package.manifest.native_work);
+        let recovered =
+            HarnessPackage::from_source("work.hns", &package.loadable_source()).unwrap();
+        assert_eq!(recovered.artifact_hash, package.artifact_hash);
+        assert!(recovered.manifest.native_work);
+        let ordinary =
+            HarnessPackage::from_source("plain.hns", &source.replace("work-tools", "tools"))
+                .unwrap();
+        assert!(!ordinary.manifest.native_work);
+        assert_ne!(ordinary.artifact_hash, package.artifact_hash);
+        for (before, after) in [
+            ("work-tools read search", "work-tools"),
+            ("work-tools read search", "work-tools read eval"),
+            ("work-tools read search", "tools read) (work-tools read"),
+            ("work-tools read search", "work-tools read) (tools read"),
+            ("(tools read)", "(tools)"),
+            ("(tools read)", "(tools write)"),
+            ("(tools read)", "(tools read) (effects)"),
+            ("(returns String)", "(returns Json)"),
+            ("(infer", "(eval"),
+            (r#""inspect""#, r#"(call read (path "README.md"))"#),
+            (r#""inspect""#, r#"(infer "child")"#),
+        ] {
+            let invalid = source.replace(before, after);
+            assert!(
+                HarnessPackage::from_source("bad.hns", &invalid).is_err(),
+                "{invalid}"
+            );
+        }
     }
 
     #[test]

@@ -1570,6 +1570,7 @@ impl Orchestrator {
         if native_return_mode {
             stable_work_tools = crate::session_io::native::model_tools(&stable_work_tools)?;
         }
+        self.context_engine.project_target_directory(&mut context, &stable_work_tools);
         let mut stable_chat_tools = build_chat_tools(&self.tool_definitions, native_return_mode)?;
         // Only this scheduler-owned return lane can settle a transaction
         // receipt. Typed infer, objectives and delivery have their own finish
@@ -1850,6 +1851,7 @@ impl Orchestrator {
                     selected_input.as_ref(),
                 )
                 .await?;
+            self.context_engine.project_target_directory(&mut recovery_context, &stable_work_tools);
             recovery_observation_limit = recovery_context.observations.len().max(1);
             recovery_context.pressure = full_pressure;
             recovery_context.turn_budget = context.turn_budget.clone();
@@ -2191,7 +2193,10 @@ impl Orchestrator {
         // program: re-dispatching the mounted entry here would short-circuit
         // the child model evaluation (the entry call is idempotently already
         // present) and leave the parent Plan without an infer result Event.
-        if should_dispatch_runtime_harness_entry(&thread.executor_kind, &effective_phase) {
+        // Only an explicit, validated Work binding uses the native loop below.
+        // Both the presented and executable catalogs were restricted above.
+        let native_work = harness_activation.as_ref().is_some_and(|(_, h, _)| h.native_work_entry());
+        if !native_work && should_dispatch_runtime_harness_entry(&thread.executor_kind, &effective_phase) {
             if let (Some((binding, _, _)), Some((_, program))) =
                 (harness_activation.as_ref(), harness_entry_program.as_ref())
             {
@@ -3720,6 +3725,7 @@ impl Orchestrator {
                                 selected_input.as_ref(),
                             )
                             .await?;
+                        self.context_engine.project_target_directory(&mut recovery_context, &stable_work_tools);
                         recovery_observation_limit = recovery_context.observations.len().max(1);
                         recovery_context.pressure.level = "critical".to_string();
                         recovery_context.pressure.estimated_tokens = recovery_context
@@ -4019,6 +4025,7 @@ impl Orchestrator {
                             selected_input.as_ref(),
                         )
                         .await?;
+                    self.context_engine.project_target_directory(&mut recovery_context, &stable_work_tools);
                     let recovery_model_alias = error
                         .model_configuration_snapshot()
                         .map(|(_, binding)| binding.requested_alias.as_str())

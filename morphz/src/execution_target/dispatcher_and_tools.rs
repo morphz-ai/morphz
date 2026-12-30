@@ -15,9 +15,9 @@ use super::{ExecutionTargetRequired, TargetExecutionError, DEFAULT_EXECUTION_TAR
 use crate::config::ManagedSshTargetConfig;
 use crate::llm::ToolDefinition;
 use crate::memory::{
-    ExecutionJobRecord, ExecutionTargetAuthorizationStore, ExecutionTargetFilter,
-    ExecutionTargetKind, ExecutionTargetRecord, ExecutionTargetRegistration, ExecutionTargetStatus,
-    ExecutionTargetStore,
+    ExecutionJobRecord, ExecutionTargetAuthorizationStore, ExecutionTargetKind,
+    ExecutionTargetRecord, ExecutionTargetRegistration, ExecutionTargetStatus,
+    ExecutionTargetStore, TargetDiscoveryQuery,
 };
 use crate::tool::{
     Tool, ToolExecutionClass, ToolExecutionResult, ToolExecutionRouting, CURRENT_PRINCIPAL_ID,
@@ -95,9 +95,6 @@ impl ExecutionTargetDispatcher {
                 | "search"
                 | "edit"
                 | "exec"
-                | "git_status"
-                | "git_diff"
-                | "git_log"
                 | "diagnostics"
                 | "dev_server"
         ) || crate::permission::write_roots::current().is_none()
@@ -1258,6 +1255,47 @@ pub(super) fn target_visible_to_active_principal(target: &ExecutionTargetRecord)
                 .unwrap_or(false))
 }
 
+// Bind discovery to the same durable route as tool execution. A caller
+// without a verified thread may see shared and owner-wide nodes only.
+fn discovery_query() -> TargetDiscoveryQuery {
+    TargetDiscoveryQuery {
+        principal_id: CURRENT_PRINCIPAL_ID.try_with(Clone::clone).ok().flatten(),
+        session_id: crate::tool::CURRENT_SESSION_ID.try_with(Clone::clone).ok(),
+        context_id: crate::tool::CURRENT_CONTEXT_ID.try_with(Clone::clone).ok(),
+        thread: crate::tool::CURRENT_CAUSAL_ROUTE
+            .try_with(|route| {
+                route
+                    .as_ref()
+                    .map(|r| (r.thread_id.clone(), r.root_turn_id.clone()))
+            })
+            .ok()
+            .flatten(),
+        ..Default::default()
+    }
+}
+
+async fn discover_target(
+    store: &dyn ExecutionTargetStore,
+    id: &str,
+) -> Result<ExecutionTargetRecord, TargetExecutionError> {
+    store
+        .read_target_discovery_page(TargetDiscoveryQuery {
+            target_id: Some(id.to_owned()),
+            include_browsers: true,
+            limit: 1,
+            ..discovery_query()
+        })
+        .await?
+        .targets
+        .into_iter()
+        .next()
+        .filter(target_visible_to_active_principal)
+        .map(crate::browser_use::live_target)
+        .ok_or_else(|| {
+            format!("Execution Target '{id}' unavailable for this identity and thread").into()
+        })
+}
+
 pub struct ListTargetsTool {
     pub(super) targets: Arc<dyn ExecutionTargetStore>,
 }
@@ -1271,6 +1309,7 @@ impl ListTargetsTool {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ListTargetsArgs {
+    pub(super) cursor: Option<String>,
     pub(super) status: Option<ExecutionTargetStatus>,
     pub(super) limit: Option<usize>,
 }
@@ -1292,6 +1331,7 @@ impl Tool for ListTargetsTool {
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
+                    "cursor": {"type":"string", "description":"next_cursor from the previous page"},
                     "status": {"type": "string", "enum": ["online", "offline", "disabled"]},
                     "limit": {"type": "integer", "minimum": 1, "maximum": 100}
                 },
@@ -1302,39 +1342,17 @@ impl Tool for ListTargetsTool {
 
     async fn execute(&self, arguments: &str) -> Result<String, TargetExecutionError> {
         let args: ListTargetsArgs = serde_json::from_str(arguments)?;
-        let limit = args.limit.unwrap_or(32).min(100);
-        let principal = CURRENT_PRINCIPAL_ID.try_with(Clone::clone).ok().flatten();
-        let session = crate::tool::CURRENT_SESSION_ID.try_with(Clone::clone).ok();
-        let mut targets = Vec::new();
-        if let (Some(principal_id), Some(session_id)) = (principal.as_ref(), session) {
-            if args
-                .status
-                .is_none_or(|status| status == ExecutionTargetStatus::Online)
-            {
-                targets = self
-                    .targets
-                    .list_execution_targets(ExecutionTargetFilter {
-                        owner_principal_id: Some(principal_id.clone()),
-                        browser_session_id: Some(session_id),
-                        limit: Some(limit),
-                        ..Default::default()
-                    })
-                    .await?;
-            }
-        }
-        targets.extend(
-            self.targets
-                .list_execution_targets(ExecutionTargetFilter {
-                    owner_principal_is_null: principal.is_none(),
-                    visible_to_principal_id: principal,
-                    status: args.status,
-                    exclude_browser_edge: true,
-                    limit: Some(limit.saturating_sub(targets.len())),
-                    ..Default::default()
-                })
-                .await?,
-        );
-        let targets = targets
+        let page = self
+            .targets
+            .read_target_discovery_page(TargetDiscoveryQuery {
+                status: args.status,
+                cursor: args.cursor,
+                include_browsers: true,
+                limit: args.limit.unwrap_or(32).clamp(1, 100),
+                ..discovery_query()
+            })
+            .await?;
+        let targets = page.targets
             .into_iter()
             .filter(target_visible_to_active_principal)
             .map(crate::browser_use::live_target)
@@ -1364,7 +1382,9 @@ impl Tool for ListTargetsTool {
             .unwrap_or_else(|| DEFAULT_EXECUTION_TARGET_ID.into());
         Ok(serde_json::json!({
             "default_target_id": default_target_id,
-            "targets": targets
+            "targets": targets,
+            "has_more": page.next_cursor.is_some(),
+            "next_cursor": page.next_cursor
         })
         .to_string())
     }
@@ -2150,19 +2170,7 @@ impl Tool for ResolveTargetTool {
             return Err("resolve_target.workspace_root must not be empty".into());
         }
         let selected = if let Some(target_id) = args.target_id.as_deref() {
-            let target = self
-                .targets
-                .get_execution_target(target_id)
-                .await?
-                .map(crate::browser_use::live_target)
-                .ok_or_else(|| format!("Execution Target '{target_id}' does not exist"))?;
-            if !target_visible_to_active_principal(&target) {
-                return Err(format!(
-                    "Current identity cannot use Execution Target '{}'",
-                    target.id
-                )
-                .into());
-            }
+            let target = discover_target(self.targets.as_ref(), target_id).await?;
             let has_auth_override = args.auth_mode.is_some()
                 || args.private_key_secret.is_some()
                 || args.private_key_passphrase_secret.is_some()
@@ -2237,14 +2245,14 @@ impl Tool for ResolveTargetTool {
                 })
                 .await?
         } else {
-            let mut targets = self
+            let page = self
                 .targets
-                .list_execution_targets(ExecutionTargetFilter {
-                    exclude_browser_edge: true,
-                    limit: Some(256),
-                    ..Default::default()
+                .read_target_discovery_page(TargetDiscoveryQuery {
+                    limit: 256,
+                    ..discovery_query()
                 })
-                .await?
+                .await?;
+            let mut targets = page.targets
                 .into_iter()
                 .filter(target_visible_to_active_principal)
                 .map(crate::browser_use::live_target)
@@ -2293,7 +2301,11 @@ impl Tool for ResolveTargetTool {
             targets
                 .into_iter()
                 .next()
-                .ok_or("No Execution Target satisfies the current Principal, availability, platform, and capability constraints")?
+                .ok_or(if page.next_cursor.is_some() {
+                    "No match on the first target page. More nodes exist. Page through list_targets and select an authorized target_id."
+                } else {
+                    "No Execution Target satisfies the current Principal, availability, platform, and capability constraints"
+                })?
         };
         if !args.capabilities.iter().all(|required| {
             selected
@@ -2368,19 +2380,7 @@ impl Tool for InspectTargetTool {
 
     async fn execute(&self, arguments: &str) -> Result<String, TargetExecutionError> {
         let args: InspectTargetArgs = serde_json::from_str(arguments)?;
-        let target = self
-            .targets
-            .get_execution_target(&args.target_id)
-            .await?
-            .map(crate::browser_use::live_target)
-            .ok_or_else(|| format!("Execution Target '{}' does not exist", args.target_id))?;
-        if !target_visible_to_active_principal(&target) {
-            return Err(format!(
-                "Current identity cannot inspect Execution Target '{}'",
-                target.id
-            )
-            .into());
-        }
+        let target = discover_target(self.targets.as_ref(), &args.target_id).await?;
         let runtime_availability = target_runtime_availability(&target);
         let mut output = serde_json::to_value(target)?;
         let output_object = output

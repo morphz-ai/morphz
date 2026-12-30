@@ -89,6 +89,19 @@ macro_rules! related_pages {
             if !page.has_more {break;}assert_ne!(page.next_cursor,request.cursor);request.cursor=page.next_cursor;
         }
         assert_eq!(seen.iter().filter(|id|id.starts_with("target-page-")).count(),110);
+        sqlx::query("INSERT INTO execution_target_authorizations
+            (id, target_id, owner_principal_id, scope, scope_id, status, created_at, updated_at, revoked_at)
+            VALUES ('revoked-directory-grant', 'target-page-dir-human-a-0001', 'dir-human-a',
+                    'context', 'dir-a', 'revoked', '2026-11-01T00:00:00Z', '2026-11-01T00:00:00Z', '2026-11-01T00:00:00Z')")
+            .execute(&store.pool).await.unwrap();
+        sqlx::query("WITH RECURSIVE gen(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM gen WHERE i<10000)
+            INSERT INTO execution_target_authorizations
+                (id,target_id,owner_principal_id,scope,scope_id,status,created_at,updated_at)
+            SELECT 'old-'||i,'target-page-dir-human-a-0001','dir-human-a','thread','old-'||i,'active',
+                '2026-11-02T00:00:00Z','2026-11-02T00:00:00Z' FROM gen")
+            .execute(&store.pool).await.unwrap();
+        crate::memory::target_discovery::tests::pages(store).await;
+        crate::memory::target_discovery::tests::plan!($db, store);
         for kind in [RuntimeInventoryKind::Nodes,RuntimeInventoryKind::Leases,RuntimeInventoryKind::Objectives] {
             request.kind=kind;request.cursor=None;request.context_id=if kind==RuntimeInventoryKind::Objectives{Some("dir-a".into())}else{None};
             store.read_operator_inventory_page(request.clone()).await.unwrap();

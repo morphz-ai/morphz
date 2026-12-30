@@ -217,7 +217,7 @@ Runtime 已实现输入前认知版本记录与 `cognitive_rewind`，但明确�
 
 ### 6.2 随包 `morphz-coding.hns`（v1 宽松基线）
 
-依据 [Morphz Harness 规范 v0.1](../../docs/standards/zh-CN/morphz_harness_specification_v0_1.md)，为 `Code`（`morphz.code`）随包分发并绑定正式 `.hns`（作为编程会话的默认 Harness，不写入、不污染用户个人共享 Mind）：
+Code 工作台启用实验性 Harness 时，新输入绑定 `morphz.coding@1.3.0`。该版本显式选择 [原生 Work 入口](../../docs/morphz_yao_harness_file.md#native-work)。编程规则仅随本次绑定提供。已保存的旧输入保留原版本。
 
 1. **精简常驻 `(contract ...)`（只留 4 条高信噪比底线纪律，避免冗余长提示）**：
    - **先看规则与现场再改**：动代码前先查仓库规范文件（`AGENTS.md` / `CLAUDE.md` / 构建定义）与相关实现/调用点，禁止凭空猜文件结构；
@@ -227,7 +227,7 @@ Runtime 已实现输入前认知版本记录与 `cognitive_rewind`，但明确�
 2. **只读领域 `(mind ...)`**：挂载轻量工程认知帧（如「失败观察即新根因线索，不机械重试同一失败步骤」），临时任务推理维护在会话局部状态，不回写污染主 Mind。
 3. **结构化输出提示**：逐步配合前端提供可解析的变更摘要、风险标注与后续验证建议，让 `Code` 流内卡片原生展示，减少纯正则猜文本。
 4. **后续可平滑演进的三档模式口子**：
-   - `常规（默认，v1 落地）`：宽松 `(infer ...)` 自由工具循环，最高心流与最小开销；
+   - 常规模式使用声明范围内的原生工具，由模型选择调用顺序。
    - `先规划（后续）`：只读调研后先输出结构化 Plan 卡待用户确认再开启写工具；
    - `严格验证（后续）`：启用 `.hns` 的 Runtime 级确定性 `(eval ...)` 编排，在声明完成前强挂接约定 Verify 命令门禁。
 
@@ -247,14 +247,12 @@ Runtime 已实现输入前认知版本记录与 `cognitive_rewind`，但明确�
 
 同时，Harness 自动引导 Agent 在进入任意授权目录时优先读取该仓库自带的 `AGENTS.md` 与项目本地 Skills，实现「Morphz 通用工程方法 × 项目局部规范」自然叠加。
 
-### 6.4 底层编码工具原语 4 项补强规划
+### 6.4 编码工具与工作台的分工
 
-在 Runtime 现有 [`filesystem.rs`](../../morphz/src/tool/filesystem.rs)（`read`/`write`/`edit`/`search`）与 [`exec.rs`](../../morphz/src/tool/exec.rs)（`exec`）之上，规划配套补齐 4 类专用高杠杆编码原语：
-
-1. **批量结构化补丁编辑（`edit.operations` / 多文件原子 hunk 编辑）**：降低跨文件修改时的上下文匹配失误与轮次往返延迟，方便在流里精确呈现多文件局部 Diff。
-2. **只读结构化 Git 工具（`git_status` / `git_diff` / `git_log`）**：有界分页输出，免去每次靠通用 `exec` 拼装易触发高危审批的 Shell 命令。
-3. **编译与诊断感知（Diagnostics / 轻量 LSP 桥）**：修改文件后直接返回精确的 TypeScript / Rust / Python 语义报错行号与符号引用，避免每次盲目跑整套全量构建才发现少了一个 import。
-4. **长驻开发进程治理（Dev Server / Watch 生命周期）**：清晰管理端口占用、实时增量日志尾部读取与关闭清理，让前端联调和后端服务重启更稳定可控。
+- `read` 支持读取文件和分页列目录，`edit.operations` 支持跨文件批量修改与预演。
+- Agent 通过获准的 `exec` 运行 `git status --short`、`git diff`、`git log`。工作台 Git 面板走独立的工作区服务。禁用命令执行时，Harness 无权绕过限制。
+- `diagnostics` 按需运行项目检查器，返回有数量上限的结构化诊断。
+- `dev_server` 管理开发进程，检查端口或就绪日志，支持增量读日志、停止与重启。
 
 ---
 
@@ -323,7 +321,7 @@ Runtime 已实现输入前认知版本记录与 `cognitive_rewind`，但明确�
 - **核心交付**：
   1. Review 视图上线 **Unified/Split 对照、Hunk 已审阅进度与单点还原、行内批量批注打包发送**；
   2. 上线顶栏 **Verify Bar**、与内置 `终端` / `浏览器` 的上下文直达联动，并验证远端 Edge 节点执行一致性；
-  3. 底层 Runtime 落地 **`edit.operations`、只读结构化 Git 工具、Diagnostics 诊断反馈、长驻 Dev Server 治理**，并补充其余 Skills（`feature-spec-plan`、`git-worktree-workflow`、`test-and-debug`、`refactor-safe`）；基于实际体验决定是否开启可选 `先规划` / `严格验证` 档位。
+  3. 底层 Runtime 落地 **`edit.operations`、Diagnostics 诊断反馈、长驻 Dev Server 治理**，并补充其余 Skills（`feature-spec-plan`、`git-worktree-workflow`、`test-and-debug`、`refactor-safe`）；基于实际体验决定是否开启可选 `先规划` / `严格验证` 档位。
 - **验收门槛**：
   - 批注草稿跨切换不丢失，发送修订带准确行号锚点；
   - 远端 Edge 节点与本机执行节点上的文件树、Diff、Snapshot、Verify 行为一致；

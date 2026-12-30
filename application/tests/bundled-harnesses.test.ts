@@ -116,17 +116,17 @@ test("bundled-harnesses idempotently skips installed harnesses, installs missing
   assert.ok(warnings.length >= 2);
 });
 
-test("repo bundled morphz.coding harness v1.2.0, legacy 1.0.0 archive, and 7 coding SKILL.md bundles are intact", () => {
+test("repo bundled morphz.coding harness v1.3.0, legacy 1.0.0 archive, and 7 coding SKILL.md bundles are intact", () => {
   const harnessesDir = defaultHarnessesDir();
   const active = listBundledHarnesses(harnessesDir);
   const coding = active.find((h) => h.id === "morphz.coding");
   assert.ok(coding, "morphz.coding harness must be bundled at top level");
-  assert.equal(coding.version, "1.2.0");
+  assert.equal(coding.version, "1.3.0");
+  assert.doesNotMatch(coding.source, /\b(git_status|git_diff|git_log|apply_patch)\b/);
+  assert.ok(existsSync(join(harnessesDir, "legacy", "morphz-coding-1.2.0.hns")));
   for (const toolName of [
+    "exec",
     "edit",
-    "git_status",
-    "git_diff",
-    "git_log",
     "diagnostics",
     "dev_server",
     "list_skills",
@@ -153,6 +153,7 @@ test("repo bundled morphz.coding harness v1.2.0, legacy 1.0.0 archive, and 7 cod
   ]);
   for (const skill of skillDirs) {
     const body = readFileSync(join(skillsDir, skill, "SKILL.md"), "utf8");
+    assert.doesNotMatch(body, /\b(git_status|git_diff|git_log|apply_patch)\b/);
     assert.match(body, new RegExp(`^---\\s*\\n[\\s\\S]*?name:\\s*${skill}\\b`), `${skill}/SKILL.md frontmatter name`);
     assert.match(body, /\ndescription:\s*.+/, `${skill}/SKILL.md frontmatter description`);
   }
