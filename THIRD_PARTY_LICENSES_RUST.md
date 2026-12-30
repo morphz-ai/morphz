@@ -771,7 +771,7 @@ This bundle covers non-development Cargo dependencies reachable from the Morphz 
 | `yasna 0.6.0` | `MIT OR Apache-2.0` | L001, L239 |
 | `yoke 0.8.3` | `Unicode-3.0` | L332 |
 | `yoke-derive 0.8.2` | `Unicode-3.0` | L332 |
-| `zbus 5.19.1` | `MIT` | L258 |
+| `zbus 5.19.2` | `MIT` | L258 |
 | `zbus-secret-service-keyring-store 1.0.0` | `MIT OR Apache-2.0` | L146, L292 |
 | `zbus_macros 5.19.2` | `MIT` | L258 |
 | `zbus_names 4.3.5` | `MIT` | L258 |
@@ -15233,7 +15233,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### L258
 
-Applies to: `zbus 5.19.1`, `zbus_macros 5.19.2`, `zbus_names 4.3.5`, `zvariant 5.15.2`, `zvariant_derive 5.15.1`
+Applies to: `zbus 5.19.2`, `zbus_macros 5.19.2`, `zbus_names 4.3.5`, `zvariant 5.15.2`, `zvariant_derive 5.15.1`
 
 ~~~~text
 Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors
