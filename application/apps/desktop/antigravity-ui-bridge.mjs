@@ -1,12 +1,18 @@
 import { randomUUID } from "node:crypto";
 import { execFile as execFileCb } from "node:child_process";
-import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, isAbsolute, join, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const DEFAULT_POLL_TIMEOUT_MS = 15 * 60 * 1000;
-const DEFAULT_GET_CONVERSATION_INTERVAL_MS = 1000;
+const DEFAULT_SEND_COMMAND_TIMEOUT_MS = 60 * 1000;
+const DEFAULT_IDLE_START_TIMEOUT_MS = 2 * 60 * 1000;
+const DEFAULT_FAST_POLL_INTERVAL_MS = 1000;
+const DEFAULT_STEADY_POLL_INTERVAL_MS = 2500;
+const DEFAULT_FAST_POLL_WINDOW_MS = 30_000;
+const DEFAULT_PROGRESS_REPORT_INTERVAL_MS = 3000;
+const DEFAULT_HEARTBEAT_REPORT_INTERVAL_MS = 60_000;
+const DEFAULT_TERMINAL_RETRY_MAX_MS = 5 * 60 * 1000;
 const MAX_TRANSCRIPT_TAIL_BYTES = 256 * 1024;
 const SESSION_SYNC_INTERVAL_MS = 60_000;
 const DEFAULT_PARENT_CHECK_INTERVAL_MS = 2000;
@@ -167,7 +173,7 @@ function defaultExecCommand(file, args, opts = {}) {
       {
         cwd: opts.cwd,
         env: opts.env,
-        timeout: opts.timeout ?? DEFAULT_POLL_TIMEOUT_MS,
+        timeout: opts.timeout ?? DEFAULT_SEND_COMMAND_TIMEOUT_MS,
         maxBuffer: 10 * 1024 * 1024,
       },
       (err, stdout, stderr) => {
@@ -334,30 +340,92 @@ function readTranscriptBaseline(conversationId, options = {}) {
   return { byteLength: snap.byteLength, maxStepIndex };
 }
 
+function extractPromptSnippet(prompt) {
+  const firstLine = (prompt || "")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find(Boolean);
+  if (!firstLine) return null;
+  return firstLine.slice(0, 64);
+}
+
 function readTranscriptTurnOutcome(conversationId, options = {}) {
   const fullPath = resolveTranscriptPath(conversationId, options);
   const afterByteOffset =
     typeof options.afterByteOffset === "number" ? options.afterByteOffset : null;
   const afterStepIndex =
     typeof options.afterStepIndex === "number" ? options.afterStepIndex : null;
+  const promptSnippet = trimOrNull(options.promptSnippet);
   const snap = readTranscriptSnapshot(fullPath, afterByteOffset);
   const advanced =
     afterByteOffset !== null ? snap.byteLength > afterByteOffset : snap.lines.length > 0;
-  let fallbackReply = null;
-  let sawError = false;
-  for (let i = snap.lines.length - 1; i >= 0; i -= 1) {
+  const parsedEntries = [];
+  for (let i = 0; i < snap.lines.length; i += 1) {
     const line = trimOrNull(snap.lines[i]);
     if (!line) continue;
-    let parsed;
     try {
-      parsed = JSON.parse(line);
+      parsedEntries.push(JSON.parse(line));
     } catch {
       continue;
     }
+  }
+
+  let effectiveAfterStep = afterStepIndex;
+  let nextUserStep = null;
+  if (promptSnippet) {
+    let matchedUserStep = null;
+    let matchedEntryIndex = -1;
+    for (let i = parsedEntries.length - 1; i >= 0; i -= 1) {
+      const entry = parsedEntries[i];
+      if (entry?.type !== "USER_INPUT") continue;
+      if (
+        afterStepIndex !== null &&
+        typeof entry?.step_index === "number" &&
+        entry.step_index <= afterStepIndex
+      ) {
+        continue;
+      }
+      const content = typeof entry?.content === "string" ? entry.content : "";
+      if (content.includes(promptSnippet)) {
+        if (typeof entry?.step_index === "number" && Number.isFinite(entry.step_index)) {
+          matchedUserStep = entry.step_index;
+          matchedEntryIndex = i;
+          break;
+        }
+      }
+    }
+    if (matchedUserStep !== null) {
+      effectiveAfterStep = matchedUserStep;
+      for (let i = matchedEntryIndex + 1; i < parsedEntries.length; i += 1) {
+        const entry = parsedEntries[i];
+        if (
+          entry?.type === "USER_INPUT" &&
+          typeof entry?.step_index === "number" &&
+          Number.isFinite(entry.step_index) &&
+          entry.step_index > matchedUserStep
+        ) {
+          nextUserStep = entry.step_index;
+          break;
+        }
+      }
+    }
+  }
+
+  let fallbackReply = null;
+  let sawError = false;
+  for (let i = parsedEntries.length - 1; i >= 0; i -= 1) {
+    const parsed = parsedEntries[i];
     if (
-      afterStepIndex !== null &&
+      effectiveAfterStep !== null &&
       typeof parsed?.step_index === "number" &&
-      parsed.step_index <= afterStepIndex
+      parsed.step_index <= effectiveAfterStep
+    ) {
+      continue;
+    }
+    if (
+      nextUserStep !== null &&
+      typeof parsed?.step_index === "number" &&
+      parsed.step_index >= nextUserStep
     ) {
       continue;
     }
@@ -418,7 +486,7 @@ function sleep(ms, signal) {
   });
 }
 
-export async function dispatchToAntigravityUi(
+export async function sendToAntigravityUi(
   invocation,
   env = process.env,
   deps = {},
@@ -431,7 +499,11 @@ export async function dispatchToAntigravityUi(
       if (!bin) {
         return Promise.reject(new Error("当前环境未找到 agentapi 命令。"));
       }
-      return defaultExecCommand(bin, args, { cwd, env });
+      return defaultExecCommand(bin, args, {
+        cwd,
+        env,
+        timeout: deps.sendTimeoutMs ?? DEFAULT_SEND_COMMAND_TIMEOUT_MS,
+      });
     });
   const hasAgentApi = Boolean(deps.execAgentApi || deps.agentApiBin || findAgentApi(env));
   const lsAddress = trimOrNull(env.ANTIGRAVITY_LS_ADDRESS);
@@ -450,13 +522,14 @@ export async function dispatchToAntigravityUi(
   let lastSummary = null;
   let beforeUpdateTime = null;
   let beforeSummary = null;
-  const beforeTranscript = isResumed
+  let beforeTranscript = isResumed
     ? readTranscriptBaseline(conversationId, {
         brainDir: deps.brainDir,
         homeDir: deps.homeDir,
       })
     : null;
   const effectivePrompt = formatBridgePrompt(invocation);
+  const promptSnippet = extractPromptSnippet(invocation.prompt);
   const title = buildConversationTitle(invocation.prompt);
 
   if (hasAgentApi) {
@@ -470,10 +543,7 @@ export async function dispatchToAntigravityUi(
         throw new Error("agentapi new-conversation 未返回会话 ID。");
       }
       directOutput = extractDirectReplyText(created?.stdout);
-      await deps.onProgress?.({
-        externalSessionId: conversationId,
-        progressText: "已在 Antigravity 桌面端新建会话，等待回复",
-      });
+      beforeTranscript = { byteLength: 0, maxStepIndex: null };
     } else {
       if (hasLs) {
         try {
@@ -490,10 +560,6 @@ export async function dispatchToAntigravityUi(
           // Best-effort snapshot before sending follow-up message.
         }
       }
-      await deps.onProgress?.({
-        externalSessionId: conversationId,
-        progressText: "正在续写 Antigravity 桌面端会话",
-      });
       let sent;
       try {
         sent = await execAgentApi(
@@ -536,20 +602,64 @@ export async function dispatchToAntigravityUi(
     if (!conversationId) {
       throw new Error("CreateConversation 未返回有效的会话 ID。");
     }
-    await deps.onProgress?.({
-      externalSessionId: conversationId,
-      progressText: "已在 Antigravity 桌面端建立会话，等待回复",
-    });
+    beforeTranscript = { byteLength: 0, maxStepIndex: null };
   }
 
+  return {
+    externalSessionId: conversationId,
+    isResumed,
+    directOutput,
+    initialSummary: lastSummary,
+    beforeUpdateTime,
+    beforeSummary,
+    beforeTranscript,
+    promptSnippet,
+  };
+}
+
+export async function watchAntigravityTurn(
+  target,
+  env = process.env,
+  deps = {},
+) {
+  const fetchImpl = deps.fetchImpl || globalThis.fetch;
+  const lsAddress = trimOrNull(env.ANTIGRAVITY_LS_ADDRESS);
+  const csrfToken = trimOrNull(env.ANTIGRAVITY_CSRF_TOKEN);
+  const hasLs = Boolean(lsAddress && csrfToken);
+
+  const conversationId = trimOrNull(target.externalSessionId);
+  const isResumed = Boolean(target.isResumed);
+  const directOutput = target.directOutput ?? null;
+  let lastSummary = trimOrNull(target.initialSummary);
+  let beforeUpdateTime = trimOrNull(target.beforeUpdateTime);
+  const beforeSummary = trimOrNull(target.beforeSummary);
+  const beforeTranscript = target.beforeTranscript ?? null;
+  const promptSnippet = trimOrNull(target.promptSnippet);
+
   if (hasLs && conversationId) {
-    const timeoutMs = deps.pollTimeoutMs ?? DEFAULT_POLL_TIMEOUT_MS;
-    const intervalMs = deps.pollIntervalMs ?? DEFAULT_GET_CONVERSATION_INTERVAL_MS;
-    const deadline = Date.now() + timeoutMs;
+    const startedAt = Date.now();
+    const hardTimeoutMs =
+      typeof deps.pollTimeoutMs === "number" && Number.isFinite(deps.pollTimeoutMs)
+        ? deps.pollTimeoutMs
+        : null;
+    const idleStartTimeoutMs =
+      deps.idleStartTimeoutMs ?? hardTimeoutMs ?? DEFAULT_IDLE_START_TIMEOUT_MS;
+    const progressIntervalMs =
+      deps.progressReportIntervalMs ?? DEFAULT_PROGRESS_REPORT_INTERVAL_MS;
+    const heartbeatIntervalMs =
+      deps.heartbeatReportIntervalMs ?? DEFAULT_HEARTBEAT_REPORT_INTERVAL_MS;
+    let sawActiveState = false;
+    let lastReportAt = 0;
+    let lastReportedKey = "";
     let settled = false;
-    while (Date.now() < deadline) {
+
+    while (true) {
       if (deps.signal?.aborted) {
         throw new Error("已取消等待 Antigravity 桌面端执行。");
+      }
+      const now = Date.now();
+      if (hardTimeoutMs !== null && now - startedAt >= hardTimeoutMs) {
+        break;
       }
       const info = await callConversationService(
         fetchImpl,
@@ -562,36 +672,77 @@ export async function dispatchToAntigravityUi(
       const updateTime = trimOrNull(info?.state?.updateTime);
       const summary = trimOrNull(info?.state?.summary);
       if (summary) lastSummary = summary;
+      const activityAt = new Date().toISOString();
+
       if (runState === "RUN_STATE_IDLE") {
-        const transcriptAdvanced =
+        const transcriptOutcome =
           beforeTranscript !== null
             ? readTranscriptTurnOutcome(conversationId, {
                 brainDir: deps.brainDir,
                 homeDir: deps.homeDir,
                 afterStepIndex: beforeTranscript.maxStepIndex,
                 afterByteOffset: beforeTranscript.byteLength,
-              }).advanced
-            : false;
-        if (beforeUpdateTime && updateTime === beforeUpdateTime && !transcriptAdvanced) {
-          // Conversation has not processed the new turn yet; keep waiting until deadline.
+                promptSnippet,
+              })
+            : { advanced: false, reply: null, failed: false };
+        if (
+          beforeUpdateTime &&
+          updateTime === beforeUpdateTime &&
+          !transcriptOutcome.advanced &&
+          !sawActiveState
+        ) {
+          if (Date.now() - startedAt >= idleStartTimeoutMs) {
+            throw new Error("Antigravity 桌面端未接起该消息，请确认会话状态。");
+          }
         } else {
           settled = true;
           break;
         }
       } else {
+        sawActiveState = true;
         beforeUpdateTime = null;
       }
-      if (runState === "RUN_STATE_CANCELLING") {
-        await deps.onProgress?.({
+
+      const progressText =
+        runState === "RUN_STATE_CANCELLING"
+          ? "Antigravity 会话正在取消"
+          : summary
+            ? summary.slice(0, 120)
+            : sawActiveState
+              ? "Antigravity 桌面端正在执行"
+              : "已送达 Antigravity 桌面端，等待开始";
+      const reportKey = `${runState ?? ""}:${progressText}`;
+      const elapsedSinceReport = Date.now() - lastReportAt;
+      const shouldReport =
+        lastReportAt === 0 ||
+        (reportKey !== lastReportedKey && elapsedSinceReport >= progressIntervalMs) ||
+        elapsedSinceReport >= heartbeatIntervalMs;
+      if (shouldReport && deps.onProgress) {
+        lastReportAt = Date.now();
+        lastReportedKey = reportKey;
+        const progressReply = await deps.onProgress({
           externalSessionId: conversationId,
-          progressText: "Antigravity 会话正在取消",
+          progressText,
+          watchCheckpoint: {
+            runState,
+            lastActivityAt: activityAt,
+          },
         });
-      } else if (summary) {
-        await deps.onProgress?.({
-          externalSessionId: conversationId,
-          progressText: summary.slice(0, 120),
-        });
+        if (progressReply?.stop) {
+          return {
+            externalSessionId: conversationId,
+            outputText: null,
+            stoppedRemotely: true,
+          };
+        }
       }
+
+      const intervalMs =
+        typeof deps.pollIntervalMs === "number"
+          ? deps.pollIntervalMs
+          : Date.now() - startedAt < DEFAULT_FAST_POLL_WINDOW_MS
+            ? DEFAULT_FAST_POLL_INTERVAL_MS
+            : DEFAULT_STEADY_POLL_INTERVAL_MS;
       await sleep(intervalMs > 0 ? intervalMs : 1, deps.signal);
     }
     if (deps.signal?.aborted) {
@@ -610,6 +761,7 @@ export async function dispatchToAntigravityUi(
         homeDir: deps.homeDir,
         afterStepIndex: beforeTranscript.maxStepIndex,
         afterByteOffset: beforeTranscript.byteLength,
+        promptSnippet,
       });
       if (!directOutput && outcome.failed) {
         throw new Error("Antigravity 桌面端本轮执行失败，未返回有效回复。");
@@ -638,6 +790,16 @@ export async function dispatchToAntigravityUi(
     externalSessionId: conversationId,
     outputText,
   };
+}
+
+export async function dispatchToAntigravityUi(
+  invocation,
+  env = process.env,
+  deps = {},
+) {
+  const sent = await sendToAntigravityUi(invocation, env, deps);
+  await deps.onDispatched?.(sent);
+  return watchAntigravityTurn(sent, env, deps);
 }
 
 export async function listAntigravityConversations(env = process.env, deps = {}) {
@@ -739,9 +901,19 @@ async function reportInvocation(fetchImpl, baseUrl, token, invocationId, patch) 
   );
   if (!res.ok) {
     const text = await res.text().catch(() => "");
-    throw new Error(`report failed (${res.status}): ${text || res.statusText}`);
+    const err = new Error(`report failed (${res.status}): ${text || res.statusText}`);
+    err.status = res.status;
+    throw err;
   }
   return res.json();
+}
+
+function isRetryableReportError(err) {
+  if (!err) return false;
+  if (typeof err.status === "number") {
+    return err.status >= 500 || err.status === 429;
+  }
+  return true;
 }
 
 export async function runBridgeLoop(options = {}) {
@@ -883,12 +1055,76 @@ export async function runBridgeLoop(options = {}) {
     }
   };
 
+  const watchSelfScript = options.watchSelfScript === true;
+  const selfScriptPath = watchSelfScript ? fileURLToPath(import.meta.url) : null;
+  let initialScriptMtimeMs = null;
+  if (selfScriptPath) {
+    try {
+      initialScriptMtimeMs = statSync(selfScriptPath).mtimeMs;
+    } catch {
+      initialScriptMtimeMs = null;
+    }
+  }
+  const hasScriptUpdated = () => {
+    if (!selfScriptPath || initialScriptMtimeMs === null) return false;
+    try {
+      return statSync(selfScriptPath).mtimeMs !== initialScriptMtimeMs;
+    } catch {
+      return false;
+    }
+  };
+  const reportRetryMaxMs =
+    options.reportRetryMaxMs ?? DEFAULT_TERMINAL_RETRY_MAX_MS;
+  const reportWithRetry = async (invocationId, patch) => {
+    const deadline = Date.now() + reportRetryMaxMs;
+    let attempt = 0;
+    while (!loopSignal.aborted) {
+      attempt += 1;
+      let targetUrl = morphzUrl;
+      if (!fixedMorphzUrl && (!targetUrl || attempt > 1)) {
+        const discovered = discoverMorphzUrl(env, discoverOpts);
+        if (discovered) {
+          targetUrl = discovered;
+          morphzUrl = discovered;
+        }
+      }
+      if (!targetUrl) {
+        if (Date.now() >= deadline) {
+          throw new Error("无法定位本地 Morphz 服务地址以回传结果。");
+        }
+        const waitMs =
+          options.retryBackoffMs ?? Math.min(10_000, 1000 * Math.pow(2, attempt - 1));
+        await sleep(waitMs, loopSignal);
+        continue;
+      }
+      try {
+        return await reportInvocation(fetchImpl, targetUrl, token, invocationId, patch);
+      } catch (err) {
+        if (loopSignal.aborted || !isRetryableReportError(err) || Date.now() >= deadline) {
+          throw err;
+        }
+        if (!fixedMorphzUrl) {
+          morphzUrl = null;
+        }
+        const waitMs =
+          options.retryBackoffMs ?? Math.min(10_000, 1000 * Math.pow(2, attempt - 1));
+        await sleep(waitMs, loopSignal);
+      }
+    }
+    return null;
+  };
+
   try {
     while (polls < maxPolls && !loopSignal.aborted) {
       if (isParentGone()) {
         console.error("[morphz-antigravity-bridge] parent process exited, stopping.");
         exitReason = "parent-exited";
         loopController.abort();
+        break;
+      }
+      if (activeTasks.size === 0 && hasScriptUpdated()) {
+        console.error("[morphz-antigravity-bridge] script updated on disk, restarting gracefully.");
+        exitReason = "script-updated";
         break;
       }
       polls += 1;
@@ -977,20 +1213,93 @@ export async function runBridgeLoop(options = {}) {
           let task;
           task = (async () => {
             try {
-              await reportInvocation(fetchImpl, activeUrl, token, item.id, {
-                progressText: "已接入 Antigravity 桌面端，准备执行",
-              }).catch(() => {});
-              const result = await dispatchToAntigravityUi(item, env, {
+              let target;
+              if (item.bridgeAction === "resume_watch") {
+                const cp = item.watchCheckpoint || {};
+                const convId =
+                  trimOrNull(item.externalSessionId) ||
+                  trimOrNull(item.resumedSessionId);
+                if (!convId) {
+                  return;
+                }
+                const hasBaseline =
+                  (typeof cp.baselineByteOffset === "number" && cp.baselineByteOffset >= 0) ||
+                  (typeof cp.baselineStepIndex === "number" && cp.baselineStepIndex >= 0);
+                target = {
+                  externalSessionId: convId,
+                  isResumed: true,
+                  directOutput: null,
+                  initialSummary: trimOrNull(cp.baselineSummary),
+                  beforeUpdateTime: trimOrNull(cp.baselineUpdateTime),
+                  beforeSummary: trimOrNull(cp.baselineSummary),
+                  beforeTranscript: hasBaseline
+                    ? {
+                        byteLength:
+                          typeof cp.baselineByteOffset === "number"
+                            ? cp.baselineByteOffset
+                            : 0,
+                        maxStepIndex:
+                          typeof cp.baselineStepIndex === "number"
+                            ? cp.baselineStepIndex
+                            : null,
+                      }
+                    : null,
+                  promptSnippet: extractPromptSnippet(item.prompt),
+                };
+              } else {
+                target = await sendToAntigravityUi(item, env, {
+                  ...options.dispatchDeps,
+                  signal: loopSignal,
+                });
+                const dispatchedText = target.isResumed
+                  ? "已送达 Antigravity 桌面端会话，正在执行"
+                  : "已在 Antigravity 桌面端新建会话并送达，正在执行";
+                const dispatchedRes = await reportWithRetry(item.id, {
+                  phase: "dispatched",
+                  externalSessionId: target.externalSessionId ?? null,
+                  progressText: dispatchedText,
+                  watchCheckpoint: {
+                    baselineByteOffset: target.beforeTranscript?.byteLength ?? null,
+                    baselineStepIndex: target.beforeTranscript?.maxStepIndex ?? null,
+                    baselineUpdateTime: target.beforeUpdateTime ?? null,
+                    baselineSummary: target.beforeSummary ?? null,
+                    lastActivityAt: new Date().toISOString(),
+                  },
+                }).catch(() => null);
+                if (dispatchedRes?.status && dispatchedRes.status !== "running") {
+                  return;
+                }
+              }
+
+              const result = await watchAntigravityTurn(target, env, {
                 ...options.dispatchDeps,
                 signal: loopSignal,
                 onProgress: async (progress) => {
-                  await reportInvocation(fetchImpl, activeUrl, token, item.id, {
-                    externalSessionId: progress.externalSessionId ?? null,
-                    progressText: progress.progressText ?? null,
-                  }).catch(() => {});
+                  const res = await reportInvocation(
+                    fetchImpl,
+                    morphzUrl || activeUrl,
+                    token,
+                    item.id,
+                    {
+                      phase: "progress",
+                      externalSessionId: progress.externalSessionId ?? null,
+                      progressText: progress.progressText ?? null,
+                      ...(progress.watchCheckpoint
+                        ? { watchCheckpoint: progress.watchCheckpoint }
+                        : {}),
+                    },
+                  ).catch(() => null);
+                  if (res?.status && res.status !== "running") {
+                    return { stop: true };
+                  }
+                  return null;
                 },
               });
-              await reportInvocation(fetchImpl, activeUrl, token, item.id, {
+              if (result?.stoppedRemotely) {
+                return;
+              }
+              await reportWithRetry(item.id, {
+                phase: "terminal",
                 status: "completed",
                 externalSessionId: result.externalSessionId ?? null,
                 outputText: result.outputText ?? null,
@@ -998,7 +1307,7 @@ export async function runBridgeLoop(options = {}) {
                 exitCode: 0,
               });
               if (hasLs) {
-                await maybeSyncSessions(activeUrl, true);
+                await maybeSyncSessions(morphzUrl || activeUrl, true);
               }
             } catch (err) {
               const msg = err instanceof Error ? err.message : String(err);
@@ -1010,7 +1319,8 @@ export async function runBridgeLoop(options = {}) {
               ) {
                 forceLsCheck = true;
               }
-              await reportInvocation(fetchImpl, activeUrl, token, item.id, {
+              await reportWithRetry(item.id, {
+                phase: "terminal",
                 status: "failed",
                 errorMessage: msg,
                 progressText: "执行失败",
@@ -1055,7 +1365,7 @@ if (isMain) {
   const stop = () => controller.abort();
   process.once("SIGTERM", stop);
   process.once("SIGINT", stop);
-  runBridgeLoop({ signal: controller.signal, watchParent: true })
+  runBridgeLoop({ signal: controller.signal, watchParent: true, watchSelfScript: true })
     .then((result) => {
       if (result?.exitReason === "ls-unreachable") {
         process.exitCode = 1;

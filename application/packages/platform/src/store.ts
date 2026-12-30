@@ -258,6 +258,7 @@ import {
   prepareTaskAdmission,
   taskPreparationEventId,
   collaboratorInvocationOriginSchema,
+  collaboratorInvocationWatchSchema,
   collaboratorWakeupAdmissionSchema,
   routineScheduleAdmissionSchema,
   type TaskRunAdmission,
@@ -265,6 +266,7 @@ import {
   type TaskRunPrerequisite,
   type PreparedTaskRun,
   type CollaboratorInvocationOrigin,
+  type CollaboratorInvocationWatch,
   type CollaboratorWakeupAdmission,
 } from "./task-run-admission.js";
 import { taskSourceEventSchema, taskSourceReceiptSchema, taskSourceRequest, type TaskSourceEvent, type TaskSourceDestination, type TaskSourceReceipt } from "./task-run-source.js";
@@ -1516,6 +1518,10 @@ function normalizeContentRow(
 /** Platform-owned relations only. No App body, user file bytes or Runtime Session. */
 export class PlatformStore {
   private gate: Promise<unknown> = Promise.resolve();
+  private collaboratorInvocationHooks: {
+    isSyncWaited?: (invocationId: string) => boolean;
+    onSettled?: (row: CollaboratorInvocationRow) => void;
+  } = {};
   private readonly activeTransaction = new AsyncLocalStorage<{
     q: Query;
     mode: "read" | "write";
@@ -1534,6 +1540,13 @@ export class PlatformStore {
 
   changeSource(): SqlChangeSource {
     return this.sqlChanges;
+  }
+
+  setCollaboratorInvocationHooks(hooks: {
+    isSyncWaited?: (invocationId: string) => boolean;
+    onSettled?: (row: CollaboratorInvocationRow) => void;
+  }): void {
+    this.collaboratorInvocationHooks = hooks;
   }
 
   private async authorize(access: PlatformActor): Promise<ResolvedActor> {
@@ -17102,7 +17115,8 @@ export class PlatformStore {
       resultIds: request.resultIds,
     });
     const now = request.now ?? new Date().toISOString();
-    return this.transaction(async (q) => {
+    const settledInvocations: CollaboratorInvocationRow[] = [];
+    const deliveredTaskId = await this.transaction(async (q) => {
       const earlier = await this.replay(q, actor, request.commandId, hash);
       if (earlier) return earlier;
       const scope = (
@@ -17218,6 +17232,149 @@ export class PlatformStore {
           now,
         ],
       );
+      if (grantDeliver) {
+        const collabRow = (
+          await q.all<{
+            name: string;
+            owner_principal_id: string;
+            status: string;
+            revoked_at: string | null;
+            outbound_config_json: string | null;
+          }>(
+            "SELECT name,owner_principal_id,status,revoked_at,outbound_config_json FROM collaborators WHERE tenant_id=? AND collaborator_id=? LIMIT 1",
+            [actor.tenantId, grantDeliver.collaboratorId],
+          )
+        )[0];
+        const runningRows = collabRow
+          ? await q.all<
+              Parameters<PlatformStore["parseCollaboratorInvocationRow"]>[0] & Row
+            >(
+              "SELECT * FROM collaborator_invocations WHERE tenant_id=? AND owner_principal_id=? AND status='running' AND collaborator_id=? AND task_id=? ORDER BY updated_at DESC LIMIT 5",
+              [
+                actor.tenantId,
+                collabRow.owner_principal_id,
+                grantDeliver.collaboratorId,
+                request.taskId,
+              ],
+            )
+          : [];
+        if (collabRow && runningRows.length > 0) {
+          const wakeupAllowed = Boolean(
+            collabRow.status === "active" &&
+              collabRow.revoked_at === null &&
+              this.readWakeupOnComplete(collabRow.outbound_config_json),
+          );
+          const touchedConversations = new Set<string>();
+          for (const rawInv of runningRows) {
+            const inv = this.parseCollaboratorInvocationRow(rawInv);
+            const settledChanged = await q.change(
+              "UPDATE collaborator_invocations SET status='completed',output_text=?,progress_text=?,exit_code=0,finished_at=?,updated_at=? WHERE tenant_id=? AND invocation_id=? AND status='running'",
+              [summary, "已交付事项", now, now, actor.tenantId, inv.invocation_id],
+            );
+            if (settledChanged !== 1) continue;
+            touchedConversations.add(inv.conversation_id);
+            settledInvocations.push({
+              ...inv,
+              status: "completed",
+              output_text: summary,
+              progress_text: "已交付事项",
+              exit_code: 0,
+              finished_at: now,
+              updated_at: now,
+            });
+            const isSyncWaited = Boolean(
+              this.collaboratorInvocationHooks.isSyncWaited?.(inv.invocation_id),
+            );
+            if (!isSyncWaited && wakeupAllowed && inv.initiated_by_input_id) {
+              const originEventId = `collab_origin_${inv.invocation_id}`;
+              const originRow = (
+                await q.all<{ payload: string }>(
+                  "SELECT payload FROM outbox WHERE tenant_id=? AND event_id=? AND event_kind='collaborator.invocation_origin' LIMIT 1",
+                  [actor.tenantId, originEventId],
+                )
+              )[0];
+              if (originRow) {
+                const origin = collaboratorInvocationOriginSchema.parse(
+                  JSON.parse(originRow.payload),
+                );
+                if (
+                  origin.notifyOnComplete &&
+                  origin.tenantId === actor.tenantId &&
+                  origin.invocationId === inv.invocation_id &&
+                  origin.collaboratorId === inv.collaborator_id &&
+                  origin.initiatedByInputId === inv.initiated_by_input_id
+                ) {
+                  const wakeKey = fingerprint([
+                    actor.tenantId,
+                    "collaborator-invocation-wakeup",
+                    inv.invocation_id,
+                  ]).slice(0, 40);
+                  const eventId = `collab_wake_${wakeKey}`;
+                  const scheduleId = `collab_${wakeKey}`;
+                  const rawPrompt = inv.prompt.trim();
+                  const promptSummary =
+                    rawPrompt.length > 300
+                      ? `${rawPrompt.slice(0, 300)}…`
+                      : rawPrompt;
+                  const boundedResult =
+                    summary.length > 4000
+                      ? `${summary.slice(0, 4000)}\n\n…（输出已截断，共 ${summary.length} 字符；如需完整内容请查看事项交付）`
+                      : summary;
+                  const intent = [
+                    `【协作者事项交付回传】协作者「${collabRow!.name}」已交付关联事项「${previous.title}」（taskId: ${request.taskId}，invocationId: ${inv.invocation_id}）。`,
+                    `原委托摘要：${promptSummary}`,
+                    `交付摘要：\n${boundedResult}`,
+                    `请基于上述交付结果，在当前对话中简洁向主人汇报结论、关键改动或需决策事项；请勿在未经主人明确确认的情况下发起新的外部协作者调用或代替主人审批/完成事项。`,
+                  ].join("\n\n");
+                  const admission = collaboratorWakeupAdmissionSchema.parse({
+                    eventId,
+                    tenantId: actor.tenantId,
+                    invocationId: inv.invocation_id,
+                    collaboratorId: inv.collaborator_id,
+                    collaboratorName: collabRow!.name,
+                    projectId: origin.projectId,
+                    conversationId: origin.conversationId,
+                    sessionId: origin.sessionId,
+                    contextId: origin.contextId,
+                    principalId: origin.principalId,
+                    humanActantId: origin.humanActantId,
+                    initiatedByInputId: origin.initiatedByInputId,
+                    status: "completed",
+                    request: {
+                      id: scheduleId,
+                      intent,
+                      model_alias: null,
+                      reasoning_effort: null,
+                      not_before: now,
+                      interval_seconds: null,
+                      dependency_thread_ids: [],
+                    },
+                  });
+                  await q.change(
+                    "INSERT INTO outbox(tenant_id,event_id,aggregate_kind,aggregate_id,aggregate_revision,event_kind,payload,created_at) VALUES(?,?,'collaborator_invocation',?,1,'collaborator.invocation_wakeup',?,?) ON CONFLICT(tenant_id,event_id) DO NOTHING",
+                    [
+                      actor.tenantId,
+                      eventId,
+                      inv.invocation_id,
+                      JSON.stringify(admission),
+                      now,
+                    ],
+                  );
+                }
+              }
+            }
+          }
+          if (touchedConversations.size > 0) {
+            for (const convId of touchedConversations) {
+              await q.change(
+                "UPDATE conversations SET updated_at=? WHERE tenant_id=? AND conversation_id=?",
+                [now, actor.tenantId, convId],
+              );
+            }
+            await this.advanceNavigation(q, actor.tenantId, ["conversations"]);
+          }
+        }
+      }
       await this.receipt(
         q,
         actor,
@@ -17229,6 +17386,14 @@ export class PlatformStore {
       );
       return request.taskId;
     });
+    for (const settled of settledInvocations) {
+      try {
+        this.collaboratorInvocationHooks.onSettled?.(settled);
+      } catch {
+        // Best-effort post-commit notification must never fail deliverTask.
+      }
+    }
+    return deliveredTaskId;
   }
 
   /** Human review of a delegated/delivered task: accept completes it;
@@ -26797,6 +26962,8 @@ export class PlatformStore {
       if (!existing)
         throw new PlatformStorageError("not_found", "协作者调用记录不存在。");
       const current = this.parseCollaboratorInvocationRow(existing);
+      // Preserve terminal states (e.g. cancelled or settled via deliverTask while CLI finishes concurrently).
+      if (current.status !== "running") return current;
       const nextStatus = patch.status ?? current.status;
       const nextExternalSessionId =
         patch.externalSessionId !== undefined
@@ -27164,20 +27331,279 @@ export class PlatformStore {
     });
   }
 
-  /** Host startup cleanup for invocations left in running state across restarts. */
+  private mergeCollaboratorWatch(
+    existing: CollaboratorInvocationWatch | null,
+    incoming: Partial<CollaboratorInvocationWatch> & {
+      invocationId: string;
+      executionMode?: "bridge" | "cli";
+    },
+  ): CollaboratorInvocationWatch {
+    const nextState =
+      existing?.deliveryState === "dispatched"
+        ? "dispatched"
+        : (incoming.deliveryState ?? existing?.deliveryState ?? "queued");
+    return collaboratorInvocationWatchSchema.parse({
+      invocationId: incoming.invocationId,
+      executionMode:
+        existing?.executionMode ?? incoming.executionMode ?? "bridge",
+      deliveryState: nextState,
+      dispatchedAt: existing?.dispatchedAt ?? incoming.dispatchedAt ?? null,
+      externalSessionId:
+        incoming.externalSessionId ?? existing?.externalSessionId ?? null,
+      baselineByteOffset:
+        existing?.baselineByteOffset !== null &&
+        existing?.baselineByteOffset !== undefined
+          ? existing.baselineByteOffset
+          : (incoming.baselineByteOffset ?? null),
+      baselineStepIndex:
+        existing?.baselineStepIndex !== null &&
+        existing?.baselineStepIndex !== undefined
+          ? existing.baselineStepIndex
+          : (incoming.baselineStepIndex ?? null),
+      baselineUpdateTime:
+        existing?.baselineUpdateTime ?? incoming.baselineUpdateTime ?? null,
+      baselineSummary:
+        existing?.baselineSummary ?? incoming.baselineSummary ?? null,
+      lastObservedAt: incoming.lastObservedAt ?? existing?.lastObservedAt ?? null,
+      lastActivityAt: incoming.lastActivityAt ?? existing?.lastActivityAt ?? null,
+      lastRunState: incoming.lastRunState ?? existing?.lastRunState ?? null,
+    });
+  }
+
+  /** Persist durable delivery & watch baseline alongside an invocation without schema migration.
+   * Stored already marked delivered (`delivered_at = now`) so it never enters outbox_pending. */
+  async upsertCollaboratorInvocationWatchInternal(
+    tenantId: string,
+    watch: Partial<CollaboratorInvocationWatch> & {
+      invocationId: string;
+      executionMode?: "bridge" | "cli";
+    },
+  ): Promise<CollaboratorInvocationWatch> {
+    requireId(tenantId, "租户标识");
+    requireId(watch.invocationId, "调用标识");
+    const eventId = `collab_watch_${watch.invocationId}`;
+    const now = new Date().toISOString();
+    return this.transaction(async (q) => {
+      const existingRow = (
+        await q.all<{ payload: string }>(
+          "SELECT payload FROM outbox WHERE tenant_id=? AND event_id=? AND event_kind='collaborator.invocation_watch' LIMIT 1",
+          [tenantId, eventId],
+        )
+      )[0];
+      const existing = existingRow
+        ? collaboratorInvocationWatchSchema.parse(JSON.parse(existingRow.payload))
+        : null;
+      const merged = this.mergeCollaboratorWatch(existing, watch);
+      await q.change(
+        "INSERT INTO outbox(tenant_id,event_id,aggregate_kind,aggregate_id,aggregate_revision,event_kind,payload,created_at,delivered_at) VALUES(?,?,'collaborator_invocation',?,1,'collaborator.invocation_watch',?,?,?) ON CONFLICT(tenant_id,event_id) DO UPDATE SET payload=excluded.payload, delivered_at=COALESCE(outbox.delivered_at, excluded.delivered_at)",
+        [tenantId, eventId, merged.invocationId, JSON.stringify(merged), now, now],
+      );
+      return merged;
+    });
+  }
+
+  async getCollaboratorInvocationWatchInternal(
+    tenantId: string,
+    invocationId: string,
+  ): Promise<CollaboratorInvocationWatch | null> {
+    requireId(tenantId, "租户标识");
+    requireId(invocationId, "调用标识");
+    const eventId = `collab_watch_${invocationId}`;
+    return this.transaction(async (q) => {
+      const row = (
+        await q.all<{ payload: string }>(
+          "SELECT payload FROM outbox WHERE tenant_id=? AND event_id=? AND event_kind='collaborator.invocation_watch' LIMIT 1",
+          [tenantId, eventId],
+        )
+      )[0];
+      if (!row) return null;
+      return collaboratorInvocationWatchSchema.parse(JSON.parse(row.payload));
+    }, "read");
+  }
+
+  async getCollaboratorInvocationWatchesInternal(
+    tenantId: string,
+    invocationIds: readonly string[],
+  ): Promise<Map<string, CollaboratorInvocationWatch>> {
+    requireId(tenantId, "租户标识");
+    const unique = [...new Set(invocationIds.filter(Boolean))].slice(0, 100);
+    const map = new Map<string, CollaboratorInvocationWatch>();
+    if (unique.length === 0) return map;
+    const eventIds = unique.map((id) => `collab_watch_${id}`);
+    const placeholders = eventIds.map(() => "?").join(",");
+    return this.transaction(async (q) => {
+      const rows = await q.all<{ payload: string }>(
+        `SELECT payload FROM outbox WHERE tenant_id=? AND event_kind='collaborator.invocation_watch' AND event_id IN (${placeholders})`,
+        [tenantId, ...eventIds],
+      );
+      for (const row of rows) {
+        try {
+          const parsed = collaboratorInvocationWatchSchema.parse(
+            JSON.parse(row.payload),
+          );
+          map.set(parsed.invocationId, parsed);
+        } catch {
+          // Ignore malformed legacy watch records safely.
+        }
+      }
+      return map;
+    }, "read");
+  }
+
+  /** Host startup cleanup for invocations left in running state across restarts.
+   * Dispatched bridge invocations stay running so reconnecting sidecars can resume watching
+   * without duplicating the partner message. */
   async failOrphanedRunningInvocations(tenantId?: string): Promise<number> {
     const now = new Date().toISOString();
     return this.transaction(async (q) => {
-      const where = tenantId
-        ? "WHERE tenant_id=? AND status='running'"
-        : "WHERE status='running'";
-      const args: Scalar[] = tenantId
-        ? ["服务重启，执行已中断。", now, now, tenantId]
-        : ["服务重启，执行已中断。", now, now];
-      return q.change(
-        `UPDATE collaborator_invocations SET status='failed', error_message=?, finished_at=?, updated_at=? ${where}`,
-        args,
-      );
+      let failedCount = 0;
+      let cursor: {
+        tenantId: string;
+        ownerPrincipalId: string;
+        updatedAt: string;
+        invocationId: string;
+      } | null = null;
+      while (true) {
+        const conditions: string[] = [];
+        const params: Scalar[] = [];
+        let orderBy: string;
+        if (tenantId) {
+          conditions.push("tenant_id=?", "status='running'");
+          params.push(tenantId);
+          if (cursor) {
+            conditions.push(
+              "(owner_principal_id>? OR (owner_principal_id=? AND (updated_at<? OR (updated_at=? AND invocation_id>?))))",
+            );
+            params.push(
+              cursor.ownerPrincipalId,
+              cursor.ownerPrincipalId,
+              cursor.updatedAt,
+              cursor.updatedAt,
+              cursor.invocationId,
+            );
+          }
+          orderBy =
+            "owner_principal_id ASC, status ASC, updated_at DESC, invocation_id ASC";
+        } else {
+          conditions.push("status='running'");
+          if (cursor) {
+            conditions.push(
+              "(tenant_id>? OR (tenant_id=? AND (owner_principal_id>? OR (owner_principal_id=? AND (updated_at<? OR (updated_at=? AND invocation_id>?))))))",
+            );
+            params.push(
+              cursor.tenantId,
+              cursor.tenantId,
+              cursor.ownerPrincipalId,
+              cursor.ownerPrincipalId,
+              cursor.updatedAt,
+              cursor.updatedAt,
+              cursor.invocationId,
+            );
+          }
+          orderBy =
+            "tenant_id ASC, owner_principal_id ASC, status ASC, updated_at DESC, invocation_id ASC";
+        }
+        params.push(100);
+        const batch = await q.all<{
+          tenant_id: string;
+          owner_principal_id: string;
+          invocation_id: string;
+          conversation_id: string;
+          progress_text: string | null;
+          updated_at: string;
+        }>(
+          `SELECT tenant_id,owner_principal_id,invocation_id,conversation_id,progress_text,updated_at FROM collaborator_invocations WHERE ${conditions.join(" AND ")} ORDER BY ${orderBy} LIMIT ?`,
+          params,
+        );
+        if (batch.length === 0) break;
+        const last = batch.at(-1)!;
+        cursor = {
+          tenantId: last.tenant_id,
+          ownerPrincipalId: last.owner_principal_id,
+          updatedAt: last.updated_at,
+          invocationId: last.invocation_id,
+        };
+
+        const byTenant = new Map<string, string[]>();
+        for (const row of batch) {
+          const ids = byTenant.get(row.tenant_id) ?? [];
+          ids.push(row.invocation_id);
+          byTenant.set(row.tenant_id, ids);
+        }
+        const watches = new Map<string, CollaboratorInvocationWatch>();
+        for (const [tid, ids] of byTenant) {
+          const eventIds = ids.map((id) => `collab_watch_${id}`);
+          const placeholders = eventIds.map(() => "?").join(",");
+          const wRows = await q.all<{ payload: string }>(
+            `SELECT payload FROM outbox WHERE tenant_id=? AND event_kind='collaborator.invocation_watch' AND event_id IN (${placeholders})`,
+            [tid, ...eventIds],
+          );
+          for (const wr of wRows) {
+            try {
+              const parsed = collaboratorInvocationWatchSchema.parse(
+                JSON.parse(wr.payload),
+              );
+              watches.set(`${tid}:${parsed.invocationId}`, parsed);
+            } catch {
+              // Ignore malformed watch record and treat as orphaned.
+            }
+          }
+        }
+
+        const touchedTenants = new Set<string>();
+        for (const row of batch) {
+          const watch = watches.get(`${row.tenant_id}:${row.invocation_id}`) ?? null;
+          if (watch?.executionMode === "bridge" && watch.deliveryState === "dispatched") {
+            if (!row.progress_text || row.progress_text === "已发送至反重力桌面端，等待执行") {
+              await q.change(
+                "UPDATE collaborator_invocations SET progress_text=? WHERE tenant_id=? AND invocation_id=? AND status='running'",
+                ["Morphz 已重启，等待桌面桥接恢复追踪", row.tenant_id, row.invocation_id],
+              );
+            }
+            continue;
+          }
+          const isUnconfirmedBridge =
+            watch?.executionMode === "bridge" && watch.deliveryState === "queued";
+          const errorMessage = isUnconfirmedBridge
+            ? "服务重启前尚未确认送达协作者，未自动重发，请确认后重试。"
+            : "服务重启，执行已中断。";
+          const changed = await q.change(
+            "UPDATE collaborator_invocations SET status='failed', error_message=?, finished_at=?, updated_at=? WHERE tenant_id=? AND invocation_id=? AND status='running'",
+            [errorMessage, now, now, row.tenant_id, row.invocation_id],
+          );
+          if (changed > 0) {
+            failedCount += changed;
+            touchedTenants.add(row.tenant_id);
+            await q.change(
+              "UPDATE conversations SET updated_at=? WHERE tenant_id=? AND conversation_id=?",
+              [now, row.tenant_id, row.conversation_id],
+            );
+            if (isUnconfirmedBridge && watch) {
+              const nextWatch = this.mergeCollaboratorWatch(watch, {
+                invocationId: row.invocation_id,
+                deliveryState: "failed",
+                lastObservedAt: now,
+              });
+              await q.change(
+                "INSERT INTO outbox(tenant_id,event_id,aggregate_kind,aggregate_id,aggregate_revision,event_kind,payload,created_at,delivered_at) VALUES(?,?,'collaborator_invocation',?,1,'collaborator.invocation_watch',?,?,?) ON CONFLICT(tenant_id,event_id) DO UPDATE SET payload=excluded.payload, delivered_at=COALESCE(outbox.delivered_at, excluded.delivered_at)",
+                [
+                  row.tenant_id,
+                  `collab_watch_${row.invocation_id}`,
+                  row.invocation_id,
+                  JSON.stringify(nextWatch),
+                  now,
+                  now,
+                ],
+              );
+            }
+          }
+        }
+        for (const tid of touchedTenants) {
+          await this.advanceNavigation(q, tid, ["conversations"]);
+        }
+        if (batch.length < 100) break;
+      }
+      return failedCount;
     });
   }
 
@@ -27210,6 +27636,8 @@ export class PlatformStore {
       if (!existing)
         throw new PlatformStorageError("not_found", "协作者调用记录不存在。");
       const current = this.parseCollaboratorInvocationRow(existing);
+      // Preserve terminal states (e.g. cancelled or settled via deliverTask while CLI finishes concurrently).
+      if (current.status !== "running") return current;
       const nextStatus = patch.status ?? current.status;
       const nextExternalSessionId =
         patch.externalSessionId !== undefined
@@ -27391,6 +27819,15 @@ export class PlatformStore {
     invocationId: string,
     patch: {
       status?: CollaboratorInvocationStatus;
+      phase?: "dispatched" | "progress" | "terminal";
+      watchCheckpoint?: {
+        baselineByteOffset?: number | null;
+        baselineStepIndex?: number | null;
+        baselineUpdateTime?: string | null;
+        baselineSummary?: string | null;
+        runState?: string | null;
+        lastActivityAt?: string | null;
+      };
       externalSessionId?: string | null;
       outputText?: string | null;
       progressText?: string | null;
@@ -27424,7 +27861,7 @@ export class PlatformStore {
       } else if (current.owner_principal_id !== actor.principalId) {
         throw new PlatformStorageError("forbidden", "无权回传其他成员的协作者调用状态。");
       }
-      // Preserve terminal states (e.g. cancelled in Morphz while bridge finishes concurrently).
+      // Preserve terminal states (e.g. cancelled in Morphz or delivered via task MCP while bridge finishes concurrently).
       if (current.status !== "running") return current;
       const nextStatus = patch.status ?? current.status;
       const nextExternalSessionId =
@@ -27459,6 +27896,61 @@ export class PlatformStore {
           invocationId,
         ],
       );
+      const watchEventId = `collab_watch_${invocationId}`;
+      const existingWatchRow = (
+        await q.all<{ payload: string }>(
+          "SELECT payload FROM outbox WHERE tenant_id=? AND event_id=? AND event_kind='collaborator.invocation_watch' LIMIT 1",
+          [actor.tenantId, watchEventId],
+        )
+      )[0];
+      const existingWatch = existingWatchRow
+        ? collaboratorInvocationWatchSchema.parse(JSON.parse(existingWatchRow.payload))
+        : null;
+      const inferredDispatched =
+        patch.phase === "dispatched" ||
+        (nextStatus === "running" &&
+          existingWatch?.deliveryState !== "dispatched" &&
+          Boolean(patch.externalSessionId || patch.watchCheckpoint));
+      const cp = patch.watchCheckpoint;
+      const nextDeliveryState =
+        inferredDispatched || existingWatch?.deliveryState === "dispatched"
+          ? "dispatched"
+          : nextStatus === "failed"
+            ? "failed"
+            : (existingWatch?.deliveryState ?? "queued");
+      if (
+        existingWatch ||
+        patch.phase !== undefined ||
+        cp !== undefined ||
+        inferredDispatched ||
+        nextStatus === "failed"
+      ) {
+        const nextWatch = this.mergeCollaboratorWatch(existingWatch, {
+          invocationId,
+          executionMode: "bridge",
+          deliveryState: nextDeliveryState,
+          dispatchedAt: inferredDispatched ? (existingWatch?.dispatchedAt ?? now) : null,
+          externalSessionId: nextExternalSessionId,
+          baselineByteOffset: cp?.baselineByteOffset ?? null,
+          baselineStepIndex: cp?.baselineStepIndex ?? null,
+          baselineUpdateTime: cp?.baselineUpdateTime ?? null,
+          baselineSummary: cp?.baselineSummary ?? null,
+          lastObservedAt: now,
+          lastActivityAt: cp?.lastActivityAt ?? null,
+          lastRunState: cp?.runState ?? null,
+        });
+        await q.change(
+          "INSERT INTO outbox(tenant_id,event_id,aggregate_kind,aggregate_id,aggregate_revision,event_kind,payload,created_at,delivered_at) VALUES(?,?,'collaborator_invocation',?,1,'collaborator.invocation_watch',?,?,?) ON CONFLICT(tenant_id,event_id) DO UPDATE SET payload=excluded.payload, delivered_at=COALESCE(outbox.delivered_at, excluded.delivered_at)",
+          [
+            actor.tenantId,
+            watchEventId,
+            invocationId,
+            JSON.stringify(nextWatch),
+            now,
+            now,
+          ],
+        );
+      }
       if (nextStatus !== current.status) {
         await q.change(
           "UPDATE conversations SET updated_at=? WHERE tenant_id=? AND conversation_id=?",

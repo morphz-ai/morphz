@@ -845,3 +845,524 @@ test("RuntimeBridge projects client-schedule-collab_* replies visibly while keep
     null,
   );
 });
+
+test("Async delivery ack ends sender wait immediately, restart preserves dispatched bridge calls as resume_watch, deliverTask settles & wakes once, and agy CLI omits 15m print-timeout", async () => {
+  const { resolveCollaboratorDriverAdapter } = await import(
+    "../packages/application/src/collaborator-invoker.js"
+  );
+  const agyAdapter = resolveCollaboratorDriverAdapter("agy");
+  assert.ok(agyAdapter);
+  const agyLaunch = agyAdapter.buildInvocation({
+    prompt: "long work",
+    cwd: "/tmp/repo",
+    permissionMode: "workspace-write",
+    extraDirs: [],
+  });
+  assert.equal(agyLaunch.args.includes("--print-timeout"), false);
+
+  const dir = mkdtempSync(join(tmpdir(), "morphz-collab-ack-"));
+  const repoDir = join(dir, "repo");
+  mkdirSync(repoDir, { recursive: true });
+  const tenantId = "tenant-ack";
+  let inboxProjectId = "";
+  let collabGrant: Awaited<ReturnType<PlatformStore["authenticateApiToken"]>> = null;
+  const collabActants = new Map<string, { principalId: string; kind: "human" | "agent" }>();
+  const verifier: PlatformAuthorityVerifier = {
+    async resolveActor(access) {
+      const { credential } = access;
+      if (credential === "owner") {
+        return {
+          tenantId,
+          principalId: localAccess.principalId,
+          actantId: localAccess.actantId,
+          kind: "human",
+          runtimeInputId: null,
+        };
+      }
+      if (credential === "agent-input") {
+        return {
+          tenantId,
+          principalId: localAccess.principalId,
+          actantId: morphzAgentAccess.actantId,
+          kind: "agent",
+          runtimeInputId: "in_ack_1",
+          initiatingHumanActantId: localAccess.actantId,
+          scopeProjectId: inboxProjectId,
+        };
+      }
+      if (credential === "collaborator" && collabGrant?.collaborator) {
+        const g = collabGrant.collaborator;
+        return {
+          tenantId: g.tenantId,
+          principalId: g.principalId,
+          actantId: g.actantId,
+          kind: "collaborator",
+          runtimeInputId: null,
+          collaborator: g,
+        };
+      }
+      return null;
+    },
+    async resolveActant({ actantId }) {
+      if (actantId === localAccess.actantId)
+        return { principalId: localAccess.principalId, kind: "human" };
+      if (actantId === morphzAgentAccess.actantId)
+        return { principalId: morphzAgentAccess.principalId, kind: "agent" };
+      return collabActants.get(actantId) ?? null;
+    },
+    async resolveProjectAgent() {
+      return morphzAgentAccess;
+    },
+    async verifyApplicationObject() {
+      return true;
+    },
+  };
+
+  const store = await PlatformStore.sqlite(join(dir, "platform.sqlite"), verifier);
+  const objects = await ObjectsStore.sqlite(join(dir, "objects.sqlite"));
+  const localFiles = new LocalFiles(join(dir, "local-files.json"), tenantId);
+  const work = new PlatformWorkService(store, "single-host");
+  let invoker = new CollaboratorInvoker({
+    platform: store,
+    binaryResolver: () => null,
+    tempDir: dir,
+  });
+
+  try {
+    await store.provisionTenant(tenantId);
+    const spaces = await store.ensurePersonalSpaces({ credential: "owner" });
+    inboxProjectId = spaces.inboxId;
+
+    const collab = (
+      await store.createCollaborator(
+        { credential: "owner" },
+        {
+          name: "Antigravity",
+          kind: "agent",
+          outboundDriver: "agy",
+          outboundPermissionPolicy: "workspace-write",
+          outboundDefaultCwd: repoDir,
+        },
+      )
+    ).collaborator;
+    collabActants.set(collab.actant_id, {
+      principalId: collab.principal_id,
+      kind: collab.kind,
+    });
+    const tokenRes = await store.createApiToken(
+      { credential: "owner" },
+      { collaboratorId: collab.collaborator_id, name: "bridge-mcp" },
+    );
+    const collabAuth = await store.authenticateApiToken(tenantId, tokenRes.plaintext);
+    assert.ok(collabAuth?.collaborator);
+    collabGrant = collabAuth;
+    const collabActor = {
+      credential: "collaborator" as const,
+      tokenId: collabAuth.tokenId,
+      collaborator: collabAuth.collaborator,
+    };
+
+    const makeAgentTools = () =>
+      new PlatformAgentTools({
+        authority: {
+          withInvocation: async (_route, fn) =>
+            fn(
+              { credential: "agent-input" },
+              {
+                kind: "input",
+                projectId: spaces.inboxId,
+                conversationId: spaces.dialogueId,
+                inputId: "in_ack_1",
+              },
+              {
+                tenantId,
+                principalId: localAccess.principalId,
+                humanActantId: localAccess.actantId,
+                agentActantId: morphzAgentAccess.actantId,
+              },
+            ),
+        } as PlatformAgentDomain["authority"],
+        work,
+        localFiles,
+        collaboratorInvoker: invoker,
+        readSessionPermissions: async (
+          _access,
+          projectId,
+          conversationId,
+        ): Promise<SessionPermissionsSnapshot> => ({
+          scope: { projectId, conversationId, kind: "conversation" },
+          runtimeSessionId: "sess_ack_1",
+          permissionMode: "request_approval",
+          sandboxMode: "workspace-write",
+          reviewer: "user",
+          source: "runtime",
+          canUpdate: true,
+          readOnlyReason: null,
+          fingerprint: null,
+          workspace: {
+            targetId: "target-default",
+            targetName: "Local",
+            workspaceRoot: repoDir,
+            ready: true,
+            reason: null,
+          },
+          targets: [],
+        }),
+        content: {
+          platform: store,
+          objects,
+          provider: () => ({ routeKind: "service", routeRef: "local" }),
+          instanceIds: { objects: "obj" },
+        },
+      });
+
+    const route: HostInvocation = {
+      job_id: "job-ack",
+      tool_call_id: "tc-ack",
+      session_id: "sess_ack_1",
+      context_id: "ctx_ack_1",
+      principal_id: localAccess.principalId,
+      agent_id: morphzAgentAccess.actantId,
+      thread_id: "th-ack-1",
+      target_id: "target-default",
+    };
+    const fgScope = {
+      projectId: spaces.inboxId,
+      platform: true as const,
+      platformSource: "input" as const,
+      conversationId: spaces.dialogueId,
+      inputId: "in_ack_1",
+      access: localAccess,
+    };
+
+    // Bridge online
+    await invoker.pollBridgeResult(collabActor, {
+      driver: "agy",
+      waitSeconds: 0,
+      instanceId: "br_a",
+      startedAtMs: 1000,
+    });
+
+    // 1. Omitting waitSeconds enters delivery_ack mode and returns immediately once dispatched
+    const invokePromise = makeAgentTools().call(route, fgScope, {
+      action: "collaborators",
+      collaborators: {
+        action: "invoke",
+        collaboratorId: collab.collaborator_id,
+        prompt: "Long task with async delivery ack",
+        permissionMode: "inherit",
+      },
+    }) as Promise<{
+      ok: boolean;
+      deliveryConfirmed: boolean;
+      invocation: { id: string; status: string; deliveryState?: string };
+      note?: string;
+    }>;
+
+    const claimed1 = await invoker.pollBridgeResult(collabActor, {
+      driver: "agy",
+      waitSeconds: 5,
+      instanceId: "br_a",
+      startedAtMs: 1000,
+    });
+    assert.equal(claimed1.invocations.length, 1);
+    assert.equal(claimed1.invocations[0]!.bridgeAction, "dispatch");
+    const inv1Id = claimed1.invocations[0]!.id;
+
+    await invoker.reportBridgeInvocation(collabActor, inv1Id, {
+      phase: "dispatched",
+      externalSessionId: "agy-sess-1",
+      progressText: "已送达 Antigravity 桌面端会话，正在执行",
+      watchCheckpoint: {
+        baselineByteOffset: 120,
+        baselineStepIndex: 5,
+        baselineUpdateTime: "2026-12-30T05:54:03Z",
+      },
+    });
+
+    const acked = await invokePromise;
+    assert.equal(acked.ok, true);
+    assert.equal(acked.deliveryConfirmed, true);
+    assert.equal(acked.invocation.status, "running");
+    assert.equal(acked.invocation.deliveryState, "dispatched");
+    assert.match(acked.note ?? "", /已确认送达/);
+
+    // 2. Sending failure before dispatch returns failed immediately without duplicate wakeup
+    const failPromise = makeAgentTools().call(
+      { ...route, tool_call_id: "tc-ack-fail" },
+      fgScope,
+      {
+        action: "collaborators",
+        collaborators: {
+          action: "invoke",
+          collaboratorId: collab.collaborator_id,
+          prompt: "Fails to send",
+          permissionMode: "inherit",
+        },
+      },
+    ) as Promise<{
+      ok: boolean;
+      deliveryConfirmed: boolean;
+      invocation: { id: string; status: string; errorMessage: string | null };
+    }>;
+    const claimedFail = await invoker.pollBridgeResult(collabActor, {
+      driver: "agy",
+      waitSeconds: 5,
+      instanceId: "br_a",
+      startedAtMs: 1000,
+    });
+    await invoker.reportBridgeInvocation(collabActor, claimedFail.invocations[0]!.id, {
+      phase: "terminal",
+      status: "failed",
+      errorMessage: "ECONNREFUSED",
+      exitCode: 1,
+    });
+    const failedAck = await failPromise;
+    assert.equal(failedAck.deliveryConfirmed, false);
+    assert.equal(failedAck.invocation.status, "failed");
+    assert.equal((await store.pendingCollaboratorWakeups(tenantId, 50)).length, 0);
+
+    // 3. Also create one queued (unconfirmed) bridge call before simulated Morphz restart
+    const queuedInv = await invoker.startInvocation({ credential: "owner" }, collab, {
+      prompt: "Still queued at restart",
+      cwd: repoDir,
+      permissionMode: "readonly",
+      waitMode: "none",
+    });
+
+    // Simulate Morphz process restart
+    invoker.dispose();
+    const failedCount = await store.failOrphanedRunningInvocations(tenantId);
+    // Only the unconfirmed queued call is marked failed; the dispatched call stays running!
+    assert.equal(failedCount, 1);
+    assert.equal(
+      (await store.getCollaboratorInvocationInternal(tenantId, queuedInv.id)).status,
+      "failed",
+    );
+    assert.equal(
+      (await store.getCollaboratorInvocationInternal(tenantId, inv1Id)).status,
+      "running",
+    );
+
+    // New invoker rehydrates dispatched call as resume_watch (NEVER dispatch!)
+    invoker = new CollaboratorInvoker({
+      platform: store,
+      binaryResolver: () => null,
+      tempDir: dir,
+    });
+    const resumed = await invoker.pollBridgeResult(collabActor, {
+      driver: "agy",
+      waitSeconds: 0,
+      instanceId: "br_b",
+      startedAtMs: 2000,
+    });
+    assert.equal(resumed.invocations.length, 1);
+    assert.equal(resumed.invocations[0]!.id, inv1Id);
+    assert.equal(resumed.invocations[0]!.bridgeAction, "resume_watch");
+    assert.equal(resumed.invocations[0]!.watchCheckpoint?.baselineStepIndex, 5);
+
+    // Completing resumed call enqueues exactly 1 wakeup
+    await invoker.reportBridgeInvocation(collabActor, inv1Id, {
+      phase: "terminal",
+      status: "completed",
+      outputText: "RECOVERED_AFTER_RESTART",
+      exitCode: 0,
+    });
+    const wakeups1 = await store.pendingCollaboratorWakeups(tenantId, 50);
+    assert.equal(wakeups1.length, 1);
+    assert.equal(wakeups1[0]!.invocationId, inv1Id);
+    assert.ok(wakeups1[0]!.request.intent.includes("RECOVERED_AFTER_RESTART"));
+    await store.confirmCollaboratorWakeup(tenantId, wakeups1[0]!.eventId);
+
+    // 4. Collaborator delivering linked task via deliverTask atomically settles running invocation & wakes once
+    const taskId = await store.createTask(
+      { credential: "owner" },
+      {
+        commandId: "cmd-create-task-ack",
+        taskId: "task-ack-1",
+        projectId: spaces.inboxId,
+        title: "协作者交付闭环事项",
+        description: "测试 deliverTask 自动结算与唤醒",
+        assigneeId: collab.actant_id,
+      },
+    );
+    const taskInvPromise = makeAgentTools().call(
+      { ...route, tool_call_id: "tc-ack-task" },
+      fgScope,
+      {
+        action: "collaborators",
+        collaborators: {
+          action: "invoke",
+          collaboratorId: collab.collaborator_id,
+          prompt: "完成 task-ack-1",
+          taskId,
+          permissionMode: "inherit",
+        },
+      },
+    ) as Promise<{ invocation: { id: string } }>;
+    const claimedTask = await invoker.pollBridgeResult(collabActor, {
+      driver: "agy",
+      waitSeconds: 5,
+      instanceId: "br_b",
+      startedAtMs: 2000,
+    });
+    await invoker.reportBridgeInvocation(collabActor, claimedTask.invocations[0]!.id, {
+      phase: "dispatched",
+      externalSessionId: "agy-sess-task",
+    });
+    const taskInv = (await taskInvPromise).invocation;
+
+    await store.deliverTask(collabActor, {
+      commandId: "cmd-deliver-task-ack",
+      taskId,
+      expectedRevision: 1,
+      summary: "已通过 MCP 交付事项结论",
+    });
+    const settledByDeliver = await store.getCollaboratorInvocationInternal(
+      tenantId,
+      taskInv.id,
+    );
+    assert.equal(settledByDeliver.status, "completed");
+    assert.equal(settledByDeliver.output_text, "已通过 MCP 交付事项结论");
+    const taskWakeups = await store.pendingCollaboratorWakeups(tenantId, 50);
+    assert.equal(taskWakeups.length, 1);
+    assert.equal(taskWakeups[0]!.invocationId, taskInv.id);
+    assert.ok(taskWakeups[0]!.request.intent.includes("已交付关联事项"));
+
+    // Late bridge completion does NOT duplicate wakeup
+    await invoker.reportBridgeInvocation(collabActor, taskInv.id, {
+      phase: "terminal",
+      status: "completed",
+      outputText: "LATE_DUPLICATE",
+    });
+    assert.equal((await store.pendingCollaboratorWakeups(tenantId, 50)).length, 1);
+    await store.confirmCollaboratorWakeup(tenantId, taskWakeups[0]!.eventId);
+
+    // 5. Same-tick dispatched + completed still returns running dispatched view AND enqueues wakeup
+    const racePromise = makeAgentTools().call(
+      { ...route, tool_call_id: "tc-ack-race" },
+      fgScope,
+      {
+        action: "collaborators",
+        collaborators: {
+          action: "invoke",
+          collaboratorId: collab.collaborator_id,
+          prompt: "Back-to-back dispatched then completed",
+          permissionMode: "inherit",
+        },
+      },
+    ) as Promise<{
+      ok: boolean;
+      deliveryConfirmed: boolean;
+      invocation: { id: string; status: string; deliveryState?: string };
+    }>;
+    const claimedRace = await invoker.pollBridgeResult(collabActor, {
+      driver: "agy",
+      waitSeconds: 5,
+      instanceId: "br_b",
+      startedAtMs: 2000,
+    });
+    const raceInvId = claimedRace.invocations[0]!.id;
+    await invoker.reportBridgeInvocation(collabActor, raceInvId, {
+      phase: "dispatched",
+      externalSessionId: "agy-sess-race",
+    });
+    // Fire terminal completion immediately before yielding to racePromise's microtask continuation
+    await invoker.reportBridgeInvocation(collabActor, raceInvId, {
+      phase: "terminal",
+      status: "completed",
+      outputText: "FAST_RACE_DONE",
+      exitCode: 0,
+    });
+    const raceAck = await racePromise;
+    assert.equal(raceAck.deliveryConfirmed, true);
+    assert.equal(raceAck.invocation.status, "running");
+    assert.equal(raceAck.invocation.deliveryState, "dispatched");
+    const raceWakeups = await store.pendingCollaboratorWakeups(tenantId, 50);
+    assert.equal(raceWakeups.length, 1);
+    assert.equal(raceWakeups[0]!.invocationId, raceInvId);
+    assert.ok(raceWakeups[0]!.request.intent.includes("FAST_RACE_DONE"));
+    await store.confirmCollaboratorWakeup(tenantId, raceWakeups[0]!.eventId);
+
+    // 6. Late updateCollaboratorInvocationInternal cannot overwrite a terminal invocation settled via deliverTask
+    const guardedTaskId = await store.createTask(
+      { credential: "owner" },
+      {
+        commandId: "cmd-create-task-guard",
+        taskId: "task-ack-guard",
+        projectId: spaces.inboxId,
+        title: "终态保护测试事项",
+        description: "确保 CLI 晚到写入不会覆盖已交付状态",
+        assigneeId: collab.actant_id,
+      },
+    );
+    const cliInvId = "inv_cli_guard_test";
+    await store.createCollaboratorInvocation(
+      { credential: "owner" },
+      {
+        invocationId: cliInvId,
+        collaboratorId: collab.collaborator_id,
+        conversationId: collab.conversation_id,
+        taskId: guardedTaskId,
+        driver: "agy",
+        prompt: "cli work",
+        cwd: repoDir,
+        permissionMode: "workspace-write",
+      },
+    );
+    await store.deliverTask(collabActor, {
+      commandId: "cmd-deliver-task-guard",
+      taskId: guardedTaskId,
+      expectedRevision: 1,
+      summary: "AUTHORITATIVE_DELIVER_OUTPUT",
+    });
+    const afterLateUpdate = await store.updateCollaboratorInvocationInternal(
+      tenantId,
+      cliInvId,
+      {
+        status: "failed",
+        outputText: "STALE_CLI_OUTPUT",
+        errorMessage: "late failure should be ignored",
+      },
+    );
+    assert.equal(afterLateUpdate.status, "completed");
+    assert.equal(afterLateUpdate.output_text, "AUTHORITATIVE_DELIVER_OUTPUT");
+
+    // 7. SQLite EXPLAIN QUERY PLAN verifies both deliverTask and failOrphanedRunningInvocations use partial index collaborator_invocations_running
+    const { DatabaseSync } = await import("node:sqlite");
+    const { platformSchemaSql } = await import("../packages/platform/src/schema.js");
+    const planDb = new DatabaseSync(":memory:");
+    try {
+      planDb.exec(platformSchemaSql);
+      const explain = (sql: string) =>
+        (planDb.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as Array<{ detail: string }>)
+          .map((r) => r.detail)
+          .join(" | ");
+      assert.match(
+        explain(
+          "SELECT * FROM collaborator_invocations WHERE tenant_id=? AND owner_principal_id=? AND status='running' AND collaborator_id=? AND task_id=? ORDER BY updated_at DESC LIMIT 5",
+        ),
+        /collaborator_invocations_running/,
+      );
+      assert.match(
+        explain(
+          "SELECT tenant_id,owner_principal_id,invocation_id,conversation_id,progress_text,updated_at FROM collaborator_invocations WHERE tenant_id=? AND status='running' ORDER BY owner_principal_id ASC, status ASC, updated_at DESC, invocation_id ASC LIMIT 100",
+        ),
+        /collaborator_invocations_running/,
+      );
+      assert.match(
+        explain(
+          "SELECT tenant_id,owner_principal_id,invocation_id,conversation_id,progress_text,updated_at FROM collaborator_invocations WHERE status='running' ORDER BY tenant_id ASC, owner_principal_id ASC, status ASC, updated_at DESC, invocation_id ASC LIMIT 100",
+        ),
+        /collaborator_invocations_running/,
+      );
+    } finally {
+      planDb.close();
+    }
+  } finally {
+    invoker.dispose();
+    await objects.close();
+    await store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

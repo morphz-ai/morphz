@@ -100,6 +100,29 @@ export type CollaboratorOutboundPermissionPolicy = z.infer<
   typeof collaboratorOutboundPermissionPolicySchema
 >;
 
+export const collaboratorDeliveryStateSchema = z.enum([
+  "queued",
+  "dispatched",
+  "failed",
+]);
+export type CollaboratorDeliveryState = z.infer<
+  typeof collaboratorDeliveryStateSchema
+>;
+
+export const collaboratorWatchCheckpointSchema = z
+  .object({
+    baselineByteOffset: z.number().int().min(0).nullable().optional(),
+    baselineStepIndex: z.number().int().min(0).nullable().optional(),
+    baselineUpdateTime: z.string().trim().min(1).max(120).nullable().optional(),
+    baselineSummary: z.string().max(4000).nullable().optional(),
+    runState: z.string().trim().min(1).max(120).nullable().optional(),
+    lastActivityAt: z.string().trim().min(1).max(120).nullable().optional(),
+  })
+  .strict();
+export type CollaboratorWatchCheckpoint = z.infer<
+  typeof collaboratorWatchCheckpointSchema
+>;
+
 export const collaboratorInvocationStatusSchema = z.enum([
   "running",
   "completed",
@@ -231,6 +254,8 @@ export const collaboratorInvocationViewSchema = z
     progressText: z.string().nullable(),
     errorMessage: z.string().nullable(),
     exitCode: z.number().int().nullable(),
+    deliveryState: collaboratorDeliveryStateSchema.optional(),
+    dispatchedAt: z.string().nullable().optional(),
     startedAt: z.string(),
     finishedAt: z.string().nullable(),
     createdAt: z.string(),
@@ -261,7 +286,7 @@ export const collaboratorToolSchema = z.discriminatedUnion("action", [
         .default("inherit"),
       taskId: z.string().trim().min(1).max(120).optional(),
       resumeSessionId: z.string().trim().min(1).max(200).optional(),
-      waitSeconds: z.number().int().min(0).max(150).default(120),
+      waitSeconds: z.number().int().min(0).max(150).optional(),
       notifyOnComplete: z.boolean().optional(),
     })
     .strict(),
@@ -373,6 +398,8 @@ export type CollaboratorBridgeStatus = z.infer<
 export const collaboratorBridgeReportInputSchema = z
   .object({
     status: collaboratorInvocationStatusSchema.optional(),
+    phase: z.enum(["dispatched", "progress", "terminal"]).optional(),
+    watchCheckpoint: collaboratorWatchCheckpointSchema.optional(),
     externalSessionId: z.string().trim().min(1).max(200).nullable().optional(),
     outputText: z.string().max(200000).nullable().optional(),
     progressText: z.string().max(100000).nullable().optional(),

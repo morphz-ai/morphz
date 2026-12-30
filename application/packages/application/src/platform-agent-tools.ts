@@ -4042,7 +4042,18 @@ export class PlatformAgentTools {
           limit: request.limit,
           ...(request.after ? { after: request.after } : {}),
         });
-        const items = rows.map(toInvocationView);
+        const watches =
+          rows.length > 0 &&
+          typeof content.platform.getCollaboratorInvocationWatchesInternal ===
+            "function"
+            ? await content.platform.getCollaboratorInvocationWatchesInternal(
+                identity.tenantId,
+                rows.map((r) => r.invocation_id),
+              )
+            : new Map();
+        const items = rows.map((row) =>
+          toInvocationView(row, watches.get(row.invocation_id)),
+        );
         return {
           ok: true,
           hasMore: rows.length === request.limit,
@@ -4242,6 +4253,14 @@ export class PlatformAgentTools {
         Boolean(inputId) &&
         request.notifyOnComplete !== false &&
         collaborator.outbound_wakeup_on_complete;
+      const waitMode: "delivery_ack" | "completion" | "none" =
+        request.waitSeconds === 0
+          ? "none"
+          : request.waitSeconds !== undefined
+            ? "completion"
+            : shouldArmWakeup
+              ? "delivery_ack"
+              : "completion";
 
       const result = await invoker.startInvocation(actor, collaborator, {
         prompt: effectivePrompt,
@@ -4252,7 +4271,11 @@ export class PlatformAgentTools {
         taskId: request.taskId ?? null,
         initiatedByInputId: inputId ?? null,
         resumeSessionId: request.resumeSessionId ?? null,
-        waitSeconds: request.waitSeconds,
+        waitMode,
+        ...(waitMode === "delivery_ack" ? { deliveryAckTimeoutSeconds: 15 } : {}),
+        ...(waitMode === "completion"
+          ? { waitSeconds: request.waitSeconds ?? 120 }
+          : {}),
         ...(shouldArmWakeup
           ? {
               wakeupOrigin: {
@@ -4267,13 +4290,18 @@ export class PlatformAgentTools {
           : {}),
       });
 
+      const deliveryConfirmed =
+        result.status === "completed" || result.deliveryState === "dispatched";
       return {
         ok: true,
+        deliveryConfirmed,
         invocation: result,
         ...(result.status === "running"
           ? {
               note: shouldArmWakeup
-                ? "调用仍在后台运行中；完成后将自动唤醒当前会话汇报结果（也可调用 collaborators.wait 继续等待或 collaborators.cancel 取消）。"
+                ? deliveryConfirmed
+                  ? "已确认送达协作者并转入后台执行，完成后将自动唤醒当前会话汇报结果，无需继续等待或轮询（也可随时调用 collaborators.invocations 查看进度或 collaborators.cancel 取消）。"
+                  : "调用已入队，暂未收到桌面桥接送达确认；若桥接稍后接起并完成，将自动唤醒当前会话汇报结果，也可调用 collaborators.invocations 或 collaborators.cancel。"
                 : "调用仍在后台运行中；可调用 collaborators.wait(invocationId) 继续等待完成，或通过 collaborators.cancel 取消。",
             }
           : {}),

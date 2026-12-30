@@ -163,6 +163,8 @@ export const collaboratorsZh = {
     "collaborators.chat.route.multi": "同时发给 {names}",
     "collaborators.chat.route.single": "发给 {name}",
     "collaborators.chat.badge.resumed": "续聊",
+    "collaborators.chat.badge.sending": "发送中",
+    "collaborators.chat.badge.dispatched": "已送达 · 执行中",
     "collaborators.chat.badge.running": "执行中",
     "collaborators.chat.badge.failed": "失败",
     "collaborators.chat.badge.cancelled": "已取消",

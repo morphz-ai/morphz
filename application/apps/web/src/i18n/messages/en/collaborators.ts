@@ -177,6 +177,8 @@ export const collaboratorsEn: Readonly<Record<keyof typeof collaboratorsZh, stri
     "collaborators.chat.route.multi": "Sending to {names}",
     "collaborators.chat.route.single": "Send to {name}",
     "collaborators.chat.badge.resumed": "Resumed",
+    "collaborators.chat.badge.sending": "Sending",
+    "collaborators.chat.badge.dispatched": "Delivered · Running",
     "collaborators.chat.badge.running": "Running",
     "collaborators.chat.badge.failed": "Failed",
     "collaborators.chat.badge.cancelled": "Cancelled",

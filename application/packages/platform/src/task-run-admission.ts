@@ -142,6 +142,24 @@ export type CollaboratorWakeupAdmission = z.infer<
   typeof collaboratorWakeupAdmissionSchema
 >;
 
+export const collaboratorInvocationWatchSchema = z.strictObject({
+  invocationId: runtimeId,
+  executionMode: z.enum(["bridge", "cli"]),
+  deliveryState: z.enum(["queued", "dispatched", "failed"]),
+  dispatchedAt: timestamp.nullable(),
+  externalSessionId: z.string().trim().min(1).max(200).nullable(),
+  baselineByteOffset: z.number().int().min(0).nullable(),
+  baselineStepIndex: z.number().int().min(0).nullable(),
+  baselineUpdateTime: z.string().trim().min(1).max(120).nullable(),
+  baselineSummary: z.string().max(4000).nullable(),
+  lastObservedAt: timestamp.nullable(),
+  lastActivityAt: timestamp.nullable(),
+  lastRunState: z.string().trim().min(1).max(120).nullable(),
+});
+export type CollaboratorInvocationWatch = z.infer<
+  typeof collaboratorInvocationWatchSchema
+>;
+
 export const routineScheduleAdmissionSchema = z.strictObject({
   eventId: runtimeId,
   tenantId: runtimeId,

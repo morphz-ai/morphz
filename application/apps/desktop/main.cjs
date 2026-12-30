@@ -172,6 +172,7 @@ else {
   const localAgentIntegrations = createLocalAgentIntegrations({
     appRoot: resolve(__dirname, "..", ".."),
   });
+  localAgentIntegrations.syncInstalledSidecars();
 
   function createSwitchableConnection(initialTarget) {
     let target = initialTarget;

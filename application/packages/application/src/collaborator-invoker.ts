@@ -19,14 +19,19 @@ import type {
   CollaboratorBridgeReportInput,
   CollaboratorBridgeSessionsInput,
   CollaboratorBridgeStatus,
+  CollaboratorDeliveryState,
   CollaboratorExternalSession,
   CollaboratorInvocationPermissionMode,
   CollaboratorInvocationStatus,
   CollaboratorInvocationView,
   CollaboratorOutboundDriver,
   CollaboratorOutboundPermissionPolicy,
+  CollaboratorWatchCheckpoint,
 } from "../../core/src/collaborators.js";
-import type { CollaboratorInvocationOrigin } from "../../platform/src/task-run-admission.js";
+import type {
+  CollaboratorInvocationOrigin,
+  CollaboratorInvocationWatch,
+} from "../../platform/src/task-run-admission.js";
 import type {
   CollaboratorInvocationRow,
   CollaboratorRow,
@@ -439,7 +444,6 @@ const agyDriver: OutboundDriverAdapter = {
     for (const dir of req.extraDirs) {
       args.push("--add-dir", dir);
     }
-    args.push("--print-timeout", "15m");
     if (req.tempLogFile) {
       args.push("--log-file", req.tempLogFile);
     }
@@ -683,8 +687,28 @@ export function resolveCollaboratorDriverAdapter(
   return isLocalCliDriver(driver) ? DRIVERS[driver] : null;
 }
 
+export type CollaboratorBridgePollItem = CollaboratorInvocationView & {
+  bridgeAction: "dispatch" | "resume_watch";
+  watchCheckpoint?: CollaboratorWatchCheckpoint | null;
+};
+
+function watchToCheckpoint(
+  watch: CollaboratorInvocationWatch | null | undefined,
+): CollaboratorWatchCheckpoint | null {
+  if (!watch) return null;
+  return {
+    baselineByteOffset: watch.baselineByteOffset,
+    baselineStepIndex: watch.baselineStepIndex,
+    baselineUpdateTime: watch.baselineUpdateTime,
+    baselineSummary: watch.baselineSummary,
+    runState: watch.lastRunState,
+    lastActivityAt: watch.lastActivityAt,
+  };
+}
+
 export function toInvocationView(
   row: CollaboratorInvocationRow,
+  watch?: CollaboratorInvocationWatch | null,
 ): CollaboratorInvocationView {
   return {
     id: row.invocation_id,
@@ -705,6 +729,12 @@ export function toInvocationView(
     progressText: row.progress_text,
     errorMessage: row.error_message,
     exitCode: row.exit_code,
+    ...(watch
+      ? {
+          deliveryState: watch.deliveryState,
+          dispatchedAt: watch.dispatchedAt,
+        }
+      : {}),
     startedAt: row.started_at,
     finishedAt: row.finished_at,
     createdAt: row.created_at,
@@ -993,8 +1023,16 @@ type ActiveInvocation = {
   child?: ChildProcess;
   cancelled: boolean;
   bridgeDispatched?: boolean;
+  bridgeClaimedInstanceId?: string | null;
+  deliveryState: CollaboratorDeliveryState;
+  dispatchedAt: string | null;
   syncWaiters: number;
+  ackWaiters: number;
+  dispatchedAckDelivered: boolean;
   donePromise: Promise<CollaboratorInvocationView>;
+  dispatchedPromise: Promise<CollaboratorInvocationView>;
+  resolveDispatched?: (view: CollaboratorInvocationView) => void;
+  resolveDone?: (view: CollaboratorInvocationView) => void;
   resolveBridge?: (view: CollaboratorInvocationView) => void;
   cancel: () => void | Promise<void>;
 };
@@ -1051,6 +1089,29 @@ export class CollaboratorInvoker {
         dataDir: options.externalAdaptersDataDir,
         env: this.env,
       });
+    options.platform.setCollaboratorInvocationHooks?.({
+      isSyncWaited: (invocationId) =>
+        this.hasSyncCompletionReceiver(this.activeRuns.get(invocationId)),
+      onSettled: (row) => {
+        const run = this.activeRuns.get(row.invocation_id);
+        if (run) {
+          this.activeRuns.delete(row.invocation_id);
+          const view = toInvocationView(row);
+          run.resolveDispatched?.(view);
+          run.resolveDone?.(view);
+          run.resolveBridge?.(view);
+        }
+        this.options.onChanged?.();
+      },
+    });
+  }
+
+  private hasSyncCompletionReceiver(run: ActiveInvocation | undefined): boolean {
+    if (!run) return false;
+    return (
+      run.syncWaiters > 0 ||
+      (run.ackWaiters > 0 && !run.dispatchedAckDelivered)
+    );
   }
 
   private supportsAgyStreamJson(binaryPath: string): boolean {
@@ -1304,19 +1365,133 @@ export class CollaboratorInvoker {
     };
   }
 
-  private claimPendingBridgeInvocations(
+  private createRehydratedBridgeRun(
+    row: CollaboratorInvocationRow,
+    watch: CollaboratorInvocationWatch,
+  ): ActiveInvocation {
+    let resolveBridge!: (view: CollaboratorInvocationView) => void;
+    let resolveDispatched!: (view: CollaboratorInvocationView) => void;
+    const donePromise = new Promise<CollaboratorInvocationView>((resolve) => {
+      resolveBridge = resolve;
+    });
+    const dispatchedPromise = new Promise<CollaboratorInvocationView>(
+      (resolve) => {
+        resolveDispatched = resolve;
+      },
+    );
+    const activeBridgeRun: ActiveInvocation = {
+      invocationId: row.invocation_id,
+      tenantId: row.tenant_id,
+      kind: "bridge",
+      cancelled: false,
+      bridgeDispatched: true,
+      bridgeClaimedInstanceId: null,
+      deliveryState: watch.deliveryState,
+      dispatchedAt: watch.dispatchedAt,
+      syncWaiters: 0,
+      ackWaiters: 0,
+      dispatchedAckDelivered: true,
+      donePromise,
+      dispatchedPromise,
+      resolveDispatched,
+      resolveDone: resolveBridge,
+      resolveBridge,
+      cancel: async () => {
+        if (activeBridgeRun.cancelled) return;
+        activeBridgeRun.cancelled = true;
+        this.activeRuns.delete(row.invocation_id);
+        const cancelledRow =
+          await this.options.platform.updateCollaboratorInvocationInternal(
+            row.tenant_id,
+            row.invocation_id,
+            {
+              status: "cancelled",
+              progressText: "已取消",
+              errorMessage: "调用已取消。",
+              finishedAt: new Date().toISOString(),
+            },
+          );
+        this.options.onChanged?.();
+        const cancelledView = toInvocationView(cancelledRow, watch);
+        resolveDispatched(cancelledView);
+        resolveBridge(cancelledView);
+      },
+    };
+    resolveDispatched(toInvocationView(row, watch));
+    this.activeRuns.set(row.invocation_id, activeBridgeRun);
+    return activeBridgeRun;
+  }
+
+  private async claimPendingBridgeInvocations(
     rows: CollaboratorInvocationRow[],
-  ): CollaboratorInvocationView[] {
+    instanceId?: string,
+  ): Promise<CollaboratorBridgePollItem[]> {
     // Shutdown may have started while the store was listing pending work.
+    if (this.bridgePollingStopped || rows.length === 0) return [];
+    const watches = new Map<string, CollaboratorInvocationWatch>();
+    if (
+      typeof this.options.platform.getCollaboratorInvocationWatchesInternal ===
+      "function"
+    ) {
+      const byTenant = new Map<string, string[]>();
+      for (const row of rows) {
+        const ids = byTenant.get(row.tenant_id) ?? [];
+        ids.push(row.invocation_id);
+        byTenant.set(row.tenant_id, ids);
+      }
+      for (const [tid, ids] of byTenant) {
+        const fetched =
+          await this.options.platform.getCollaboratorInvocationWatchesInternal(
+            tid,
+            ids,
+          );
+        for (const [invId, watch] of fetched) {
+          watches.set(`${tid}:${invId}`, watch);
+        }
+      }
+    }
     if (this.bridgePollingStopped) return [];
-    const claimed: CollaboratorInvocationView[] = [];
+    const claimKey = asNonEmptyString(instanceId) ?? "__legacy__";
+    const claimed: CollaboratorBridgePollItem[] = [];
     for (const row of rows) {
+      const watch = watches.get(`${row.tenant_id}:${row.invocation_id}`) ?? null;
+      const persistedSessionId =
+        watch?.externalSessionId ?? row.external_session_id;
+      if (watch?.deliveryState === "dispatched" && persistedSessionId) {
+        const run =
+          this.activeRuns.get(row.invocation_id) ??
+          this.createRehydratedBridgeRun(row, watch);
+        if (run.kind !== "bridge" || run.bridgeClaimedInstanceId === claimKey) {
+          continue;
+        }
+        run.bridgeDispatched = true;
+        run.deliveryState = "dispatched";
+        run.dispatchedAt = watch.dispatchedAt;
+        run.bridgeClaimedInstanceId = claimKey;
+        claimed.push({
+          ...toInvocationView(
+            {
+              ...row,
+              external_session_id: persistedSessionId,
+            },
+            watch,
+          ),
+          bridgeAction: "resume_watch",
+          watchCheckpoint: watchToCheckpoint(watch),
+        });
+        continue;
+      }
       const run = this.activeRuns.get(row.invocation_id);
       if (!run || run.kind !== "bridge" || run.bridgeDispatched) {
         continue;
       }
       run.bridgeDispatched = true;
-      claimed.push(toInvocationView(row));
+      run.bridgeClaimedInstanceId = claimKey;
+      claimed.push({
+        ...toInvocationView(row, watch),
+        bridgeAction: "dispatch",
+        watchCheckpoint: null,
+      });
     }
     return claimed;
   }
@@ -1329,7 +1504,7 @@ export class CollaboratorInvoker {
       instanceId?: string;
       startedAtMs?: number;
     } = {},
-  ): Promise<{ invocations: CollaboratorInvocationView[]; superseded: boolean }> {
+  ): Promise<{ invocations: CollaboratorBridgePollItem[]; superseded: boolean }> {
     const driver: CollaboratorOutboundDriver = options.driver ?? "agy";
     const scope = await this.options.platform.resolveCollaboratorBridgeScope(
       actor,
@@ -1355,11 +1530,12 @@ export class CollaboratorInvoker {
       scope.collaboratorId,
       driver,
     );
-    const initial = this.claimPendingBridgeInvocations(
+    const initial = await this.claimPendingBridgeInvocations(
       await this.options.platform.listCollaboratorBridgeInvocations(actor, {
         driver,
         limit: 10,
       }),
+      instanceId,
     );
     if (initial.length > 0 || this.bridgePollingStopped) {
       return { invocations: initial, superseded: false };
@@ -1407,11 +1583,12 @@ export class CollaboratorInvoker {
       driver,
     );
     return {
-      invocations: this.claimPendingBridgeInvocations(
+      invocations: await this.claimPendingBridgeInvocations(
         await this.options.platform.listCollaboratorBridgeInvocations(actor, {
           driver,
           limit: 10,
         }),
+        instanceId,
       ),
       superseded: false,
     };
@@ -1425,7 +1602,7 @@ export class CollaboratorInvoker {
       instanceId?: string;
       startedAtMs?: number;
     } = {},
-  ): Promise<CollaboratorInvocationView[]> {
+  ): Promise<CollaboratorBridgePollItem[]> {
     const result = await this.pollBridgeResult(actor, options);
     return result.invocations;
   }
@@ -1446,12 +1623,33 @@ export class CollaboratorInvoker {
       updated.collaborator_id,
       updated.driver,
     );
-    const view = toInvocationView(updated);
+    const watch =
+      typeof this.options.platform.getCollaboratorInvocationWatchInternal ===
+      "function"
+        ? await this.options.platform.getCollaboratorInvocationWatchInternal(
+            updated.tenant_id,
+            invocationId,
+          )
+        : null;
+    const view = toInvocationView(updated, watch);
+    const activeRun = this.activeRuns.get(invocationId);
+    if (
+      updated.status === "running" &&
+      (watch?.deliveryState === "dispatched" || patch.phase === "dispatched")
+    ) {
+      if (activeRun && activeRun.kind === "bridge") {
+        activeRun.deliveryState = "dispatched";
+        activeRun.dispatchedAt = watch?.dispatchedAt ?? activeRun.dispatchedAt ?? new Date().toISOString();
+        activeRun.dispatchedAckDelivered = true;
+        activeRun.resolveDispatched?.(view);
+      }
+    }
     if (updated.status !== "running") {
-      const activeRun = this.activeRuns.get(invocationId);
-      const hadSyncWaiter = Boolean(activeRun && activeRun.syncWaiters > 0);
+      const hadSyncWaiter = this.hasSyncCompletionReceiver(activeRun);
       if (activeRun && activeRun.kind === "bridge") {
         this.activeRuns.delete(invocationId);
+        activeRun.resolveDispatched?.(view);
+        activeRun.resolveDone?.(view);
         activeRun.resolveBridge?.(view);
       }
       if (updated.status === "completed" || updated.status === "failed") {
@@ -1871,6 +2069,8 @@ export class CollaboratorInvoker {
       initiatedByInputId?: string | null;
       resumeSessionId?: string | null;
       waitSeconds?: number;
+      waitMode?: "delivery_ack" | "completion" | "none";
+      deliveryAckTimeoutSeconds?: number;
       wakeupOrigin?: Omit<
         CollaboratorInvocationOrigin,
         | "tenantId"
@@ -1939,6 +2139,11 @@ export class CollaboratorInvoker {
     const storedPrompt = params.storedPrompt ?? params.prompt;
     const targetConversationId =
       params.conversationId ?? collaborator.conversation_id;
+    const effectiveWaitMode: "delivery_ack" | "completion" | "none" =
+      params.waitMode ??
+      (params.waitSeconds === 0 ? "none" : "completion");
+    const initialSyncWaiters = effectiveWaitMode === "completion" ? 1 : 0;
+    const initialAckWaiters = effectiveWaitMode === "delivery_ack" ? 1 : 0;
 
     if (bridgeOnline) {
       const created = await this.options.platform.createCollaboratorInvocation(
@@ -1956,6 +2161,19 @@ export class CollaboratorInvoker {
           resumedSessionId: params.resumeSessionId ?? null,
         },
       );
+      const initialWatch =
+        typeof this.options.platform.upsertCollaboratorInvocationWatchInternal ===
+        "function"
+          ? await this.options.platform.upsertCollaboratorInvocationWatchInternal(
+              tenantId,
+              {
+                invocationId,
+                executionMode: "bridge",
+                deliveryState: "queued",
+                externalSessionId: params.resumeSessionId ?? null,
+              },
+            )
+          : null;
       if (
         params.wakeupOrigin &&
         params.initiatedByInputId &&
@@ -1980,17 +2198,31 @@ export class CollaboratorInvoker {
           },
         );
       let resolveBridge!: (view: CollaboratorInvocationView) => void;
+      let resolveDispatched!: (view: CollaboratorInvocationView) => void;
       const donePromise = new Promise<CollaboratorInvocationView>((resolve) => {
         resolveBridge = resolve;
       });
+      const dispatchedPromise = new Promise<CollaboratorInvocationView>(
+        (resolve) => {
+          resolveDispatched = resolve;
+        },
+      );
       const activeBridgeRun: ActiveInvocation = {
         invocationId,
         tenantId,
         kind: "bridge",
         cancelled: false,
         bridgeDispatched: false,
-        syncWaiters: params.waitSeconds === 0 ? 0 : 1,
+        bridgeClaimedInstanceId: null,
+        deliveryState: "queued",
+        dispatchedAt: null,
+        syncWaiters: initialSyncWaiters,
+        ackWaiters: initialAckWaiters,
+        dispatchedAckDelivered: false,
         donePromise,
+        dispatchedPromise,
+        resolveDispatched,
+        resolveDone: resolveBridge,
         resolveBridge,
         cancel: async () => {
           if (activeBridgeRun.cancelled) return;
@@ -2008,7 +2240,9 @@ export class CollaboratorInvoker {
               },
             );
           this.options.onChanged?.();
-          resolveBridge(toInvocationView(cancelledRow));
+          const cancelledView = toInvocationView(cancelledRow, initialWatch);
+          resolveDispatched(cancelledView);
+          resolveBridge(cancelledView);
         },
       };
       this.activeRuns.set(invocationId, activeBridgeRun);
@@ -2019,8 +2253,21 @@ export class CollaboratorInvoker {
         collaborator.collaborator_id,
         adapter.id,
       );
-      if (params.waitSeconds === 0) {
-        return toInvocationView(updated || created);
+      if (effectiveWaitMode === "none") {
+        return toInvocationView(updated || created, initialWatch);
+      }
+      if (effectiveWaitMode === "delivery_ack") {
+        const ackTimeoutSeconds = Math.max(
+          1,
+          Math.min(60, params.deliveryAckTimeoutSeconds ?? 15),
+        );
+        return this.awaitDeliveryAckOrSnapshot(
+          tenantId,
+          invocationId,
+          activeBridgeRun,
+          ackTimeoutSeconds,
+          true,
+        );
       }
       const waitSeconds = Math.max(1, Math.min(150, params.waitSeconds ?? 120));
       return this.awaitRunOrSnapshot(
@@ -2066,6 +2313,19 @@ export class CollaboratorInvoker {
       permissionMode: params.permissionMode,
       resumedSessionId: params.resumeSessionId ?? null,
     });
+    let currentCliWatch: CollaboratorInvocationWatch | null =
+      typeof this.options.platform.upsertCollaboratorInvocationWatchInternal ===
+      "function"
+        ? await this.options.platform.upsertCollaboratorInvocationWatchInternal(
+            tenantId,
+            {
+              invocationId,
+              executionMode: "cli",
+              deliveryState: "queued",
+              externalSessionId: params.resumeSessionId ?? null,
+            },
+          )
+        : null;
     if (
       params.wakeupOrigin &&
       params.initiatedByInputId &&
@@ -2172,14 +2432,27 @@ export class CollaboratorInvoker {
       stderrBuffer = handleChunk(stderrBuffer, chunk, true);
     });
 
+    let resolveDispatched!: (view: CollaboratorInvocationView) => void;
+    const dispatchedPromise = new Promise<CollaboratorInvocationView>(
+      (resolve) => {
+        resolveDispatched = resolve;
+      },
+    );
+
     const activeRun: ActiveInvocation = {
       invocationId,
       tenantId,
       kind: "cli",
       child,
       cancelled: false,
-      syncWaiters: params.waitSeconds === 0 ? 0 : 1,
+      deliveryState: "queued",
+      dispatchedAt: null,
+      syncWaiters: initialSyncWaiters,
+      ackWaiters: initialAckWaiters,
+      dispatchedAckDelivered: false,
       donePromise: undefined as unknown as Promise<CollaboratorInvocationView>,
+      dispatchedPromise,
+      resolveDispatched,
       cancel: () => {
         activeRun.cancelled = true;
         try {
@@ -2202,6 +2475,7 @@ export class CollaboratorInvoker {
     };
 
     activeRun.donePromise = new Promise<CollaboratorInvocationView>((resolve) => {
+      activeRun.resolveDone = resolve;
       let settled = false;
       const finish = async (
         exitCode: number | null,
@@ -2257,24 +2531,78 @@ export class CollaboratorInvoker {
           exitCode: exitCode ?? null,
           finishedAt: new Date().toISOString(),
         });
-        const hadSyncWaiter = activeRun.syncWaiters > 0;
+        const hadSyncWaiter = this.hasSyncCompletionReceiver(activeRun);
         this.activeRuns.delete(invocationId);
         const finalRow =
           await this.options.platform.getCollaboratorInvocationInternal(
             tenantId,
             invocationId,
           );
-        if (status === "completed" || status === "failed") {
+        if (
+          currentCliWatch &&
+          activeRun.deliveryState === "queued" &&
+          status === "failed" &&
+          typeof this.options.platform.upsertCollaboratorInvocationWatchInternal ===
+            "function"
+        ) {
+          currentCliWatch =
+            await this.options.platform.upsertCollaboratorInvocationWatchInternal(
+              tenantId,
+              {
+                invocationId,
+                executionMode: "cli",
+                deliveryState: "failed",
+                lastObservedAt: new Date().toISOString(),
+              },
+            ).catch(() => currentCliWatch);
+        }
+        if (finalRow.status === "completed" || finalRow.status === "failed") {
           await this.maybeEnqueueWakeup(
             tenantId,
             invocationId,
-            status,
+            finalRow.status,
             hadSyncWaiter,
           );
         }
-        resolve(toInvocationView(finalRow));
+        const finalView = toInvocationView(finalRow, currentCliWatch);
+        activeRun.resolveDispatched?.(finalView);
+        resolve(finalView);
       };
 
+      child.once("spawn", () => {
+        if (settled || activeRun.deliveryState === "dispatched") return;
+        const dispatchedAt = new Date().toISOString();
+        activeRun.deliveryState = "dispatched";
+        activeRun.dispatchedAt = dispatchedAt;
+        void (async () => {
+          if (
+            typeof this.options.platform.upsertCollaboratorInvocationWatchInternal ===
+            "function"
+          ) {
+            currentCliWatch =
+              await this.options.platform.upsertCollaboratorInvocationWatchInternal(
+                tenantId,
+                {
+                  invocationId,
+                  executionMode: "cli",
+                  deliveryState: "dispatched",
+                  dispatchedAt,
+                  externalSessionId: state.externalSessionId,
+                  lastObservedAt: dispatchedAt,
+                },
+              ).catch(() => currentCliWatch);
+          }
+          const row = await this.options.platform
+            .getCollaboratorInvocationInternal(tenantId, invocationId)
+            .catch(() => null);
+          if (!settled && row && row.status === "running") {
+            activeRun.dispatchedAckDelivered = true;
+            activeRun.resolveDispatched?.(
+              toInvocationView(row, currentCliWatch),
+            );
+          }
+        })();
+      });
       child.once("error", (err) => {
         void finish(null, err);
       });
@@ -2285,13 +2613,27 @@ export class CollaboratorInvoker {
 
     this.activeRuns.set(invocationId, activeRun);
 
-    if (params.waitSeconds === 0) {
+    if (effectiveWaitMode === "none") {
       const row =
         await this.options.platform.getCollaboratorInvocationInternal(
           tenantId,
           invocationId,
         );
-      return toInvocationView(row);
+      return toInvocationView(row, currentCliWatch);
+    }
+
+    if (effectiveWaitMode === "delivery_ack") {
+      const ackTimeoutSeconds = Math.max(
+        1,
+        Math.min(60, params.deliveryAckTimeoutSeconds ?? 15),
+      );
+      return this.awaitDeliveryAckOrSnapshot(
+        tenantId,
+        invocationId,
+        activeRun,
+        ackTimeoutSeconds,
+        true,
+      );
     }
 
     const waitSeconds = Math.max(1, Math.min(150, params.waitSeconds ?? 120));
@@ -2302,6 +2644,53 @@ export class CollaboratorInvoker {
       waitSeconds,
       true,
     );
+  }
+
+  private async awaitDeliveryAckOrSnapshot(
+    tenantId: string,
+    invocationId: string,
+    activeRun: ActiveInvocation,
+    ackTimeoutSeconds: number,
+    alreadyCounted = false,
+  ): Promise<CollaboratorInvocationView> {
+    if (!alreadyCounted) {
+      activeRun.ackWaiters += 1;
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeoutMarker = Symbol("ack-timeout");
+    try {
+      const winner = await Promise.race([
+        activeRun.donePromise,
+        activeRun.dispatchedPromise,
+        new Promise<typeof timeoutMarker>((resolve) => {
+          timer = setTimeout(
+            () => resolve(timeoutMarker),
+            ackTimeoutSeconds * 1000,
+          );
+          timer.unref?.();
+        }),
+      ]);
+      if (winner !== timeoutMarker) {
+        return winner;
+      }
+      const row =
+        await this.options.platform.getCollaboratorInvocationInternal(
+          tenantId,
+          invocationId,
+        );
+      const watch =
+        typeof this.options.platform.getCollaboratorInvocationWatchInternal ===
+        "function"
+          ? await this.options.platform.getCollaboratorInvocationWatchInternal(
+              tenantId,
+              invocationId,
+            )
+          : null;
+      return toInvocationView(row, watch);
+    } finally {
+      activeRun.ackWaiters = Math.max(0, activeRun.ackWaiters - 1);
+      if (timer) clearTimeout(timer);
+    }
   }
 
   private async awaitRunOrSnapshot(
@@ -2408,7 +2797,7 @@ export class CollaboratorInvoker {
       if (run.kind === "cli") {
         void run.cancel();
       } else {
-        run.resolveBridge?.({
+        const stoppedView: CollaboratorInvocationView = {
           id: run.invocationId,
           tenantId: run.tenantId,
           ownerPrincipalId: "",
@@ -2431,7 +2820,9 @@ export class CollaboratorInvoker {
           finishedAt: new Date().toISOString(),
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString(),
-        });
+        };
+        run.resolveDispatched?.(stoppedView);
+        run.resolveBridge?.(stoppedView);
       }
     }
   }

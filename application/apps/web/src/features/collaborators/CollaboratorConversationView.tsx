@@ -1148,7 +1148,7 @@ export function CollaboratorConversationView({
       return {
         id: `inv:${inv.id}`,
         createdAt: inv.createdAt,
-        versionKey: `${inv.status}:${inv.updatedAt}:${inv.outputText?.length ?? 0}:${inv.progressText ?? ""}:${locale}`,
+        versionKey: `${inv.status}:${inv.deliveryState ?? ""}:${inv.updatedAt}:${inv.outputText?.length ?? 0}:${inv.progressText ?? ""}:${locale}`,
         render: () => (
           <div className="collab-invocation-pair" data-invocation-id={inv.id}>
             <article className="message conversation-message human-message collab-invocation-prompt">
@@ -1181,7 +1181,11 @@ export function CollaboratorConversationView({
                 <span>{targetCollab.name}</span>
                 {inv.status === "running" && (
                   <Badge variant="accent">
-                    {t("collaborators.chat.badge.running")}
+                    {inv.deliveryState === "queued"
+                      ? t("collaborators.chat.badge.sending")
+                      : inv.deliveryState === "dispatched"
+                        ? t("collaborators.chat.badge.dispatched")
+                        : t("collaborators.chat.badge.running")}
                   </Badge>
                 )}
                 {inv.status === "failed" && (

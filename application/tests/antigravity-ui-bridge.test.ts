@@ -48,6 +48,11 @@ type BridgeModule = {
     env?: NodeJS.ProcessEnv,
     deps?: Record<string, unknown>,
   ) => Promise<{ externalSessionId: string; outputText: string }>;
+  watchAntigravityTurn: (
+    target: Record<string, unknown>,
+    env?: NodeJS.ProcessEnv,
+    deps?: Record<string, unknown>,
+  ) => Promise<{ externalSessionId: string; outputText: string | null; stoppedRemotely?: boolean }>;
   runBridgeLoop: (options?: Record<string, unknown>) => Promise<{ exitReason: string }>;
 };
 
@@ -56,6 +61,7 @@ const {
   discoverMorphzUrl,
   listAntigravityConversations,
   dispatchToAntigravityUi,
+  watchAntigravityTurn,
   extractConversationIdFromOutput,
   extractDirectReplyText,
   readTranscriptLastReply,
@@ -126,6 +132,10 @@ test("dispatchToAntigravityUi uses single new-conversation flag form, ignores ra
   let getCount = 0;
   const mockLs = createServer((req, res) => {
     res.setHeader("Content-Type", "application/json");
+    if (req.url === "/product.v1.ConversationService/ListConversations") {
+      res.end(JSON.stringify({ conversations: [] }));
+      return;
+    }
     if (req.url === "/product.v1.ConversationService/GetConversation") {
       getCount += 1;
       res.end(
@@ -266,8 +276,9 @@ test("runBridgeLoop polls Morphz bridge endpoint and reports execution result", 
     ) {
       const chunks: Buffer[] = [];
       for await (const c of req) chunks.push(c as Buffer);
-      reports.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
-      res.end(JSON.stringify({ id: "inv_bridge_1", status: "completed" }));
+      const patch = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      reports.push(patch);
+      res.end(JSON.stringify({ id: "inv_bridge_1", status: patch.status ?? "running" }));
       return;
     }
     res.statusCode = 404;
@@ -456,7 +467,7 @@ test("spawned antigravity-ui-bridge.mjs connects to real Morphz HTTP server and 
       externalSessionId: string | null;
       outputText: string | null;
     } | null = null;
-    for (let i = 0; i < 60; i += 1) {
+    for (let i = 0; i < 120; i += 1) {
       const listRes = await fetch(
         `${baseUrl}/api/platform/collaborators/${collab.collaborator.id}/invocations`,
         { headers: { Authorization: `Bearer ${ownerToken.plaintext}` } },
@@ -1002,4 +1013,404 @@ test("dispatchToAntigravityUi does not retry send-message without --as-user on R
     "2af49678-74aa-4633-acd0-75b82627144a",
     "ping",
   ]);
+});
+
+test("runBridgeLoop sends immediate dispatched ack with baseline checkpoint, resumes watch without re-sending, stops on remote terminal, retries terminal report on port change, and anchors queued transcript replies", async () => {
+  const brainDir = mkdtempSync(join(tmpdir(), "morphz-bridge-resume-"));
+  const convId = "33333333-4444-5555-6666-777777777777";
+  const logDir = join(brainDir, convId, ".system_generated", "logs");
+  mkdirSync(logDir, { recursive: true });
+  const transcriptPath = join(logDir, "transcript.jsonl");
+  writeFileSync(
+    transcriptPath,
+    JSON.stringify({ step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", content: "PRIOR-TURN" }) + "\n",
+  );
+
+  // 1. Two-phase dispatched ack + no premature timeout while active + transcript prompt anchoring
+  const phaseReports: Array<Record<string, unknown>> = [];
+  let lsPollCount = 0;
+  let sendCalls = 0;
+  const mockLs = createServer((req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    if (req.url === "/product.v1.ConversationService/ListConversations") {
+      res.end(JSON.stringify({ conversations: [] }));
+      return;
+    }
+    if (req.url === "/product.v1.ConversationService/GetConversation") {
+      lsPollCount += 1;
+      const done = lsPollCount >= 5;
+      if (done) {
+        writeFileSync(
+          transcriptPath,
+          [
+            JSON.stringify({ step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", content: "PRIOR-TURN" }),
+            JSON.stringify({ step_index: 2, type: "USER_INPUT", status: "DONE", content: "FIRST-QUEUED-TASK" }),
+            JSON.stringify({ step_index: 3, type: "PLANNER_RESPONSE", status: "DONE", content: "WRONG-REPLY-A" }),
+            JSON.stringify({ step_index: 4, type: "USER_INPUT", status: "DONE", content: "SECOND-TASK-MARKER" }),
+            JSON.stringify({ step_index: 5, type: "PLANNER_RESPONSE", status: "DONE", content: "EXACT-REPLY-B" }),
+          ].join("\n") + "\n",
+        );
+      }
+      res.end(
+        JSON.stringify({
+          id: convId,
+          state: {
+            runState: done ? "RUN_STATE_IDLE" : "RUN_STATE_RUNNING",
+            updateTime: done ? "2026-12-30T07:05:00Z" : "2026-12-30T07:00:00Z",
+            summary: done ? "已完成" : `运行中 #${lsPollCount}`,
+          },
+        }),
+      );
+      return;
+    }
+    res.statusCode = 404;
+    res.end("{}");
+  });
+  await new Promise<void>((resolve) => mockLs.listen(0, "127.0.0.1", () => resolve()));
+
+  const mockMorphz = createServer(async (req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    if (req.url?.startsWith("/api/platform/collaborators/bridge/poll")) {
+      res.end(
+        JSON.stringify({
+          invocations: [
+            {
+              id: "inv_two_phase",
+              prompt: "SECOND-TASK-MARKER\n详细内容",
+              cwd: "/tmp/repo",
+              resumedSessionId: convId,
+              bridgeAction: "dispatch",
+            },
+          ],
+        }),
+      );
+      return;
+    }
+    if (req.url === "/api/platform/collaborators/bridge/invocations/inv_two_phase/report") {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(c as Buffer);
+      phaseReports.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+      res.end(JSON.stringify({ id: "inv_two_phase", status: "running" }));
+      return;
+    }
+    res.statusCode = 404;
+    res.end("{}");
+  });
+  await new Promise<void>((resolve) => mockMorphz.listen(0, "127.0.0.1", () => resolve()));
+
+  // 2. resume_watch NEVER calls execAgentApi and picks up completed output cleanly
+  const resumeReports: Array<Record<string, unknown>> = [];
+  let resumeSendCalls = 0;
+  const resumeMorphz = createServer(async (req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    if (req.url?.startsWith("/api/platform/collaborators/bridge/poll")) {
+      res.end(
+        JSON.stringify({
+          invocations: [
+            {
+              id: "inv_resume_1",
+              prompt: "SECOND-TASK-MARKER",
+              cwd: "/tmp/repo",
+              externalSessionId: convId,
+              resumedSessionId: convId,
+              bridgeAction: "resume_watch",
+              watchCheckpoint: {
+                baselineByteOffset: 10,
+                baselineStepIndex: 1,
+                baselineUpdateTime: "2026-12-30T07:00:00Z",
+                baselineSummary: null,
+              },
+            },
+          ],
+        }),
+      );
+      return;
+    }
+    if (req.url === "/api/platform/collaborators/bridge/invocations/inv_resume_1/report") {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(c as Buffer);
+      resumeReports.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+      res.end(JSON.stringify({ id: "inv_resume_1", status: "completed" }));
+      return;
+    }
+    res.statusCode = 404;
+    res.end("{}");
+  });
+  await new Promise<void>((resolve) => resumeMorphz.listen(0, "127.0.0.1", () => resolve()));
+
+  // 3. Remote cancellation reported via progress stops watching cleanly without terminal overwrite
+  const cancelReports: Array<Record<string, unknown>> = [];
+  let cancelLsPolls = 0;
+  const cancelLs = createServer((req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    if (req.url === "/product.v1.ConversationService/ListConversations") {
+      res.end(JSON.stringify({ conversations: [] }));
+      return;
+    }
+    if (req.url === "/product.v1.ConversationService/GetConversation") {
+      cancelLsPolls += 1;
+      res.end(JSON.stringify({ id: convId, state: { runState: "RUN_STATE_RUNNING", summary: "工作中" } }));
+      return;
+    }
+    res.statusCode = 404;
+    res.end("{}");
+  });
+  await new Promise<void>((resolve) => cancelLs.listen(0, "127.0.0.1", () => resolve()));
+
+  const cancelMorphz = createServer(async (req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    if (req.url?.startsWith("/api/platform/collaborators/bridge/poll")) {
+      res.end(
+        JSON.stringify({
+          invocations: [
+            {
+              id: "inv_cancel_remote",
+              prompt: "CANCEL-ME",
+              cwd: "/tmp/repo",
+              externalSessionId: convId,
+              resumedSessionId: convId,
+              bridgeAction: "resume_watch",
+            },
+          ],
+        }),
+      );
+      return;
+    }
+    if (req.url === "/api/platform/collaborators/bridge/invocations/inv_cancel_remote/report") {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(c as Buffer);
+      cancelReports.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+      res.end(JSON.stringify({ id: "inv_cancel_remote", status: "cancelled" }));
+      return;
+    }
+    res.statusCode = 404;
+    res.end("{}");
+  });
+  await new Promise<void>((resolve) => cancelMorphz.listen(0, "127.0.0.1", () => resolve()));
+
+  // 4. Terminal report survives temporary Morphz port change via rediscovery retry
+  const dataDir = mkdtempSync(join(tmpdir(), "morphz-bridge-retry-"));
+  const retryReports: Array<Record<string, unknown>> = [];
+  let firstPortPollSeen = false;
+  const morphzA = createServer((req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    if (req.url?.startsWith("/api/platform/collaborators/bridge/poll")) {
+      firstPortPollSeen = true;
+      res.end(
+        JSON.stringify({
+          invocations: [
+            {
+              id: "inv_retry_term",
+              prompt: "SECOND-TASK-MARKER",
+              cwd: "/tmp/repo",
+              externalSessionId: convId,
+              resumedSessionId: convId,
+              bridgeAction: "resume_watch",
+              watchCheckpoint: { baselineByteOffset: 10, baselineStepIndex: 1 },
+            },
+          ],
+        }),
+      );
+      return;
+    }
+    // Fail terminal report on old port to simulate Morphz restart
+    res.statusCode = 503;
+    res.end(JSON.stringify({ error: "restarting" }));
+  });
+  await new Promise<void>((resolve) => morphzA.listen(0, "127.0.0.1", () => resolve()));
+
+  const morphzB = createServer(async (req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    if (req.url === "/api/platform/collaborators/bridge/invocations/inv_retry_term/report") {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(c as Buffer);
+      retryReports.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+      res.end(JSON.stringify({ id: "inv_retry_term", status: "completed" }));
+      return;
+    }
+    res.statusCode = 404;
+    res.end("{}");
+  });
+  await new Promise<void>((resolve) => morphzB.listen(0, "127.0.0.1", () => resolve()));
+
+  try {
+    const lsPort = (mockLs.address() as { port: number }).port;
+    const mPort = (mockMorphz.address() as { port: number }).port;
+    await runBridgeLoop({
+      env: {
+        ANTIGRAVITY_LS_ADDRESS: `127.0.0.1:${lsPort}`,
+        ANTIGRAVITY_CSRF_TOKEN: "csrf_1",
+      },
+      token: "mz_col_t",
+      morphzUrl: `http://127.0.0.1:${mPort}`,
+      waitSeconds: 0,
+      maxPolls: 1,
+      dispatchDeps: {
+        brainDir,
+        pollIntervalMs: 5,
+        progressReportIntervalMs: 0,
+        execAgentApi: async () => {
+          sendCalls += 1;
+          return { stdout: "", stderr: "" };
+        },
+      },
+    });
+    assert.equal(sendCalls, 1);
+    assert.equal(phaseReports[0]?.phase, "dispatched");
+    assert.equal(
+      (phaseReports[0]?.watchCheckpoint as { baselineStepIndex?: number })?.baselineStepIndex,
+      1,
+    );
+    const doneReport = phaseReports.find((r) => r.status === "completed");
+    assert.ok(doneReport);
+    assert.equal(doneReport.outputText, "EXACT-REPLY-B");
+
+    // 2. resume_watch check
+    const rPort = (resumeMorphz.address() as { port: number }).port;
+    await runBridgeLoop({
+      env: {
+        ANTIGRAVITY_LS_ADDRESS: `127.0.0.1:${lsPort}`,
+        ANTIGRAVITY_CSRF_TOKEN: "csrf_1",
+      },
+      token: "mz_col_t",
+      morphzUrl: `http://127.0.0.1:${rPort}`,
+      waitSeconds: 0,
+      maxPolls: 1,
+      dispatchDeps: {
+        brainDir,
+        pollIntervalMs: 5,
+        execAgentApi: async () => {
+          resumeSendCalls += 1;
+          throw new Error("resume_watch must NEVER call agentapi");
+        },
+      },
+    });
+    assert.equal(resumeSendCalls, 0);
+    const resumedDone = resumeReports.find((r) => r.status === "completed");
+    assert.ok(resumedDone);
+    assert.equal(resumedDone.outputText, "EXACT-REPLY-B");
+
+    // 3. remote cancel check
+    const cLsPort = (cancelLs.address() as { port: number }).port;
+    const cPort = (cancelMorphz.address() as { port: number }).port;
+    await runBridgeLoop({
+      env: {
+        ANTIGRAVITY_LS_ADDRESS: `127.0.0.1:${cLsPort}`,
+        ANTIGRAVITY_CSRF_TOKEN: "csrf_c",
+      },
+      token: "mz_col_t",
+      morphzUrl: `http://127.0.0.1:${cPort}`,
+      waitSeconds: 0,
+      maxPolls: 1,
+      dispatchDeps: {
+        brainDir,
+        pollIntervalMs: 5,
+        progressReportIntervalMs: 0,
+      },
+    });
+    assert.equal(cancelLsPolls, 1);
+    assert.equal(cancelReports.some((r) => r.phase === "terminal"), false);
+
+    // 4. port change rediscovery retry check
+    const aPort = (morphzA.address() as { port: number }).port;
+    const bPort = (morphzB.address() as { port: number }).port;
+    writeFileSync(
+      join(dataDir, "local-api.json"),
+      JSON.stringify({ url: `http://127.0.0.1:${aPort}`, pid: process.pid, startedAt: new Date().toISOString() }),
+    );
+    await runBridgeLoop({
+      env: {
+        ANTIGRAVITY_LS_ADDRESS: `127.0.0.1:${lsPort}`,
+        ANTIGRAVITY_CSRF_TOKEN: "csrf_1",
+      },
+      token: "mz_col_t",
+      dataDirs: [dataDir],
+      isProcessAlive: (pid: number) => pid === process.pid,
+      waitSeconds: 0,
+      maxPolls: 1,
+      retryBackoffMs: 25,
+      reportRetryMaxMs: 3000,
+      fetchImpl: async (input: string, init?: RequestInit) => {
+        if (firstPortPollSeen && String(input).includes(`:${aPort}`) && String(input).includes("/report")) {
+          writeFileSync(
+            join(dataDir, "local-api.json"),
+            JSON.stringify({
+              url: `http://127.0.0.1:${bPort}`,
+              pid: process.pid,
+              startedAt: new Date(Date.now() + 5000).toISOString(),
+            }),
+          );
+        }
+        return globalThis.fetch(input, init);
+      },
+      dispatchDeps: {
+        brainDir,
+        pollIntervalMs: 5,
+      },
+    });
+    const retriedDone = retryReports.find((r) => r.status === "completed");
+    assert.ok(retriedDone);
+    assert.equal(retriedDone.outputText, "EXACT-REPLY-B");
+  } finally {
+    await new Promise<void>((resolve) => mockLs.close(() => resolve()));
+    await new Promise<void>((resolve) => mockMorphz.close(() => resolve()));
+    await new Promise<void>((resolve) => resumeMorphz.close(() => resolve()));
+    await new Promise<void>((resolve) => cancelLs.close(() => resolve()));
+    await new Promise<void>((resolve) => cancelMorphz.close(() => resolve()));
+    await new Promise<void>((resolve) => morphzA.close(() => resolve()));
+    await new Promise<void>((resolve) => morphzB.close(() => resolve()));
+    rmSync(brainDir, { recursive: true, force: true });
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("watchAntigravityTurn bounds promptSnippet extraction before a later unrelated user turn", async () => {
+  const brainDir = mkdtempSync(join(tmpdir(), "morphz-bridge-window-"));
+  const convId = "99999999-8888-7777-6666-555555555555";
+  const logDir = join(brainDir, convId, ".system_generated", "logs");
+  mkdirSync(logDir, { recursive: true });
+  const transcriptPath = join(logDir, "transcript.jsonl");
+  const entry = (step_index: number, type: string, status: string, content: string) =>
+    JSON.stringify({ step_index, type, status, content });
+  writeFileSync(
+    transcriptPath,
+    [
+      entry(1, "PLANNER_RESPONSE", "DONE", "PRIOR-TURN"),
+      entry(2, "USER_INPUT", "DONE", "OUR-TARGET-MARKER"),
+      entry(3, "PLANNER_RESPONSE", "DONE", "OUR-EXACT-REPLY"),
+      entry(4, "USER_INPUT", "DONE", "LATER-UNRELATED-USER-INPUT"),
+      entry(5, "PLANNER_RESPONSE", "DONE", "LATER-UNRELATED-REPLY"),
+    ].join("\n") + "\n",
+  );
+  try {
+    const result = await watchAntigravityTurn(
+      {
+        externalSessionId: convId,
+        isResumed: true,
+        beforeTranscript: { byteLength: 10, maxStepIndex: 1 },
+        beforeUpdateTime: "2026-12-30T07:00:00Z",
+        promptSnippet: "OUR-TARGET-MARKER",
+      },
+      {
+        ANTIGRAVITY_LS_ADDRESS: "mock.invalid",
+        ANTIGRAVITY_CSRF_TOKEN: "dummy",
+      },
+      {
+        brainDir,
+        pollIntervalMs: 5,
+        fetchImpl: async () => ({
+          ok: true,
+          json: async () => ({
+            state: {
+              runState: "RUN_STATE_IDLE",
+              updateTime: "2026-12-30T07:10:00Z",
+            },
+          }),
+        }),
+      },
+    );
+    assert.equal(result.outputText, "OUR-EXACT-REPLY");
+  } finally {
+    rmSync(brainDir, { recursive: true, force: true });
+  }
 });

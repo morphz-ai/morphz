@@ -680,7 +680,28 @@ function createLocalAgentIntegrations(options = {}) {
     };
   }
 
-  return { discover, connect, disconnect };
+  function syncInstalledSidecars() {
+    try {
+      if (!existsSync(antigravitySidecarScriptPath)) {
+        return { updated: false };
+      }
+      const bridgeTemplatePath = resolve(__dirname, "antigravity-ui-bridge.mjs");
+      if (!existsSync(bridgeTemplatePath)) {
+        return { updated: false };
+      }
+      const desired = readFileSync(bridgeTemplatePath, "utf8");
+      const current = readFileSync(antigravitySidecarScriptPath, "utf8");
+      if (current === desired) {
+        return { updated: false };
+      }
+      writeFileAtomic(antigravitySidecarScriptPath, desired);
+      return { updated: true, path: antigravitySidecarScriptPath };
+    } catch {
+      return { updated: false };
+    }
+  }
+
+  return { discover, connect, disconnect, syncInstalledSidecars };
 }
 
 module.exports = { createLocalAgentIntegrations };

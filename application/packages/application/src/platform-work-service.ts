@@ -6,7 +6,6 @@ import {
   PlatformStore,
   PlatformStorageError,
   type ApiTokenRow,
-  type CollaboratorInvocationRow,
   type CollaboratorRow,
   type ContentDeliveryRow,
   type ContentRow,
@@ -24,7 +23,6 @@ import {
   collaboratorInvocationStatusSchema,
   collaboratorStatusSchema,
   type ApiTokenView,
-  type CollaboratorInvocationView,
   type CollaboratorView,
 } from "../../core/src/collaborators.js";
 import { toInvocationView } from "./collaborator-invoker.js";
@@ -804,12 +802,6 @@ function collaboratorView(row: CollaboratorRow): CollaboratorView {
     updatedAt: row.updated_at,
     revokedAt: row.revoked_at,
   };
-}
-
-function collaboratorInvocationView(
-  row: CollaboratorInvocationRow,
-): CollaboratorInvocationView {
-  return toInvocationView(row);
 }
 
 function apiTokenView(row: ApiTokenRow): ApiTokenView {
@@ -1729,17 +1721,46 @@ export class PlatformWorkService {
       })
       .strict()
       .parse(raw ?? {});
-    return (await this.platform.listCollaboratorInvocations(actor, query)).map(
-      collaboratorInvocationView,
+    const rows = await this.platform.listCollaboratorInvocations(actor, query);
+    if (rows.length === 0) return [];
+    const byTenant = new Map<string, string[]>();
+    for (const row of rows) {
+      const ids = byTenant.get(row.tenant_id) ?? [];
+      ids.push(row.invocation_id);
+      byTenant.set(row.tenant_id, ids);
+    }
+    const watches = new Map<
+      string,
+      Awaited<
+        ReturnType<PlatformStore["getCollaboratorInvocationWatchInternal"]>
+      >
+    >();
+    if (typeof this.platform.getCollaboratorInvocationWatchesInternal === "function") {
+      for (const [tid, ids] of byTenant) {
+        const fetched =
+          await this.platform.getCollaboratorInvocationWatchesInternal(tid, ids);
+        for (const [invId, watch] of fetched) {
+          watches.set(`${tid}:${invId}`, watch);
+        }
+      }
+    }
+    return rows.map((row) =>
+      toInvocationView(row, watches.get(`${row.tenant_id}:${row.invocation_id}`)),
     );
   }
 
   async getCollaboratorInvocation(actor: PlatformActor, invocationId: string) {
-    return collaboratorInvocationView(
-      await this.platform.getCollaboratorInvocation(
-        actor,
-        id.parse(invocationId),
-      ),
+    const row = await this.platform.getCollaboratorInvocation(
+      actor,
+      id.parse(invocationId),
     );
+    const watch =
+      typeof this.platform.getCollaboratorInvocationWatchInternal === "function"
+        ? await this.platform.getCollaboratorInvocationWatchInternal(
+            row.tenant_id,
+            row.invocation_id,
+          )
+        : null;
+    return toInvocationView(row, watch);
   }
 }
