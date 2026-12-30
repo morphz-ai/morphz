@@ -1,5 +1,58 @@
 use super::*;
 
+const TARGET_GRANT_PAGE: usize = 1_000;
+
+// A full grant page cannot prove "no history" or "no matching grant".
+// Recheck just the owned nodes in this bounded snapshot, never page through
+// unrelated grants or use the model-facing directory as dispatch authority.
+async fn complete_target_access(
+    store: &dyn ExecutionTargetAuthorizationStore,
+    owner: &str,
+    agent: &str,
+    context: &str,
+    thread: Option<&str>,
+    access: &mut ExecutionTargetAccessView,
+) -> Result<(), DynError> {
+    use ExecutionTargetAuthorizationScope::{Agent, Context, Thread};
+    if access.authorization_mode == "owner_wide"
+        && !store
+            .has_execution_target_authorization_history(&access.target_id)
+            .await?
+    {
+        return Ok(());
+    }
+    let mut scopes = Vec::new();
+    for (scope, id) in [
+        (Agent, Some(agent)),
+        (Context, Some(context)),
+        (Thread, thread),
+    ] {
+        let Some(id) = id else { continue };
+        // The registry has a unique key on these four fields.
+        let found = store
+            .list_execution_target_authorizations(ExecutionTargetAuthorizationFilter {
+                owner_principal_id: Some(owner.to_owned()),
+                target_id: Some(access.target_id.clone()),
+                scope: Some(scope),
+                scope_id: Some(id.to_owned()),
+                active_only: true,
+                limit: Some(1),
+            })
+            .await?;
+        if !found.is_empty() {
+            scopes.push(scope);
+        }
+    }
+    access.authorization_mode = if scopes.is_empty() {
+        "scoped_denied"
+    } else {
+        "scoped_authorized"
+    }
+    .into();
+    access.matching_scopes = scopes;
+    Ok(())
+}
+
 // Resolve only the model's directory scope. The dispatcher still validates
 // the live route, capability and authorization for every operation. A new
 // input with a known default must use the same view as its first local read.
@@ -53,6 +106,34 @@ fn non_mobile_route<'a>(
         && !crate::mobile_sandbox::is_mobile_edge_target(route)
         && !crate::browser_edge::is_browser_edge(route))
     .then_some(route)
+}
+
+// A logical directory lookup has no physical target_id. Only an actual
+// lookup in this Thread generation makes the live catalog relevant. A
+// sibling's lookup or a user mentioning a tool by name does not.
+fn requested_target_directory(
+    event: &Event,
+    owner: Option<(&ThreadActivationRecord, &str)>,
+) -> bool {
+    let Some((current, thread_id)) = owner else {
+        return false;
+    };
+    let field = |k: &str| event.payload.get(k).and_then(serde_json::Value::as_str);
+    event.topic == "chat/tool_output"
+        && event.event_type == TYPE_TOOL_OUTPUT
+        && matches!(
+            field("tool_name"),
+            Some("list_targets" | "inspect_target" | "resolve_target")
+        )
+        && field("thread_id") == Some(thread_id)
+        && field("root_turn_id") == Some(current.root_turn_id.as_str())
+        && field("session_id") == Some(current.session_id.as_str())
+        && field("context_id") == Some(current.context_id.as_str())
+        && event
+            .payload
+            .get("thread_generation")
+            .and_then(serde_json::Value::as_u64)
+            == Some(current.generation)
 }
 
 // Run only on the already authorized, unretired Inbox projection. A text
@@ -170,6 +251,37 @@ fn mobile_directory_requires_a_proven_route_and_keeps_explicit_mobile_selections
         let peer = serde_json::from_value(changed).unwrap();
         assert_eq!(non_mobile_route(&current, &peer, None, None), None, "{key}");
     }
+}
+
+#[test]
+fn target_lookup_scope_is_not_inherited_from_a_peer_or_stale_generation() {
+    let current = active_test_thread();
+    let mut event = Event::new(
+        "lookup".into(), "System-Tool".into(), TYPE_TOOL_OUTPUT.into(), "chat/tool_output".into(),
+        serde_json::from_value(json!({
+            "tool_name":"list_targets", "thread_id":"thread", "context_id":"ctx", "session_id":"session",
+            "thread_generation":3, "root_turn_id":"root", "principal_id":"alice"
+        })).unwrap(),
+    );
+    let owner = Some((&current, "thread"));
+    assert!(requested_target_directory(&event, owner));
+    assert!(!requested_target_directory(
+        &event,
+        Some((&current, "peer"))
+    ));
+    for (field, value) in [
+        ("root_turn_id", json!("other")),
+        ("session_id", json!("peer")),
+        ("thread_generation", json!(2)),
+        ("context_id", json!("other")),
+        ("tool_name", json!("exec")),
+    ] {
+        let mut changed = event.clone();
+        changed.payload.insert(field.into(), value);
+        assert!(!requested_target_directory(&changed, owner), "{field}");
+    }
+    event.event_type = TYPE_USER_MESSAGE.to_owned();
+    assert!(!requested_target_directory(&event, owner));
 }
 
 #[test]
@@ -1337,7 +1449,7 @@ impl ContextEngine {
                         &full_session_ids,
                         active_principal_id.as_deref(),
                         16,
-                        1_000,
+                        TARGET_GRANT_PAGE,
                     )
                     .await;
                 self.observability.record_storage_command(
@@ -1650,11 +1762,13 @@ impl ContextEngine {
             .await;
         let mut thread_read_images = Vec::new();
         let mut visible_mobile_routes = HashSet::new();
+        let mut requested_directory;
         let activation_owner =
             activation_record.zip(activation.as_ref().and_then(|a| a.thread_id.as_deref()));
         let (observations, estimated_tokens) = loop {
             thread_read_images.clear();
             visible_mobile_routes.clear();
+            requested_directory = false;
             let full_set = sessions
                 .iter()
                 .filter(|entry| entry.projection == SessionProjection::Full)
@@ -1688,6 +1802,7 @@ impl ContextEngine {
                     // Native tool results omitted from Inbox to avoid double
                     // transmission still depend on the same physical route.
                     if event.event_type == TYPE_TOOL_OUTPUT {
+                        requested_directory |= requested_target_directory(event, activation_owner);
                         if let Some(id) = event
                             .payload
                             .get("target_id")
@@ -1880,7 +1995,7 @@ impl ContextEngine {
                                 .list_execution_target_authorizations(
                                     ExecutionTargetAuthorizationFilter {
                                         owner_principal_id: Some(principal_id.to_string()),
-                                        limit: Some(1_000),
+                                        limit: Some(TARGET_GRANT_PAGE),
                                         ..Default::default()
                                     },
                                 )
@@ -1950,16 +2065,35 @@ impl ContextEngine {
                 )
             })
             .collect::<Vec<_>>();
+        let mut discoverable_mobile = BTreeSet::new();
         if let Some(current) = activation_record {
+            if target_authorizations.len() >= TARGET_GRANT_PAGE {
+                for (target, access) in execution_targets.iter().zip(&mut execution_target_access) {
+                    let Some(owner) = target.owner_principal_id.as_deref() else {
+                        continue;
+                    };
+                    let store = self
+                        .execution_target_authorization_store
+                        .as_deref()
+                        .ok_or("Incomplete target authorizations require an authoritative store")?;
+                    complete_target_access(
+                        store,
+                        owner,
+                        &current.agent_id,
+                        context_id,
+                        current_thread_id,
+                        access,
+                    )
+                    .await?;
+                }
+            }
             let mut allowed = execution_target_access
                 .iter()
                 .filter(|access| access.authorization_mode != "scoped_denied")
                 .map(|access| access.target_id.clone())
                 .collect::<HashSet<_>>();
-            // Narrow only the already authorized model view. The kernel and
-            // Delta contract consume this exact pair of projections. Keep the
-            // original scope for tools that can choose another node and when
-            // the bounded resource snapshot cannot establish the live route.
+            // Only the authorized view can supply candidates for discovery.
+            // Never infer a route from a partially loaded or unavailable node.
             let route = activation_thread
                 .as_ref()
                 .filter(|t| {
@@ -1984,18 +2118,27 @@ impl ContextEngine {
                     .iter()
                     .find(|t| t.id == id && t.status.accepts_jobs())
             });
-            if selected
-                .zip(self.tool_guidance.get())
-                .is_some_and(|(target, tools)| {
-                    tools.can_omit_mobile_directory(&target.capabilities)
-                })
-            {
+            if let Some(selected) = selected {
+                let mini = self
+                    .tool_guidance
+                    .get()
+                    .is_some_and(|tools| tools.can_omit_mobile_directory(&selected.capabilities));
+                // Extensions can select other nodes. Defer their projection
+                // until we know if the actual route offers live discovery.
+                let discoverable = !requested_directory
+                    && crate::orchestrator::tool_guidance::supports_workspace(
+                        &selected.capabilities,
+                    );
                 for target in &execution_targets {
                     if target.kind == crate::memory::ExecutionTargetKind::EdgeNode
                         && crate::mobile_sandbox::is_mobile_edge_target(&target.id)
                         && !visible_mobile_routes.contains(target.id.as_str())
                     {
-                        allowed.remove(&target.id);
+                        if mini {
+                            allowed.remove(&target.id);
+                        } else if discoverable && allowed.contains(&target.id) {
+                            discoverable_mobile.insert(target.id.clone());
+                        }
                     }
                 }
             }
@@ -2085,6 +2228,7 @@ impl ContextEngine {
             work_assignments,
             execution_targets,
             execution_target_access,
+            discoverable_mobile,
             evaluation_model_policy,
             capability_bindings,
             cognitive_clock,
@@ -2640,6 +2784,24 @@ impl ContextEngine {
         view.custom = Some(manifest);
         self.rerender_context_view(view);
         Ok(())
+    }
+
+    /// Scope the model-facing pair together, before measuring or signing
+    /// the request. Never remove a row from only the Delta contract.
+    pub(in crate::orchestrator) fn project_target_directory(
+        &self,
+        view: &mut ContextView,
+        work_tools: &[crate::llm::ToolDefinition],
+    ) {
+        let omit = std::mem::take(&mut view.discoverable_mobile);
+        if omit.is_empty() || !work_tools.iter().any(|tool| tool.name == "list_targets") {
+            return;
+        }
+        view.execution_targets
+            .retain(|target| !omit.contains(&target.id));
+        view.execution_target_access
+            .retain(|access| !omit.contains(&access.target_id));
+        self.rerender_context_view(view);
     }
 
     pub(in crate::orchestrator) fn rerender_context_view(&self, view: &mut ContextView) {

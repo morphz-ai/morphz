@@ -58,6 +58,7 @@ python3 morphz-evals/tools/tool_profiles_wire.py "${CARGO_TARGET_DIR:-target}/de
 | 用例 | 检查内容 |
 |---|---|
 | `first-reads`、`first-batch`、`read-batch` | 第一次就合批、混入前台命令、单项失败后继续。核对上一笔的全部输入项与下一笔前缀，失败当步须保留显式求值 |
+| `--desktop-nodes` | Desktop 本机读文件时无关手机变化保持严格追加。主动查手机时核对在线状态、撤权、其他线程授权、重新授权，以及撤权记录超出最近一页的情况。浏览器检查分页、离线和会话隔离 |
 | `device-churn` | 在测试库中模拟手机注册、离线、恢复及撤权。Mini 与评测策略持续复用，当前执行节点变化仍触发重建 |
 | `device-directory` | Core 保留调度所需的节点信息，包括离线状态。撤权后目录不再展示该节点 |
 | `device-restart` | 手机在线时重新启动隔离 CLI，确认下一轮用户输入和后续本机读取沿用已有前缀 |

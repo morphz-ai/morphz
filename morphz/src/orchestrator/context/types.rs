@@ -951,6 +951,10 @@ pub struct ContextView {
     /// `execution_targets` for model-facing Activations.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub execution_target_access: Vec<ExecutionTargetAccessView>,
+    /// Local projection proof only. Until this Evaluation's Work tools are
+    /// scoped, the directory must remain complete even on Desktop.
+    #[serde(skip)]
+    pub(in crate::orchestrator::context) discoverable_mobile: BTreeSet<String>,
     /// Runtime-authoritative model delegation surface for this request.
     #[serde(default)]
     pub evaluation_model_policy: EvaluationModelPolicy,

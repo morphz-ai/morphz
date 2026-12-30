@@ -311,12 +311,147 @@ def desktop_nodes(binary):
             require("mobile-ios-fixture" not in json.dumps(requests[5]["input"]),
                     "revoked device still in the prompt")
             views = [p["context_shadow"]["view"] for k, p in events if k == "runtime/model_usage"]
-            # Report, never require, avoidable rebases. A later implementation
-            # may omit unrelated devices or append authorized directory events.
+            bodies = [json.dumps(r["input"]) for r in requests]
+            require(any(t["name"] == "list_targets" for t in requests[0]["tools"]),
+                    "Desktop no longer offers device discovery")
+            check_fixture_nodes(home / "eval.sqlite", requests, bodies, keep_directory=False)
             for label, row, view in zip(("initial", "steady", "join", "offline", "reconnect",
                                          "revoke", "local-change"), rows, views, strict=True):
                 print(f"desktop {label}: {row['tools']} entries, new_seed={view['new_seed']} "
                       f"{view['delta_reason']}, prefix={row['matched']}/{row['prior']}")
+
+
+def desktop_device_discovery(binary):
+    """A lookup, unlike an unrelated local read, depends on live phone access."""
+    with tempfile.TemporaryDirectory() as tmp:
+        home = Path(tmp)
+        requests = []
+        phone = "mobile-ios-fixture"
+        target = {"target_id": phone}
+        db = home / "eval.sqlite"
+
+        def capture(handler, req, meta):
+            requests.append(req)
+            n = len(requests)
+            if n <= 5:
+                change_fixture_nodes(db, n, context)
+            if n == 5:
+                # Newer grants for a different phone must not make an older
+                # revoked node appear owner-wide in a bounded snapshot.
+                with closing(sqlite3.connect(db)) as fixture, fixture:
+                    fixture.execute("""
+                        INSERT INTO execution_targets (id,owner_principal_id,kind,name,status,platform,
+                            capabilities_json,policy_digest,created_at,updated_at)
+                        SELECT 'mobile-android-other','principal-default','edge_node','other',
+                               'offline','android','["mobile_sensors"]',policy_digest,created_at,updated_at
+                        FROM execution_targets WHERE id='target-default'""")
+                    fixture.executemany("""
+                        INSERT INTO execution_target_authorizations
+                          (id,target_id,owner_principal_id,scope,scope_id,status,created_at,updated_at,revoked_at)
+                        VALUES (?,'mobile-android-other','principal-default','thread',?,'revoked',
+                                '2099-01-01T00:00:00Z','2099-01-01T00:00:00Z','2099-01-01T00:00:00Z')""",
+                        [(f"archive-{i}", f"other-{i}") for i in range(1100)])
+            if n in (8, 9):
+                with closing(sqlite3.connect(db)) as fixture, fixture:
+                    scope = "unrelated-thread" if n == 8 else fixture.execute(
+                        "SELECT json_extract(payload,'$.thread_id') FROM events INDEXED BY idx_events_topic "
+                        "WHERE topic='chat/tool_output' ORDER BY rowid LIMIT 1").fetchone()[0]
+                    changed = fixture.execute(
+                        "UPDATE execution_target_authorizations SET status='active',scope='thread',"
+                        "scope_id=?,revoked_at=NULL,revision=revision+1 WHERE target_id=?", (scope, phone))
+                    require(changed.rowcount == 1, "fixture grant missing")
+            return respond(handler, req, meta, opaque=True)
+
+        with environment(binary, MODEL, "registered", home, capture, max_requests=12) as env:
+            meter, ipc, conn, _, sid = env
+            context, = conn.execute("SELECT context_id FROM sessions WHERE id=?", (sid,)).fetchone()
+            (home / "work" / "one.txt").write_text(OLD)
+            meter.plan = [("read", {"path": "one.txt"}), ("list_targets", {}),
+                          ("inspect_target", target), ("resolve_target", target),
+                          ("list_targets", {}), ("inspect_target", target), ("resolve_target", target),
+                          ("list_targets", {}), ("list_targets", {}), ANSWER]
+            msg = ipc({"id": "lookup", "text": "Read one.txt and check the phone.", "posture": "work"})
+            events, replies, rows, _ = run_turn(env, msg, timeout=50)
+            require(len(rows) == 10 and [r["text"] for r in replies] == [ANSWER],
+                    "device discovery interrupted")
+            require(all(r["tools"] == requests[0]["tools"] for r in requests)
+                    and len({r["cache_key"] for r in rows}) == 1, "lookup changed tools or routing")
+            outputs = [p for k, p in events if k == "chat/tool_output"]
+            require(len(outputs) == 9, "lost a discovery receipt")
+
+            def phones(i):
+                out = outputs[i]
+                require(out["tool_status"] == "success", "list_targets failed")
+                return [t["status"] for t in json.loads(out["text"])["targets"] if t["target_id"] == phone]
+
+            require(phones(1) == ["online"] and json.loads(outputs[2]["text"])["status"] == "offline"
+                    and json.loads(outputs[3]["text"])["target_id"] == phone, "lost live phone")
+            require(not phones(4) and not phones(7) and phones(8) == ["online"],
+                    "discovery ignored revocation or Thread scope")
+            require(all(o["tool_status"] != "success" and "unavailable" in o["text"]
+                        for o in outputs[5:7]), "direct lookup bypassed revocation")
+            # Earlier user and tool receipts are historical evidence. Only the
+            # current, authoritative directory should change on revocation.
+            marker = f"(target (id {phone}) (status "
+            bodies = [json.dumps(r["input"]) for r in requests]
+            require(all(marker + status in body for status, body in
+                        zip(("online", "offline", "online"), bodies[2:5], strict=True))
+                    and all(marker not in body for body in bodies[5:9])
+                    and marker + "online" in bodies[9], "incorrect live directory")
+            print("desktop discovery: join, offline, reconnect, revoke, peer grant, own grant OK")
+
+
+def desktop_browser_pages(binary):
+    """A browser belongs to one session. Live pages and exact inspection differ."""
+    with tempfile.TemporaryDirectory() as tmp:
+        home = Path(tmp)
+        db = home / "eval.sqlite"
+        browser, peer = "browser-edge-fixture", "browser-edge-peer"
+
+        def capture(handler, req, meta):
+            if len(handler.server.rows) == 2:
+                with closing(sqlite3.connect(db)) as fixture, fixture:
+                    fixture.execute("UPDATE execution_targets SET status='offline',revision=revision+1 WHERE id=?",
+                                    (browser,))
+            return respond(handler, req, meta, opaque=True)
+
+        def next_page():
+            with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as current:
+                raw, = current.execute(
+                    "SELECT json_extract(payload,'$.text') FROM events INDEXED BY idx_events_topic "
+                    "WHERE topic='chat/tool_output' ORDER BY rowid LIMIT 1").fetchone()
+            first = json.loads(raw)
+            require(first["has_more"] and first["next_cursor"]
+                    and [t["target_id"] for t in first["targets"]] == [browser], "lost the paired browser")
+            return "list_targets", {"limit": 1, "cursor": first["next_cursor"]}
+
+        with environment(binary, MODEL, "registered", home, capture, max_requests=6) as env:
+            meter, ipc, _, _, sid = env
+            with closing(sqlite3.connect(db)) as fixture, fixture:
+                for node, session in [(browser, sid), (peer, "not-current")]:
+                    fixture.execute("""
+                        INSERT INTO execution_targets (id,owner_principal_id,provider_node_id,kind,name,status,
+                            platform,capabilities_json,metadata_json,policy_digest,created_at,updated_at,last_seen_at)
+                        SELECT ?,'principal-default',?,'edge_node','browser','online','web','["read"]',
+                               ?,policy_digest,created_at,updated_at,strftime('%Y-%m-%dT%H:%M:%fZ','now')
+                        FROM execution_targets WHERE id='target-default'""",
+                        (node, node, json.dumps({"session_id": session})))
+            meter.plan = [("list_targets", {"limit": 1}), next_page,
+                          ("inspect_target", {"target_id": browser}), ("inspect_target", {"target_id": peer}),
+                          ("list_targets", {}), ANSWER]
+            msg = ipc({"id": "sessions", "text": "Check my paired browser.", "posture": "work"})
+            events, replies, rows, _ = run_turn(env, msg, timeout=30)
+            outputs = [p for k, p in events if k == "chat/tool_output"]
+            require(len(rows) == 6 and len(outputs) == 5 and [r["text"] for r in replies] == [ANSWER],
+                    "browser test interrupted")
+            for i in (1, 4):
+                page = json.loads(outputs[i]["text"])
+                require(not page["has_more"] and page["next_cursor"] is None
+                        and [t["target_id"] for t in page["targets"]] == ["target-default"], "wrong live page")
+            require(json.loads(outputs[2]["text"])["status"] == "offline"
+                    and outputs[3]["tool_status"] != "success" and "unavailable" in outputs[3]["text"],
+                    "lost the own offline browser or exposed another session")
+            print("desktop browser: cursor, same-session offline inspection, peer denial OK")
 
 
 def check_fixture_nodes(db, requests, bodies, keep_directory):
@@ -948,7 +1083,9 @@ def main():
     args = parser.parse_args()
     binary = args.binary.resolve()
     if args.desktop_nodes:
-        return desktop_nodes(binary)
+        desktop_nodes(binary)
+        desktop_device_discovery(binary)
+        return desktop_browser_pages(binary)
     if args.baseline:
         fixture(args.baseline.resolve(), scenario="legacy")
     first = fixture(binary, scenario="skill")

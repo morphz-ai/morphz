@@ -1570,6 +1570,7 @@ impl Orchestrator {
         if native_return_mode {
             stable_work_tools = crate::session_io::native::model_tools(&stable_work_tools)?;
         }
+        self.context_engine.project_target_directory(&mut context, &stable_work_tools);
         let mut stable_chat_tools = build_chat_tools(&self.tool_definitions, native_return_mode)?;
         // Only this scheduler-owned return lane can settle a transaction
         // receipt. Typed infer, objectives and delivery have their own finish
@@ -1850,6 +1851,7 @@ impl Orchestrator {
                     selected_input.as_ref(),
                 )
                 .await?;
+            self.context_engine.project_target_directory(&mut recovery_context, &stable_work_tools);
             recovery_observation_limit = recovery_context.observations.len().max(1);
             recovery_context.pressure = full_pressure;
             recovery_context.turn_budget = context.turn_budget.clone();
@@ -3723,6 +3725,7 @@ impl Orchestrator {
                                 selected_input.as_ref(),
                             )
                             .await?;
+                        self.context_engine.project_target_directory(&mut recovery_context, &stable_work_tools);
                         recovery_observation_limit = recovery_context.observations.len().max(1);
                         recovery_context.pressure.level = "critical".to_string();
                         recovery_context.pressure.estimated_tokens = recovery_context
@@ -4022,6 +4025,7 @@ impl Orchestrator {
                             selected_input.as_ref(),
                         )
                         .await?;
+                    self.context_engine.project_target_directory(&mut recovery_context, &stable_work_tools);
                     let recovery_model_alias = error
                         .model_configuration_snapshot()
                         .map(|(_, binding)| binding.requested_alias.as_str())

@@ -231,6 +231,19 @@ impl ExecutionTargetStore for SqliteStore {
             .transpose()
     }
 
+    async fn read_target_discovery_page(
+        &self,
+        request: crate::memory::TargetDiscoveryQuery,
+    ) -> Result<crate::memory::TargetDiscoveryPage, Box<dyn std::error::Error + Send + Sync>> {
+        crate::memory::target_discovery::discover!(
+            sqlx::Sqlite,
+            &self.pool,
+            request,
+            execution_target_from_row,
+            "json_extract(t.metadata_json, '$.session_id')"
+        )
+    }
+
     async fn list_execution_targets(
         &self,
         filter: ExecutionTargetFilter,

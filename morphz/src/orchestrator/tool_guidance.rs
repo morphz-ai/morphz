@@ -5,6 +5,14 @@ use crate::sexpr::SExpr;
 use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
+/// The standard Work surface must remain usable on the proven route.
+/// Attachment-only cloud hosts need the full list of workspace candidates.
+pub(super) fn supports_workspace(capabilities: &[String]) -> bool {
+    ["read", "write", "search", "edit", "exec", "list_skills"]
+        .iter()
+        .all(|name| capabilities.iter().any(|cap| cap == name))
+}
+
 pub(crate) struct ToolGuidance {
     names: BTreeSet<String>,
     work: OnceLock<String>,
