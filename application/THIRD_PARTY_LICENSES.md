@@ -257,7 +257,7 @@ This bundle covers locked production npm dependencies and the Electron package u
 | `is-plain-object 5.1.0` | `MIT` | L008 |
 | `isarray 1.0.0` | `MIT` | L154 |
 | `jiti 2.7.0` | `MIT` | L177 |
-| `js-yaml 4.3.2` | `MIT` | L121 |
+| `js-yaml 4.3.3` | `MIT` | L121 |
 | `jszip 3.10.2` | `(MIT OR GPL-3.0-or-later)` | L060 |
 | `kapsule 1.16.3` | `MIT` | L131 |
 | `katex 0.19.1` | `MIT` | L142 |
@@ -432,7 +432,7 @@ This bundle covers locked production npm dependencies and the Electron package u
 | `vfile-message 4.0.3` | `MIT` | L166 |
 | `w3c-keyname 2.2.8` | `MIT` | L047 |
 | `web-namespaces 2.0.1` | `MIT` | L146 |
-| `ws 8.23.1` | `MIT` | L079 |
+| `ws 8.23.4` | `MIT` | L079 |
 | `xmlbuilder 10.1.1` | `MIT` | L067 |
 | `xtend 4.0.2` | `MIT` | L058 |
 | `yauzl 3.4.0` | `MIT` | L149 |
@@ -6142,7 +6142,7 @@ PERFORMANCE OF THIS SOFTWARE.
 
 ### L079
 
-Applies to: `ws 8.23.1`
+Applies to: `ws 8.23.4`
 
 ~~~~text
 Copyright (c) 2011 Einar Otto Stangvik <einaros@gmail.com>
@@ -14811,7 +14811,7 @@ SOFTWARE.
 
 ### L121
 
-Applies to: `js-yaml 4.3.2`
+Applies to: `js-yaml 4.3.3`
 
 ~~~~text
 (The MIT License)
