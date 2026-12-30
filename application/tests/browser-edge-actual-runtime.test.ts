@@ -769,6 +769,20 @@ test(
         "SELECT revision FROM execution_jobs WHERE id = ?",
         running.job_id,
       )[0]!;
+      // Cancellation commits before the worker receives /finish and drains
+      // the ready notification. Arm before cancelling so a fast drain counts.
+      const jobsPath = `/api/platform/browser-edge/nodes/${reference!.targetId}/jobs/`;
+      let cancellationAcknowledged = false;
+      const drained = page.waitForResponse((response) => {
+        const path = new URL(response.url()).pathname;
+        if (path === jobsPath + running.job_id + "/finish" && response.ok())
+          cancellationAcknowledged = true;
+        return (
+          cancellationAcknowledged &&
+          path === jobsPath + "claim" &&
+          response.status() === 204
+        );
+      });
       const cancel = await fixture.cancelJob(
         running.job_id,
         execution.revision,
@@ -782,6 +796,7 @@ test(
           side_effect_started_at: null,
         });
       assert.deepEqual(uploaded, []);
+      await drained;
       const idleClaims = claims;
       if (screenshotDir)
         await page.screenshot({
