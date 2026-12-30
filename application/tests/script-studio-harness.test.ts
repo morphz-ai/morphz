@@ -111,6 +111,22 @@ test("当前 Host 模型工具契约保持稳定：已批准的阅读器操作�
   assert.ok("instructions" in management.properties);
   assert.ok("contextMode" in management.properties);
   assert.ok("routines" in definitions[0].parameters.properties);
+  // An omitted waitSeconds lets the Host select delivery acknowledgement
+  // or completion. Only the explicit wait operation has a fixed default.
+  const collaborators = definitions[0].parameters.properties.collaborators.oneOf;
+  const action = (name: string) =>
+    collaborators.find(
+      (entry: { properties: { action: { const: string } } }) =>
+        entry.properties.action.const === name,
+    );
+  const invoke = action("invoke");
+  assert.ok(!invoke.required.includes("waitSeconds"));
+  assert.deepEqual(invoke.properties.waitSeconds, {
+    type: "integer",
+    minimum: 0,
+    maximum: 150,
+  });
+  assert.equal(action("wait").properties.waitSeconds.default, 120);
   assert.deepEqual(
     definitions[0].parameters.properties.operations.oneOf.map(
       (entry: { properties: { action: { const: string } } }) =>
@@ -135,7 +151,7 @@ test("当前 Host 模型工具契约保持稳定：已批准的阅读器操作�
         name: "host_morphz",
         // Exact registered Host definition, including all six schema selectors.
         sha256:
-          "d845bab42b7494dc3d5bd0c0e3174824e476824ab53800e71a115f96fa86cab1",
+          "c86ac0d5b21f050c9ee22d583adbd40ed43a86831532d6721f16e0bc0ebb696f",
       },
     ],
   );

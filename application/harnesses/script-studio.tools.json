@@ -1167,7 +1167,6 @@
                 "maxLength": 200
               },
               "waitSeconds": {
-                "default": 120,
                 "type": "integer",
                 "minimum": 0,
                 "maximum": 150
