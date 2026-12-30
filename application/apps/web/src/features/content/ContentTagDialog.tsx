@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, Loader2, Plus, Tag, X } from "lucide-react";
 import type { WorkspaceClient } from "../../client.js";
-import type { PlatformContentTag } from "../../platform-client.js";
+import { useContentTags } from "./useContentTags.js";
 import {
   Badge,
   Button,
@@ -62,9 +62,11 @@ export function ContentTagDialog({
   useLocale();
   const [tags, setTags] = useState<string[]>(() => [...initialTags]);
   const [draft, setDraft] = useState("");
-  const [suggestions, setSuggestions] = useState<PlatformContentTag[]>([]);
-  const [loadingSuggestions, setLoadingSuggestions] = useState(false);
-  const [loadError, setLoadError] = useState("");
+  const {
+    items: suggestions,
+    busy: loadingSuggestions,
+    error: loadError,
+  } = useContentTags(client, open, { archived: "exclude" }, contentId);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -74,32 +76,8 @@ export function ContentTagDialog({
     setTags([...initialTags]);
     setDraft("");
     setError("");
-    setLoadError("");
     setSaving(false);
   }, [open, contentId, initialTags]);
-
-  useEffect(() => {
-    if (!open || !client.online) return;
-    const controller = new AbortController();
-    setLoadingSuggestions(true);
-    setLoadError("");
-    void client
-      .listContentTags({ archived: "exclude", limit: 100 }, controller.signal)
-      .then((page) => {
-        if (controller.signal.aborted) return;
-        setSuggestions(page.items);
-      })
-      .catch((err) => {
-        if (controller.signal.aborted) return;
-        setLoadError(
-          err instanceof Error ? err.message : t("library.tags.loadFailed"),
-        );
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setLoadingSuggestions(false);
-      });
-    return () => controller.abort();
-  }, [open, client, contentId]);
 
   const selectedKeys = useMemo(
     () => new Set(tags.map((item) => normalizeTagInput(item).key)),

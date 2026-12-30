@@ -108,7 +108,15 @@ test("资料标签：多标签增删、复用、按标签筛选、排序不变�
   await newerCard.getByRole("button", { name: /内容操作：季度路线图草案/ }).click();
   await page.getByRole("group", { name: "内容操作" }).getByRole("button", { name: "管理标签" }).click();
   await expect(dialog).toBeVisible();
-  await dialog.locator(".content-tag-suggestion", { hasText: "灵感" }).click();
+  const suggestion = dialog.locator(".content-tag-suggestion", { hasText: "灵感" });
+  await expect(suggestion).toBeVisible();
+  const suggestionReads = tagRequests.length;
+  await page.emulateMedia({ colorScheme: "dark" });
+  await expect(page.locator("html")).toHaveCSS("color-scheme", "dark");
+  await suggestion.click();
+  await page.emulateMedia({ colorScheme: "light" });
+  await expect(dialog.getByRole("button", { name: "移除标签：灵感" })).toBeVisible();
+  expect(tagRequests.length).toBe(suggestionReads);
   const input2 = dialog.getByRole("textbox", { name: "新标签名称" });
   await input2.fill("路线图");
   await input2.press("Enter");
@@ -134,7 +142,22 @@ test("资料标签：多标签增删、复用、按标签筛选、排序不变�
   await popover.locator(".library-tag-option", { hasText: "灵感" }).click();
   await expect(olderCard).toBeVisible();
   await expect(newerCard).toBeVisible();
-  await popover.locator(".library-tag-option", { hasText: "待整理" }).click();
+  // A parent render between pointerdown and click must neither reload the
+  // unchanged catalog nor detach the option that received the press.
+  const pending = popover.locator(".library-tag-option", { hasText: "待整理" });
+  const catalogReads = tagRequests.length;
+  await pending.hover();
+  await page.mouse.down();
+  try {
+    await page.emulateMedia({ colorScheme: "dark" });
+    await expect(page.locator("html")).toHaveCSS("color-scheme", "dark");
+  } finally {
+    await page.mouse.up();
+  }
+  await page.emulateMedia({ colorScheme: "light" });
+  await expect(pending).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator("html")).toHaveCSS("color-scheme", "light");
+  expect(tagRequests.length).toBe(catalogReads);
   await expect(olderCard).toBeVisible();
   await expect(newerCard).toHaveCount(0);
   await page.screenshot({ path: `${SHOT_DIR}/library-filter-light.png` });

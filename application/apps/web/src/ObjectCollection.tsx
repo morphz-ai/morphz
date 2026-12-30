@@ -35,10 +35,7 @@ import {
 import type { Artifact, Workspace } from "../../../packages/core/src/model.js";
 import { localizedOwnershipTitle } from "./project-option-labels.js";
 import { RequestError, scopedStorage, type WorkspaceClient } from "./client.js";
-import {
-  type PlatformContent,
-  type PlatformContentTag,
-} from "./platform-client.js";
+import type { PlatformContent } from "./platform-client.js";
 import { ObjectIcon, kindLabel } from "./ui/ObjectIcon.js";
 import {
   AppShortcutMenu,
@@ -81,6 +78,7 @@ import {
 } from "./BatchContentMoveDialog.js";
 import { buildProjectOptionLabels } from "./project-option-labels.js";
 import { ContentTagDialog } from "./features/content/ContentTagDialog.js";
+import { useContentTags } from "./features/content/useContentTags.js";
 import { CreateTaskFromContentDialog } from "./features/content/CreateTaskFromContentDialog.js";
 import { LibraryGraphView } from "./features/content/LibraryGraphView.js";
 import {
@@ -253,9 +251,6 @@ export function ObjectCollection({
     useState<AppShortcutMenuAnchor | null>(null);
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
   const [tagFilterOpen, setTagFilterOpen] = useState(false);
-  const [tagCatalog, setTagCatalog] = useState<PlatformContentTag[]>([]);
-  const [tagCatalogBusy, setTagCatalogBusy] = useState(false);
-  const [tagCatalogError, setTagCatalogError] = useState("");
   const [tagSearch, setTagSearch] = useState("");
   const [taggingTarget, setTaggingTarget] = useState<{
     id: string;
@@ -394,45 +389,16 @@ export function ObjectCollection({
     };
   }, [tagFilterOpen]);
 
-  useEffect(() => {
-    if (!tagFilterOpen || !client.online) return;
-    const controller = new AbortController();
-    setTagCatalogBusy(true);
-    setTagCatalogError("");
-    void client
-      .listContentTags(
-        {
-          ...(scope === "all" ? {} : { projectId: scope }),
-          appIds: listedApps,
-          archived: isArchivedMode ? "only" : "exclude",
-          ...(isStarredMode ? { starredOnly: true } : {}),
-          limit: 100,
-        },
-        controller.signal,
-      )
-      .then((page) => {
-        if (controller.signal.aborted) return;
-        setTagCatalog(page.items);
-      })
-      .catch((err) => {
-        if (controller.signal.aborted) return;
-        setTagCatalogError(
-          err instanceof Error ? err.message : t("library.tags.loadFailed"),
-        );
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setTagCatalogBusy(false);
-      });
-    return () => controller.abort();
-  }, [
-    tagFilterOpen,
-    client,
-    client.online,
-    client.contentCatalogVersion,
-    scope,
-    isArchivedMode,
-    isStarredMode,
-  ]);
+  const {
+    items: tagCatalog,
+    busy: tagCatalogBusy,
+    error: tagCatalogError,
+  } = useContentTags(client, tagFilterOpen && surfaceMode === "list", {
+    ...(scope === "all" ? {} : { projectId: scope }),
+    appIds: listedApps,
+    archived: isArchivedMode ? "only" : "exclude",
+    ...(isStarredMode ? { starredOnly: true } : {}),
+  });
 
   const directory = useContentDirectory(
     client,
