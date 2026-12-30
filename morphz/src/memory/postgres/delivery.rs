@@ -579,13 +579,13 @@ async fn interrupt_dialogue_turn_in_tx(
         .contains_key(crate::permission::write_roots::KEY)
     {
         let lease_id = crate::permission::write_roots::lease_id(&predecessor);
-        let active_lease = sqlx::query_scalar::<_, i64>(
-            "SELECT 1 FROM capability_leases WHERE id = $1 AND status = 'active' LIMIT 1",
+        let active_lease = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM capability_leases WHERE id = $1 AND status = 'active')",
         )
         .bind(&lease_id)
-        .fetch_optional(&mut **tx)
+        .fetch_one(&mut **tx)
         .await?;
-        if active_lease.is_none() {
+        if !active_lease {
             return Ok(None);
         }
     }

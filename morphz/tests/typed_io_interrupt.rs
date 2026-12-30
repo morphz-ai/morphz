@@ -454,12 +454,11 @@ async fn conditional_interrupt_allows_identical_active_write_roots_only(
     let with_roots = |id: &str, roots: &[&str], preceding: Option<&str>| {
         let mut req = request(id, None);
         req.activation.write_roots = roots.iter().map(|p| (*p).to_string()).collect();
-        req.activation.interrupt_if_pending = preceding.map(|client_message_id| {
-            ConditionalInterrupt {
+        req.activation.interrupt_if_pending =
+            preceding.map(|client_message_id| ConditionalInterrupt {
                 client_message_id: client_message_id.to_string(),
                 visible_reply: None,
-            }
-        });
+            });
         req
     };
 
@@ -476,13 +475,14 @@ async fn conditional_interrupt_allows_identical_active_write_roots_only(
             None
         };
         let second = session
-            .send_io_as_principal(
-                with_roots("same-b", &[&path_a], Some("same-a")),
-                PRINCIPAL,
-            )
+            .send_io_as_principal(with_roots("same-b", &[&path_a], Some("same-a")), PRINCIPAL)
             .await?;
         assert_eq!(
-            store.get_thread_by_root(&first.id).await?.unwrap().lifecycle,
+            store
+                .get_thread_by_root(&first.id)
+                .await?
+                .unwrap()
+                .lifecycle,
             ThreadLifecycle::Cancelled,
             "identical active write_roots must allow conditional interrupt ({state})"
         );
@@ -521,10 +521,7 @@ async fn conditional_interrupt_allows_identical_active_write_roots_only(
             .await?;
         let act = running(store, &session, &first).await?;
         let second = session
-            .send_io_as_principal(
-                with_roots("diff-b", &[&path_b], Some("diff-a")),
-                PRINCIPAL,
-            )
+            .send_io_as_principal(with_roots("diff-b", &[&path_b], Some("diff-a")), PRINCIPAL)
             .await?;
         assert_eq!(second.payload["dispatch_mode"], "parallel");
         assert_eq!(
@@ -553,10 +550,7 @@ async fn conditional_interrupt_allows_identical_active_write_roots_only(
             ThreadLifecycle::Open
         );
         let granted_third = session
-            .send_io_as_principal(
-                with_roots("mm-g3", &[&path_a], Some("mm-p2")),
-                PRINCIPAL,
-            )
+            .send_io_as_principal(with_roots("mm-g3", &[&path_a], Some("mm-p2")), PRINCIPAL)
             .await?;
         assert_eq!(granted_third.payload["dispatch_mode"], "parallel");
         assert_eq!(
@@ -593,10 +587,7 @@ async fn conditional_interrupt_allows_identical_active_write_roots_only(
             CapabilityLeaseMutation::Updated(_)
         ));
         let second = session
-            .send_io_as_principal(
-                with_roots("rev-b", &[&path_a], Some("rev-a")),
-                PRINCIPAL,
-            )
+            .send_io_as_principal(with_roots("rev-b", &[&path_a], Some("rev-a")), PRINCIPAL)
             .await?;
         assert_eq!(second.payload["dispatch_mode"], "parallel");
         assert_eq!(
