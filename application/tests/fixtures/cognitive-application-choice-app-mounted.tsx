@@ -529,6 +529,15 @@ const quote = {
   comment: "",
 };
 const mode = new URL(location.href).searchParams.get("mode") || "fresh";
+if (mode === "long-creation")
+  for (const entry of entries)
+    entry.creationIntents = [
+      {
+        operationId: "notes.create",
+        label: "很长的作者新建能力".repeat(8),
+        prompt: "可编辑提示",
+      },
+    ];
 if (mode !== "keep") {
   localStorage.clear();
   sessionStorage.setItem(applicationWindowKey, windowOwner);

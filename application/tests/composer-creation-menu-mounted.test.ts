@@ -138,7 +138,7 @@ test(
         );
         // The editor can paint before the toolbar's real layout settles.
         // Start mouse interaction deadlines only after its target is visible.
-        if (mode === "fresh" || mode === "project" || mode === "selected")
+        if (["fresh", "project", "selected", "long-creation"].includes(mode))
           await plus().waitFor({ timeout: 15_000 });
         await assertPreparedAppDocument(page, "/__new-menu");
         await action("clearRequests");
@@ -681,27 +681,34 @@ test(
       async () => {
         // Actual current styles/top-layer geometry: long author text, small viewport,
         // light/dark and 200% zoom. This is not an original native-window screenshot.
-        await load();
-        await action(
-          "changeCreationHint",
-          "很长的作者新建能力".repeat(8),
-          "可编辑提示",
-        );
+        // Test geometry against a fixed catalog, not an in-flight access
+        // invalidation. The preceding scenario covers changes while open.
+        await load("long-creation");
+        const closeMenu = async () => {
+          await page.keyboard.press("Escape");
+          await menu().waitFor({ state: "hidden" });
+          assert.equal(await plus().getAttribute("aria-expanded"), "false");
+        };
         await page.emulateMedia({ colorScheme: "light" });
         for (const width of [1440, 760, 390, 320]) {
           await page.setViewportSize({ width, height: 850 });
           await plus().click();
-          const box = await menu().boundingBox();
-          assert(
-            box && box.x >= 0 && box.x + box.width <= width + 1,
-            `menu fits ${width}`,
-          );
+          const showMore = menu().getByRole("button", {
+            name: "更多应用新建能力",
+          });
+          await showMore.waitFor();
           const geometry = await menu().evaluate((node) => ({
+            box: node.getBoundingClientRect().toJSON(),
             font: getComputedStyle(node.querySelector("h3")!).fontSize,
             separator: getComputedStyle(
               node.querySelector(".composer-creation-more")!,
             ).borderTopWidth,
           }));
+          const { box } = geometry;
+          assert(
+            box.width > 0 && box.x >= 0 && box.x + box.width <= width + 1,
+            `menu fits ${width}`,
+          );
           assert.equal(geometry.font, "12px");
           assert.equal(geometry.separator, "1px");
           if (width === 1440)
@@ -709,9 +716,11 @@ test(
               path: resolve(evidenceDir, "new-menu-light.png"),
               animations: "disabled",
             });
+          await showMore.click();
           await menu()
-            .getByRole("button", { name: "更多应用新建能力" })
-            .click();
+            .getByText("很长的作者新建能力".repeat(8), { exact: true })
+            .first()
+            .waitFor();
           const moreBox = await menu().boundingBox();
           assert(moreBox && moreBox.x + moreBox.width <= width + 1);
           if (width === 1440)
@@ -719,7 +728,7 @@ test(
               path: resolve(evidenceDir, "new-menu-more-light.png"),
               animations: "disabled",
             });
-          await page.keyboard.press("Escape");
+          await closeMenu();
         }
         await page.setViewportSize({ width: 760, height: 850 });
         await page.emulateMedia({ colorScheme: "dark" });
@@ -750,7 +759,7 @@ test(
           path: resolve(evidenceDir, "new-menu-more-dark.png"),
           animations: "disabled",
         });
-        await page.keyboard.press("Escape");
+        await closeMenu();
         await action("manyCreationHints");
         await more();
         await page.waitForFunction(
@@ -763,7 +772,7 @@ test(
             .locator(".composer-creation-results")
             .evaluate((node) => node.scrollHeight > node.clientHeight),
         );
-        await page.keyboard.press("Escape");
+        await closeMenu();
         await page.setViewportSize({ width: 760, height: 850 });
         await page.evaluate(() => {
           document.documentElement.style.zoom = "2";
