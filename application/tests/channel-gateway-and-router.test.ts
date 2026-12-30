@@ -4587,8 +4587,8 @@ test("WeChat inbound consecutive distinct videos (including >20MB staged video) 
         url: gateway.url,
         token: gateway.token,
       },
-      inboundMediaCoalesceMs: 120,
-      inboundMediaMaxWaitMs: 600,
+      // Use the production burst window: staging the second 21.8 MiB video
+      // on a hosted runner can outlast an artificial 120 ms idle window.
     },
   });
   const binding = domains.bindRuntime(runtime);
