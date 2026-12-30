@@ -35,7 +35,7 @@ exclude = ["delegate"]
 
 项目内配置无权修改此策略。策略在 Runtime 建立工具注册表时生效，工具仍要接受授权、执行节点、沙盒和路径校验。未指定策略的嵌入式 SDK、提供清单的 Host 和显式绑定的普通 Harness 沿用宿主的工具目录。云端与桌面 Host 均可显式选择策略并按名称添加已注册的扩展，例如 `host_morphz`。清单只提供可注册的实现，不自动突破显式策略。
 
-Git 状态、差异和提交记录通过已授权的 `exec` 执行 Git 命令。升级时从显式策略中移除旧 Git 组及其独立工具名。禁用 Shell 的环境不增加执行权限。Desktop 的工作区 Git 面板有独立的服务接口。跨文件补丁使用 `edit.operations`。
+如果当前范围允许 `exec`，且为完全访问、未强制保护路径，直接执行 Git 命令。沙盒会保护 `.git`，在此情况下或未提供 `exec` 时，已获 Git 权限的工具组通过一个 `git_read` 入口查询状态、差异和历史。它只接受 `status`、`diff` 和 `log` 三种动作，不授予 Shell 权限。显式策略保留 `git` 组，原来单独列举旧工具名的策略须复核后迁移，Mini 和 Core 不自动增加该组。Desktop 的工作区 Git 面板有独立的服务接口。跨文件补丁使用 `edit.operations`。
 
 手机接入与设备能力的分阶段设计见 [Host 与移动执行节点的工具发现](architecture/device_tool_discovery.md)。
 

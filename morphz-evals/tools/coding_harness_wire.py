@@ -34,7 +34,7 @@ def outputs(request):
                        if item.get("type") == "function_call_output"])
 
 
-def exercise(binary, home):
+def exercise(binary, home, restricted):
     requests = []
 
     def provider(handler, request, meta):
@@ -44,7 +44,7 @@ def exercise(binary, home):
     isolated = dict(clean_env(), HOME=str(home), MORPHZ_HOME=str(home),
                     GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
     with environment(binary, "gpt-6.3-astra", "registered", home, provider,
-                     max_requests=14, allow_unsandboxed_exec=True) as runtime:
+                     max_requests=14, allow_unsandboxed_exec=not restricted) as runtime:
         meter, ipc, _, api, _ = runtime
         work = home / "work"
 
@@ -75,14 +75,21 @@ def exercise(binary, home):
                                  " && git --no-pager log -1 --format=%s"}),
             "DONE",
         ]
+        if restricted:
+            meter.plan[2] = [
+                ("git_read", {"action": "status"}),
+                ("git_read", {"action": "diff", "path": path.name}),
+                ("git_read", {"action": "log", "limit": 1}),
+            ]
         _, replies, wire, state = run_turn(runtime, msg, timeout=30)
         names = {tool["name"] for tool in requests[0].get("tools", [])}
         print("Code", bound, sorted(names), state["tool_statuses"], flush=True)
         require(len(wire) == 4 and not meter.plan, "unexpected Code round trips")
-        require(names == EXPECTED | CONTROLS, "unexpected Code tools")
+        require(names == EXPECTED | CONTROLS | ({"git_read"} if restricted else set()), "unexpected Code tools")
         require(len({row["schema"] for row in wire}) == 1, "unstable Code catalog")
+        git_calls = ["git_read"] * 3 if restricted else ["exec"]
         require(state["tool_statuses"] == [{"name": n, "status": "success"}
-                                           for n in ("read", "edit", "exec")], "tool call failed")
+                                           for n in ("read", "edit", *git_calls)], "tool call failed")
         require("before-b619" in outputs(requests[1]), "read result missing")
         require(path.read_text() == "after-b351\n" and (work / "untracked.txt").read_text() == "extra",
                 "batch edit not committed")
@@ -96,6 +103,7 @@ def exercise(binary, home):
         run_turn(runtime, ipc({"id": "ordinary", "text": "Continue.", "posture": "work"}), timeout=20)
         ordinary = {t["name"] for t in requests[-1]["tools"]}
         print("Desktop Work", len(ordinary), "entries", flush=True)
+        require(("git_read" in ordinary) == restricted, "wrong Git fallback scope")
         require("host_morphz" in ordinary and "edit" in ordinary and not ordinary & REMOVED,
                 "unexpected ordinary Desktop catalog")
 
@@ -126,5 +134,7 @@ def exercise(binary, home):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
-    with TemporaryDirectory() as home:
-        exercise(parser.parse_args().binary.resolve(), Path(home))
+    binary = parser.parse_args().binary.resolve()
+    for restricted in (False, True):
+        with TemporaryDirectory() as home:
+            exercise(binary, Path(home), restricted)

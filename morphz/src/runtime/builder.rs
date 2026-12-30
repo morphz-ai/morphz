@@ -1433,6 +1433,9 @@ fn register_default_tools(
         Arc::clone(permissions),
         Arc::clone(bus),
     )));
+    catalog.register(Arc::new(crate::tool::GitReadTool::new_with_permissions(
+        Arc::clone(permissions),
+    )));
     catalog.register(Arc::new(DiagnosticsTool::new_with_permissions(Arc::clone(
         permissions,
     ))));

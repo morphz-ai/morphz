@@ -2016,6 +2016,7 @@ mod bundled_skills_tests {
             "read",
             "edit",
             "exec",
+            "git_read",
             "diagnostics",
             "dev_server",
             "list_skills",

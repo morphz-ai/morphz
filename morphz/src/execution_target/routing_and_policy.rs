@@ -668,7 +668,7 @@ pub fn remote_target_approval_requirement(
         .map(std::path::PathBuf::from);
     let mut requested = CapabilityDelta::default();
     match tool_name {
-        "read" | "search" | "list_skills" | "diagnostics" => {
+        "read" | "search" | "list_skills" | "git_read" | "diagnostics" => {
             if let Some(path) = path.clone() {
                 requested.read_roots.push(path);
             }

@@ -1791,6 +1791,7 @@ fn tool_group(key: &str) -> Option<&'static [&'static str]> {
             "resolve_target",
             "transfer",
         ],
+        "git" => &["git_read"],
         "background" => &["list_tasks", "task_status", "check_task_after", "kill_task"],
         "sessions" => &["principal", "send_message", "session_signal", "steer"],
         "harness" => &["harness_list", "harness_select"],

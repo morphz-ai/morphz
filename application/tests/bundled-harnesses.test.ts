@@ -127,6 +127,7 @@ test("repo bundled morphz.coding harness v1.3.0, legacy 1.0.0 archive, and 7 cod
   for (const toolName of [
     "exec",
     "edit",
+    "git_read",
     "diagnostics",
     "dev_server",
     "list_skills",
