@@ -2246,7 +2246,8 @@ impl Tool for ResolveTargetTool {
                     ..discovery_query()
                 })
                 .await?;
-            let mut targets = page.targets
+            let mut targets = page
+                .targets
                 .into_iter()
                 .filter(target_visible_to_active_principal)
                 .map(crate::browser_use::live_target)
