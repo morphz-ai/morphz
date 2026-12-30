@@ -3165,6 +3165,10 @@ function WorkspaceApp({
   ]);
   const cognitiveDocumentPrivateCommit = origin.capturePrivateCommit();
   const cognitiveIdentityGeneration = client.boot!.csrfToken;
+  // A close receipt can arrive after the server has retired this exact UI.
+  // Keep the fence on the captured source, never on another incarnation of
+  // the same app, and never make a confirmed close wait for guest requests.
+  const cognitiveClosures = useRef(new WeakMap<CognitiveAppViewUi, Promise<boolean>>());
   const buildSlotCurrent = (idx: number) => {
     const view = warmViews[idx]!;
     const source = view.value;
@@ -3183,8 +3187,13 @@ function WorkspaceApp({
   };
   const buildSlotRouterPorts = (
     slotCurrent: () => boolean,
+    source: CognitiveAppViewUi | null,
   ): CognitiveBrowserRouterPorts => ({
     async call(method, parameters, options) {
+      if (source && method === "cognitive-app-views.read-ui") {
+        const closing = cognitiveClosures.current.get(source);
+        if (closing && await closing) throw { code: "unavailable" };
+      }
       if (!slotCurrent() || options.signal?.aborted)
         throw { code: "unavailable" };
       const value = await applicationCall(method, parameters, {
@@ -3392,10 +3401,10 @@ function WorkspaceApp({
     buildSlotCurrent(3),
   ] as const;
   const slotRouterPortsList = [
-    buildSlotRouterPorts(slotCurrentFns[0]),
-    buildSlotRouterPorts(slotCurrentFns[1]),
-    buildSlotRouterPorts(slotCurrentFns[2]),
-    buildSlotRouterPorts(slotCurrentFns[3]),
+    buildSlotRouterPorts(slotCurrentFns[0], warmViews[0].value),
+    buildSlotRouterPorts(slotCurrentFns[1], warmViews[1].value),
+    buildSlotRouterPorts(slotCurrentFns[2], warmViews[2].value),
+    buildSlotRouterPorts(slotCurrentFns[3], warmViews[3].value),
   ] as const;
   const place: NavigationPlace = {
     view: prefs.view,
@@ -7241,6 +7250,8 @@ function WorkspaceApp({
     if (closingRunningRef.current.has(key)) return;
     closingRunningRef.current.add(key);
     setClosingRunningKeys(new Set(closingRunningRef.current));
+    let settleClose: ((closed: boolean) => void) | undefined;
+    let evicted = false;
     try {
       if (isCognitiveKey) {
         const wasForeground = activeCognitiveKey === key;
@@ -7262,6 +7273,19 @@ function WorkspaceApp({
               : null);
         if (slot) {
           const identityGeneration = cognitiveIdentityGeneration;
+          const ownerIndex = scopedWarmSlots.findIndex(
+            (candidate) => candidate && sameCognitiveViewSlot(candidate.location.slot, slot),
+          );
+          const source = warmViews[ownerIndex]?.value;
+          if (source) {
+            const pending = new Promise<boolean>((resolve) => {
+              settleClose = (closed) => {
+                if (!closed) cognitiveClosures.current.delete(source);
+                resolve(closed);
+              };
+            });
+            cognitiveClosures.current.set(source, pending);
+          }
           const locateAndClose = async (): Promise<boolean> => {
             const located = parseCognitiveAppViewResponse(
               "locate",
@@ -7314,6 +7338,7 @@ function WorkspaceApp({
             }
           }
         }
+        evicted = true;
         evictWarmCognitiveEntry(key);
         removeRunningCognitiveView(key);
         if (wasForeground) {
@@ -7388,6 +7413,7 @@ function WorkspaceApp({
         }
       }
     } finally {
+      settleClose?.(evicted);
       closingRunningRef.current.delete(key);
       setClosingRunningKeys(new Set(closingRunningRef.current));
     }

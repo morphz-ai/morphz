@@ -8,6 +8,7 @@ import { createAppServer } from "../apps/service/src/http.js";
 import { openApplicationDomainsHost } from "../packages/application/src/application-domains-host.js";
 import { WorkspaceStore } from "../packages/application/src/store.js";
 import { localAccess } from "../packages/core/src/model.js";
+import { waitForWorkspaceMount } from "./interaction-helpers.js";
 
 const WEB_ROOT = resolve(process.cwd(), "dist/web");
 let screenshotDir = "";
@@ -127,6 +128,51 @@ test.afterAll(async () => {
   await domains?.close();
   workspace?.close();
   if (tmpDir) rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test("io.morphz.reader closing a view fences late SDK reads and a failed close keeps the same window usable", async ({ page }) => {
+  await page.goto(baseURL);
+  await waitForWorkspaceMount(page);
+  await openReaderFromLauncher(page);
+  const frame = readerFrame(page);
+  await expect(frame.locator("#shelfEmpty")).toBeVisible({ timeout: 15_000 });
+  const refresh = page.getByRole("button", { name: "刷新", exact: true }).first();
+  const close = page.getByRole("button", { name: "关闭应用 阅读" });
+  const reads: number[] = [];
+  page.on("request", (request) => {
+    if (request.url().endsWith("/cognitive-app-views/read-ui"))
+      reads.push(request.postDataJSON().expectedViewRevision);
+  });
+  for (const success of [false, true]) {
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => (release = resolve));
+    await page.route("**/cognitive-app-views/close", async (route) => {
+      await pending;
+      if (success) await route.continue();
+      else await route.fulfill({ status: 503, json: { code: "unavailable" } });
+    }, { times: 1 });
+    try {
+      await Promise.all([
+        page.waitForRequest("**/cognitive-app-views/close"),
+        close.click(),
+      ]);
+      reads.length = 0;
+      await refresh.click();
+      await expect(frame.locator("#shelfLoading")).toBeVisible();
+      // A request from the still-mounted guest must not race the close CAS.
+      expect(reads).toEqual([]);
+    } finally {
+      release();
+    }
+    if (!success) {
+      await expect(frame.locator("#shelfLoading")).toBeHidden();
+      await expect(frame.locator("#shelfEmpty")).toBeVisible();
+      await expect(close).toBeEnabled();
+      expect(reads.length).toBeGreaterThanOrEqual(2);
+    }
+  }
+  await expect(page.locator("iframe.cognitive-application-frame")).toHaveCount(0);
+  expect(reads).toEqual([]);
 });
 
 test("io.morphz.reader 完整浏览器端到端与多主题视觉验收", async ({ page }) => {
