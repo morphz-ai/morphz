@@ -36,7 +36,7 @@ from work_cost_images import variants
 from work_cost_long import long_tasks
 from work_cost_matrix import comparison_summary, matrix
 from work_cost_proxy import audit
-from work_cost_topology import continuity, reviewed_members
+from work_cost_topology import check_restart_replies, continuity, reviewed_members
 
 MODEL = "gpt-6.3-astra"
 
@@ -110,6 +110,24 @@ def update(data):
 
 
 class CacheInventory(unittest.TestCase):
+    def test_restart_reply_ownership(self):
+        turn = dict(session_id="s", delivery_kind="turn_reply", thread_id="new", text="ACK")
+        batch = dict(
+            session_id="s", delivery_kind="thread_delivery", thread_kind="delivery",
+            attempt_id="batch", covers=["a", "b"], result_event_ids=["x", "y"],
+        )
+        callbacks = {"a": ("x", "batch"), "b": ("y", "batch")}
+        for replies in ([turn], [batch, turn], [turn, batch]):
+            check_restart_replies("s", "new", replies, callbacks)
+        for replies in (
+            [turn, turn], [batch], [turn, batch, batch], [dict(turn, thread_id="old")],
+            [turn, dict(batch, session_id="other")], [turn, dict(batch, covers=["a", "z"])],
+            [turn, dict(batch, attempt_id="other")], [turn, dict(batch, result_event_ids=[])],
+            [turn, dict(batch, result_event_ids=["y", "x"])],
+        ):
+            with self.subTest(replies=replies), self.assertRaises(ValueError):
+                check_restart_replies("s", "new", replies, callbacks)
+
     def test_reviewed_kernel_features(self):
         # Static change detector, not evidence of any provider hit. The same
         # register also covers both tool sets seen on the actual HTTP wire.

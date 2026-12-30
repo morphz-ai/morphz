@@ -903,6 +903,35 @@ def check_edit_evidence(binary, case):
         print(f"PASS edit evidence, {case}")
 
 
+def check_restart_replies(session, resumed, replies, callbacks):
+    # run_turn sees every chat/reply since submission. A delivery timer for
+    # the preceding turn can fire on either side of the new turn's reply.
+    pending = dict(callbacks)
+    turns = []
+    for reply in replies:
+        require(reply.get("session_id") == session, "unexpected reply session")
+        if reply.get("delivery_kind") == "turn_reply":
+            turns.append((reply.get("thread_id"), reply.get("text")))
+            continue
+        covers = reply.get("covers", [])
+        results = reply.get("result_event_ids", [])
+        require(
+            reply.get("delivery_kind") == "thread_delivery"
+            and reply.get("thread_kind") == "delivery"
+            and reply.get("attempt_id")
+            and covers
+            and len(covers) == len(results),
+            "unexpected delivery during follow-up",
+        )
+        for thread, result in zip(covers, results):
+            require(
+                result and pending.get(thread) == (result, reply["attempt_id"]),
+                "unrelated or duplicate callback delivery",
+            )
+            del pending[thread]
+    require(turns == [(resumed, "ACK")], "expected exactly one resumed turn reply")
+
+
 def restart_after_callbacks(binary):
     """Two later detached receipts must not replace the user's Work decision."""
     children = threading.Barrier(2, timeout=20)
@@ -937,11 +966,13 @@ def restart_after_callbacks(binary):
         require([m["posture"] for m in start[:2]] == ["chat", "work"], "no promotion")
         for _ in range(300):
             decisions = f.conn.execute(
-                "SELECT json_extract(payload,'$.reason') FROM events "
+                "SELECT thread_id,json_extract(payload,'$.reason') FROM events "
                 "WHERE session_id=? AND topic='runtime/turn_posture' ORDER BY rowid DESC LIMIT 3",
                 (f.a,),
             ).fetchall()
-            if decisions == [("execution_thread",), ("execution_thread",), ("explicit_morph",)]:
+            if [reason for _, reason in decisions] == [
+                "execution_thread", "execution_thread", "explicit_morph"
+            ]:
                 if not f.conn.execute(
                     "SELECT 1 FROM threads WHERE status!='completed' LIMIT 1"
                 ).fetchone():
@@ -954,9 +985,20 @@ def restart_after_callbacks(binary):
         f.meter.restart_runtime()
         follow = f.ipc({"id": "follow", "text": "Summarize both reviews", "posture": None})
         _, replies, wire, state = run_turn(env, follow, timeout=35)
-        require(len(replies) == len(wire) == 1 and not state["writes"], "extra attempt")
+        require(len(wire) == 1 and not state["writes"], "extra attempt or write")
         correlate(f.conn, f.meter.rows)
         (resumed,) = wire
+        require(resumed["session"] == f.a, "follow-up ran in another session")
+        callbacks = {
+            thread: (result, delivery)
+            for thread, result, delivery in f.conn.execute(
+                "SELECT id,result_event_id,delivery_event_id FROM threads "
+                "WHERE session_id=? AND id IN (?, ?) LIMIT 2",
+                (f.a, decisions[0][0], decisions[1][0]),
+            )
+        }
+        require(len(callbacks) == 2, "missing detached callbacks")
+        check_restart_replies(f.a, resumed["thread"], replies, callbacks)
         require(resumed["posture"] == "work", "callback masked Work after restart")
         require(len({r["session"] for r in f.meter.rows}) == 3, "expected two children")
         # The immediately preceding physical request can belong to a callback.
