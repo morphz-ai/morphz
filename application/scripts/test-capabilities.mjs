@@ -248,6 +248,12 @@ const optionalTests = [
     "MORPHZ_CHANNEL_OUTBOUND_RUNTIME_E2E",
   ],
   [
+    "wechat-interrupt.test.ts",
+    "Real Rust Runtime E2E: WeChat voice-typo immediate interrupt (with owner global directory), /并行 concurrency, ambiguous /停止 refusal, targeted /停止, and post-completion silence",
+    "runtime",
+    "MORPHZ_CHANNEL_OUTBOUND_RUNTIME_E2E",
+  ],
+  [
     "agent-reader-import-runtime.test.ts",
     "actual Runtime: a personal Desktop input discovers and reads an authorized project publication",
     "runtime",

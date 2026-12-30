@@ -614,6 +614,7 @@ jobs:
           tests/directory-leases-runtime.test.ts
           tests/agent-delegated-search-runtime.test.ts
           tests/channel-outbound-real-runtime.test.ts
+          tests/wechat-interrupt.test.ts
       # Real Runtime, local synthetic provider, isolated databases; no user secrets.
       - name: Actual Runtime IPC with bounded failure diagnostics
         env:

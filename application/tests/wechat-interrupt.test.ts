@@ -1271,7 +1271,10 @@ test("WeChat ChannelRouter: conditional interrupt chaining, /并行 & /跟进, q
 
 test(
   "Real Rust Runtime E2E: WeChat voice-typo immediate interrupt (with owner global directory), /并行 concurrency, ambiguous /停止 refusal, targeted /停止, and post-completion silence",
-  { timeout: 120_000 },
+  {
+    skip: process.env.MORPHZ_CHANNEL_OUTBOUND_RUNTIME_E2E !== "1",
+    timeout: 120_000,
+  },
   async () => {
     const { runtimeBinaryPath } = (await import(
       pathToFileURL(resolve("scripts/runtime-path.mjs")).href

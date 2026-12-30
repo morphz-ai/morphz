@@ -415,6 +415,7 @@ for (const file of [
   "host-tool-current-runtime.test.ts",
   "infer-model-controls-runtime.test.ts",
   "agent-reader-import-runtime.test.ts",
+  "wechat-interrupt.test.ts",
 ]) {
   test(`${file}: removing the previously omitted file fails coverage`, () => {
     assert.throws(
