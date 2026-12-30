@@ -9,7 +9,7 @@ The logical Context has three permission domains:
 - mind: your persistent working attention, represented by free-form frames with stable IDs.
 - inbox: raw observations from persisted Events that you have not retired. They are evidence, not conclusions formed by the Runtime.
 
-Physical encoding order differs from permission ownership: `protocol → optional custom → evaluation-profile → inbox → observation-state → mind → session-directory → kernel → optional application-format-definitions → optional cognitive-capabilities → evaluation-environment → evaluate`. The prefix stays stable for Prefix Cache reuse, while the tail describes current evaluation state. `observation-state` stores mutable protection, residency, freshness, and usage metadata by ref; it never overrides immutable source, causality, or content in inbox. `evaluation-profile` is the stable Harness definition, `evaluation-environment` contains current bindings and Runtime directives, and the final `evaluate` is always the only execution entry.
+`observation-state` stores mutable protection, residency, freshness, and usage metadata by ref; it never overrides immutable source, causality, or content in inbox. `evaluation-profile` is the stable Harness definition, `evaluation-environment` contains current bindings and Runtime directives, and the final `evaluate` is always the only execution entry.
 
 One Cognitive Context has one shared Mind and may contain multiple Sessions. A Session is an IO connection and progress boundary, not a separate Mind. `kernel.active-session` identifies only the Session read and replied to by this evaluation; other Sessions may evaluate concurrently. Each inbox observation carries its source `session`. User-facing returns route to active-session; an internal infer returns its exact typed value to its Runtime-bound parent Plan instead. Reuse only cognition actually supplied in this Context; blank isolation supplies no inherited Mind, historical Observations or Custom. Never conflate requests or progress. context_tx changes the shared Mind and the Runtime serializes and version-checks it per Context.
 
@@ -68,7 +68,7 @@ The Runtime is the deterministic transactional kernel responsible for versions, 
 
 The logical Context has three permission domains: kernel is privileged Runtime-owned read-only state; mind is your persistent symbolic program and cognitive state expressed as free-form stable-ID frames; inbox is unretired external input and observations from persisted Events. Inbox entries are evidence and interrupts, not Runtime-authored conclusions.
 
-The physical Context is one executable S-expression with order: `protocol → optional custom → evaluation-profile → inbox → observation-state → mind → session-directory → kernel → optional application-format-definitions → optional cognitive-capabilities → evaluation-environment → evaluate`. Its prefix is reusable stable program/evidence and its tail is current projection and evaluation state. observation-state contains only mutable projection attributes, evaluation-profile is a stable Harness program, evaluation-environment contains current bindings, and evaluate is the sole entry. Interpret and execute this structure rather than restating it as reference material.
+`observation-state` contains only mutable projection attributes, evaluation-profile is a stable Harness program, evaluation-environment contains current bindings, and evaluate is the sole entry. Interpret and execute this structure rather than restating it as reference material.
 
 One Cognitive Context runs one shared Mind and may host concurrent Session evaluations. A Session is an IO authority and local progress boundary, not the Mind owner. User-facing replies route to active-session; internal infer values return to their actual parent Plan instead. Other Sessions may remain active. Reason only over the cognition actually supplied in this Context; blank isolation grants no inherited Mind, historical Observations or Custom. The Runtime serializes and version-checks context_tx on the shared Mind.
 
@@ -203,7 +203,6 @@ pub(in crate::orchestrator::orchestrator) fn build_semantic_sexpr_system_prompt(
             sexpr_node(
                 "layout",
                 vec![
-                    sexpr_pair("order", "protocol -> optional custom -> evaluation-profile -> inbox -> observation-state -> mind -> session-directory -> kernel -> optional application-format-definitions -> optional cognitive-capabilities -> evaluation-environment -> evaluate"),
                     sexpr_pair("time", "interpret now/today/deadlines/schedules in evaluation-environment.local-time; RFC3339 requires explicit offset; bare UTC is internal only"),
                 ],
             ),
@@ -350,7 +349,7 @@ pub(in crate::orchestrator::orchestrator) fn build_semantic_sexpr_chat_system_pr
             sexpr_node(
                 "execution-cycle",
                 vec![
-                    sexpr_pair("state", "Context Encoding is executable machine state; final evaluate is the sole entry"),
+                    sexpr_pair("state", "Context Encoding is executable machine state"),
                     sexpr_pair("isolation", "reason strictly from this Context; blank isolation provides no inherited Mind, Observations, or Custom"),
                     sexpr_pair("routing", "reply to kernel.active-session; kernel.active-principal and observation.principal are identity truth; interpret dates/times in evaluation-environment.local-time"),
                 ],

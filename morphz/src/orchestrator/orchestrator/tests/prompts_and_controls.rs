@@ -1,6 +1,24 @@
 use super::*;
 
 #[test]
+fn model_prompts_do_not_pin_sections_to_one_transport_order() {
+    let chat = semantic_sexpr_vm_chat_system_prompt();
+    for prompt in [
+        baseline_system_prompt(),
+        cognitive_sexpr_vm_system_prompt(),
+        semantic_sexpr_vm_system_prompt(),
+        chat,
+    ] {
+        assert!(!prompt.contains("inbox → observation-state"));
+        assert!(!prompt.contains("inbox -> observation-state"));
+    }
+    // Both postures declare the sole entry in the protocol. Work also
+    // explains how to resolve a concurrent entry, Chat only needs routing.
+    assert!(semantic_sexpr_vm_system_prompt().contains("Runtime-bound evaluate"));
+    assert!(chat.contains("reply to kernel.active-session"));
+}
+
+#[test]
 fn response_recovery_and_vm_prompts_preserve_the_same_communication_boundary() {
     for prompt in [
         baseline_system_prompt(),

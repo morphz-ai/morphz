@@ -1884,10 +1884,9 @@ pub(in crate::orchestrator::context) fn render_context_for_tools(
         ));
     }
 
-    // Prefix-cache order is a physical request invariant. The immutable
-    // protocol and append-mostly Inbox must precede all ordinary per-request
-    // state. Retiring an old observation intentionally changes the Inbox and
-    // starts a new cache lineage; ordinary wake/budget/Mind changes do not.
+    // This is the canonical tree. A transport seed may place Mind before
+    // Inbox, and later requests can append observations after the seed.
+    // Section labels, not their positions, identify the data on the wire.
     let mut protocol = render_protocol();
     if let Some(guide) = tools {
         guide.project_protocol(&mut protocol);
@@ -2602,14 +2601,8 @@ pub(in crate::orchestrator::context) fn render_protocol_with_options(
             list(
                 "layout-contract",
                 vec![
-                    pair(
-                        "physical-order",
-                        atom("protocol → [custom] → evaluation-profile → inbox → observation-state → mind → session-directory → kernel → [application-format-definitions] → [cognitive-capabilities] → evaluation-environment → evaluate"),
-                    ),
-                    pair(
-                        "prefix-vs-tail",
-                        atom("protocol+evaluation-profile+event-sequence inbox form cache prefix; observation-state..evaluate are dynamic tail; evaluate is sole entry; retiring inbox observations rebuilds prefix"),
-                    ),
+                    pair("sole-entry", atom("evaluate")),
+                    pair("cache", atom("retiring observations in a cached prefix can invalidate it")),
                 ],
             ),
             list(
@@ -2820,15 +2813,7 @@ pub(crate) fn render_chat_protocol(include_language_card: bool) -> SExpr {
         sections.push(yao_language_card);
     }
     sections.extend([
-        list(
-            "layout-contract",
-            vec![
-                pair(
-                    "physical-order",
-                    atom("protocol -> [custom] -> evaluation-profile -> inbox -> observation-state -> mind -> session-directory -> kernel -> [cognitive-capabilities] -> evaluation-environment -> evaluate"),
-                ),
-            ],
-        ),
+        list("layout-contract", vec![pair("sole-entry", atom("evaluate"))]),
         list(
             "routing-contract",
             vec![pair(
