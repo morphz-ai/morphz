@@ -361,19 +361,23 @@ async fn interrupt_dialogue_turn_in_tx(
     session_id: &str,
     event: &mut Event,
 ) -> Result<Option<InterruptedDialogueTurn>, StoreError> {
-    // Interrupt moves the previous inputs to a replacement Thread. Neither
-    // side of that replay may carry a request-specific filesystem authority.
-    if event
-        .payload
-        .contains_key(crate::permission::write_roots::KEY)
-    {
-        return Ok(None);
-    }
     // A context_tx pass completes its Activation, not its DialogueTurn.
     // Follow the current Thread generation rather than the original user's
     // activation_signals link. Include queued continuations and the durable
     // receipt handoff before a successor Activation has been materialized.
     let requested = crate::session_io::interruption::handle(event);
+    // Interrupt moves the previous inputs to a replacement Thread. Unscoped
+    // interrupts never cross request-specific filesystem authority; an explicit
+    // conditional interrupt (`interrupt_if_pending`) may only replace a
+    // same-principal predecessor carrying identical resolved write_roots with
+    // an active thread lease.
+    if requested.is_none()
+        && event
+            .payload
+            .contains_key(crate::permission::write_roots::KEY)
+    {
+        return Ok(None);
+    }
     let predecessor = match requested {
         Some(id) => sqlx::query_scalar::<_, String>(
             "SELECT event_id FROM session_message_requests WHERE session_id = $1 AND client_message_id = $2 AND lane_id IS NULL",
@@ -398,14 +402,15 @@ async fn interrupt_dialogue_turn_in_tx(
            SELECT activation.id AS activation_id,
                   activation.root_turn_id AS root_turn_id,
                   thread.id AS thread_id,
-                  thread.generation AS thread_generation, thread.initiating_principal_id AS interrupt_principal
+                  thread.generation AS thread_generation,
+                  thread.initiating_principal_id AS interrupt_principal,
+                  authority.payload -> 'request_write_roots' AS authority_write_roots
            FROM predecessor
            JOIN thread_signals signal ON signal.event_id = predecessor.event_id
            JOIN threads thread
              ON thread.id = signal.thread_id
             AND thread.generation = signal.thread_generation
            JOIN events authority ON authority.id = thread.root_turn_id
-            AND (authority.payload -> 'request_write_roots') IS NULL
            JOIN thread_activations activation
              ON activation.root_turn_id = thread.root_turn_id
             AND activation.generation = thread.generation
@@ -472,14 +477,15 @@ async fn interrupt_dialogue_turn_in_tx(
                       ) AS activation_id,
                       waiting_activation.root_turn_id AS root_turn_id,
                       thread.id AS thread_id,
-                      thread.generation AS thread_generation, thread.initiating_principal_id AS interrupt_principal
+                      thread.generation AS thread_generation,
+                      thread.initiating_principal_id AS interrupt_principal,
+                      authority.payload -> 'request_write_roots' AS authority_write_roots
                FROM predecessor
                JOIN thread_signals signal ON signal.event_id = predecessor.event_id
                JOIN threads thread
                  ON thread.id = signal.thread_id
                 AND thread.generation = signal.thread_generation
                JOIN events authority ON authority.id = thread.root_turn_id
-                AND (authority.payload -> 'request_write_roots') IS NULL
                JOIN scheduler_dependencies dependency
                  ON dependency.owner_kind = 'thread'
                 AND dependency.owner_id = thread.id
@@ -518,8 +524,10 @@ async fn interrupt_dialogue_turn_in_tx(
                 r#"SELECT CAST(NULL AS TEXT) AS activation_id,
                           thread.root_turn_id AS root_turn_id, thread.id AS thread_id,
                           thread.generation AS thread_generation,
-                          thread.initiating_principal_id AS interrupt_principal
+                          thread.initiating_principal_id AS interrupt_principal,
+                          authority.payload -> 'request_write_roots' AS authority_write_roots
                    FROM threads thread
+                   JOIN events authority ON authority.id = thread.root_turn_id
                    JOIN thread_signals signal
                      ON signal.thread_id = thread.id AND signal.thread_generation = thread.generation
                    WHERE thread.session_id = $1
@@ -558,6 +566,28 @@ async fn interrupt_dialogue_turn_in_tx(
                     .and_then(JsonValue::as_str))
     {
         return Ok(None);
+    }
+    let authority_write_roots: Option<JsonValue> = row.get("authority_write_roots");
+    if !crate::permission::write_roots::same_request_authority(
+        &event.payload,
+        authority_write_roots.as_ref(),
+    ) {
+        return Ok(None);
+    }
+    if event
+        .payload
+        .contains_key(crate::permission::write_roots::KEY)
+    {
+        let lease_id = crate::permission::write_roots::lease_id(&predecessor);
+        let active_lease = sqlx::query_scalar::<_, i64>(
+            "SELECT 1 FROM capability_leases WHERE id = $1 AND status = 'active' LIMIT 1",
+        )
+        .bind(&lease_id)
+        .fetch_optional(&mut **tx)
+        .await?;
+        if active_lease.is_none() {
+            return Ok(None);
+        }
     }
     let interrupted = InterruptedDialogueTurn {
         reply_event_id: None,

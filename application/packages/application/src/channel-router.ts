@@ -62,6 +62,8 @@ import {
 import type { HumanPlatformAuthority } from "./human-platform-authority.js";
 import type { MessageAttachmentService } from "./message-attachment-service.js";
 import type {
+  ChannelActiveInputItem,
+  ChannelCancelInputResult,
   ChannelSessionApprovalView,
   RuntimeBridge,
 } from "./runtime.js";
@@ -403,6 +405,165 @@ export function parseWeChatOwnerPolicyCommand(
   }
 }
 
+export type WeChatStopCommand = {
+  targetCode: string | null;
+};
+
+function normalizeWeChatCommandText(text: string): string {
+  return text
+    .replace(/\u3000/g, " ")
+    .replace(/[０-９Ａ-Ｚａ-ｚ]/g, (ch) =>
+      String.fromCharCode(ch.charCodeAt(0) - 0xfee0),
+    );
+}
+
+/**
+ * Strict slash-prefixed stop command for WeChat DM.
+ * Never hijacks bare words ("停止", "取消") or approval codes ("取消 1234").
+ */
+export function parseWeChatStopCommand(text: string): WeChatStopCommand | null {
+  const normalized = normalizeWeChatCommandText(text).trim();
+  const match =
+    /^\/(?:停止|取消|stop|cancel)(?:\s+([A-Za-z0-9_-]{4,40}))?$/iu.exec(
+      normalized,
+    );
+  if (!match) return null;
+  return {
+    targetCode: match[1] ? match[1].toLowerCase() : null,
+  };
+}
+
+export type WeChatDispatchPrefix = {
+  mode: "parallel" | "follow_up";
+  body: string;
+};
+
+/**
+ * Strict slash-prefixed dispatch mode override for WeChat DM
+ * (`/并行 <text>` / `/parallel <text>` / `/跟进 <text>` / `/follow <text>`).
+ * Never hijacks ordinary Chinese prose containing "并行" or "跟进".
+ */
+export function parseWeChatDispatchPrefix(
+  text: string,
+): WeChatDispatchPrefix | null {
+  const trimmed = normalizeWeChatCommandText(text).trimStart();
+  const match =
+    /^\/(并行|parallel|跟进|follow_up|followup|follow)(?:$|\s+([\s\S]*))$/iu.exec(
+      trimmed,
+    );
+  if (!match) return null;
+  const verb = match[1]!.toLowerCase();
+  return {
+    mode: verb === "并行" || verb === "parallel" ? "parallel" : "follow_up",
+    body: (match[2] ?? "").trim(),
+  };
+}
+
+function stripLeadingQuoteLines(text: string): string {
+  const lines = text.split("\n");
+  let idx = 0;
+  while (idx < lines.length && lines[idx]!.trimStart().startsWith(">")) {
+    idx += 1;
+  }
+  while (idx < lines.length && lines[idx]!.trim() === "") {
+    idx += 1;
+  }
+  return lines.slice(idx).join("\n").trim();
+}
+
+function normalizeQuoteMatchText(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+function matchesSingleQuoteForm(candidate: string, quote: string): boolean {
+  if (!candidate || !quote) return false;
+  if (candidate === quote) return true;
+  if (/(?:\.\.\.|…)+$/.test(quote)) {
+    const stem = quote.replace(/(?:\.\.\.|…)+$/, "").trim();
+    if (stem.length >= 10 && candidate.startsWith(stem)) return true;
+  }
+  return false;
+}
+
+function matchesQuotedPreview(
+  candidateText: string,
+  quotedPreview: string,
+): boolean {
+  const candidateVariants = new Set<string>();
+  const rawCandidate = normalizeQuoteMatchText(candidateText);
+  if (rawCandidate) candidateVariants.add(rawCandidate);
+  const unquotedCandidate = normalizeQuoteMatchText(
+    stripLeadingQuoteLines(candidateText),
+  );
+  if (unquotedCandidate) candidateVariants.add(unquotedCandidate);
+
+  const quoteVariants = new Set<string>();
+  const rawQuote = normalizeQuoteMatchText(quotedPreview);
+  if (rawQuote) quoteVariants.add(rawQuote);
+  const dispatchStripped = parseWeChatDispatchPrefix(quotedPreview);
+  if (dispatchStripped?.body) {
+    const strippedQuote = normalizeQuoteMatchText(dispatchStripped.body);
+    if (strippedQuote) quoteVariants.add(strippedQuote);
+  }
+
+  for (const c of candidateVariants) {
+    for (const q of quoteVariants) {
+      if (matchesSingleQuoteForm(c, q)) return true;
+    }
+  }
+  return false;
+}
+
+function formatActiveStopCandidates(
+  items: readonly ChannelActiveInputItem[],
+  hasBufferedMedia: boolean,
+): string {
+  const lines = items.map((item) => {
+    const strippedBody = stripLeadingQuoteLines(item.body);
+    const preview = singleLineTruncated(
+      strippedBody || item.body || "（附件消息）",
+      36,
+    );
+    const suffix =
+      item.status === "uncertain"
+        ? "（状态待确认）"
+        : item.status === "queued"
+          ? "（排队中）"
+          : "";
+    return `• [${item.shortCode}] ${preview}${suffix}`;
+  });
+  if (hasBufferedMedia) {
+    lines.push("• [待发送] 刚刚上传、尚未发出的图片/附件");
+  }
+  return lines.join("\n");
+}
+
+function formatWeChatCancelOutcome(
+  result: ChannelCancelInputResult,
+  shortCode?: string,
+): string {
+  const prefix = shortCode ? `编号 ${shortCode} 对应的` : "";
+  switch (result.outcome) {
+    case "cancelled_before_dispatch":
+      return `已取消${prefix}尚未提交执行的排队请求。`;
+    case "cancelled_running":
+      return `已停止${prefix}正在进行的请求（仅中止后续处理，已生效的操作不会自动撤销）。`;
+    case "already_ended":
+      return `${prefix ? `${prefix}请求` : "该请求"}在停止确认前已结束，未执行中止；已生效的操作不会撤销。`;
+    case "merged":
+      return `${prefix ? `${prefix}原请求` : "原请求"}已合并到后续消息中处理，未单独取消；如需停止当前处理，请重新发送「/停止」。`;
+    case "unsupported":
+      return "当前 Runtime 尚不支持按输入停止，请升级后使用或在 Morphz 客户端处理。";
+    case "forbidden":
+      return "只能停止你自己当前对话中发出的请求，未执行中止。";
+    case "not_found":
+      return "未找到对应的进行中请求，未执行中止；已生效的操作不会撤销。";
+    case "unconfirmed":
+    default:
+      return "停止请求暂未获得 Runtime 确认，请稍后查看最新回复；已生效的操作不会撤销。";
+  }
+}
+
 export function computeChannelApprovalFingerprint(
   view: ChannelSessionApprovalView,
 ): string {
@@ -525,6 +686,7 @@ type PendingInboundMediaBatch = {
   idleTimer: ReturnType<typeof setTimeout> | null;
   maxWaitTimer: ReturnType<typeof setTimeout> | null;
   typingPromise: Promise<void> | null;
+  dispatchMode?: "parallel" | "follow_up";
 };
 
 type InboundTurnSubmission = {
@@ -548,6 +710,7 @@ type InboundTurnSubmission = {
   textEntries: Array<{ quotedPreview: string; rawText: string }>;
   attachments: InputAttachment[];
   rejectedCount: number;
+  dispatchMode?: "parallel" | "follow_up";
 };
 
 export type ChannelRouterOptions = {
@@ -620,6 +783,25 @@ export class ChannelRouter {
     PendingInboundMediaBatch
   >();
   private readonly inFlightInboundFlushes = new Map<string, Promise<void>>();
+  private readonly lastOrdinaryInputByRoute = new Map<
+    string,
+    {
+      inputId: string;
+      accountId: string;
+      conversationId: string;
+      createdAt: number;
+    }
+  >();
+  private readonly recentOrdinaryInputsByRoute = new Map<
+    string,
+    Array<{
+      inputId: string;
+      accountId: string;
+      conversationId: string;
+      rawText: string;
+      createdAt: number;
+    }>
+  >();
   private readonly streamThrottles = new Map<string, StreamThrottleEntry>();
   private readonly completedStreamRoots = new Set<string>();
   private readonly deliveryTextCache = new Map<
@@ -652,6 +834,8 @@ export class ChannelRouter {
     rejectedAttachments: 0,
     approvalsNotified: 0,
     coalescedInboundMessages: 0,
+    stopCommandsHandled: 0,
+    conditionalInterruptsAttached: 0,
   };
 
   constructor(private readonly options: ChannelRouterOptions) {
@@ -779,6 +963,8 @@ export class ChannelRouter {
     }
     this.pendingInboundBatches.clear();
     this.inFlightInboundFlushes.clear();
+    this.lastOrdinaryInputByRoute.clear();
+    this.recentOrdinaryInputsByRoute.clear();
     for (const entry of this.streamThrottles.values()) {
       if (entry.timer) clearTimeout(entry.timer);
     }
@@ -2834,6 +3020,97 @@ export class ChannelRouter {
       }
     }
 
+    // Step B3: Verified WeChat DM explicit stop command (`/停止`, `/取消`, `/stop`, `/cancel`).
+    const isVerifiedWeChatDm =
+      account.channel === "wechat" &&
+      msg.chat_kind === "dm" &&
+      (isSharedMemberRoute ||
+        (Boolean(account.ownerPeerId) && msg.peer_id === account.ownerPeerId));
+    const batchKey = `${account.accountId}:${routeConversationId}:${msg.peer_id}`;
+    if (isVerifiedWeChatDm && msg.attachments.length === 0) {
+      const stopCmd = parseWeChatStopCommand(msg.text);
+      if (stopCmd) {
+        const inbound = await this.options.platform.recordInboundChannelDelivery(
+          this.options.tenantId,
+          {
+            accountId: account.accountId,
+            conversationId: routeConversationId,
+            peerId: msg.peer_id,
+            externalMessageId: msg.external_message_id ?? null,
+            replyToMessageId: msg.reply_turn_id || null,
+          },
+        );
+        if (!inbound.inserted) {
+          this.diagnostics.deduplicatedInbound += 1;
+          return;
+        }
+        if (!(await this.options.humanIsCurrent(ownerAccess))) return;
+        await this.enqueueRouteSubmission(batchKey, () =>
+          this.handleWeChatStopCommand({
+            account,
+            ownerAccess,
+            routeAccess,
+            routeProjectId,
+            routeConversationId,
+            routeMemberId,
+            isSharedMemberRoute,
+            peerId: msg.peer_id,
+            replyTurnId: msg.reply_turn_id,
+            quotedPreview: msg.quoted_preview?.trim() ?? "",
+            batchKey,
+            stopCmd,
+          }),
+        );
+        return;
+      }
+    }
+
+    // Step B4: Verified WeChat DM explicit dispatch-mode prefix (`/并行`, `/跟进`).
+    const dispatchPrefix = isVerifiedWeChatDm
+      ? parseWeChatDispatchPrefix(msg.text)
+      : null;
+    if (
+      dispatchPrefix &&
+      !dispatchPrefix.body &&
+      msg.attachments.length === 0 &&
+      !this.pendingInboundBatches.has(batchKey)
+    ) {
+      const inbound = await this.options.platform.recordInboundChannelDelivery(
+        this.options.tenantId,
+        {
+          accountId: account.accountId,
+          conversationId: routeConversationId,
+          peerId: msg.peer_id,
+          externalMessageId: msg.external_message_id ?? null,
+          replyToMessageId: msg.reply_turn_id || null,
+        },
+      );
+      if (!inbound.inserted) {
+        this.diagnostics.deduplicatedInbound += 1;
+        return;
+      }
+      if (!(await this.options.humanIsCurrent(ownerAccess))) return;
+      const hint =
+        dispatchPrefix.mode === "parallel"
+          ? "请在「/并行」后面附上消息内容，例如：/并行 顺便查一下明天天气"
+          : "请在「/跟进」后面附上消息内容，例如：/跟进 等上一条完成后再整理总结";
+      await this.options.supervisor
+        .deliverOutbound({
+          delivery_id: `disp_${randomUUID().slice(0, 12)}`,
+          channel: account.channel,
+          external_account_id: account.externalAccountId,
+          peer_id: msg.peer_id,
+          chat_kind: "dm",
+          mode: "proactive_text",
+          text: hint,
+          ...(msg.reply_turn_id
+            ? { reply_to_message_id: msg.reply_turn_id }
+            : {}),
+        })
+        .catch(() => {});
+      return;
+    }
+
     // Step C: Ensure background Runtime listener is attached before submitting input.
     await this.attachRuntimeOutboundListener(
       account,
@@ -2905,17 +3182,18 @@ export class ChannelRouter {
     this.diagnostics.rejectedAttachments += rejected;
 
     const quotedPreview = msg.quoted_preview?.trim() ?? "";
-    const rawText = msg.text.trim();
+    const rawText = dispatchPrefix ? dispatchPrefix.body : msg.text.trim();
+    const explicitDispatchMode = dispatchPrefix?.mode;
     if (
       incoming.length === 0 &&
       !quotedPreview &&
       !rawText &&
-      rejected === 0
+      rejected === 0 &&
+      !(explicitDispatchMode && this.pendingInboundBatches.has(batchKey))
     ) {
       return;
     }
 
-    const batchKey = `${account.accountId}:${routeConversationId}:${msg.peer_id}`;
     const coalesceMs =
       this.options.inboundMediaCoalesceMs ?? DEFAULT_INBOUND_MEDIA_COALESCE_MS;
     const maxWaitMs =
@@ -2961,13 +3239,64 @@ export class ChannelRouter {
           textEntries: [{ quotedPreview, rawText }],
           attachments,
           rejectedCount: rejected,
+          ...(explicitDispatchMode ? { dispatchMode: explicitDispatchMode } : {}),
         }),
       );
       return;
     }
 
-    // Trailing text message while a media burst is buffered: merge & flush immediately.
+    // Trailing text message while a media burst is buffered:
+    // - An explicit `/并行 <text>` or `/跟进 <text>` flushes the earlier media burst
+    //   first so the new parallel/follow-up turn stays independent.
+    // - Bare `/并行` or `/跟进` without body applies to the buffered media burst.
     if (incoming.length === 0 && existingBatch) {
+      if (explicitDispatchMode && rawText) {
+        await this.flushPendingInboundBatch(batchKey);
+        if (
+          account.autoReply &&
+          (TYPING_CHANNELS.has(account.channel) ||
+            STREAMING_CHANNELS.has(account.channel))
+        ) {
+          await this.options.supervisor
+            .deliverOutbound({
+              delivery_id: `typing_${randomUUID().slice(0, 12)}`,
+              channel: account.channel,
+              external_account_id: account.externalAccountId,
+              peer_id: msg.peer_id,
+              chat_kind: "dm",
+              mode: "typing",
+              ...(msg.reply_turn_id
+                ? { reply_to_message_id: msg.reply_turn_id }
+                : {}),
+            })
+            .catch(() => {});
+        }
+        await this.enqueueRouteSubmission(batchKey, () =>
+          this.submitInboundTurn({
+            account,
+            ownerAccess,
+            routeAccess,
+            routeProjectId,
+            routeConversationId,
+            routeMemberId,
+            isSharedMemberRoute,
+            chatKind: msg.chat_kind,
+            peerId: msg.peer_id,
+            latestPeerName: msg.peer_name ?? null,
+            latestExternalMessageId: msg.external_message_id ?? null,
+            latestReplyTurnId: msg.reply_turn_id,
+            deliveryIds: [inbound.deliveryId],
+            textEntries: [{ quotedPreview, rawText }],
+            attachments,
+            rejectedCount: rejected,
+            dispatchMode: explicitDispatchMode,
+          }),
+        );
+        return;
+      }
+      if (explicitDispatchMode) {
+        existingBatch.dispatchMode = explicitDispatchMode;
+      }
       existingBatch.deliveryIds.push(inbound.deliveryId);
       existingBatch.textEntries.push({ quotedPreview, rawText });
       if (msg.external_message_id) {
@@ -2984,12 +3313,15 @@ export class ChannelRouter {
       return;
     }
 
-    // Attachment message with coalescing enabled: flush existing batch first on overflow.
+    // Attachment message with coalescing enabled: flush existing batch first on overflow
+    // or when an explicit dispatch mode differs from the buffered batch.
     if (
       existingBatch &&
-      existingBatch.attachments.length > 0 &&
-      existingBatch.attachments.length + attachments.length >
-        MAX_INBOUND_ATTACHMENTS
+      ((existingBatch.attachments.length > 0 &&
+        existingBatch.attachments.length + attachments.length >
+          MAX_INBOUND_ATTACHMENTS) ||
+        (explicitDispatchMode &&
+          existingBatch.dispatchMode !== explicitDispatchMode))
     ) {
       await this.flushPendingInboundBatch(batchKey);
     }
@@ -3023,6 +3355,7 @@ export class ChannelRouter {
         idleTimer: null,
         maxWaitTimer: null,
         typingPromise: null,
+        ...(explicitDispatchMode ? { dispatchMode: explicitDispatchMode } : {}),
       };
       this.scheduleInboundBatchIdleTimer(batch, coalesceMs);
       if (maxWaitMs > coalesceMs) {
@@ -3160,8 +3493,357 @@ export class ChannelRouter {
         textEntries: batch.textEntries,
         attachments: batch.attachments,
         rejectedCount: batch.rejectedCount,
+        ...(batch.dispatchMode ? { dispatchMode: batch.dispatchMode } : {}),
       });
     });
+  }
+
+  private ordinaryRouteKey(
+    accountId: string,
+    conversationId: string,
+    peerId: string,
+    principalId: string,
+  ): string {
+    return `${accountId}:${conversationId}:${peerId}:${principalId}`;
+  }
+
+  private isChannelInputSettledInRuntime(inputId: string): boolean {
+    return typeof this.options.runtime.isChannelInputSettled === "function"
+      ? this.options.runtime.isChannelInputSettled(inputId)
+      : false;
+  }
+
+  private recordOrdinaryRouteInput(
+    routeKey: string,
+    entry: {
+      inputId: string;
+      accountId: string;
+      conversationId: string;
+      rawText: string;
+      createdAt: number;
+    },
+    setAsLatestInterruptible: boolean,
+  ): void {
+    if (setAsLatestInterruptible) {
+      this.lastOrdinaryInputByRoute.delete(routeKey);
+      this.lastOrdinaryInputByRoute.set(routeKey, {
+        inputId: entry.inputId,
+        accountId: entry.accountId,
+        conversationId: entry.conversationId,
+        createdAt: entry.createdAt,
+      });
+      while (this.lastOrdinaryInputByRoute.size > 512) {
+        const oldest = this.lastOrdinaryInputByRoute.keys().next().value;
+        if (!oldest) break;
+        this.lastOrdinaryInputByRoute.delete(oldest);
+      }
+    } else {
+      this.lastOrdinaryInputByRoute.delete(routeKey);
+    }
+    const existing = this.recentOrdinaryInputsByRoute.get(routeKey) ?? [];
+    const next = [
+      ...existing.filter((item) => item.inputId !== entry.inputId),
+      entry,
+    ].slice(-16);
+    this.recentOrdinaryInputsByRoute.delete(routeKey);
+    this.recentOrdinaryInputsByRoute.set(routeKey, next);
+    while (this.recentOrdinaryInputsByRoute.size > 512) {
+      const oldest = this.recentOrdinaryInputsByRoute.keys().next().value;
+      if (!oldest) break;
+      this.recentOrdinaryInputsByRoute.delete(oldest);
+    }
+  }
+
+  private markChannelInputSettled(
+    accountId: string,
+    conversationId: string,
+    inputId: string | null,
+  ): void {
+    if (!inputId) return;
+    for (const [key, val] of this.lastOrdinaryInputByRoute) {
+      if (
+        val.accountId === accountId &&
+        val.conversationId === conversationId &&
+        val.inputId === inputId
+      ) {
+        this.lastOrdinaryInputByRoute.delete(key);
+      }
+    }
+    for (const [key, list] of this.recentOrdinaryInputsByRoute) {
+      if (!key.startsWith(`${accountId}:${conversationId}:`)) continue;
+      const filtered = list.filter((item) => item.inputId !== inputId);
+      if (filtered.length === 0) {
+        this.recentOrdinaryInputsByRoute.delete(key);
+      } else if (filtered.length !== list.length) {
+        this.recentOrdinaryInputsByRoute.set(key, filtered);
+      }
+    }
+  }
+
+  private discardPendingInboundBatch(batchKey: string): boolean {
+    const batch = this.pendingInboundBatches.get(batchKey);
+    if (!batch) return false;
+    if (batch.idleTimer) {
+      clearTimeout(batch.idleTimer);
+      batch.idleTimer = null;
+    }
+    if (batch.maxWaitTimer) {
+      clearTimeout(batch.maxWaitTimer);
+      batch.maxWaitTimer = null;
+    }
+    this.pendingInboundBatches.delete(batchKey);
+    return true;
+  }
+
+  private async handleWeChatStopCommand(params: {
+    account: ChannelAccountView & {
+      ownerPrincipalId: string;
+      accountRole?: "owner" | "shared_invitee";
+      boundMemberId?: string | null;
+    };
+    ownerAccess: AccessContext;
+    routeAccess: AccessContext;
+    routeProjectId: string;
+    routeConversationId: string;
+    routeMemberId: string | null;
+    isSharedMemberRoute: boolean;
+    peerId: string;
+    replyTurnId: string;
+    quotedPreview: string;
+    batchKey: string;
+    stopCmd: WeChatStopCommand;
+  }): Promise<void> {
+    if (this.stopped) return;
+    const {
+      account,
+      ownerAccess,
+      routeAccess,
+      routeProjectId,
+      routeConversationId,
+      routeMemberId,
+      isSharedMemberRoute,
+      peerId,
+      replyTurnId,
+      quotedPreview,
+      batchKey,
+      stopCmd,
+    } = params;
+    const liveAccount =
+      await this.options.platform.findActiveChannelAccountByExternal(
+        this.options.tenantId,
+        account.channel,
+        account.externalAccountId,
+      );
+    if (!liveAccount || liveAccount.status === "paused") return;
+    if (!(await this.options.humanIsCurrent(ownerAccess))) return;
+    if (isSharedMemberRoute && routeMemberId) {
+      const member = await this.options.platform.getSharedMemberInternal(
+        this.options.tenantId,
+        routeMemberId,
+      );
+      if (!member || member.status !== "active") return;
+    }
+
+    this.diagnostics.stopCommandsHandled += 1;
+    const scope = {
+      projectId: routeProjectId,
+      conversationId: routeConversationId,
+      accountId: liveAccount.accountId,
+      channel: liveAccount.channel,
+    };
+    const bufferedBatch = this.pendingInboundBatches.get(batchKey);
+    const inspectFn =
+      typeof this.options.runtime.inspectChannelActiveInputs === "function"
+        ? this.options.runtime.inspectChannelActiveInputs.bind(this.options.runtime)
+        : null;
+    const cancelFn =
+      typeof this.options.runtime.cancelChannelInputNow === "function"
+        ? this.options.runtime.cancelChannelInputNow.bind(this.options.runtime)
+        : null;
+    const findStatusFn =
+      typeof this.options.runtime.findChannelInputStatus === "function"
+        ? this.options.runtime.findChannelInputStatus.bind(this.options.runtime)
+        : null;
+
+    let replyText: string;
+    if (!inspectFn || !cancelFn) {
+      if (bufferedBatch && !stopCmd.targetCode && !quotedPreview) {
+        this.discardPendingInboundBatch(batchKey);
+        replyText = "已取消尚未发送的待合并消息。";
+      } else {
+        replyText =
+          "当前运行环境暂不支持从微信直接停止进行中的请求，请在 Morphz 客户端处理。";
+      }
+    } else {
+      const activeItems = await inspectFn(scope, routeAccess, { limit: 8 });
+      const settleCancelled = (
+        targetInputId: string,
+        res: ChannelCancelInputResult,
+      ) => {
+        if (
+          res.outcome === "cancelled_before_dispatch" ||
+          res.outcome === "cancelled_running" ||
+          res.outcome === "already_ended" ||
+          res.outcome === "merged"
+        ) {
+          this.markChannelInputSettled(
+            liveAccount.accountId,
+            routeConversationId,
+            targetInputId,
+          );
+        }
+      };
+
+      if (stopCmd.targetCode) {
+        const code = stopCmd.targetCode;
+        const matchedActive = activeItems.filter(
+          (item) =>
+            item.shortCode === code ||
+            item.shortCode.startsWith(code) ||
+            item.inputId.toLowerCase() === code,
+        );
+        if (matchedActive.length === 1) {
+          const target = matchedActive[0]!;
+          if (target.status === "unsupported") {
+            replyText = formatWeChatCancelOutcome(
+              { outcome: "unsupported" },
+              target.shortCode,
+            );
+          } else if (target.status === "uncertain") {
+            replyText = `编号 ${target.shortCode} 对应的请求状态暂未确认，为避免误操作未强制中止，请稍后重试；已生效的操作不会撤销。`;
+          } else {
+            const res = await cancelFn(scope, target.inputId, routeAccess);
+            settleCancelled(target.inputId, res);
+            replyText = formatWeChatCancelOutcome(res, target.shortCode);
+          }
+        } else if (matchedActive.length > 1) {
+          replyText = [
+            `编号 ${code} 匹配到 ${matchedActive.length} 条进行中的请求，未执行中止：`,
+            formatActiveStopCandidates(matchedActive, false),
+            "请提供更完整的 6 位编号，例如「/停止 编号」。",
+          ].join("\n");
+        } else {
+          const recentMatches = findStatusFn
+            ? findStatusFn(scope, code, routeAccess)
+            : [];
+          if (recentMatches.length === 1) {
+            const m = recentMatches[0]!;
+            if (m.state === "merged") {
+              replyText = `编号 ${m.shortCode} 对应的原请求已合并到后续消息中处理，未单独取消；如需停止当前处理，请发送「/停止」。`;
+            } else if (
+              m.state === "completed" ||
+              m.state === "failed" ||
+              m.state === "cancelled"
+            ) {
+              replyText = `编号 ${m.shortCode} 对应的请求已结束，未执行中止；已生效的操作不会撤销。`;
+            } else {
+              const res = await cancelFn(scope, m.inputId, routeAccess);
+              settleCancelled(m.inputId, res);
+              replyText = formatWeChatCancelOutcome(res, m.shortCode);
+            }
+          } else if (recentMatches.length > 1) {
+            replyText = `编号 ${code} 匹配到多条记录，未执行中止。请发送「/停止」查看当前进行中的请求编号。`;
+          } else if (activeItems.length > 0 || bufferedBatch) {
+            replyText = [
+              `未找到编号 ${code} 对应的进行中请求，未执行中止。`,
+              "当前进行中的请求：",
+              formatActiveStopCandidates(activeItems, Boolean(bufferedBatch)),
+              "请发送「/停止 编号」指定停止其中一条，或引用对应消息回复「/停止」。",
+            ].join("\n");
+          } else {
+            replyText = `未找到编号 ${code} 对应的进行中请求，当前没有正在进行的请求可停止；已生效的操作不会撤销。`;
+          }
+        }
+      } else if (quotedPreview) {
+        const matchedActive = activeItems.filter((item) =>
+          matchesQuotedPreview(item.body, quotedPreview),
+        );
+        const bufferedBody = bufferedBatch
+          ? buildCoalescedInboundBody(
+              bufferedBatch.textEntries,
+              bufferedBatch.rejectedCount,
+            )
+          : "";
+        const bufferedMatches = Boolean(
+          bufferedBatch && matchesQuotedPreview(bufferedBody, quotedPreview),
+        );
+        const totalMatches = matchedActive.length + (bufferedMatches ? 1 : 0);
+        if (totalMatches === 1) {
+          if (bufferedMatches) {
+            this.discardPendingInboundBatch(batchKey);
+            replyText = "已取消尚未发送的待合并消息。";
+          } else {
+            const target = matchedActive[0]!;
+            if (target.status === "unsupported") {
+              replyText = formatWeChatCancelOutcome(
+                { outcome: "unsupported" },
+                target.shortCode,
+              );
+            } else if (target.status === "uncertain") {
+              replyText = `编号 ${target.shortCode} 对应的请求状态暂未确认，为避免误操作未强制中止，请稍后重试；已生效的操作不会撤销。`;
+            } else {
+              const res = await cancelFn(scope, target.inputId, routeAccess);
+              settleCancelled(target.inputId, res);
+              replyText = formatWeChatCancelOutcome(res, target.shortCode);
+            }
+          }
+        } else if (totalMatches > 1) {
+          replyText = [
+            `该引用匹配到 ${totalMatches} 条进行中的请求，为避免误停，未自动中止：`,
+            formatActiveStopCandidates(matchedActive, bufferedMatches),
+            "请发送「/停止 编号」指定停止其中一条。",
+          ].join("\n");
+        } else if (activeItems.length > 0 || bufferedBatch) {
+          replyText = [
+            "未在当前进行中的请求里找到与该引用匹配的项，未执行中止；已生效的操作不会撤销。",
+            "当前进行中的请求：",
+            formatActiveStopCandidates(activeItems, Boolean(bufferedBatch)),
+            "请发送「/停止 编号」指定停止其中一条。",
+          ].join("\n");
+        } else {
+          replyText =
+            "该引用对应的请求已结束或不在进行中，未执行中止；已生效的操作不会撤销。";
+        }
+      } else if (activeItems.length === 0 && !bufferedBatch) {
+        replyText =
+          "当前没有正在进行中的请求可停止。已完成的回复或已生效的操作不会撤销。";
+      } else if (activeItems.length === 0 && bufferedBatch) {
+        this.discardPendingInboundBatch(batchKey);
+        replyText = "已取消尚未发送的待合并消息。";
+      } else if (activeItems.length === 1 && !bufferedBatch) {
+        const target = activeItems[0]!;
+        if (target.status === "unsupported") {
+          replyText = formatWeChatCancelOutcome({ outcome: "unsupported" });
+        } else if (target.status === "uncertain") {
+          replyText =
+            "当前请求状态暂未确认，为避免误操作未强制中止，请稍后重试或查看最新回复；已生效的操作不会撤销。";
+        } else {
+          const res = await cancelFn(scope, target.inputId, routeAccess);
+          settleCancelled(target.inputId, res);
+          replyText = formatWeChatCancelOutcome(res);
+        }
+      } else {
+        const total = activeItems.length + (bufferedBatch ? 1 : 0);
+        replyText = [
+          `当前有 ${total} 条进行中的请求，为避免误停其他任务，未自动中止：`,
+          formatActiveStopCandidates(activeItems, Boolean(bufferedBatch)),
+          "请发送「/停止 编号」指定停止其中一条，或直接引用对应消息回复「/停止」。",
+        ].join("\n");
+      }
+    }
+
+    await this.options.supervisor
+      .deliverOutbound({
+        delivery_id: `stop_${randomUUID().slice(0, 12)}`,
+        channel: liveAccount.channel,
+        external_account_id: liveAccount.externalAccountId,
+        peer_id: peerId,
+        chat_kind: "dm",
+        mode: "proactive_text",
+        text: replyText,
+        ...(replyTurnId ? { reply_to_message_id: replyTurnId } : {}),
+      })
+      .catch(() => {});
   }
 
   private async submitInboundTurn(turn: InboundTurnSubmission): Promise<void> {
@@ -3243,6 +3925,57 @@ export class ChannelRouter {
         ? (this.options.ownerDirectories?.(ownerAccess) ?? []).slice(0, 8)
         : [];
     const inputId = `chin_${randomUUID().replace(/-/g, "")}`;
+    const isVerifiedWeChatDm =
+      account.channel === "wechat" &&
+      chatKind === "dm" &&
+      (isSharedMemberRoute ||
+        (Boolean(account.ownerPeerId) && peerId === account.ownerPeerId));
+    const routeKey = this.ordinaryRouteKey(
+      account.accountId,
+      routeConversationId,
+      peerId,
+      routeAccess.principalId,
+    );
+    let resolvedDispatchMode: Workspace["inputs"][number]["dispatchMode"] =
+      undefined;
+    let resolvedInterruptIfPending: Workspace["inputs"][number]["interruptIfPending"] =
+      undefined;
+    if (isVerifiedWeChatDm) {
+      if (turn.dispatchMode === "parallel" || turn.dispatchMode === "follow_up") {
+        resolvedDispatchMode = turn.dispatchMode;
+      } else {
+        resolvedDispatchMode = "interrupt";
+        const latestQuote =
+          [...textEntries]
+            .reverse()
+            .find((entry) => entry.quotedPreview.trim().length > 0)
+            ?.quotedPreview.trim() ?? "";
+        if (latestQuote) {
+          const candidates = (
+            this.recentOrdinaryInputsByRoute.get(routeKey) ?? []
+          ).filter(
+            (item) =>
+              !this.isChannelInputSettledInRuntime(item.inputId) &&
+              matchesQuotedPreview(item.rawText, latestQuote),
+          );
+          if (candidates.length === 1) {
+            resolvedInterruptIfPending = {
+              clientMessageId: candidates[0]!.inputId,
+            };
+          }
+        } else {
+          const previous = this.lastOrdinaryInputByRoute.get(routeKey);
+          if (
+            previous &&
+            !this.isChannelInputSettledInRuntime(previous.inputId)
+          ) {
+            resolvedInterruptIfPending = {
+              clientMessageId: previous.inputId,
+            };
+          }
+        }
+      }
+    }
     const inputRecord: Workspace["inputs"][number] = {
       id: inputId,
       projectId: routeProjectId,
@@ -3251,6 +3984,10 @@ export class ChannelRouter {
       artifactRevision: null,
       selection: "",
       body,
+      ...(resolvedDispatchMode ? { dispatchMode: resolvedDispatchMode } : {}),
+      ...(resolvedInterruptIfPending
+        ? { interruptIfPending: resolvedInterruptIfPending }
+        : {}),
       ...(attachments.length ? { attachments } : {}),
       ...(ownerDirectories.length ? { directories: ownerDirectories } : {}),
       ...(approval?.success ? { permissionMode: approval.data } : {}),
@@ -3294,6 +4031,32 @@ export class ChannelRouter {
       await this.options.runtime.as(routeAccess, () =>
         this.options.runtime.enqueuePlatformInput(inputRecord),
       );
+      if (isVerifiedWeChatDm) {
+        if (resolvedInterruptIfPending) {
+          this.diagnostics.conditionalInterruptsAttached += 1;
+        }
+        const rawEntries = textEntries
+          .map((entry) => entry.rawText.trim())
+          .filter(Boolean);
+        const hasRealText = rawEntries.some(
+          (text) => !isGenericMediaPlaceholder(text),
+        );
+        const rawTextForQuote =
+          rawEntries
+            .filter((text) => !hasRealText || !isGenericMediaPlaceholder(text))
+            .join("\n\n") || body;
+        this.recordOrdinaryRouteInput(
+          routeKey,
+          {
+            inputId,
+            accountId: account.accountId,
+            conversationId: routeConversationId,
+            rawText: rawTextForQuote,
+            createdAt: Date.now(),
+          },
+          resolvedDispatchMode === "interrupt",
+        );
+      }
     } catch (err) {
       if (account.autoReply) {
         await this.options.supervisor
@@ -3420,6 +4183,11 @@ export class ChannelRouter {
             : undefined,
           onFinalOutput: async (output) => {
             if (this.stopped) return;
+            this.markChannelInputSettled(
+              account.accountId,
+              convId,
+              output.inputId,
+            );
             await this.finishStreamThrottle(account.accountId, output.rootId);
             const mode =
               output.kind === "error" ? "error_notice" : "final_reply";
@@ -3601,6 +4369,11 @@ export class ChannelRouter {
             );
           },
           onTurnAborted: async (aborted) => {
+            this.markChannelInputSettled(
+              account.accountId,
+              convId,
+              aborted.inputId,
+            );
             if (aborted.inputId) {
               await this.outboundAttachments.releaseTurn(aborted.inputId);
             }
@@ -3927,6 +4700,16 @@ export class ChannelRouter {
         if (batch.idleTimer) clearTimeout(batch.idleTimer);
         if (batch.maxWaitTimer) clearTimeout(batch.maxWaitTimer);
         this.pendingInboundBatches.delete(key);
+      }
+    }
+    for (const key of this.lastOrdinaryInputByRoute.keys()) {
+      if (key.startsWith(prefix)) {
+        this.lastOrdinaryInputByRoute.delete(key);
+      }
+    }
+    for (const key of this.recentOrdinaryInputsByRoute.keys()) {
+      if (key.startsWith(prefix)) {
+        this.recentOrdinaryInputsByRoute.delete(key);
       }
     }
     for (const [key, dispose] of this.runtimeListeners) {

@@ -440,6 +440,174 @@ async fn write_roots_are_not_replayed_across_threads(
     Ok(())
 }
 
+async fn conditional_interrupt_allows_identical_active_write_roots_only(
+    runtime: &MorphzRuntime,
+    store: &dyn RuntimeStore,
+) -> Result<(), TestError> {
+    use morphz::{memory::CapabilityLeaseMutation, session_io::ConditionalInterrupt};
+
+    let dir_a = TempDir::new()?;
+    let dir_b = TempDir::new()?;
+    let path_a = dir_a.path().display().to_string();
+    let path_b = dir_b.path().display().to_string();
+
+    let with_roots = |id: &str, roots: &[&str], preceding: Option<&str>| {
+        let mut req = request(id, None);
+        req.activation.write_roots = roots.iter().map(|p| (*p).to_string()).collect();
+        req.activation.interrupt_if_pending = preceding.map(|client_message_id| {
+            ConditionalInterrupt {
+                client_message_id: client_message_id.to_string(),
+                visible_reply: None,
+            }
+        });
+        req
+    };
+
+    // 1. Same principal + identical resolved write_roots + active lease:
+    //    both running and pending-before-activation predecessors are interrupted and merged.
+    for state in ["running", "pending"] {
+        let session = session(runtime, &format!("same-roots-{state}")).await?;
+        let first = session
+            .send_io_as_principal(with_roots("same-a", &[&path_a], None), PRINCIPAL)
+            .await?;
+        let activation = if state == "running" {
+            Some(running(store, &session, &first).await?)
+        } else {
+            None
+        };
+        let second = session
+            .send_io_as_principal(
+                with_roots("same-b", &[&path_a], Some("same-a")),
+                PRINCIPAL,
+            )
+            .await?;
+        assert_eq!(
+            store.get_thread_by_root(&first.id).await?.unwrap().lifecycle,
+            ThreadLifecycle::Cancelled,
+            "identical active write_roots must allow conditional interrupt ({state})"
+        );
+        if let Some(act_id) = activation {
+            assert_eq!(
+                store.get_thread_activation(&act_id).await?.unwrap().status,
+                ThreadActivationStatus::Cancelled
+            );
+        }
+        let replacement = store.get_thread_by_root(&second.id).await?.unwrap();
+        assert_eq!(
+            store
+                .next_pending_thread_signal(&replacement.id)
+                .await?
+                .unwrap()
+                .event_id,
+            first.id,
+            "predecessor signal must replay before corrective message ({state})"
+        );
+        let replacement_leases = store
+            .list_capability_leases(morphz::memory::CapabilityLeaseFilter {
+                principal_id: Some(PRINCIPAL.into()),
+                thread_id: Some(replacement.id),
+                limit: Some(2),
+                ..Default::default()
+            })
+            .await?;
+        assert_eq!(replacement_leases.len(), 1);
+    }
+
+    // 2. Different write_roots (dir_a vs dir_b) must NOT interrupt.
+    {
+        let session = session(runtime, "diff-roots").await?;
+        let first = session
+            .send_io_as_principal(with_roots("diff-a", &[&path_a], None), PRINCIPAL)
+            .await?;
+        let act = running(store, &session, &first).await?;
+        let second = session
+            .send_io_as_principal(
+                with_roots("diff-b", &[&path_b], Some("diff-a")),
+                PRINCIPAL,
+            )
+            .await?;
+        assert_eq!(second.payload["dispatch_mode"], "parallel");
+        assert_eq!(
+            store.get_thread_activation(&act).await?.unwrap().status,
+            ThreadActivationStatus::Running
+        );
+    }
+
+    // 3. Mismatched plain <-> granted with explicit interrupt_if_pending must NOT interrupt
+    //    even while predecessor is pending before any Activation exists.
+    {
+        let session = session(runtime, "mismatch-pending").await?;
+        let granted_first = session
+            .send_io_as_principal(with_roots("mm-g1", &[&path_a], None), PRINCIPAL)
+            .await?;
+        let plain_second = session
+            .send_io_as_principal(with_roots("mm-p2", &[], Some("mm-g1")), PRINCIPAL)
+            .await?;
+        assert_eq!(plain_second.payload["dispatch_mode"], "parallel");
+        assert_eq!(
+            store
+                .get_thread_by_root(&granted_first.id)
+                .await?
+                .unwrap()
+                .lifecycle,
+            ThreadLifecycle::Open
+        );
+        let granted_third = session
+            .send_io_as_principal(
+                with_roots("mm-g3", &[&path_a], Some("mm-p2")),
+                PRINCIPAL,
+            )
+            .await?;
+        assert_eq!(granted_third.payload["dispatch_mode"], "parallel");
+        assert_eq!(
+            store
+                .get_thread_by_root(&plain_second.id)
+                .await?
+                .unwrap()
+                .lifecycle,
+            ThreadLifecycle::Open
+        );
+    }
+
+    // 4. Revoked predecessor write_roots lease must NOT be replayed into a fresh active lease.
+    {
+        let session = session(runtime, "revoked-roots").await?;
+        let first = session
+            .send_io_as_principal(with_roots("rev-a", &[&path_a], None), PRINCIPAL)
+            .await?;
+        let act = running(store, &session, &first).await?;
+        let thread = store.get_thread_by_root(&first.id).await?.unwrap();
+        let leases = store
+            .list_capability_leases(morphz::memory::CapabilityLeaseFilter {
+                principal_id: Some(PRINCIPAL.into()),
+                thread_id: Some(thread.id),
+                limit: Some(2),
+                ..Default::default()
+            })
+            .await?;
+        assert_eq!(leases.len(), 1);
+        assert!(matches!(
+            store
+                .revoke_capability_lease(&leases[0].id, leases[0].revision, "test_revoke")
+                .await?,
+            CapabilityLeaseMutation::Updated(_)
+        ));
+        let second = session
+            .send_io_as_principal(
+                with_roots("rev-b", &[&path_a], Some("rev-a")),
+                PRINCIPAL,
+            )
+            .await?;
+        assert_eq!(second.payload["dispatch_mode"], "parallel");
+        assert_eq!(
+            store.get_thread_activation(&act).await?.unwrap().status,
+            ThreadActivationStatus::Running
+        );
+    }
+
+    Ok(())
+}
+
 async fn default_ingress_keeps_a_public_reply(
     runtime: &MorphzRuntime,
     store: &dyn RuntimeStore,
@@ -499,6 +667,8 @@ async fn assertions(store: Arc<dyn RuntimeStore>, workspace: &Path) -> Result<()
     let runtime = runtime(store.clone(), workspace).await?;
     default_ingress_keeps_a_public_reply(&runtime, store.as_ref()).await?;
     write_roots_are_not_replayed_across_threads(&runtime, store.as_ref()).await?;
+    conditional_interrupt_allows_identical_active_write_roots_only(&runtime, store.as_ref())
+        .await?;
     conditional_interruption_is_scoped(&runtime, store.as_ref()).await?;
     for with_reference in [false, true] {
         // A real Session reference forces PostgreSQL's general transactional

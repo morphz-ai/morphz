@@ -94,8 +94,41 @@ pub(crate) struct RequestRoots {
     expires_at: DateTime<Utc>,
 }
 
-fn lease_id(event: &str) -> String {
+pub(crate) fn lease_id(event: &str) -> String {
     format!("lease_write_{:x}", Sha256::digest(event.as_bytes()))
+}
+
+/// Returns true only when both events carry identical request-local filesystem
+/// authority (either neither carries `request_write_roots`, or both deserialize
+/// validly with the same policy and exact same resolved directory handles).
+pub(crate) fn same_request_authority(
+    current_payload: &serde_json::Map<String, serde_json::Value>,
+    predecessor_roots: Option<&serde_json::Value>,
+) -> bool {
+    let current = current_payload.get(KEY).filter(|value| !value.is_null());
+    let predecessor = predecessor_roots.filter(|value| !value.is_null());
+    match (current, predecessor) {
+        (None, None) => true,
+        (Some(curr_val), Some(prev_val)) => {
+            let Ok(curr) = serde_json::from_value::<RequestRoots>(curr_val.clone()) else {
+                return false;
+            };
+            let Ok(prev) = serde_json::from_value::<RequestRoots>(prev_val.clone()) else {
+                return false;
+            };
+            curr.policy == prev.policy
+                && curr.directories.len() == prev.directories.len()
+                && curr
+                    .directories
+                    .iter()
+                    .all(|dir| prev.directories.contains(dir))
+                && prev
+                    .directories
+                    .iter()
+                    .all(|dir| curr.directories.contains(dir))
+        }
+        _ => false,
+    }
 }
 
 pub(crate) fn receipt(event: &Event) -> Option<WriteLeaseReceipt> {

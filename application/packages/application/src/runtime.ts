@@ -1259,6 +1259,48 @@ export type ChannelSessionApprovalView = z.infer<
   typeof channelSessionApprovalViewSchema
 >;
 
+export type ChannelActiveInputScope = {
+  projectId: string;
+  conversationId: string;
+  accountId: string;
+  channel: ChannelKind;
+};
+
+export type ChannelActiveInputItem = {
+  inputId: string;
+  shortCode: string;
+  status: "queued" | "open" | "uncertain" | "unsupported";
+  rootId: string | null;
+  threadId?: string;
+  revision?: number;
+  body: string;
+  createdAt: string;
+};
+
+export type ChannelRecentInputMatch = {
+  inputId: string;
+  shortCode: string;
+  state: StoredDelivery["state"];
+  rootId: string | null;
+  body: string;
+  createdAt: string;
+};
+
+export type ChannelCancelInputResult =
+  | { outcome: "cancelled_before_dispatch" }
+  | { outcome: "cancelled_running"; rootId: string }
+  | { outcome: "already_ended"; state: "completed" | "failed" | "cancelled" }
+  | { outcome: "merged"; destinationRootId: string | null }
+  | { outcome: "not_found" }
+  | { outcome: "forbidden" }
+  | { outcome: "unsupported" }
+  | { outcome: "unconfirmed" };
+
+export function channelInputShortCode(inputId: string): string {
+  const stripped = inputId.replace(/^chin_/i, "").replace(/[^a-zA-Z0-9]/g, "");
+  return (stripped || inputId).slice(0, 6).toLowerCase();
+}
+
 export class RuntimeBridge {
   private permissionOperations = new Map<string, Promise<unknown>>();
   private permissionReads = new Map<string, Set<Promise<unknown>>>();
@@ -3670,7 +3712,8 @@ export class RuntimeBridge {
             : null;
       const turnAborted =
         event.topic === "chat/cancelled" ||
-        event.topic === "runtime/dialogue_interrupted";
+        event.topic === "runtime/dialogue_interrupted" ||
+        event.topic === "runtime/thread_cancelled";
       const visibility = raw.payload.model_output_visibility;
       if (visibility !== undefined && visibility !== "public") return;
       const humanApproval =
@@ -17051,6 +17094,329 @@ export class RuntimeBridge {
       throw new DomainError("forbidden", "这条消息已不可访问。");
     this.recentHeadHistory.clear();
     this.requestInputCancellation(delivery);
+  }
+  /** Pure in-memory point check (zero I/O) for whether an inbound channel input has reached a terminal local delivery state. */
+  isChannelInputSettled(inputId: string): boolean {
+    const delivery = this.findDeliveryByInputId(inputId);
+    return Boolean(
+      delivery &&
+        ["completed", "failed", "cancelled", "merged"].includes(delivery.state),
+    );
+  }
+  private matchesChannelInputScope(
+    delivery: StoredDelivery,
+    scope: ChannelActiveInputScope,
+    access: AccessContext,
+    sessionId: string,
+  ): boolean {
+    const source = delivery.platformSource;
+    return Boolean(
+      source &&
+        !delivery.supplement &&
+        delivery.sessionId === sessionId &&
+        source.projectId === scope.projectId &&
+        source.conversationId === scope.conversationId &&
+        source.author.principalId === access.principalId &&
+        source.author.actantId === access.actantId &&
+        source.channelOrigin?.accountId === scope.accountId &&
+        source.channelOrigin?.channel === scope.channel,
+    );
+  }
+  /** Demand-driven, bounded authoritative inspection of active inputs belonging to one verified channel sender. */
+  async inspectChannelActiveInputs(
+    scope: ChannelActiveInputScope,
+    access: AccessContext,
+    options?: { limit?: number },
+  ): Promise<ChannelActiveInputItem[]> {
+    const limit = Math.min(Math.max(options?.limit ?? 8, 1), 16);
+    const sessionId = this.channelSessionId(
+      scope.projectId,
+      scope.conversationId,
+    );
+    const candidates = this.activeDeliveries()
+      .filter(
+        (delivery) =>
+          !["completed", "failed", "cancelled", "merged"].includes(
+            delivery.state,
+          ) && this.matchesChannelInputScope(delivery, scope, access, sessionId),
+      )
+      .slice(-limit);
+    const active: ChannelActiveInputItem[] = [];
+    const viewSchema = z.object({
+      thread_id: z.string(),
+      session_id: z.literal(sessionId),
+      root_turn_id: z.string(),
+      revision: z.number().int().positive(),
+      lifecycle: z.enum(["open", "completed", "failed", "cancelled"]),
+      input_handoff: z.unknown().optional(),
+    });
+    for (const delivery of candidates) {
+      const source = delivery.platformSource!;
+      const shortCode = channelInputShortCode(delivery.inputId);
+      const body = source.body ?? "";
+      if (delivery.state === "queued" && !delivery.runtimePostAttempted) {
+        active.push({
+          inputId: delivery.inputId,
+          shortCode,
+          status: "queued",
+          rootId: null,
+          body,
+          createdAt: source.createdAt,
+        });
+        continue;
+      }
+      if (delivery.state === "sending" || !delivery.rootId) {
+        active.push({
+          inputId: delivery.inputId,
+          shortCode,
+          status: "uncertain",
+          rootId: delivery.rootId,
+          body,
+          createdAt: source.createdAt,
+        });
+        continue;
+      }
+      const turnPath = `/api/sessions/${encodeURIComponent(sessionId)}/turns/${encodeURIComponent(delivery.rootId)}/thread`;
+      try {
+        const raw = await this.request(
+          turnPath,
+          "GET",
+          undefined,
+          access,
+          undefined,
+        );
+        const view = viewSchema.parse(raw);
+        if (view.root_turn_id !== delivery.rootId) {
+          active.push({
+            inputId: delivery.inputId,
+            shortCode,
+            status: "uncertain",
+            rootId: delivery.rootId,
+            body,
+            createdAt: source.createdAt,
+          });
+          continue;
+        }
+        if (view.input_handoff != null) {
+          this.rootCancellationChecks.add(delivery);
+          continue;
+        }
+        if (view.lifecycle !== "open") {
+          continue;
+        }
+        active.push({
+          inputId: delivery.inputId,
+          shortCode,
+          status: "open",
+          rootId: delivery.rootId,
+          threadId: view.thread_id,
+          revision: view.revision,
+          body,
+          createdAt: source.createdAt,
+        });
+      } catch (error) {
+        const unsupported =
+          error instanceof UpstreamError &&
+          [404, 405].includes(error.status) &&
+          !this.state.sessions[sessionId]?.turnControl;
+        active.push({
+          inputId: delivery.inputId,
+          shortCode,
+          status: unsupported ? "unsupported" : "uncertain",
+          rootId: delivery.rootId,
+          body,
+          createdAt: source.createdAt,
+        });
+      }
+    }
+    return active;
+  }
+  /** Bounded lookup (at most 32 recent sender inputs) to distinguish ended targets from unknown/ambiguous codes. */
+  findChannelInputStatus(
+    scope: ChannelActiveInputScope,
+    targetCode: string,
+    access: AccessContext,
+  ): ChannelRecentInputMatch[] {
+    const normalized = targetCode.trim().toLowerCase();
+    if (!normalized) return [];
+    const sessionId = this.channelSessionId(
+      scope.projectId,
+      scope.conversationId,
+    );
+    const matches: ChannelRecentInputMatch[] = [];
+    let inspected = 0;
+    for (let i = this.state.deliveries.length - 1; i >= 0 && inspected < 32; i -= 1) {
+      const delivery = this.state.deliveries[i]!;
+      if (!this.matchesChannelInputScope(delivery, scope, access, sessionId)) {
+        continue;
+      }
+      inspected += 1;
+      const shortCode = channelInputShortCode(delivery.inputId);
+      if (
+        shortCode === normalized ||
+        shortCode.startsWith(normalized) ||
+        delivery.inputId.toLowerCase() === normalized
+      ) {
+        matches.push({
+          inputId: delivery.inputId,
+          shortCode,
+          state: delivery.state,
+          rootId: delivery.rootId,
+          body: delivery.platformSource!.body ?? "",
+          createdAt: delivery.platformSource!.createdAt,
+        });
+        if (matches.length >= 4) break;
+      }
+    }
+    return matches;
+  }
+  /** Authoritatively stop one exact channel input owned by this verified sender without misreporting already-effective actions as undone. */
+  async cancelChannelInputNow(
+    scope: ChannelActiveInputScope,
+    inputId: string,
+    access: AccessContext,
+  ): Promise<ChannelCancelInputResult> {
+    const delivery = this.findDeliveryByInputId(inputId);
+    const source = delivery?.platformSource;
+    if (!delivery || !source || delivery.supplement) {
+      return { outcome: "not_found" };
+    }
+    const sessionId = this.channelSessionId(
+      scope.projectId,
+      scope.conversationId,
+    );
+    if (!this.matchesChannelInputScope(delivery, scope, access, sessionId)) {
+      return { outcome: "forbidden" };
+    }
+    if (this.authorizePlatformRead) {
+      try {
+        const readScope = {
+          projectId: source.projectId,
+          conversationId: source.conversationId,
+        };
+        const grant = await this.authorizePlatformRead(readScope, access);
+        if (!this.platformReadDeliveries(readScope, access, grant).includes(delivery)) {
+          return { outcome: "forbidden" };
+        }
+      } catch {
+        return { outcome: "forbidden" };
+      }
+    }
+    if (delivery.state === "merged") {
+      return {
+        outcome: "merged",
+        destinationRootId: delivery.handoff?.destinationRootId ?? null,
+      };
+    }
+    if (
+      delivery.state === "completed" ||
+      delivery.state === "failed" ||
+      delivery.state === "cancelled"
+    ) {
+      return { outcome: "already_ended", state: delivery.state };
+    }
+    if (delivery.state === "queued" && !delivery.runtimePostAttempted) {
+      delivery.state = "cancelled";
+      delivery.error = null;
+      this.recentHeadHistory.clear();
+      this.save(delivery);
+      return { outcome: "cancelled_before_dispatch" };
+    }
+    if (delivery.state === "sending" || !delivery.rootId) {
+      return { outcome: "unconfirmed" };
+    }
+    if (!this.state.sessions[delivery.sessionId]?.turnControl) {
+      return { outcome: "unsupported" };
+    }
+    const rootId = delivery.rootId;
+    const turnBase = `/api/sessions/${encodeURIComponent(delivery.sessionId)}/turns/${encodeURIComponent(rootId)}`;
+    const viewSchema = z.object({
+      thread_id: z.string(),
+      session_id: z.literal(delivery.sessionId),
+      root_turn_id: z.literal(rootId),
+      revision: z.number().int().positive(),
+      lifecycle: z.enum(["open", "completed", "failed", "cancelled"]),
+      input_handoff: z.unknown().optional(),
+    });
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        const read = await this.request(
+          `${turnBase}/thread`,
+          "GET",
+          undefined,
+          access,
+          undefined,
+        );
+        const view = viewSchema.parse(read);
+        if (view.input_handoff != null) {
+          this.rootCancellationChecks.add(delivery);
+          void this.reconcile();
+          const destRoot =
+            typeof (view.input_handoff as { destination_root_turn_id?: unknown })
+              ?.destination_root_turn_id === "string"
+              ? (view.input_handoff as { destination_root_turn_id: string })
+                  .destination_root_turn_id
+              : null;
+          return { outcome: "merged", destinationRootId: destRoot };
+        }
+        if (view.lifecycle !== "open") {
+          delivery.state = view.lifecycle;
+          delivery.cancelRequested = false;
+          delivery.error =
+            view.lifecycle === "cancelled"
+              ? null
+              : "停止确认前，这次处理已经结束。已发生的操作不会撤销。";
+          this.recentHeadHistory.clear();
+          this.save(delivery);
+          return { outcome: "already_ended", state: view.lifecycle };
+        }
+        const cancelled = viewSchema.parse(
+          await this.request(
+            `${turnBase}/cancel`,
+            "POST",
+            { expected_revision: view.revision },
+            access,
+            undefined,
+          ),
+        );
+        if (cancelled.lifecycle === "cancelled") {
+          delivery.state = "cancelled";
+          delivery.cancelRequested = false;
+          delivery.error = null;
+          this.recentHeadHistory.clear();
+          this.save(delivery);
+          return { outcome: "cancelled_running", rootId };
+        }
+        if (
+          cancelled.lifecycle === "completed" ||
+          cancelled.lifecycle === "failed"
+        ) {
+          delivery.state = cancelled.lifecycle;
+          delivery.cancelRequested = false;
+          delivery.error = "停止确认前，这次处理已经结束。已发生的操作不会撤销。";
+          this.recentHeadHistory.clear();
+          this.save(delivery);
+          return { outcome: "already_ended", state: cancelled.lifecycle };
+        }
+        return { outcome: "unconfirmed" };
+      } catch (error) {
+        if (error instanceof UpstreamError && error.status === 409 && attempt === 0) {
+          continue;
+        }
+        if (
+          error instanceof UpstreamError &&
+          (error.status === 404 || error.status === 405)
+        ) {
+          return { outcome: "unsupported" };
+        }
+        delivery.cancelRequested = true;
+        delivery.error = "停止尚未被 Runtime 确认，正在核对同一次处理的状态。";
+        this.save(delivery);
+        void this.reconcile();
+        return { outcome: "unconfirmed" };
+      }
+    }
+    return { outcome: "unconfirmed" };
   }
   private requestInputCancellation(delivery: StoredDelivery | undefined) {
     if (
