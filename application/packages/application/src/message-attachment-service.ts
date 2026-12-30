@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import type { AccessContext, InputAttachment } from "../../core/src/model.js";
 import { DomainError } from "../../core/src/model.js";
 import {
-  maxMessageAttachmentBytes,
+  maxVideoAttachmentBytes,
   messageAttachmentSizeIssue,
 } from "../../core/src/message-attachment-policy.js";
 import type {
@@ -92,6 +92,8 @@ const BINARY_EXTENSION_MIME: Record<string, string> = {
   mp4: "video/mp4",
   mov: "video/quicktime",
   webm: "video/webm",
+  mkv: "video/x-matroska",
+  avi: "video/x-msvideo",
   wasm: "application/wasm",
 };
 
@@ -121,7 +123,11 @@ function normalizeDeclaredMime(declaredMime?: string): string | null {
 
 function attachmentMime(name: string, bytes: Uint8Array, declaredMime?: string) {
   const data = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const sizeIssue = messageAttachmentSizeIssue({ name, size: data.length });
+  const sizeIssue = messageAttachmentSizeIssue({
+    name,
+    size: data.length,
+    mime: declaredMime,
+  });
   if (sizeIssue) throw new DomainError("invalid", sizeIssue);
   if (
     /\.png$/i.test(name) &&
@@ -195,7 +201,7 @@ export class MessageAttachmentService {
     const store = await ManagedArtifactStore.sqlite({
       root: request.root,
       storeId,
-      maxBytes: maxMessageAttachmentBytes,
+      maxBytes: maxVideoAttachmentBytes,
       authorizer: {
         authorize: async (credential, operation) => {
           const owner = issued.get(credential);
@@ -283,6 +289,12 @@ export class MessageAttachmentService {
   ) {
     const principalId = await this.principal(actor);
     const mime = attachmentMime(name, bytes, declaredMime);
+    const sizeIssue = messageAttachmentSizeIssue({
+      name,
+      size: bytes.byteLength,
+      mime,
+    });
+    if (sizeIssue) throw new DomainError("invalid", sizeIssue);
     const sha256 = createHash("sha256").update(bytes).digest("hex");
     const assetId = createHash("sha256")
       .update(`${mime}\0${sha256}`)
@@ -331,7 +343,7 @@ export class MessageAttachmentService {
       ownerPrincipalId,
       assetId,
       async (credential, artifactId) => {
-        const { version, bytes } = await this.store.readRange({
+        const version = await this.store.readVersionMetadata({
           credential,
           artifactId,
           revision: 1,
@@ -339,7 +351,38 @@ export class MessageAttachmentService {
         const expected = createHash("sha256")
           .update(`${version.mime}\0${version.sha256}`)
           .digest("hex");
-        if (expected !== assetId || bytes.byteLength !== version.byteLength)
+        if (expected !== assetId)
+          throw new Error("消息附件版本或字节不匹配。");
+        const maxChunk = 8 * 1024 * 1024;
+        const maxAllowed = messageAttachmentSizeIssue({
+          name: "",
+          mime: version.mime,
+          size: version.byteLength,
+        });
+        if (maxAllowed) throw new DomainError("invalid", maxAllowed);
+        const chunks: Uint8Array[] = [];
+        let offset = 0;
+        while (offset < version.byteLength) {
+          const endExclusive = Math.min(offset + maxChunk, version.byteLength);
+          const part = await this.store.readRange({
+            credential,
+            artifactId,
+            revision: 1,
+            start: offset,
+            endExclusive,
+          });
+          if (
+            part.version.sha256 !== version.sha256 ||
+            part.version.byteLength !== version.byteLength ||
+            part.bytes.byteLength !== endExclusive - offset
+          ) {
+            throw new Error("消息附件版本或字节不匹配。");
+          }
+          chunks.push(part.bytes);
+          offset = endExclusive;
+        }
+        const bytes = Buffer.concat(chunks, version.byteLength);
+        if (bytes.byteLength !== version.byteLength)
           throw new Error("消息附件版本或字节不匹配。");
         return { mime: version.mime, bytes };
       },

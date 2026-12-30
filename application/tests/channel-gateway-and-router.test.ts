@@ -323,7 +323,7 @@ class MockMorphzRuntime {
       ioClients: Set<http.ServerResponse>;
     }
   >();
-  private stages = new Map<string, { name: string; chunks: Buffer[] }>();
+  private stages = new Map<string, { name: string; expectedSize: number; chunks: Buffer[] }>();
 
   constructor(options?: { advertiseChannelV17?: boolean }) {
     this.advertisedFormats = workInputFormats
@@ -457,7 +457,11 @@ class MockMorphzRuntime {
       if (method === "POST" && stagesMatch) {
         const body = await readHttpJson(req);
         const stageId = String(body.stage_id);
-        this.stages.set(stageId, { name: String(body.name ?? "file"), chunks: [] });
+        this.stages.set(stageId, {
+          name: String(body.name ?? "file"),
+          expectedSize: Number(body.size_bytes ?? 0),
+          chunks: [],
+        });
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(
           JSON.stringify({
@@ -479,16 +483,25 @@ class MockMorphzRuntime {
           chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
         }
         const buf = Buffer.concat(chunks);
-        const rec = this.stages.get(stageId) ?? { name: stageId, chunks: [] };
+        const rec = this.stages.get(stageId) ?? {
+          name: stageId,
+          expectedSize: 0,
+          chunks: [],
+        };
         rec.chunks.push(buf);
         const joined = Buffer.concat(rec.chunks);
-        this.stagedAttachments.set(stageId, { name: rec.name, bytes: joined });
-        const sha256 = createHash("sha256").update(joined).digest("hex");
+        const done = rec.expectedSize <= 0 || joined.length >= rec.expectedSize;
+        if (done) {
+          this.stagedAttachments.set(stageId, { name: rec.name, bytes: joined });
+        }
+        const sha256 = done
+          ? createHash("sha256").update(joined).digest("hex")
+          : null;
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(
           JSON.stringify({
             stage_id: stageId,
-            status: "ready",
+            status: done ? "ready" : "uploading",
             offset: joined.length,
             sha256,
           }),
@@ -4533,6 +4546,228 @@ test("WeChat async thread_delivery omits consumed reply_to_message_id on send an
       .slice(beforeTurnRetry)
       .find((o) => o.delivery_id === legacyTurn.deliveryId)!;
     assert.equal(retriedTurn.reply_to_message_id, "gw-turn-wechat-async-1");
+  } finally {
+    await binding.channels.stop();
+    await binding.dispatcher.stop();
+    await runtime.stop();
+    await domains.close();
+    store.close();
+    await gateway.close();
+    await runtimeMock.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("WeChat inbound consecutive distinct videos (including >20MB staged video) and resend after failure preserve both readable attachments and clean up staging", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "morphz-wechat-video-inbound-"));
+  const gateway = new MockMorphlinkGateway();
+  await gateway.start();
+  const runtimeMock = new MockMorphzRuntime({ advertiseChannelV17: true });
+  await runtimeMock.start();
+
+  const store = new WorkspaceStore(join(dir, "workspace.sqlite"), {
+    mode: "transport",
+  });
+  const runtime = new RuntimeBridge(
+    store,
+    {
+      url: runtimeMock.url,
+      token: runtimeMock.gatewayToken,
+      operatorToken: runtimeMock.operatorToken,
+      namespace: runtimeMock.namespace,
+      identityMode: "trusted_gateway",
+    },
+    undefined,
+    false,
+  );
+  const domains = await openApplicationDomainsHost(dir, store, undefined, {
+    channels: {
+      externalEndpoint: {
+        transport: "tcp",
+        url: gateway.url,
+        token: gateway.token,
+      },
+      inboundMediaCoalesceMs: 120,
+      inboundMediaMaxWaitMs: 600,
+    },
+  });
+  const binding = domains.bindRuntime(runtime);
+
+  try {
+    runtime.start();
+    await waitFor(() => runtimeMock.capabilitiesRequests >= 1);
+    await binding.channels.start();
+
+    const app = new Application(store, {
+      runtime,
+      channels: domains.channels,
+      platformWork: domains.work,
+      platformDocuments: domains.content,
+      platformScripts: domains.content,
+      platformReader: domains.reader,
+      workspaceChanges: domains.workspaceChanges,
+    });
+    const session = app.session(localAccess);
+    const loginSnap = await session.startChannelLogin({
+      channel: "wechat",
+      mode: "qr",
+    });
+    gateway.confirmLogin(loginSnap.loginId, {
+      external_account_id: "wx_video_1",
+      display_name: "WeChat Video",
+      owner_peer_id: "wx_owner_video",
+      credential_file: "wechat/wx_video_1.json",
+    });
+    await waitFor(
+      async () => (await session.listChannelAccounts({})).accounts.length === 1,
+    );
+
+    const stagingDir = join(dir, "morphlink", "inbound-staging");
+    mkdirSync(stagingDir, { recursive: true });
+    // Video 1: 6.5 MiB (matches real 04:13 success video size)
+    const video1 = Buffer.alloc(6_846_273, 0x31);
+    video1.write("\x00\x00\x00\x1cftyp", 0, "latin1");
+    // Video 2: 21.8 MiB (> 20 MiB legacy cap, matches real 多看两眼_lyricsvideo_v_2.mp4 size)
+    const video2 = Buffer.alloc(22_863_864, 0x42);
+    video2.write("\x00\x00\x00\x20ftyp", 0, "latin1");
+    const video2Hash = createHash("sha256").update(video2).digest("hex");
+    const video1Hash = createHash("sha256").update(video1).digest("hex");
+
+    const staged1 = join(stagingDir, "v1-video.mp4");
+    const staged2 = join(stagingDir, "v2-video.mp4");
+    writeFileSync(staged1, video1);
+    writeFileSync(staged2, video2);
+
+    // 1. Consecutive send: video1 (6.5 MiB) + video2 (21.8 MiB)
+    gateway.pushEvent("inbound_message", {
+      type: "inbound_message",
+      channel: "wechat",
+      external_account_id: "wx_video_1",
+      external_message_id: "wx_vid_ext_1",
+      chat_kind: "dm",
+      peer_id: "wx_owner_video",
+      peer_name: "Eric",
+      channel_principal: "wx_owner_video",
+      text: "[video]",
+      attachments: [
+        {
+          filename: "video.mp4",
+          mime: "video/mp4",
+          size_bytes: video1.length,
+          path: staged1,
+        },
+      ],
+      can_stream: false,
+      reply_turn_id: "gw-turn-vid-1",
+    });
+    gateway.pushEvent("inbound_message", {
+      type: "inbound_message",
+      channel: "wechat",
+      external_account_id: "wx_video_1",
+      external_message_id: "wx_vid_ext_2",
+      chat_kind: "dm",
+      peer_id: "wx_owner_video",
+      peer_name: "Eric",
+      channel_principal: "wx_owner_video",
+      text: "[video]",
+      attachments: [
+        {
+          filename: "video.mp4",
+          mime: "video/mp4",
+          size_bytes: video2.length,
+          path: staged2,
+        },
+      ],
+      can_stream: false,
+      reply_turn_id: "gw-turn-vid-2",
+    });
+
+    await waitFor(() => runtimeMock.receivedMessages.length === 1);
+    const getStagedList = (index: number) => {
+      const body = runtimeMock.receivedMessages[index]!.body as {
+        message: {
+          content: {
+            value: {
+              text: string;
+              attachments?: Array<{ stage_id: string }>;
+            };
+          };
+        };
+      };
+      const val = body.message.content.value;
+      return {
+        text: val.text,
+        files: (val.attachments ?? []).map((a) => runtimeMock.stagedAttachments.get(a.stage_id)!),
+      };
+    };
+
+    const first = getStagedList(0);
+    assert.equal(first.files.length, 2);
+    assert.deepEqual(
+      first.files.map((f) => ({
+        name: f.name,
+        size: f.bytes.length,
+        sha256: createHash("sha256").update(f.bytes).digest("hex"),
+      })),
+      [
+        { name: "video.mp4", size: video1.length, sha256: video1Hash },
+        { name: "video_2.mp4", size: video2.length, sha256: video2Hash },
+      ],
+    );
+    // Staging files must be cleaned up immediately after ingestion.
+    assert.equal(existsSync(staged1), false);
+    assert.equal(existsSync(staged2), false);
+
+    // 2. Resend video2 independently after a simulated failure message
+    gateway.pushEvent("inbound_message", {
+      type: "inbound_message",
+      channel: "wechat",
+      external_account_id: "wx_video_1",
+      external_message_id: "wx_vid_ext_fail",
+      chat_kind: "dm",
+      peer_id: "wx_owner_video",
+      peer_name: "Eric",
+      channel_principal: "wx_owner_video",
+      text: "[video]\n[微信有 1 个视频未能下载（HTTP 404）]",
+      attachments: [],
+      can_stream: false,
+      reply_turn_id: "gw-turn-vid-fail",
+    });
+    await waitFor(() => runtimeMock.receivedMessages.length === 2);
+    assert.match(getStagedList(1).text, /HTTP 404/);
+
+    const staged2Resend = join(stagingDir, "v2-resend-video.mp4");
+    writeFileSync(staged2Resend, video2);
+    gateway.pushEvent("inbound_message", {
+      type: "inbound_message",
+      channel: "wechat",
+      external_account_id: "wx_video_1",
+      external_message_id: "wx_vid_ext_resend",
+      chat_kind: "dm",
+      peer_id: "wx_owner_video",
+      peer_name: "Eric",
+      channel_principal: "wx_owner_video",
+      text: "[video]",
+      attachments: [
+        {
+          filename: "video.mp4",
+          mime: "video/mp4",
+          size_bytes: video2.length,
+          path: staged2Resend,
+        },
+      ],
+      can_stream: false,
+      reply_turn_id: "gw-turn-vid-resend",
+    });
+    await waitFor(() => runtimeMock.receivedMessages.length === 3);
+    const resent = getStagedList(2);
+    assert.equal(resent.files.length, 1);
+    assert.equal(resent.files[0]!.bytes.length, video2.length);
+    assert.equal(
+      createHash("sha256").update(resent.files[0]!.bytes).digest("hex"),
+      video2Hash,
+    );
+    assert.equal(existsSync(staged2Resend), false);
   } finally {
     await binding.channels.stop();
     await binding.dispatcher.stop();

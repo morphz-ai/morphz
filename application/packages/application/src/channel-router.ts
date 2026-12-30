@@ -1,8 +1,8 @@
 import { createHash, randomInt, randomUUID } from "node:crypto";
 import { constants, realpathSync } from "node:fs";
-import { open } from "node:fs/promises";
+import { open, unlink } from "node:fs/promises";
 import { basename, join, sep } from "node:path";
-import { maxMessageAttachmentBytes } from "../../core/src/message-attachment-policy.js";
+import { maxBytesForAttachment } from "../../core/src/message-attachment-policy.js";
 import { sessionPermissionPresetSchema } from "../../core/src/session-permissions.js";
 import type { DirectoryGrant } from "../../core/src/local-files.js";
 import type { z } from "zod";
@@ -77,7 +77,6 @@ const CLAIM_TTL_MS = 15 * 60 * 1000;
 const MAX_INBOUND_ATTACHMENTS = 9;
 const DEFAULT_INBOUND_MEDIA_COALESCE_MS = 2000;
 const DEFAULT_INBOUND_MEDIA_MAX_WAIT_MS = 12000;
-const MAX_ENCODED_BYTES = Math.ceil(maxMessageAttachmentBytes / 3) * 4;
 const DEFAULT_RETRY_DELAYS_MS = [2000, 6000, 15000] as const;
 
 function isGenericMediaPlaceholder(text: string): boolean {
@@ -145,7 +144,10 @@ function buildCoalescedInboundBody(
 
 // The gateway's size hint can be absent or stale. Even if a staged file
 // grows while being read, never allocate or read beyond the verified size.
-async function readStagedAttachment(path: string): Promise<Buffer | null> {
+async function readStagedAttachment(
+  path: string,
+  maxBytes: number,
+): Promise<Buffer | null> {
   const file = await open(
     path,
     constants.O_RDONLY |
@@ -154,12 +156,7 @@ async function readStagedAttachment(path: string): Promise<Buffer | null> {
   );
   try {
     const before = await file.stat();
-    if (
-      !before.isFile() ||
-      !before.size ||
-      before.size > maxMessageAttachmentBytes
-    )
-      return null;
+    if (!before.isFile() || !before.size || before.size > maxBytes) return null;
     const bytes = Buffer.alloc(before.size);
     let offset = 0;
     while (offset < bytes.length) {
@@ -186,12 +183,14 @@ async function readGatewayAttachment(
   dataDir: string,
 ) {
   if ("data_base64" in att) {
+    const maxBytes = maxBytesForAttachment(att.media_type, att.name);
+    const maxEncodedBytes = Math.ceil(maxBytes / 3) * 4;
     const encoded = att.data_base64;
     if (
       "path" in att ||
       typeof encoded !== "string" ||
       encoded.length === 0 ||
-      encoded.length > MAX_ENCODED_BYTES ||
+      encoded.length > maxEncodedBytes ||
       encoded.length % 4 !== 0
     )
       return null;
@@ -200,23 +199,28 @@ async function readGatewayAttachment(
     const bytes = Buffer.from(encoded, "base64");
     if (
       !bytes.length ||
-      bytes.length > maxMessageAttachmentBytes ||
+      bytes.length > maxBytes ||
       bytes.toString("base64") !== encoded
     )
       return null;
     return { name: att.name, mime: att.media_type, bytes };
   }
 
-  if (
-    att.size_bytes !== undefined &&
-    att.size_bytes > maxMessageAttachmentBytes
-  )
-    return null;
+  const maxBytes = maxBytesForAttachment(att.mime, att.filename || att.path);
   const root = realpathSync(dataDir);
   const path = realpathSync(att.path);
   if (!path.startsWith(root + sep)) return null;
-  const bytes = await readStagedAttachment(path);
-  return bytes ? { name: att.filename || path, mime: att.mime, bytes } : null;
+  const inboundStagingPrefix = join(root, "inbound-staging") + sep;
+  const shouldCleanup = path.startsWith(inboundStagingPrefix);
+  try {
+    if (att.size_bytes !== undefined && att.size_bytes > maxBytes) return null;
+    const bytes = await readStagedAttachment(path, maxBytes);
+    return bytes ? { name: att.filename || path, mime: att.mime, bytes } : null;
+  } finally {
+    if (shouldCleanup) {
+      await unlink(path).catch(() => {});
+    }
+  }
 }
 
 const STREAMING_CHANNELS = new Set<ChannelKind>([

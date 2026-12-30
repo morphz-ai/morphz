@@ -1,3 +1,4 @@
+import { maxVideoAttachmentBytes } from "../../core/src/message-attachment-policy.js";
 import type {RoutineRuntime} from "./routine-service.js";
 import type { LocalFiles } from "./local-files.js";
 import type { CodeCheckpointStore } from "./code-checkpoint-store.js";
@@ -8829,7 +8830,7 @@ export class RuntimeBridge {
       throw new UpstreamError(response.status);
     }
     if (responseType === "bytes") {
-      const limit = 20 * 1024 * 1024;
+      const limit = maxVideoAttachmentBytes;
       if (Number(response.headers.get("content-length")) > limit) {
         await response.body?.cancel();
         throw new Error("Runtime 消息附件超过大小限制。");
@@ -10022,7 +10023,7 @@ export class RuntimeBridge {
             .number()
             .int()
             .positive()
-            .max(20 * 1024 * 1024),
+            .max(maxVideoAttachmentBytes),
           sha256: z.string().regex(/^[a-f0-9]{64}$/),
         }),
       )

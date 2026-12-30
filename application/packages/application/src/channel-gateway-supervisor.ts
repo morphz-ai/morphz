@@ -2,12 +2,15 @@ import { createHash, randomBytes } from "node:crypto";
 import { spawn, type ChildProcess } from "node:child_process";
 import {
   accessSync,
+  appendFileSync,
   chmodSync,
   constants,
   existsSync,
   mkdirSync,
+  readFileSync,
   statSync,
   unlinkSync,
+  writeFileSync,
 } from "node:fs";
 import http from "node:http";
 import { homedir } from "node:os";
@@ -402,10 +405,34 @@ export class ChannelGatewaySupervisor {
           );
         };
 
+        let stderrLineBuf = "";
+        const errorLogPath = join(this.dataDir, "gateway-errors.log");
+        const MAX_ERROR_LOG_BYTES = 512 * 1024;
         child.stderr?.on("data", (chunk: Buffer) => {
-          this.stderrTail = (this.stderrTail + chunk.toString("utf8")).slice(
-            -4096,
-          );
+          const text = chunk.toString("utf8");
+          this.stderrTail = (this.stderrTail + text).slice(-4096);
+          stderrLineBuf += text;
+          const lines = stderrLineBuf.split("\n");
+          stderrLineBuf = lines.pop() ?? "";
+          const interesting = lines
+            .map((line) => line.replace(/\x1b\[[0-9;]*m/g, "").trim())
+            .filter((line) => /\b(WARN|ERROR)\b/.test(line));
+          if (interesting.length > 0) {
+            try {
+              const payload = interesting.join("\n") + "\n";
+              const existingSize = existsSync(errorLogPath)
+                ? statSync(errorLogPath).size
+                : 0;
+              if (existingSize > MAX_ERROR_LOG_BYTES) {
+                const kept = readFileSync(errorLogPath, "utf8").slice(-256 * 1024);
+                writeFileSync(errorLogPath, kept + payload, { mode: 0o600 });
+              } else {
+                appendFileSync(errorLogPath, payload, { mode: 0o600 });
+              }
+            } catch {
+              // Diagnostic logging must never disrupt gateway supervision.
+            }
+          }
         });
 
         child.stdout?.on("data", (chunk: Buffer) => {
