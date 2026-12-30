@@ -716,7 +716,10 @@ async fn active_work_assignment_is_shared_only_with_visible_sessions() {
 fn runtime_context_protocol_and_context_tx_contract_are_english_only() {
     let protocol = render_protocol().to_string();
     assert!(!contains_cjk(&protocol), "protocol: {protocol}");
-    assert!(protocol.contains("event-sequence"));
+    // Ordering and references are part of the protocol even when the seed
+    // layout changes. Check the actual rules, not the old cache description.
+    assert!(protocol.contains("order by seq"));
+    assert!(protocol.contains("@eN is seq ref"));
     assert!(protocol.contains("persisted Event"));
     assert_eq!(protocol.matches("(language-card").count(), 1);
     assert!(protocol.contains("source has no version declaration"));

@@ -632,6 +632,20 @@ fn render_has_kernel_mind_and_inbox_without_fixed_cognitive_schema() {
         parsed.get_path(&["protocol", "version"]),
         Some(&SExpr::Atom(CONTEXT_PROTOCOL_VERSION.to_string()))
     );
+    let chat = render_chat_protocol(false);
+    for protocol in [parsed.get_path(&["protocol"]).unwrap(), &chat] {
+        assert_eq!(
+            protocol.get_path(&["layout-contract", "sole-entry"]),
+            Some(&SExpr::Atom("evaluate".into()))
+        );
+        assert!(protocol
+            .get_path(&["layout-contract", "physical-order"])
+            .is_none());
+        assert!(protocol
+            .get_path(&["layout-contract", "prefix-vs-tail"])
+            .is_none());
+        assert!(protocol.get_path(&["time-contract", "authority"]).is_some());
+    }
     let local_current = match parsed
         .get_path(&["evaluation-environment", "local-time", "current"])
         .expect("local current time")
