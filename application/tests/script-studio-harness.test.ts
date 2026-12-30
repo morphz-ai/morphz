@@ -118,6 +118,10 @@ test("当前 Host 模型工具契约保持稳定：已批准的阅读器操作�
     ),
     ["list", "describe", "invoke", "schema"],
   );
+  assert.deepEqual(
+    definitions[0].parameters.properties.operations.oneOf[3].properties.field.enum,
+    ["script", "browser", "management", "bookmarks", "rowOperations", "cursor"],
+  );
   assert.ok(definitions[0].description.includes("morphz-public-"));
   assert.deepEqual(
     definitions.map((definition: (typeof workToolDefinitions)[number]) => ({
@@ -129,9 +133,9 @@ test("当前 Host 模型工具契约保持稳定：已批准的阅读器操作�
     [
       {
         name: "host_morphz",
-        // Exact SHA-256 of merged host_morphz definition (Eric B1-A + main content.tags/channels.attach-reply + fb67b5ea6 collaborator wakeup + cognitive.describe optional operationId).
+        // Exact registered Host definition, including all six schema selectors.
         sha256:
-          "455efdefb4cc734f031ac8d6a38e93e00e6db9f180500b6487e18ea4402c6945",
+          "d845bab42b7494dc3d5bd0c0e3174824e476824ab53800e71a115f96fa86cab1",
       },
     ],
   );
