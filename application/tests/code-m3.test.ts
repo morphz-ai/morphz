@@ -257,6 +257,13 @@ test("Code M3 frontend pure helpers: isCodingWorkItem & extractPreviewUrls", () 
     ],
   } as unknown as Parameters<typeof isCodingWorkItem>[0];
   assert.equal(isCodingWorkItem(codingTurn), true);
+  for (const name of ["git_read", "git_status", "git_diff", "git_log"]) {
+    const gitReply = {
+      ...codingTurn.replies[0]!,
+      tool: { ...codingTurn.replies[0]!.tool!, name },
+    };
+    assert.equal(isCodingWorkItem({ ...plainChat, replies: [gitReply] }), true, name);
+  }
 
   const urls = extractPreviewUrls(
     "Local: http://localhost:5173/code and http://127.0.0.1:4173, ignore https://evil.example/ and duplicate http://localhost:5173/code.",
