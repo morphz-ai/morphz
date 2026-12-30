@@ -868,6 +868,7 @@ mod tests {
     fn test_broker(root: &Path) -> Arc<PermissionBroker> {
         let config = PermissionConfig {
             mode: PermissionMode::RequestApproval,
+            read_only_outside_workspace: false,
             workspace_root: root.to_string_lossy().into_owned(),
             ..Default::default()
         };
