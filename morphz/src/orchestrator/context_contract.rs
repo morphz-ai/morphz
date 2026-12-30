@@ -144,13 +144,12 @@ fn append_numbered_clauses(rendered: &mut String, clauses: &[ContractClause]) {
 
 fn contract_sexpr(section: &str, name: &str, clauses: &[ContractClause]) -> SExpr {
     let mut values = vec![atom(section), field("name", name)];
-    values.extend(clauses.iter().map(|clause| {
-        SExpr::List(vec![
-            atom("clause"),
-            field("key", clause.key),
-            field("meaning", clause.meaning),
-        ])
-    }));
+    // Canonical keys are unique within each contract. Keep the meaning verbatim.
+    values.extend(
+        clauses
+            .iter()
+            .map(|clause| field(clause.key, clause.meaning)),
+    );
     SExpr::List(values)
 }
 
@@ -165,6 +164,30 @@ fn field(key: &str, value: impl ToString) -> SExpr {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn model_contracts_expose_every_canonical_rule_once_by_name() {
+        let tree = crate::sexpr::parse(&render_system_contract_sexpr()).unwrap();
+        for (section, name, clauses) in [
+            ("reality-contract", REALITY_CONTRACT_NAME, REALITY_CONTRACT),
+            (
+                "epistemic-contract",
+                EPISTEMIC_CONTRACT_NAME,
+                EPISTEMIC_CONTRACT,
+            ),
+        ] {
+            let Some(SExpr::List(body)) = tree.get_path(&[section]) else {
+                panic!("missing {section}");
+            };
+            assert_eq!(body.len(), clauses.len() + 2);
+            assert_eq!(body[1], field("name", name));
+            let mut keys = std::collections::HashSet::from(["name"]);
+            for (entry, rule) in body[2..].iter().zip(clauses) {
+                assert!(keys.insert(rule.key), "duplicate rule {}", rule.key);
+                assert_eq!(entry, &field(rule.key, rule.meaning));
+            }
+        }
+    }
 
     #[test]
     fn system_and_context_tx_renderers_share_the_canonical_epistemic_clauses() {
