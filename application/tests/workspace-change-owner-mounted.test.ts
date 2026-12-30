@@ -55,7 +55,10 @@ async function clearByActualReadMismatch(page: Page) {
 
 test(
   "ACTUAL mounted React Client workspace-change owner; CONTROLLED logical bridge, not SQL / HPA / Electron",
-  { timeout: 60_000 },
+  // Sixteen sequential, isolated Chromium pages share this outer deadline.
+  // Leave room for cold context creation on hosted Macs plus the real 8s
+  // logout timeout. Each state transition still has its own 4s deadline.
+  { timeout: 120_000 },
   async (t) => {
     const bundle = (
       await build({
