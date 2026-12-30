@@ -162,7 +162,8 @@ test("complete fixed Git778e creation function and consumers retain raw bytes; a
   // sidebar chrome and dialogue/channel controls, and Batch 2A unified
   // right-sidebar inspector toggle in WorkspaceTopbar (creation slots unchanged),
   // bfe031052 i18n in local-preferences.ts and WorkspaceTopbar.tsx, f972381f6
-  // optional topbar loading progress bar, and e270ff236 localDocumentTitle.
+  // optional topbar loading progress bar, e270ff236 localDocumentTitle, and
+  // 8784062f0's data-channel-controls marker on the existing breadcrumb only.
   assert.deepEqual(fixedCreationDependencySha, {
     useModal:
       "f9f45b71766ac08a3ae47ff3a5b4300a61193f2fef17e76f99ab63924781cac4",
@@ -173,7 +174,7 @@ test("complete fixed Git778e creation function and consumers retain raw bytes; a
     useModal:
       "8ceb55250ffa2f6130837b3f7d9cf7d401821ed08ae991d8f5d938b99e513592",
     storage: "cf8479f88728b06184c1f237b68f551b29f9a0a64700ba0c95bb1204838486f9",
-    topbar: "962b11d8a7d61c6b0218682bb612f38bbb943b6934f8be6a0dacccba12ae7b4a",
+    topbar: "6392067ae46cb0e559df2a361896ad80b771b87bdccc7e7abb99ff81057c83d0",
   };
   for (const [key, path] of [
     ["useModal", "apps/web/src/useModal.ts"],
