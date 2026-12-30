@@ -1587,11 +1587,11 @@ test(
   },
 );
 
-// Publishing replaces the streaming message and cancels its preview requests.
-// Open the link owned by the persisted reply, including after a reconnect.
+// A finished stream:* message can lose data-streaming before publication.
+// Replacing it cancels its preview, so click only the persisted reply's link.
 function publishedFileLink(page: Page, name: string) {
   return page
-    .locator("article[data-message-id]:not([data-streaming])")
+    .locator('article[data-message-id^="publication:"]:not([data-streaming])')
     .getByRole("button", { name, exact: true });
 }
 
