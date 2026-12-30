@@ -1,6 +1,10 @@
 import { test, expect, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
-import { openInput, openWorkspaceDesk } from "./interaction-helpers.js";
+import {
+  openInput,
+  openWorkspaceDesk,
+  reloadWorkspace,
+} from "./interaction-helpers.js";
 import {
   PlatformClient,
   type PlatformContent,
@@ -296,7 +300,7 @@ test("真实打开顺序、重复访问、刷新与键盘继续；正文草稿�
   };
   await openHub();
   await expect(titles(page)).toHaveText([b, a]);
-  await page.reload();
+  await reloadWorkspace(page);
   await expect(titles(page)).toHaveText([b, a]);
   const openA = page.getByRole("button", {
     name: "继续打开：" + a,
@@ -351,7 +355,7 @@ test("项目概览只看本项目；后台更新不会伪装成打开", async ({
     title: a + "（更新）",
     markdown: "后台更新正文",
   });
-  await page.reload();
+  await reloadWorkspace(page);
   await expect(titles(page)).toHaveText([b, a + "（更新）"]);
   await page
     .getByRole("button", { name: prefix + "另一项目", exact: true })

@@ -6,7 +6,11 @@ import {
   expect,
   conversationClient,
 } from "./project-conversation-fixture.js";
-import { hoverProjectHeading, openInput } from "./interaction-helpers.js";
+import {
+  hoverProjectHeading,
+  openInput,
+  reloadWorkspace,
+} from "./interaction-helpers.js";
 
 for (const success of [true, false])
   test(`切换会话不闪出旧队列，等待历史时新消息${success ? "发送成功" : "发送失败"}也保留同一气泡`, async ({
@@ -30,7 +34,7 @@ for (const success of [true, false])
     });
     const latestId = randomUUID();
     const latestBody = "TEST 最新历史页消息";
-    await page.reload();
+    await reloadWorkspace(page);
     const project = page.getByRole("group", {
       name: `${projectTitle}的会话`,
       exact: true,

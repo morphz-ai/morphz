@@ -2,6 +2,7 @@ import { expect, type Page, type Route } from "@playwright/test";
 import {
   navigateWorkspace,
   openWorkspaceNavigation,
+  waitForWorkspaceMount,
 } from "./interaction-helpers.js";
 import { openSettings } from "./settings-helpers.js";
 import { randomUUID } from "node:crypto";
@@ -305,6 +306,7 @@ for (const appearance of ["light", "dark"] as const) {
       assigneeId: client.boot.actantId,
     });
     await page.goto("/");
+    await waitForWorkspaceMount(page);
     await expect(page.locator(".app")).toBeVisible();
     await page.evaluate((value) => {
       document.documentElement.dataset.appearance = value;

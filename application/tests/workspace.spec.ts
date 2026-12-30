@@ -7,12 +7,15 @@ import {
   openExchangeReading,
   composerAction,
   navigateWorkspace,
+  reloadWorkspace,
+  waitForWorkspaceMount,
 } from "./interaction-helpers.js";
 test("真实对象、刷新恢复、引用批注、关联、事项和全局输入", async ({ page }) => {
   test.setTimeout(90_000);
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
   await page.goto("/");
+  await waitForWorkspaceMount(page);
   await expect(page.locator(".wordmark")).toHaveText("Morphz");
   await openApplicationLauncher(page);
   await expect(page).toHaveTitle("应用管理 — Morphz");
@@ -58,7 +61,7 @@ test("真实对象、刷新恢复、引用批注、关联、事项和全局输�
       .filter({ hasText: "保留人和 Agent 的对等关系" }),
   ).toHaveText("保留人和 Agent 的对等关系");
   await expect(page.locator("aside .conversation-message")).toHaveCount(0);
-  await page.reload();
+  await reloadWorkspace(page);
   await expect(
     page.getByRole("heading", { name: "并发工作说明", exact: true }),
   ).toBeVisible();
@@ -192,7 +195,7 @@ test("真实对象、刷新恢复、引用批注、关联、事项和全局输�
   await page.getByRole("button", { name: "手动编辑", exact: true }).click();
   await expect(page.getByLabel("分派状态")).toHaveValue("declined");
   await page.getByRole("button", { name: "取消编辑", exact: true }).click();
-  await page.reload();
+  await reloadWorkspace(page);
   await expect(
     page.getByRole("heading", { name: "检查文章", exact: true }),
   ).toBeVisible();
@@ -213,7 +216,7 @@ test("真实对象、刷新恢复、引用批注、关联、事项和全局输�
     await openSettings(page, "外观");
     await page.getByRole("button", { name: color, exact: true }).click();
   }
-  await page.reload();
+  await reloadWorkspace(page);
   await expect(page.locator(".app")).toHaveAttribute("data-accent", "mono");
   for (const width of [1440, 1024, 736, 360, 320]) {
     await page.setViewportSize({ width, height: 960 });
