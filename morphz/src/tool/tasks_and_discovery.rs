@@ -1993,39 +1993,44 @@ mod bundled_skills_tests {
     }
 
     #[test]
-    fn bundled_coding_harness_v1_3_parses_with_runtime_loader() {
+    fn bundled_coding_harness_v1_4_parses_with_runtime_loader() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let v1_3_path = root.join("../application/harnesses/morphz-coding.hns");
+        let v1_4_path = root.join("../application/harnesses/morphz-coding.hns");
         let v1_0_path = root.join("../application/harnesses/legacy/morphz-coding-1.0.0.hns");
-        let v1_3_src = std::fs::read_to_string(&v1_3_path).unwrap();
+        let v1_4_src = std::fs::read_to_string(&v1_4_path).unwrap();
         let v1_0_src = std::fs::read_to_string(&v1_0_path).unwrap();
 
-        let pkg_1_3 = crate::harness_package::HarnessPackage::from_source(&v1_3_path, &v1_3_src)
-            .expect("morphz-coding.hns@1.3.0 must parse cleanly");
-        assert_eq!(pkg_1_3.manifest.id, "morphz.coding");
-        assert_eq!(pkg_1_3.manifest.version, "1.3.0");
-        assert!(pkg_1_3.manifest.native_work);
+        let pkg_1_4 = crate::harness_package::HarnessPackage::from_source(&v1_4_path, &v1_4_src)
+            .expect("morphz-coding.hns@1.4.0 must parse cleanly");
+        assert_eq!(pkg_1_4.manifest.id, "morphz.coding");
+        assert_eq!(pkg_1_4.manifest.version, "1.4.0");
+        assert!(pkg_1_4.manifest.native_work);
         assert_eq!(
-            pkg_1_3.entry.declared_tools.as_ref(),
-            Some(&pkg_1_3.manifest.tools)
+            pkg_1_4.entry.declared_tools.as_ref(),
+            Some(&pkg_1_4.manifest.tools)
         );
-        for removed in ["git_status", "git_diff", "git_log", "apply_patch"] {
-            assert!(!pkg_1_3.manifest.tools.iter().any(|t| t == removed));
+        for removed in [
+            "git_read",
+            "git_status",
+            "git_diff",
+            "git_log",
+            "apply_patch",
+        ] {
+            assert!(!pkg_1_4.manifest.tools.iter().any(|t| t == removed));
         }
         for required in [
             "read",
             "edit",
             "exec",
-            "git_read",
             "diagnostics",
             "dev_server",
             "list_skills",
             "terminal",
         ] {
             assert!(
-                pkg_1_3.manifest.tools.iter().any(|t| t == required),
-                "missing tool {required} in morphz.coding@1.3.0: {:?}",
-                pkg_1_3.manifest.tools
+                pkg_1_4.manifest.tools.iter().any(|t| t == required),
+                "missing tool {required} in morphz.coding@1.4.0: {:?}",
+                pkg_1_4.manifest.tools
             );
         }
 
@@ -2033,6 +2038,6 @@ mod bundled_skills_tests {
             .expect("legacy morphz-coding-1.0.0.hns must remain parseable");
         assert_eq!(pkg_1_0.manifest.id, "morphz.coding");
         assert_eq!(pkg_1_0.manifest.version, "1.0.0");
-        assert_ne!(pkg_1_0.artifact_hash, pkg_1_3.artifact_hash);
+        assert_ne!(pkg_1_0.artifact_hash, pkg_1_4.artifact_hash);
     }
 }

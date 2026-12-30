@@ -1791,7 +1791,6 @@ fn tool_group(key: &str) -> Option<&'static [&'static str]> {
             "resolve_target",
             "transfer",
         ],
-        "git" => &["git_read"],
         "background" => &["list_tasks", "task_status", "check_task_after", "kill_task"],
         "sessions" => &["principal", "send_message", "session_signal", "steer"],
         "harness" => &["harness_list", "harness_select"],
@@ -5055,6 +5054,11 @@ mod tests {
             .chain(CONCURRENCY)
             .map(|s| s.to_string())
             .collect();
+        for removed in ["git", "git_read"] {
+            let explicit: ToolConfig =
+                toml::from_str(&format!("profile='mini'\ninclude=['{removed}']")).unwrap();
+            assert!(explicit.validate(&available).is_err());
+        }
         let mut t: ToolConfig = toml::from_str("profile='mini'").unwrap();
         assert!(MINI_TOOLS.iter().all(|n| t.allows(n)));
         assert!(!t.allows("delegate"));

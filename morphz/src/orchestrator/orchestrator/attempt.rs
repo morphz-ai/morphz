@@ -1548,15 +1548,6 @@ impl Orchestrator {
         let projection_models = self.client.tool_projection_models(&activation_model_alias);
         let mut projected = false;
         let mut desktop_discovery = false;
-        // Check the effective request, after Harness and plan restrictions.
-        // A thread without exec must keep any separately granted read-only view.
-        if stable_work_tools.iter().any(|tool| tool.name == "exec") {
-            stable_work_tools.retain(|tool| {
-                !self.registry.get(&tool.name).is_some_and(|registered| {
-                    registered.redundant_with_exec(session_id, thread.initiating_principal_id.as_deref())
-                })
-            });
-        }
         for tool in &mut stable_work_tools {
             if let Some(view) = self.registry.get(&tool.name).and_then(|t| t.model_projection(&projection_models)) {
                 if tool.name != view.name {

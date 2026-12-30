@@ -265,7 +265,6 @@ impl Default for PermissionConfig {
                 ".env.test.local".to_string(),
                 ".env.production".to_string(),
                 ".env.production.local".to_string(),
-                ".git".to_string(),
                 ".ssh".to_string(),
                 ".morphz/config.toml".to_string(),
                 ".morphz/morphz.toml".to_string(),
@@ -1912,7 +1911,8 @@ mod tests {
         let root = TempDir::new().unwrap();
         let profile = profile(root.path());
         let protected = profile.sandbox_protected_paths(&profile.read_roots);
-        assert!(protected.contains(&profile.workspace_root.join(".git")));
+        assert!(!protected.contains(&profile.workspace_root.join(".git")));
+        assert!(protected.contains(&profile.workspace_root.join(".ssh")));
         assert!(protected.contains(&profile.workspace_root.join(".env")));
         assert!(profile
             .sandbox_protected_patterns(&profile.read_roots)
@@ -1921,13 +1921,57 @@ mod tests {
     }
 
     #[test]
-    fn exact_protected_directory_covers_its_descendants() {
-        let root = TempDir::new().unwrap();
-        let nested = root.path().join("nested");
-        std::fs::create_dir_all(nested.join(".git")).unwrap();
-        let profile = profile(root.path());
+    fn git_metadata_inherits_workspace_access_including_read_only_roots() {
+        let repo = TempDir::new().unwrap();
+        let readonly = TempDir::new().unwrap();
+        for root in [repo.path(), readonly.path()] {
+            std::fs::create_dir_all(root.join(".git")).unwrap();
+            std::fs::create_dir_all(root.join("nested/.git")).unwrap();
+        }
+        let config = PermissionConfig {
+            workspace_root: repo.path().to_string_lossy().into_owned(),
+            read_only_outside_workspace: false,
+            read_roots: vec![readonly.path().to_string_lossy().into_owned()],
+            ..PermissionConfig::default()
+        };
+        let profile = PermissionProfile::from_config(&config).unwrap();
+        for (root, writable) in [(repo.path(), true), (readonly.path(), false)] {
+            for name in [".git", ".git/config", ".git/index.lock", "nested/.git/HEAD"] {
+                let path = root.join(name);
+                assert!(profile.path_allowed(&path, FilesystemAccess::Read));
+                assert_eq!(
+                    profile.path_allowed(&path, FilesystemAccess::Write),
+                    writable
+                );
+            }
+            for name in [".env", ".ssh/id_ed25519", ".morphz/config.toml"] {
+                for access in [FilesystemAccess::Read, FilesystemAccess::Write] {
+                    assert!(!profile.path_allowed(&root.join(name), access));
+                }
+            }
+        }
+    }
 
-        assert!(!profile.path_allowed(&nested.join(".git/config"), FilesystemAccess::Read));
+    #[test]
+    fn explicit_git_protection_still_covers_the_directory_and_descendants() {
+        let root = TempDir::new().unwrap();
+        std::fs::create_dir_all(root.path().join("nested/.git")).unwrap();
+        let mut config = PermissionConfig {
+            workspace_root: root.path().to_string_lossy().into_owned(),
+            ..PermissionConfig::default()
+        };
+        config.protected_paths.push(".git".into());
+        let profile = PermissionProfile::from_config(&config).unwrap();
+        let denied = profile.sandbox_protected_paths(&profile.read_roots);
+        assert!(denied.contains(&profile.workspace_root.join(".git")));
+        for name in [".git", ".git/config", "nested/.git/config"] {
+            for access in [FilesystemAccess::Read, FilesystemAccess::Write] {
+                assert!(matches!(
+                    profile.inspect_path(name, access).unwrap(),
+                    PathDecision::Denied(_)
+                ));
+            }
+        }
     }
 
     #[test]

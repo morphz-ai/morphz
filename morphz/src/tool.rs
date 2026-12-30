@@ -203,7 +203,6 @@ mod diagnostics;
 mod exec;
 pub(crate) mod file_commit;
 mod filesystem;
-mod git;
 mod messaging;
 mod patch;
 mod schedule_tx;
@@ -232,7 +231,6 @@ pub(crate) use self::exec::{
     terminate_process_tree, validate_secret_env_names, SandboxPermissionMode,
 };
 pub use self::filesystem::{EditFileTool, ReadFileTool, SearchTool, WriteFileTool};
-pub(crate) use self::git::GitReadTool;
 pub use self::messaging::{SendMessageTool, SessionSignalTool};
 pub use self::schedule_tx::ScheduleTxTool;
 pub(crate) use self::schedule_tx::{model_thread_receipt, scheduled_occurrence_root};

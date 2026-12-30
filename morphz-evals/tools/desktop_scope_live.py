@@ -39,16 +39,6 @@ TASKS_LOCAL = {
 }
 
 
-def replace_binding(v, old):
-    if isinstance(v, dict):
-        return {k: replace_binding(w, old) for k, w in v.items()}
-    if isinstance(v, list):
-        return [replace_binding(w, old) for w in v]
-    if v == "1.3.0":
-        return old
-    return v
-
-
 def run(binary, model, case, dest, harness=None):
     require(not dest.exists(), "preserve previous attempts")
     require(case in TASKS_LOCAL and model in RATES, "unknown task or model")
@@ -132,7 +122,10 @@ def run(binary, model, case, dest, harness=None):
             )
             if case == "code":
                 if harness:
-                    msg = replace_binding(msg, bound["version"])
+                    # Override only the test harness binding, never unrelated
+                    # application versions or message fields with the same value.
+                    require(msg["activation"]["harness"]["id"] == bound["id"], "wrong harness id")
+                    msg["activation"]["harness"]["version"] = bound["version"]
                 require(msg["activation"]["harness"] == bound, "wrong harness")
             try:
                 events, replies, wire, state = run_turn(ev, msg, timeout=360)

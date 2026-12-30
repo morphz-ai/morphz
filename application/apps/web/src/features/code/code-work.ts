@@ -139,8 +139,8 @@ const CODING_TOOL_NAMES = new Set([
   "write_file",
   "edit",
   "edit_file",
-  "git_read",
   // Historical receipts must remain visible after the catalog migration.
+  "git_read",
   "git_status",
   "git_diff",
   "git_log",

@@ -217,7 +217,7 @@ Runtime 已实现输入前认知版本记录与 `cognitive_rewind`，但明确�
 
 ### 6.2 随包 `morphz-coding.hns`（v1 宽松基线）
 
-Code 工作台启用实验性 Harness 时，新输入绑定 `morphz.coding@1.3.0`。该版本显式选择 [原生 Work 入口](../../docs/morphz_yao_harness_file.md#native-work)。编程规则仅随本次绑定提供。已保存的旧输入保留原版本。
+Code 工作台启用实验性 Harness 时，新输入绑定 `morphz.coding@1.4.0`。该版本显式选择 [原生 Work 入口](../../docs/morphz_yao_harness_file.md#native-work)。编程规则仅随本次绑定提供。已保存的旧输入保留原版本。
 
 1. **精简常驻 `(contract ...)`（只留 4 条高信噪比底线纪律，避免冗余长提示）**：
    - **先看规则与现场再改**：动代码前先查仓库规范文件（`AGENTS.md` / `CLAUDE.md` / 构建定义）与相关实现/调用点，禁止凭空猜文件结构；
@@ -250,7 +250,7 @@ Code 工作台启用实验性 Harness 时，新输入绑定 `morphz.coding@1.3.0
 ### 6.4 编码工具与工作台的分工
 
 - `read` 支持读取文件和分页列目录，`edit.operations` 支持跨文件批量修改与预演。
-- 完全访问时，Agent 通过获准的 `exec` 运行 `git status --short`、`git diff`、`git log`。沙盒内可使用获准的 `git_read` 查询状态、差异与提交记录。仅在读取已有工作记录时兼容三个旧工具名。工作台 Git 面板走独立的工作区服务。禁用命令执行时，Harness 无权绕过限制。
+- Agent 通过获准的 `exec` 运行 Git。在可写的普通项目内，可查询状态、差异和历史，也可按用户要求暂存和提交指定文件。工作台 Git 面板保留独立的工作区服务，历史工具回执仍可查看。禁用命令执行时，Harness 不会自行取得该权限。
 - `diagnostics` 按需运行项目检查器，返回有数量上限的结构化诊断。
 - `dev_server` 管理开发进程，检查端口或就绪日志，支持增量读日志、停止与重启。
 

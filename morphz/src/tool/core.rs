@@ -408,11 +408,6 @@ pub trait Tool: Send + Sync {
     }
     fn name(&self) -> &str;
     fn definition(&self) -> ToolDefinition;
-    /// Suppress a redundant view only inside the already authorized Work
-    /// scope. This cannot add tools or modify the execution policy.
-    fn redundant_with_exec(&self, _session: &str, _principal: Option<&str>) -> bool {
-        false
-    }
     /// A presentation-only projection. Execution, Yao and permission checks
     /// always retain the original registered contract.
     fn model_projection(&self, _models: &[crate::llm::ProjectionModel]) -> Option<ToolDefinition> {

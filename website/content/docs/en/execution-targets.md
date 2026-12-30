@@ -29,7 +29,9 @@ morphz target show <target-id> --format=json
 
 A local deployment enables the current machine as an Execution Target by default. Its workspace is the current directory when Morphz starts. `--cwd` changes that directory before project configuration is loaded.
 
-The Runtime protects its own configuration, database, executable, `.git`, `.ssh`, and other control-plane paths so the Agent cannot bypass policy through file tools or a shell. A consumer cloud deployment should disable the local Target so user work cannot fall through to the service host; see [Configuration](/en/docs/configuration).
+The Runtime protects its own configuration, database, executable, and sensitive paths such as `.env` and `.ssh`. In the default sandbox, `.git` inherits the permissions of its directory. An authorized `exec` can run `git add` and `git commit` in a writable repository. Explicit protected paths still apply.
+
+A consumer cloud deployment should disable the local Target so user work cannot fall through to the service host; see [Configuration](/en/docs/configuration).
 
 ## Sandbox and approval
 

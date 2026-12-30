@@ -1633,7 +1633,7 @@ mod tests {
     #[tokio::test]
     async fn internal_artifact_stage_is_exact_directional_and_never_unprotects_user_paths() {
         let root = tempfile::tempdir().unwrap();
-        let private = root.path().join(".git");
+        let private = root.path().join(".ssh");
         std::fs::create_dir(&private).unwrap();
         let stage = private.join("stage.bin");
         let neighbor = private.join("neighbor.bin");
@@ -1716,7 +1716,7 @@ mod tests {
     #[tokio::test]
     async fn protected_directory_descendants_are_checked_before_internal_stage_publication() {
         let root = tempfile::tempdir().unwrap();
-        let stage = root.path().join(".git/stage");
+        let stage = root.path().join(".ssh/stage");
         std::fs::create_dir_all(&stage).unwrap();
         std::fs::write(stage.join(".env"), b"not publishable").unwrap();
         let backend = LocalArtifactTransferBackend::new(permission_broker(
