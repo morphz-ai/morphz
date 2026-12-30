@@ -17,7 +17,8 @@ import {
 import {
   enableExperimentalApps,
   openExchangeReading,
-  openLegacyReader,
+  openLegacyReaderLibrary,
+  reloadWorkspace,
 } from "../interaction-helpers.js";
 
 const platform = (page: Page) =>
@@ -117,12 +118,7 @@ async function setup(page: Page) {
   expect(bootstrap.ok()).toBe(true);
   expect((await bootstrap.json()).capabilities.runtime).toBe(false);
   await enableExperimentalApps(page);
-  await openLegacyReader(page);
-  const library = page.getByRole("region", { name: "阅读书库" });
-  const back = page.getByRole("button", { name: "全部读物", exact: true });
-  await expect(library.or(back)).toBeVisible();
-  if (await back.isVisible()) await back.click();
-  await expect(library).toBeVisible();
+  await openLegacyReaderLibrary(page);
 }
 async function importBook(page: Page, source?: string) {
   const name = `TEST 阅读长标题验收 ${randomUUID().slice(0, 8)} 人物关系与原文依据及跨章节讨论.md`;
@@ -346,7 +342,7 @@ test("标注可在原文直接管理：取消高亮、改色、编辑删除批�
     .toEqual(["note"]);
   await expect.poll(() => paintedMarks(page, false)).toBe(0);
   // Removing a highlight must not also discard a separate note on that text.
-  await page.reload();
+  await reloadWorkspace(page);
   await expect(page.locator(".reading-app:visible .reader-text")).toContainText(
     "第二处原文",
   );
@@ -698,7 +694,7 @@ test("常见阅读格式走同一导入、选文标注和恢复流程，不隐�
       .filter({ hasText: format.text })
       .click();
     await expect(body).toContainText(format.text);
-    await page.reload();
+    await reloadWorkspace(page);
     await expect(body).toContainText(format.text);
     await page.getByRole("button", { name: "书签与批注", exact: true }).click();
     await expect(
@@ -854,7 +850,7 @@ test("阅读闭环：导入、高亮批注、进度恢复、未发送提问固�
         (await readerState(page, book.id)).position?.location.sectionId,
     )
     .toBe("section-2");
-  await page.reload();
+  await reloadWorkspace(page);
   await expect(page.locator(".reading-app:visible .reader-text")).toContainText(
     "这是后文",
   );
@@ -976,7 +972,7 @@ test("直接聊天只附带阅读位置，选文才附原文；可检查、移�
   const omitted = await findInput("TEST 本条不附带阅读内容");
   expect(omitted.reading).toBeUndefined();
   expect(omitted.selection).toBe("");
-  await page.reload();
+  await reloadWorkspace(page);
   expect((await findInput(sent.body)).reading).toEqual(sent.reading);
   await page
     .getByRole("navigation", { name: "主导航" })
@@ -1188,7 +1184,7 @@ test("PDF 保留原页，选文与页码一致，书签恢复且阅读行为不�
   );
   await page.unroute(sectionRoute);
   await page.unroute("**/api/reader/commands");
-  await page.reload();
+  await reloadWorkspace(page);
   await expect(
     page.locator(".reading-app:visible .pdf-text-layer"),
   ).toContainText("durable butterfly");

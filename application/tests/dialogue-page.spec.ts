@@ -4,6 +4,7 @@ import {
   navigateWorkspace,
   openInput,
   openWorkspaceDesk,
+  reloadWorkspace,
 } from "./interaction-helpers.js";
 import type { PlatformHistory } from "../apps/web/src/platform-client.js";
 import { disconnectedRuntime } from "../packages/core/src/conversation.js";
@@ -69,7 +70,7 @@ test("对话常驻输入：失焦与 Escape 不隐藏，快捷键聚焦，其他
   await expect(input).toHaveCount(0);
   await dialogue(page).click();
   await expect(input).toHaveValue("对话常驻验收：仅本机草稿");
-  await page.reload();
+  await reloadWorkspace(page);
   await expect(input).toHaveValue("对话常驻验收：仅本机草稿");
   for (const width of [1440, 760, 390, 320]) {
     await page.setViewportSize({ width, height: 800 });

@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { PlatformClient } from "../apps/web/src/platform-client.js";
 import { HttpApplicationClient } from "../packages/core/src/http-application-client.js";
 import type { LocalSavedInput } from "../apps/web/src/local-saved-inputs.js";
-import {openInput, openWorkspaceDesk } from "./interaction-helpers.js";
+import { openInput, openWorkspaceDesk, reloadWorkspace } from "./interaction-helpers.js";
 
 const connect = () =>
   PlatformClient.connect(new HttpApplicationClient("http://127.0.0.1:65421"));
@@ -107,7 +107,7 @@ test("内容能直接找到对话和项目文档，长文滚动、返回和重�
       .getByRole("group", { name: "内容类型" })
       .getByRole("button", { name: "文档", exact: true }),
   ).toHaveAttribute("aria-pressed", "true");
-  await page.reload();
+  await reloadWorkspace(page);
   await expect(card).toBeVisible();
   expect((await source.getContent(doc.id)).projectId).toBe(spaces.deskId);
   expect(await source.readDocument(doc.id)).toMatchObject({
@@ -158,7 +158,7 @@ test("搜索先看到刚创建的对象时，打开会补齐目录而不是无�
       json: initialContent.items.slice(start, start + limit),
     });
   });
-  await page.reload();
+  await reloadWorkspace(page);
   await page.getByRole("button", { name: "搜索资料", exact: true }).click();
   await page.getByLabel("全文搜索").fill(title);
   const result = page.locator(".search-result-open").filter({ hasText: title });
@@ -274,7 +274,7 @@ test("内容排除事项及其计数，事项入口仍能编辑和关联输入�
   await nav.getByRole("button", { name: "资料", exact: true }).click();
   await expect(page.getByLabel("搜索内容")).toHaveValue(title);
   await expect(page.locator(".artifact-card")).toHaveCount(0);
-  await page.reload();
+  await reloadWorkspace(page);
   await expect(
     nav.getByRole("button", { name: "资料", exact: true }),
   ).toHaveAttribute("aria-current", "page");
@@ -317,7 +317,7 @@ test("内容排除事项及其计数，事项入口仍能编辑和关联输入�
       }),
     );
   });
-  await page.reload();
+  await reloadWorkspace(page);
   await expect(
     page
       .getByRole("group", { name: "内容类型" })
@@ -419,7 +419,7 @@ test("内容空态和起草使用所选范围，不改变持续会话", async ({
   await expect(
     page.getByText("没有找到匹配的资料", { exact: true }).or(page.getByText("还没有资料", { exact: true })),
   ).toBeVisible();
-  await page.reload();
+  await reloadWorkspace(page);
   await expect(scope).toHaveValue(empty);
   // The displayed scope and actual input destination agree, including an
   // empty project. Selecting it never creates a separate conversation.

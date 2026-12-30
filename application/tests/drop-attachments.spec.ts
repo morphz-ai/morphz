@@ -2,7 +2,7 @@ import { test, expect, type Page } from "@playwright/test";
 import { join } from "node:path";
 import { PlatformClient } from "../apps/web/src/platform-client.js";
 import { HttpApplicationClient } from "../packages/core/src/http-application-client.js";
-import { openInput, openWorkspaceDesk } from "./interaction-helpers.js";
+import { openInput, openWorkspaceDesk, reloadWorkspace } from "./interaction-helpers.js";
 
 const png =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aD1sAAAAASUVORK5CYII=";
@@ -172,7 +172,7 @@ test("消息区和输入框各自高亮；离开内容区清除提示，附件�
   ).toHaveCount(2);
   await expect(input).toHaveValue("TEST 原文字保留");
   await expect(input).toBeFocused();
-  await page.reload();
+  await reloadWorkspace(page);
   await expect(
     attachments.getByRole("button", { name: /^移除附件/ }),
   ).toHaveCount(2);
@@ -360,7 +360,7 @@ test("＋可以选本地或附件，同一个草稿里的本地文件上传失�
     page.getByRole("button", { name: "移除文件 " + name }),
   ).toBeVisible();
   expect(requests).toBe(0);
-  await page.reload();
+  await reloadWorkspace(page);
   const chip = page.locator(".composer .message-file-chip");
   await expect(chip).toHaveText(name);
   await expect(chip.locator('[data-file-kind="file"]')).toBeVisible();
@@ -433,7 +433,7 @@ test("云端会话明确字节上传，浏览器本地读取给出独立说明",
       },
     });
   });
-  await page.reload();
+  await reloadWorkspace(page);
   const input = page.getByLabel("AI 输入内容");
   await input.fill("TEST 文件留存位置");
   await dragFiles(page, [{ name: "TEST-cloud.txt" }], { event: "dragenter" });

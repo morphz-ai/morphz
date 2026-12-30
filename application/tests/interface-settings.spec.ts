@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { openSettings } from "./settings-helpers.js";
-import { openInput, openWorkspaceNavigation } from "./interaction-helpers.js";
+import { openInput, openWorkspaceNavigation, reloadWorkspace } from "./interaction-helpers.js";
 import { openLibrary } from "./application-helpers.js";
 import { seedLibraryArtifact } from "./artifact-fixtures.js";
 import { PlatformClient } from "../apps/web/src/platform-client.js";
@@ -97,7 +97,7 @@ test("发送快捷键可切换并持久化，换行和输入法不误提交", as
   });
   await expect(input).toHaveValue("TEST 设置期间保留正文\n\n");
   expect(await platformInputState(page, source)).toEqual(before);
-  await page.reload();
+  await reloadWorkspace(page);
   await expect(input).toHaveValue("TEST 设置期间保留正文\n\n");
   await input.evaluate((element) => {
     const textarea = element as HTMLTextAreaElement;
@@ -110,7 +110,7 @@ test("发送快捷键可切换并持久化，换行和输入法不误提交", as
   const after = await platformInputState(page, source);
   expect(after.saved).toHaveLength(before.saved.length + 1);
   expect(after.deliveries).toEqual(before.deliveries);
-  await page.reload();
+  await reloadWorkspace(page);
   expect(await platformInputState(page, source)).toEqual(after);
   await expect(
     page.locator(".human-message").filter({ hasText: "TEST 设置期间保留正文" }),
@@ -147,7 +147,7 @@ test("阅读字号真实改变文档和消息，刷新保持且不修改正文�
   await expect(document.locator("pre")).toHaveCSS("font-size", "16px");
   await expect(navigation).toHaveCSS("font-size", navSize);
   expect(await document.textContent()).toBe(bodyBefore);
-  await page.reload();
+  await reloadWorkspace(page);
   await expect(document).toHaveCSS("font-size", "19px");
   expect(await document.textContent()).toBe(bodyBefore);
   await navigation.click();
@@ -171,7 +171,7 @@ test("减少动画立即生效且不覆盖系统偏好，窄窗所有设置可�
   await settings.getByLabel("动画效果").selectOption("reduce");
   await expect(settings).toHaveCSS("animation-name", "none");
   await page.keyboard.press("Escape");
-  await page.reload();
+  await reloadWorkspace(page);
   for (const width of [1380, 760, 380, 320]) {
     await page.setViewportSize({ width, height: 540 });
     if (width <= 560) await openWorkspaceNavigation(page);

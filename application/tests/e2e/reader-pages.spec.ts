@@ -1,6 +1,7 @@
 import {
   enableExperimentalApps,
   openLegacyReader,
+  reloadWorkspace,
 } from "../interaction-helpers.js";
 import { test, expect, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
@@ -252,7 +253,7 @@ test("EPUB 长文本节点的可见原文、进度、书签及重排隔离正确
   await expect
     .poll(async () => (await state())?.location.start)
     .toBe(second!.start);
-  await page.reload();
+  await reloadWorkspace(page);
   await expect(counter).toContainText("本章 2 /");
   await expect
     .poll(async () => (await visibleSource(page, section.text))?.start)

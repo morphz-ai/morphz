@@ -197,6 +197,16 @@ export async function openLegacyReader(page: Page) {
   });
 }
 
+/** A previous book can be restored instead of the catalog, even in a new tab. */
+export async function openLegacyReaderLibrary(page: Page) {
+  await openLegacyReader(page);
+  const library = page.getByRole("region", { name: "阅读书库" });
+  const back = page.getByRole("button", { name: "全部读物", exact: true });
+  await expect(library.or(back)).toBeVisible();
+  if (await back.isVisible()) await back.click();
+  await expect(library).toBeVisible();
+}
+
 /** Enable experimental built-in apps (Labs) via Settings -> 高级 -> 实验室. */
 export async function enableExperimentalApps(page: Page) {
   await waitForWorkspaceNavigation(page);
@@ -311,6 +321,12 @@ export async function waitForWorkspaceMount(page: Page) {
   await expect(page.locator(".primary-panel[data-interaction]")).toBeAttached({
     timeout: 20_000,
   });
+}
+
+/** Feature assertions after refresh should start with the workspace, not the splash. */
+export async function reloadWorkspace(page: Page) {
+  await page.reload();
+  await waitForWorkspaceMount(page);
 }
 
 /** Returning to work does not force its unpinned composer open. */

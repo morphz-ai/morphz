@@ -1,6 +1,6 @@
 import {
   enableExperimentalApps,
-  openLegacyReader,
+  openLegacyReaderLibrary,
 } from "../interaction-helpers.js";
 import { test, expect, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 
 async function openReader(page: Page, title: string) {
   await enableExperimentalApps(page);
-  await openLegacyReader(page);
+  await openLegacyReaderLibrary(page);
   await page.getByRole("button", { name: `阅读：${title}` }).click();
   await expect(page.locator(".reading-app:visible .reader-text")).toContainText(
     "真实阅读原文",
@@ -182,7 +182,7 @@ test("正式界面导入书籍并打开，PDF 原件按授权范围读取", asyn
     data: Buffer.from("# 第一章\n\n真实阅读原文。", "utf8"),
   });
   expect(imported.ok()).toBeTruthy();
-  await page.reload();
+  // Opening the library already reloads the workspace after each import.
   await openReader(page, title);
   const pdf = readFileSync(new URL("../fixtures/reader.pdf", import.meta.url));
   const importedPdf = await page.request.post("/api/import/reading", {
@@ -204,9 +204,7 @@ test("正式界面导入书籍并打开，PDF 原件按授权范围读取", asyn
   expect(response.status()).toBe(206);
   expect(response.headers()["content-type"]).toBe("application/pdf");
   expect(Buffer.from(await response.body())).toEqual(pdf.subarray(0, 128));
-  await page.reload();
-  await enableExperimentalApps(page);
-  await openLegacyReader(page);
+  await openLegacyReaderLibrary(page);
   await page.getByRole("button", { name: "阅读：TEST PDF 原件" }).click();
   await expect(
     page.locator(".reading-app:visible .reader-pdf-page canvas"),
