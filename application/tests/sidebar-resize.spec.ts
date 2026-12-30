@@ -12,7 +12,11 @@ import {
   expect,
   conversationClient,
 } from "./project-conversation-fixture.js";
-import { openInput, openWorkspaceNavigation } from "./interaction-helpers.js";
+import {
+  openInput,
+  openWorkspaceNavigation,
+  reloadWorkspace,
+} from "./interaction-helpers.js";
 import { openSettings } from "./settings-helpers.js";
 
 const sidebar = (page: Page) =>
@@ -151,6 +155,9 @@ async function dialogue(page: Page) {
 test("左侧栏连续拖动，阈值收为图标，再展开不丢草稿且刷新恢复", async ({
   page,
 }) => {
+  // One cold browser launch, three real gestures and two workspace restores
+  // share this deadline. Keep the individual persistence and layout checks short.
+  test.setTimeout(60_000);
   await dialogue(page);
   const input = await openInput(page);
   await input.fill("TEST 侧栏伸缩时保留的未发送草稿");
@@ -184,7 +191,7 @@ test("左侧栏连续拖动，阈值收为图标，再展开不丢草稿且刷�
       width: 320,
       compact: true,
     });
-  await page.reload();
+  await reloadWorkspace(page);
   await expect(page.locator(".app")).toHaveClass(/sidebar-compact/);
   await expectWidth(page, 80);
   await expect(input).toHaveValue("TEST 侧栏伸缩时保留的未发送草稿");
@@ -198,7 +205,7 @@ test("左侧栏连续拖动，阈值收为图标，再展开不丢草稿且刷�
       width: 304,
       compact: false,
     });
-  await page.reload();
+  await reloadWorkspace(page);
   await expectWidth(page, 304);
   await expect(input).toHaveValue("TEST 侧栏伸缩时保留的未发送草稿");
   await expect(page.locator(".human-message")).toHaveCount(0);
