@@ -38,6 +38,16 @@ test("both READMEs link the ME-07 comparison to the measured Letta Code release"
   }
 });
 
+test("both locales and both machine-readable summaries link the same ME-07 evidence", async () => {
+  for (const path of ["/", "/en", "/paper", "/en/paper", "/blog/maintaining-context-without-compaction",
+    "/en/blog/maintaining-context-without-compaction", "/llms.txt", "/llms-full.txt"]) {
+    const response = await render(path);
+    assert.equal(response.status, 200, path);
+    const text = await response.text();
+    assert.ok(text.includes(path.endsWith(".txt") ? report : `href="${report}"`), path);
+  }
+});
+
 test("both memory articles preserve the approved mechanism, examples, and evaluation scope", async () => {
   const sources = await Promise.all(editions.map(({ locale }) => readFile(new URL(`../content/blog/${locale}/${slug}.md`, import.meta.url), "utf8")));
   for (const [index, edition] of editions.entries()) {

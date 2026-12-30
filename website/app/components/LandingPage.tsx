@@ -23,7 +23,7 @@ const content = {
     evidenceLead: "所有核心主张附公开评测脚本、双语预印本、开放规范草案与透明 Rust 源码。",
     benchTitle: "STATE-Bench 跨任务经验复用实测对比",
     benchNote: "同模型（gpt-6.3-astra high）在 3 个领域各学习 100 条历史轨迹，单次实测各 50 项留出任务（共 150 项）。",
-    benchFoot: "系统级端到端实测对比（Morphz 合计加权用量较 Letta Code 低 2.87%、较 OpenClaw + Mem0 低 44.82%；Terminal-Bench 4.1 50 题配对通过 35/50 vs Codex CLI 32/50）。",
+    benchFoot: "按已计量的学习和答题用量，Morphz 的加权用量较 Letta Code 低 2.87%、较 OpenClaw + Mem0 低 44.82%。Terminal-Bench 4.1 配对测试中，Morphz 通过 35/50，Codex CLI 通过 32/50。",
     benchReportLabel: "查看完整评测报告",
     benchRows: [
       { name: "Morphz", score: 122, total: 150, pct: 81.3, highlight: true },
@@ -92,7 +92,7 @@ const content = {
     evidenceLead: "Reproducible benchmarks, bilingual preprint, open draft specifications, and transparent Rust modules.",
     benchTitle: "STATE-Bench cross-task experience reuse",
     benchNote: "Same base model (gpt-6.3-astra high) learns 100 trajectories in each of 3 domains and solves 50 held-out tasks per domain (150 total) in one attempt.",
-    benchFoot: "End-to-end system comparison (Morphz uses 2.87% less combined weighted usage than Letta Code and 44.82% less than OpenClaw + Mem0; on Terminal-Bench 4.1 CPU, Morphz passes 35/50 vs Codex CLI 32/50).",
+    benchFoot: "Measured weighted usage for training and testing was 2.87% lower for Morphz than for Letta Code and 44.82% lower than for OpenClaw + Mem0. On Terminal-Bench 4.1 CPU, Morphz passed 35/50 vs Codex CLI 32/50.",
     benchReportLabel: "Read full eval report",
     benchRows: [
       { name: "Morphz", score: 122, total: 150, pct: 81.3, highlight: true },

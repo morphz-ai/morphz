@@ -45,7 +45,7 @@ export function GET() {
     ...zhWhitepapers.map((wp) => `- ${wp.title}：${wp.subtitle} — ${absoluteUrl(`/whitepaper/${wp.slug}`)} | PDF: ${absoluteUrl(wp.pdf)}`),
     "",
     "## Benchmark Evaluation Summary (December 29, 2026 Paper Revision)",
-    "- STATE-Bench 0.8.1 (ME-07, gpt-6.3-astra high, 3 domains x 100 learned trajectories, 50 held-out tasks per domain = 150 total, pass@1): Morphz 122/150 (81.33%) vs Letta Code 0.34.128 116/150 (77.33%) vs OpenClaw + Mem0 114/150 (76.00%). Combined weighted usage (training + test): Morphz 31.115M W vs Letta Code 32.036M W (-2.87%) vs OpenClaw + Mem0 56.391M W (-44.82%).",
+    "- STATE-Bench 0.8.1 (ME-07, gpt-6.3-astra high, 3 domains x 100 learned trajectories, 50 held-out tasks per domain = 150 total, pass@1): Morphz 122/150 (81.33%) vs Letta Code 0.34.128 116/150 (77.33%) vs OpenClaw + Mem0 114/150 (76.00%). Measured weighted usage (training + test) was 31.115M W for Morphz, 32.036M W for Letta Code and 56.391M W for OpenClaw + Mem0. Morphz used 2.87% and 44.82% less respectively on metered requests.",
     `  - ME-07 report and per-task results: ${SITE_LINKS.me07Report}`,
     "- Terminal-Bench 4.1 CPU (ME-08, gpt-6.3-astra high, 50 graded task pairs): Morphz 35/50 (70.0%, 1,602 metered calls, 86.411M input, 95.52% hit rate, 11.762M W, 0.336M W/pass) vs Codex CLI 0.180.0 32/50 (64.0%, 1,822 metered calls, 92.717M input, 96.62% hit rate, 11.417M W, 0.357M W/pass). Total weighted usage ratio 1.030x; weighted usage per pass is 5.81% lower for Morphz.",
     "- Dual-session concurrency (ME-09, gpt-6.3-astra high, 3 runtime restarts, forward & reverse orders): 83/83 checks passed in both shared and isolated contexts (89.30%–91.31% cache hit rate; shared weighted usage 1.77x–1.85x isolated).",

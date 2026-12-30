@@ -1,8 +1,17 @@
 # Morphz 论文实验中心
 
-**ME-07 · 2026-12-29 论文对照**　[Morphz、Letta Code 0.34.128 与 OpenClaw + Mem0](me07_letta_code_20261229/README.md) · [逐题成绩](me07_letta_code_20261229/export/paired.csv) · [用量汇总](me07_letta_code_20261229/export/systems.csv)
+## 2026 年 12 月 29 日论文结果
 
-**第二轮复测**　[逐题进度与成本](second_round_20261227/STATUS.md) · [方法与证据](second_round_20261227/README.md) · [历史核查](second_round_20261226/README.md)
+- [ME-07 跨任务经验复用](me07_letta_code_20261229/README.md)采用 Morphz、Letta Code 0.34.128 和 OpenClaw + Mem0 的同题对照。可核对[逐题成绩](me07_letta_code_20261229/export/paired.csv)和[用量汇总](me07_letta_code_20261229/export/systems.csv)。
+- [ME-08 独立任务与 ME-09 共享上下文并发](full_20261229/README.md)收录 50 对可评分终端任务和双会话并发实验。
+
+## 历史批次
+
+**2026 年 12 月 27–28 日**　[逐题进度与成本](second_round_20261227/STATUS.md) · [方法与证据](second_round_20261227/README.md) · [历史核查](second_round_20261226/README.md)
+
+### 2026 年 8 月首轮论文与实验记录
+
+以下材料中的“当前”指首轮预印本。
 
 > 首轮状态　论文证据已闭合（ME-01～ME-08 已在各自证据边界内进入中英文稿；ME-07 三系统
 > 正式批次与 Mind Frame 迁移审计已完成；ME-08 当前论文证据是两组各自完整 89 题的相同条件
@@ -16,17 +25,15 @@
 
 这里是 Morphz 论文实验的唯一进度入口。产品回归测试可以快速演进；用于论文主张的证据必须遵守冻结协议、完整留痕和结论边界。
 
-## 当前权威入口
-
-- [论文证据与稿件收口报告](./paper_finalization_report_20260827.md)：当前稿件提交、ME-07/ME-08 权威数字、静态审计、ME-09 排除边界与仅剩发布元数据；
+- [论文证据与稿件收口报告](./paper_finalization_report_20260827.md)：首轮稿件提交、ME-07/ME-08 结果、静态审计、ME-09 排除边界与仅剩发布元数据；
 - [预印本发布审计 Gate](./preprint_release_audit_20260826.md)：最终 89 题、双语论文、作者元数据、敏感信息和限定主张的发布检查清单；
-- [论文主张—证据矩阵](./paper_claim_evidence_matrix_20260826.md)：中英文稿数字与主张的唯一入口；
+- [论文主张—证据矩阵](./paper_claim_evidence_matrix_20260826.md)：首轮中英文稿数字与主张；
 - [实验总账](./experiment_registry.md)：每项实验的状态、协议、结果和历史变更；
 - [实验总计划 v1](./master_plan_v1.md)：研究问题、阶段、优先级、实验依赖和发表门槛；
 - [Runtime 实验基线 v4](./runtime_baseline_v4.md)：ME-06 与 ME-08 使用的冻结 Runtime 源码基线；
 - [ME-05 九模型跨模型结果](./artifacts/me05_nine_model_p1_20260826/RESULT.md)：144/144 完整，严格合同与事后语义诊断分开报告；
 - [ME-06 长程 paired 结果](./artifacts/me06_long_horizon_p11_20260826/RESULT.md)：两臂 3/3 fixture、24/24 最终字段、3/3 行动；Morphz 额外提供跨 Session 状态、Context 事务、冲突重读、重启恢复、隔离与因果审计；
-- [ME-07 当前 v2 协议](./me_07_state_bench_protocol_v2.md)：STATE-Bench Agent Learning 上公开 Agent 系统 Morphz、Letta 与 Mem0-backed reference agent 的端到端对照；使用更新版 GPT-5.6 Sol 评测器，不冒充官方历史榜分；
+- [ME-07 首轮 v2 协议](./me_07_state_bench_protocol_v2.md)：STATE-Bench Agent Learning 上公开 Agent 系统 Morphz、Letta 与 Mem0-backed reference agent 的端到端对照；使用更新版 GPT-5.6 Sol 评测器，不冒充官方历史榜分；
 - [ME-07 三系统正式结果与 Mind Frame 迁移审计](./artifacts/me07_public_agent_systems_formal_one_run_20260827/README.md)：150 paired tasks/450 terminal trials；Morphz 81.33%、Letta 62.00%、Mem0 64.00%；150/150 Morphz trace Gate 通过；
 - [ME-07 Letta 训练失败与恢复 Gate](./me_07_letta_training_failure_and_recovery_20260826.md)：保留原始活动 Context 膨胀失败，验证公开 `reset-messages`、原子 checkpoint 与恢复语义；正式 Letta 训练使用该已冻结路径；
 - [ME-07 历史 v1 协议](./me_07_state_bench_protocol_v1.md)：A-MEM-compatible 旧方案已被 v2 取代，仅保留审计；
