@@ -15,6 +15,10 @@ import { join, resolve } from "node:path";
 const require = createRequire(import.meta.url);
 const { CloudSessionManager } = require("../apps/desktop/cloud-session.cjs");
 
+// Keep login and reload in the same validity window as the dated fixtures.
+// Expiry and cooldown tests advance their own clocks.
+const sessionNow = () => Date.parse("2026-12-23T00:00:00Z");
+
 function createFakeSafeStorage() {
   return {
     isEncryptionAvailable: () => true,
@@ -109,6 +113,7 @@ test("CloudSessionManager 完成 OAuth 轮询、加密持久化、严格同源 B
     const safeStorage = createFakeSafeStorage();
     let completedCount = 0;
     const manager = new CloudSessionManager({
+      now: sessionNow,
       userDataDir,
       homeDir: join(root, "home"),
       safeStorage,
@@ -175,6 +180,7 @@ test("CloudSessionManager 完成 OAuth 轮询、加密持久化、严格同源 B
 
     // Reloading a new CloudSessionManager restores token and cloud mode.
     const reloaded = new CloudSessionManager({
+      now: sessionNow,
       userDataDir,
       homeDir: join(root, "home"),
       safeStorage,
@@ -270,6 +276,7 @@ test("CloudSessionManager 自动迁移旧版 cloud.morphz.ai / my.morphz.ai 配�
     );
 
     const manager = new CloudSessionManager({
+      now: sessionNow,
       userDataDir,
       homeDir: join(root, "home"),
       safeStorage,
@@ -453,12 +460,14 @@ test("CloudSessionManager 并发重新登录后，迟到的旧 401 /api/cloud/ac
       { mode: 0o600 },
     );
 
+    const requestTokens: (string | null)[] = [];
     let releaseOld401!: () => void;
     const old401Gate = new Promise<void>((resolve) => {
       releaseOld401 = resolve;
     });
 
     const manager = new CloudSessionManager({
+      now: sessionNow,
       userDataDir,
       homeDir: join(root, "home"),
       safeStorage: { isEncryptionAvailable: () => false },
@@ -466,6 +475,7 @@ test("CloudSessionManager 并发重新登录后，迟到的旧 401 /api/cloud/ac
         const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
         if (url === "https://morphz.ai/api/cloud/account") {
           const auth = new Headers(init?.headers).get("authorization");
+          requestTokens.push(auth);
           if (auth === "Bearer old-token") {
             await old401Gate;
             return new Response("expired", { status: 401 });
@@ -488,6 +498,7 @@ test("CloudSessionManager 并发重新登录后，迟到的旧 401 /api/cloud/ac
 
     releaseOld401();
     await staleRefresh;
+    assert.deepEqual(requestTokens, ["Bearer old-token", "Bearer fresh-new-token"]);
     assert.equal(manager.getToken(), "fresh-new-token");
     assert.equal(manager.getState().hasSession, true);
   } finally {
@@ -576,6 +587,7 @@ test("CloudSessionManager 支持多账号登录、去重、配置与 token 隔�
     };
 
     const manager = new CloudSessionManager({
+      now: sessionNow,
       userDataDir,
       homeDir: join(root, "home"),
       safeStorage,
@@ -624,6 +636,7 @@ test("CloudSessionManager 支持多账号登录、去重、配置与 token 隔�
 
     // 5. Reload from disk restores schemaVersion 2 with both accounts & activeAccountId
     const reloaded = new CloudSessionManager({
+      now: sessionNow,
       userDataDir,
       homeDir: join(root, "home"),
       safeStorage,
@@ -800,6 +813,7 @@ test("CloudSessionManager 支持多 Agent 切换、持久化与 x-morphz-agent-i
     };
 
     const manager = new CloudSessionManager({
+      now: sessionNow,
       userDataDir,
       homeDir: join(root, "home"),
       safeStorage,
@@ -844,6 +858,7 @@ test("CloudSessionManager 支持多 Agent 切换、持久化与 x-morphz-agent-i
 
     // Reload from disk preserves activeAgentId and defaultAgentId
     const reloaded = new CloudSessionManager({
+      now: sessionNow,
       userDataDir,
       homeDir: join(root, "home"),
       safeStorage,
@@ -974,6 +989,7 @@ test("CloudSessionManager 支持独立 Morphz 账户（无 githubId）、动态�
     };
 
     const manager = new CloudSessionManager({
+      now: sessionNow,
       userDataDir,
       homeDir: join(root, "home"),
       safeStorage,
@@ -1006,6 +1022,7 @@ test("CloudSessionManager 支持独立 Morphz 账户（无 githubId）、动态�
 
     // Persistence reload keeps non-GitHub account intact
     const reloaded = new CloudSessionManager({
+      now: sessionNow,
       userDataDir,
       homeDir: join(root, "home"),
       safeStorage,
@@ -1081,6 +1098,7 @@ test("CloudSessionManager.refreshAccount persists renewed sessionExpiresAt", asy
     );
 
     const manager = new CloudSessionManager({
+      now: sessionNow,
       userDataDir,
       homeDir: join(root, "home"),
       safeStorage,
