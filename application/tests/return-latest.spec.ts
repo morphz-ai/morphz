@@ -52,9 +52,27 @@ async function longHistory(page: Page, view = "事项") {
 
 const latest = (page: Page) => page.getByRole("button", { name: /返回最新/ });
 async function scrollBack(page: Page, fraction = 0.5) {
-  await page.locator(".conversation").evaluate((el, fraction) => {
-    el.scrollTop = (el.scrollHeight - el.clientHeight) * fraction;
-  }, fraction);
+  // A scrollTop write during a panel resize can be layout correction, not
+  // user intent. Exercise the same wheel gesture as a reader leaving the end.
+  const scroll = page.locator(".conversation");
+  await scroll.hover();
+  const delta = await scroll.evaluate(
+    (el, fraction) =>
+      Math.round((el.scrollHeight - el.clientHeight) * fraction) - el.scrollTop,
+    fraction,
+  );
+  await page.mouse.wheel(0, delta);
+  await expect
+    .poll(() =>
+      scroll.evaluate(
+        (el, fraction) =>
+          Math.abs(
+            el.scrollTop - (el.scrollHeight - el.clientHeight) * fraction,
+          ),
+        fraction,
+      ),
+    )
+    .toBeLessThanOrEqual(1);
   await expect(latest(page)).toBeVisible();
 }
 

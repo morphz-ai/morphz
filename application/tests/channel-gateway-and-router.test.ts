@@ -312,6 +312,7 @@ class MockMorphzRuntime {
     body: Record<string, unknown>;
   }> = [];
   readonly stagedAttachments = new Map<string, { name: string; bytes: Buffer }>();
+  stageRequests = 0;
   private sessions = new Map<
     string,
     {
@@ -323,7 +324,10 @@ class MockMorphzRuntime {
       ioClients: Set<http.ServerResponse>;
     }
   >();
-  private stages = new Map<string, { name: string; expectedSize: number; chunks: Buffer[] }>();
+  private stages = new Map<
+    string,
+    { name: string; expectedSize: number; offset: number; chunks: Buffer[] }
+  >();
 
   constructor(options?: { advertiseChannelV17?: boolean }) {
     this.advertisedFormats = workInputFormats
@@ -457,9 +461,11 @@ class MockMorphzRuntime {
       if (method === "POST" && stagesMatch) {
         const body = await readHttpJson(req);
         const stageId = String(body.stage_id);
+        this.stageRequests += 1;
         this.stages.set(stageId, {
           name: String(body.name ?? "file"),
           expectedSize: Number(body.size_bytes ?? 0),
+          offset: 0,
           chunks: [],
         });
         res.writeHead(200, { "Content-Type": "application/json" });
@@ -478,31 +484,35 @@ class MockMorphzRuntime {
         /^\/api\/sessions\/([^/]+)\/attachment-stages\/([^/]+)\/content$/.exec(path);
       if (method === "PUT" && stageContentMatch) {
         const stageId = decodeURIComponent(stageContentMatch[2]!);
-        const chunks: Buffer[] = [];
+        const rec = this.stages.get(stageId);
+        if (!rec || req.headers["x-morphz-upload-offset"] !== String(rec.offset)) {
+          res.writeHead(409).end();
+          return;
+        }
+        // Keep the upload linear: never recopy the entire prefix per 1 MiB PUT.
         for await (const chunk of req) {
-          chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+          const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          rec.chunks.push(bytes);
+          rec.offset += bytes.length;
         }
-        const buf = Buffer.concat(chunks);
-        const rec = this.stages.get(stageId) ?? {
-          name: stageId,
-          expectedSize: 0,
-          chunks: [],
-        };
-        rec.chunks.push(buf);
-        const joined = Buffer.concat(rec.chunks);
-        const done = rec.expectedSize <= 0 || joined.length >= rec.expectedSize;
+        if (rec.offset > rec.expectedSize) {
+          res.writeHead(413).end();
+          return;
+        }
+        const done = rec.offset === rec.expectedSize;
+        let sha256: string | null = null;
         if (done) {
+          const joined = Buffer.concat(rec.chunks, rec.offset);
+          sha256 = createHash("sha256").update(joined).digest("hex");
           this.stagedAttachments.set(stageId, { name: rec.name, bytes: joined });
+          this.stages.delete(stageId);
         }
-        const sha256 = done
-          ? createHash("sha256").update(joined).digest("hex")
-          : null;
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(
           JSON.stringify({
             stage_id: stageId,
             status: done ? "ready" : "uploading",
-            offset: joined.length,
+            offset: rec.offset,
             sha256,
           }),
         );
@@ -4682,7 +4692,12 @@ test("WeChat inbound consecutive distinct videos (including >20MB staged video) 
       reply_turn_id: "gw-turn-vid-2",
     });
 
+    // Bound each phase independently: ingest both files, flush the production
+    // idle window, then transfer 29 chunks to Runtime and submit the message.
+    await waitFor(() => binding.channels.diagnostics.coalescedInboundMessages === 1);
+    await waitFor(() => runtimeMock.stageRequests >= 1);
     await waitFor(() => runtimeMock.receivedMessages.length === 1);
+    assert.equal(runtimeMock.stageRequests, 2);
     const getStagedList = (index: number) => {
       const body = runtimeMock.receivedMessages[index]!.body as {
         message: {
@@ -4759,6 +4774,7 @@ test("WeChat inbound consecutive distinct videos (including >20MB staged video) 
       can_stream: false,
       reply_turn_id: "gw-turn-vid-resend",
     });
+    await waitFor(() => runtimeMock.stageRequests === 3);
     await waitFor(() => runtimeMock.receivedMessages.length === 3);
     const resent = getStagedList(2);
     assert.equal(resent.files.length, 1);
